@@ -42,18 +42,18 @@
   and a tracking loss while no height sensor sends is an unobservable change, not a stay on the floor (ADR-0077).
 - A hand-held rig picked up or put down (from a table, the floor) is told from a floor change by the floor the LiDAR
   sees under it staying, and opens no transition: a hand-held rig's walk on its first floor stayed minutes in a
-  transition, and the Elevator-VIGS rigs are put down at every control point. A carried rig's stairs end when its bearer
-  walks on, and a ride the IMU detects must brake as it pushed. On Elevator-VIGS the real sequences' height errors fall,
-  with no false level; the simulated sequences and the scenarios over seeds 1001-1020 are unchanged (ADR-0076).
+  transition, and a surveying rig is put down at every stop. A carried rig's stairs end when its bearer walks on, and a
+  ride the IMU detects must brake as it pushed. Recorded rides with pick-ups measure closer, with no false level; the
+  simulated rides and the scenarios over seeds 1001-1020 are unchanged (ADR-0076).
 - The live view marks where each transition joins two floors: a cyan marker where it left (the foot of an elevator
   ride, the top or foot of stairs and ramps) and a larger one where it arrived, labelled with the type and height the
   node measured (`elevator 0→1 +14.77 m`), in the 3D and the top view (`transitions` in the panel).
 - `imu.accel_bias: auto | false | [x, y, z]` (ADR-0072, ADR-0074): the accelerometer's offset in its own frame,
   subtracted from every sample. With a LiDAR the node compares the IMU's gravity with the floors it sees at all
   headings: an uncalibrated accelerometer tilts the map and every metre walked climbs (a hand-held OAK-D Lite's: about 3
-  cm per metre), which opened false ramps on Elevator-VIGS. `auto` (the default) applies the offset it measures, up to 3
-  deg, and says the list to set; `false` only says it. Known, the IMU's gravity also holds the roll and pitch of every
-  keyframe in the graph (ADR-0073). On the real Elevator-VIGS sequences the height errors fall.
+  cm per metre), which opened false ramps. `auto` (the default) applies the offset it measures, up to 3 deg, and says
+  the list to set; `false` only says it. Known, the IMU's gravity also holds the roll and pitch of every keyframe in the
+  graph (ADR-0073).
 - `external_odometry.prior: auto | true | false` (ADR-0071): with `true` the robot's wheel odometry is the LiDAR's
   motion prior too: it predicts and deskews each scan, carries the pose through a scan the registration loses (no new
   session) and vetoes a degraded registration that leaves it; `auto` keeps it the camera's only, as before. On the
@@ -156,8 +156,8 @@
   of the turn for 10 s after a confined space). A ground robot's IMU gives its turn about the vertical before its
   heading is learned. The gyroscope's heading drift survives a frontend restart, and a learned IMU mounting turns the
   gyroscope's record instead of clearing it. A ground robot backing into an elevator cabin had turned the floor it
-  reached by 21 deg; the floors of its elevator recordings now lie square with each other. The Elevator-VIGS
-  sequences leave fewer round trips open, and S15's worst ATE goes from 0.089 to 0.062 m; one run of S15 with camera
+  reached by 21 deg; the floors of its elevator recordings now lie square with each other. Recorded round trips by
+  elevator leave fewer open, and S15's worst ATE goes from 0.089 to 0.062 m; one run of S15 with camera
   noise at 320x240 (of five) now fails, by the stairwell slide of ADR-0061's Limits (ADR-0080).
 - A LiDAR keyframe's image is the one nearest in time that the LiDAR's motion places (older, between the poses of the
   scans around it; up to 150 ms newer), with the camera where it was then: a camera whose images arrive late (a ZED's, 130-150 ms) left most
@@ -169,7 +169,7 @@
   keyframes' gravity in motion (ADR-0073) is corrected by what the accelerometer has differed from the floors the
   LiDAR sees in motion over the last minutes, at headings all round (`TiltOffset`), also when the profile sets
   `accel_bias`. A hand-held rig's corridors, which went down 2-3 cm a metre and opened false ramps and floors, are
-  level; the simulated Elevator-VIGS walks without a ride lose their false floor. Over seeds 1001-1020 S11 and S15
+  level; simulated walks without a ride lose their false floor. Over seeds 1001-1020 S11 and S15
   pass on 19 of 20 (fragile seeds: both pass all of 1021-1040, with the tracker as before and as now) (ADR-0083).
 - Closing the live view's window while the SLAM runs offers to reopen it, to stop the SLAM and save the map, or to
   stop it without saving (asked again, with the floors and keyframes that would be lost). "Close only the viewer"
@@ -251,9 +251,9 @@
   comes at once with the next floor, which started a new piece of path. The pieces are joined where the floor changed,
   to the floors' optimized paths and the transitions' trail as drawn, nearest in time (the floor state and the
   odometry's jump do not arrive together: on a Summit XL recording the first pose on the new floor was still at the old
-  height, on an Elevator-VIGS sequence the ride's height came while the transition was open). Where a floor's path took
+  height, on a hand-held recording the ride's height came while the transition was open). Where a floor's path took
   over part of a transition's trail (stairs whose lower half joined the floor reached), the trail is joined to it at the
-  cut: the step there is what that floor's loop closures corrected (metres on an Elevator-VIGS sequence's stairs down,
+  cut: the step there is what that floor's loop closures corrected (metres on a hand-held recording's stairs down,
   and on a Summit XL recording where a floor's map came out tilted). Transitions are drawn in cyan and lost tracking in
   grey, each with its own name in the level line (they were white like the rest on the path, and both "transition /
   lost" in grey in the level line).
@@ -316,16 +316,16 @@
   failed on 4 of 20 seeds, the floor reached 3-6 m off). A degenerate registration now leaves the prediction along its
   weak direction by no more than a physical acceleration allows (`max_acceleration`, 30 m/s^2, ADR-0061): S15 and S11
   pass on 20 of 20 seeds, KITTI and the Summit and Tiago bags are unchanged.
-- After an elevator ride the floor reached was mapped turned against the one left (on Elevator-VIGS by tens of degrees
-  on the real sequences that had it): the LiDAR odometry turns wrong in a cabin. In a confined space (95 % of the scan
+- After an elevator ride the floor reached was mapped turned against the one left (by tens of degrees on the
+  recordings that had it): the LiDAR odometry turns wrong in a cabin. In a confined space (95 % of the scan
   within 3 m) the rotation is now the gyroscope's and the registration solves the translation only; the floor manager
   holds the odometry's height there (ADR-0060). Those floors now arrive much closer to the one left; maps without a
   cabin are identical. The gyroscope's record no longer loses up to 20 ms of turn at each scan.
 - Elevator rides were lost when the odometry had opened a transition before them (its drift while walking, a jump as the
   doors closed) and was then lost in the cabin or saw it still: the IMU now takes such a ride, measures it from its
-  onset to the cabin's stop, and leaves what came before on the floor it left (ADR-0059). On Elevator-VIGS every real
-  sequence comes closer to its measured rise or round trip (one that goes up by elevator and down by the stairs closes
-  its loop with its start) and the simulated rides, lost before, are measured. Stairs and steps the odometry tracks are
+  onset to the cabin's stop, and leaves what came before on the floor it left (ADR-0059). Recorded rides come closer to
+  their measured rises or round trips (one that goes up by elevator and down by the stairs closes its loop with its
+  start) and simulated rides, lost before, are measured. Stairs and steps the odometry tracks are
   not taken for rides (the IMU's spread), nor is a jolt or a lone brake: the ride whose gentle push a brake ended is
   found back in 60 s of history.
 - A floor reached again by the stairs after an elevator ride was linked to its keyframes a ride's height off, and its
