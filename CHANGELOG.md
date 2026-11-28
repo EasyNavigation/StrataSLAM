@@ -219,6 +219,10 @@
   `STRATASLAM_RESULTS_SCENARIOS`, and `scripts/run_seeds.py --input` summarizes runs already made.
 ### Fixed
 
+- `strataslam fuse` applied an elevator's barometric height between the floor frames with the keyframes' heights
+  in them reversed: a floor left at a keyframe above its origin, or reached at one below its own, was placed twice
+  that difference off, against the ride's relative pose, which then rejected it as an outlier. On Elevator-VIGS
+  Office2 the upper floor was 3.34 m low. The map a run saves was not affected.
 - A hand-held rig picked up slowly while its bearer walked off, which the lift detection does not trigger on, kept
   its transition open for the walk and the stairs that followed, which closed minutes later as one ramp. A plateau is
   now the height kept, not uninterrupted calm (a carried rig's odometry bobs with each step), and one lived on decides:

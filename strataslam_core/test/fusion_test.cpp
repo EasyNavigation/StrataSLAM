@@ -123,7 +123,9 @@ struct Synthetic {
   std::map<FloorId, Pose4> truth;
   Pose4 base_in_floor[3][2];  // keyframe base poses in each floor frame (kf index 0, 1)
 
-  explicit Synthetic(double yaw1 = 0.5, double yaw2 = -0.4) {
+  /// `kf_dz` raises keyframe k of floor f by kf_dz * (2k - f): the departure and arrival keyframes
+  /// of a transition then lie at different heights in their floor frames.
+  explicit Synthetic(double yaw1 = 0.5, double yaw2 = -0.4, double kf_dz = 0.0) {
     truth[0] = Pose4();
     truth[1] = Pose4(yaw1, Vector3d(1, 2, 3));
     truth[2] = truth[1] * Pose4(yaw2, Vector3d(0.5, -1, 3));
@@ -132,7 +134,7 @@ struct Synthetic {
       fd.metadata.id = f;
       fd.metadata.altitude_m = 3.0 * f;
       for (int k = 0; k < 2; ++k) {
-        base_in_floor[f][k] = Pose4(0.3 * k, Vector3d(2.0 * k, 0.5 * k, 1.2));
+        base_in_floor[f][k] = Pose4(0.3 * k, Vector3d(2.0 * k, 0.5 * k, 1.2 + kf_dz * (2 * k - f)));
         KeyframeRecord kr;
         kr.id = static_cast<KeyframeId>(10 * f + k);
         kr.t = base_in_floor[f][k].translation();
@@ -159,9 +161,8 @@ struct Synthetic {
     t.relative = std::array<double, 4>{rel.theta(), rel.translation().x(), rel.translation().y(),
                                        rel.translation().z()};
     t.continuous_tracking = true;
-    if (baro)
-      t.delta_z = truth.at(b).translation().z() - truth.at(a).translation().z() + 1.2 - 1.2 +
-                  (base_in_floor[a][1].translation().z() - base_in_floor[b][0].translation().z());
+    if (baro)  // the base at kf_after above the base at kf_before
+      t.delta_z = map_pose(b, 0).translation().z() - map_pose(a, 1).translation().z();
     t.covariance = Eigen::Matrix4d::Identity() * 1e-4;
     map.transitions.push_back(t);
   }
@@ -199,6 +200,18 @@ TEST(Fusion, ElevatorHeightComesFromTheBarometerFactor) {
   }
   EXPECT_TRUE(saw_baro);
   EXPECT_TRUE(saw_transition);
+  EXPECT_NEAR(r.value().floor_to_map.at(2).translation().z(), s.truth.at(2).translation().z(),
+              2e-3);
+}
+
+// The elevator's departure keyframe 1.6 m and its arrival keyframe 0.4 m above their floor frames:
+// the barometric height is applied between the keyframes, not between the frame origins.
+TEST(Fusion, BarometricHeightIsBetweenTheKeyframes) {
+  const Synthetic s(0.5, -0.4, 0.4);
+  FusionOptions opt;
+  const auto r = fuse(s.map, opt);
+  ASSERT_TRUE(r.ok());
+  for (const auto& c : r.value().constraints) EXPECT_TRUE(c.accepted) << c.kind << " " << c.label;
   EXPECT_NEAR(r.value().floor_to_map.at(2).translation().z(), s.truth.at(2).translation().z(),
               2e-3);
 }

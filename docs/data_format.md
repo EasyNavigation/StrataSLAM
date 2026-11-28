@@ -76,7 +76,8 @@ the format (version 2); until then, copy maps with a tool that verifies them (`r
 `transitions.yaml` → `transitions:` list of `{type, from, to, kf_before, kf_after, delta_z|null,
 covariance (16 values, row-major 4×4, Pose4 tangent order φ, ρx, ρy, ρz), continuous_tracking,
 relative|null}`. `relative` is `[yaw, x, y, z]`: the base pose at `kf_after` relative to the base at
-`kf_before` in the continuous odometry frame (z from the barometer for elevators).
+`kf_before` in the continuous odometry frame (z from the barometer for elevators). `delta_z` is the
+height of the base at `kf_after` above the base at `kf_before`.
 `type` ∈ stairs, ramp, elevator, aerial, unknown.
 
 ## Edges

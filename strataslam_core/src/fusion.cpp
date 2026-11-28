@@ -168,8 +168,9 @@ void add_transition_constraints(FusionContext& c) {
           h.label = label;
           h.a = t.from;
           h.b = t.to;
-          h.dz = *t.delta_z - ka->t.z() +
-                 kb->t.z();  // frame origins: dz between kf bases corrected to the frames
+          // delta_z is the base at kf_after above the base at kf_before, so between the frame
+          // origins fb.z - fa.z = delta_z + ka.z - kb.z, as in the relative pose above.
+          h.dz = *t.delta_z + ka->t.z() - kb->t.z();
           h.sigma = std::sqrt(std::max(t.covariance(3, 3), 0.05 * 0.05));
           cons.push_back(h);
           height_constrained.insert({t.from, t.to});
