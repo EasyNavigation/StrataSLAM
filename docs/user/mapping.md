@@ -88,6 +88,11 @@ and nothing starts.
   a barometer or an IMU) and vertical flight are detected and recorded. With neither an IMU nor a
   barometer an elevator ride is unobservable: a new floor is opened when the session cannot relocalize and the
   transition is recorded as `unknown`; give anchors when fusing (see [fusion](fusion.md)).
+  **A building of one storey, without an IMU or a barometer**: the same rule makes every tracking loss the camera
+  cannot relocalize from (a blackout of several seconds, a dark room) a floor of its own, in a building that has
+  only one. Say so in the profile: `multifloor.mode: planar` (a ground robot on a flat floor) or `single` (slopes,
+  ramps, a hand-held camera) keep one map, and a loss there opens a session of the same level, joined by the next
+  loop closure. Wheel odometry (`external_odometry`) carries the pose through the loss itself.
 - **Sessions.** After a tracking loss a new session starts; it is reconnected to the floor by loop closure.
 - **Stopping.** Ctrl+C saves the map of the run to `output.map_dir`, live as with `bag:=`, unless nothing was mapped
   since the last `~/save_map`. The map holds every floor in its own frame and, in `global_cloud.pcd`, the whole

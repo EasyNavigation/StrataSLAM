@@ -8,8 +8,11 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <string>
 #include <tuple>
+#include <vector>
 
+#include "strataslam/config/config_loader.hpp"
 #include "strataslam/fusion/fusion.hpp"
 #include "strataslam/mapping/voxel_grid.hpp"
 #include "strataslam_sim/scenarios.hpp"
@@ -23,6 +26,14 @@ void check(const std::string& id) {
   const ScenarioSpec spec = make_scenario(id);
   const ScenarioResult r = run_scenario(spec);
   std::string md = r.report.to_markdown();
+  // What the scenario sets in its profile (strataslam_sim_export_bag writes it beside the bag); the
+  // topics are only names here, without ROS.
+  std::vector<std::string> changes;
+  for (const auto& c : strataslam::profile_changes(spec.slam))
+    if (c.find("topic: ") == std::string::npos) changes.push_back(c);
+  md += "\nProfile options away from the defaults:";
+  for (size_t i = 0; i < changes.size(); ++i) md += (i ? ", `" : " `") + changes[i] + "`";
+  md += ".\n";
   for (const auto& f : r.failures) md += "\n**FAILED:** " + f + "\n";
   std::cout << md << std::endl;
   if (const char* dir = std::getenv("STRATASLAM_REPORT_DIR"))
