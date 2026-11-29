@@ -1,0 +1,17 @@
+name: ROS 2 Jazzy
+
+# Ubuntu 24.04. The reference toolchain: the scenarios' acceptance (seed 42) is measured here and in the nightly.
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ros:
+    uses: ./.github/workflows/ros.yml
+    with:
+      distro: jazzy

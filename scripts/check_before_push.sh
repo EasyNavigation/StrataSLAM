@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The CI's quick checks, run locally before a push (the jobs format-cpp, lint-cpp, tools' ruff and mypy, docs and
-# license-audit of .github/workflows/ci.yml). The tests (ctest, colcon test) and the sanitizer and coverage builds
+# The CI's quick checks, run locally before a push (the jobs of .github/workflows/lint.yml: format-cpp, lint-cpp,
+# lint-python, docs and license-audit). The tests (ctest, colcon test) and the sanitizer and coverage builds
 # are not run here: they take long, and they are run with the builds.
 #
 #   scripts/check_before_push.sh                  # check what the commits not yet pushed change

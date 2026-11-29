@@ -1,0 +1,40 @@
+name: ROS 2 (reusable)
+
+# The full install guide in a ROS 2 container: the repository cloned into src/ of a workspace, colcon build of the five
+# packages, the CLI on PATH, colcon test. Called by ros-jazzy.yml and ros-lyrical.yml, one workflow (and one badge) per
+# distribution.
+
+on:
+  workflow_call:
+    inputs:
+      distro:
+        description: ROS 2 distribution (the ros:<distro> image)
+        required: true
+        type: string
+      ctest-args:
+        description: extra arguments for colcon test's ctest (empty for all tests)
+        required: false
+        type: string
+        default: ""
+
+jobs:
+  build-test:
+    name: ${{ inputs.distro }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container: ros:${{ inputs.distro }}
+    env:
+      MAKEFLAGS: -j2  # one package at a time, two compile jobs each (memory, as in core.yml)
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: src/StrataSLAM
+      - run: src/StrataSLAM/scripts/install_deps.sh ros
+      - shell: bash
+        run: source /opt/ros/${{ inputs.distro }}/setup.bash && colcon build --executor sequential --cmake-args -DCMAKE_BUILD_TYPE=Release && test "$(find install -mindepth 1 -maxdepth 1 -type d -name 'strataslam*' | wc -l)" -eq 5
+      - shell: bash
+        run: |
+          source /opt/ros/${{ inputs.distro }}/setup.bash && source install/setup.bash
+          strataslam --help > /dev/null
+          colcon test --event-handlers console_direct+ ${{ inputs.ctest-args != '' && format('--ctest-args {0}', inputs.ctest-args) || '' }}
+          colcon test-result --verbose

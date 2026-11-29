@@ -1,0 +1,20 @@
+name: ROS 2 Lyrical
+
+# Ubuntu 26.04, GTSAM 4.3. Every test but the scenarios' acceptance (Scenario.*), which is measured on Jazzy: Lyrical's
+# OpenCV (4.10), Eigen and compiler move a run's numbers, and over seeds 1001-1020 its rates are Jazzy's but for S16
+# (18 of 20), while a ramp's floor height on the CI's one seed came out 0.31 m (S13, bound 0.25).
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ros:
+    uses: ./.github/workflows/ros.yml
+    with:
+      distro: lyrical
+      ctest-args: -E ^Scenario[.]

@@ -65,7 +65,7 @@ several threads.
 
 ## Quality gates
 
-Measured by the CI on every push (`.github/workflows/ci.yml`); the figures are those of commit fa5b931 (2026-11-08).
+Measured by the CI on every push (`.github/workflows/core.yml` and `lint.yml`); the figures are those of commit fa5b931 (2026-11-08).
 
 - Line coverage of `strataslam_core` (gcovr, `scripts/check_coverage.py`, job `coverage`): geometry 97.1 %,
   backend/factors 93.9 %, floors 86.7 %, config 94.9 %, overall 76.7 % (gates: 85 % per module, 65 % overall).

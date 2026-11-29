@@ -31,7 +31,8 @@
   pointers with the standard library instead of Boost (`strataslam/common/gtsam_compat.hpp`); the node links the
   packages' exported targets (`ament_target_dependencies` is gone in Lyrical) and subscribes its synchronized images
   with the QoS each `message_filters` takes; the viewer logs with `warning` (`warn` is gone from Lyrical's rclpy, and
-  stopping without saving failed). `scripts/install_deps.sh ros` installs the packages of the sourced distribution
+  stopping without saving failed). The tools declare their `test` extra in `pyproject.toml` too: Lyrical's setuptools
+  overrides `setup.py`'s with it, and colcon ran their tests with unittest, which found none. `scripts/install_deps.sh ros` installs the packages of the sourced distribution
   (`$ROS_DISTRO`), and `scripts/check_install.sh` checks Lyrical with `STRATASLAM_ROS_IMAGE=ros:lyrical`.
 - `strataslam_sim_export_bag` writes `profile.yaml` beside the bag: the profile given, or the scenario's own
   settings (a tracking-loss timeout, wheel odometry, the platform), with the bag's topics, the vocabulary beside it and
@@ -169,6 +170,10 @@
 - `scripts/install_deps.sh` and `scripts/check_install.sh` (install guide tested in clean containers), `.clang-tidy` with a CI job (ADR-0037), the `ldd` check of linked libraries in `license_audit.py` (ADR-0036).
 
 ### Changed
+- The CI is four workflows, one badge each, so that a break shows where it is: `core` (core, simulator and tools
+  without ROS, coverage, sanitizers), `ROS 2 Jazzy` and `ROS 2 Lyrical` (the install guide in a ROS 2 container,
+  one reusable workflow) and `lint` (format, clang-tidy, ruff, mypy, licences, links). A newer push to a pull request
+  cancels its older runs.
 - Out of confined spaces the gyroscope vetoes the LiDAR's turns it did not see: a scan turned about the vertical 10 deg
   and half the turn away from it takes the gyroscope's rotation and registers the translation only (2 deg and a fifth
   of the turn for 10 s after a confined space). A ground robot's IMU gives its turn about the vertical before its

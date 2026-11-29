@@ -1,0 +1,70 @@
+name: lint
+
+# Static checks, without running anything: C++ format and clang-tidy, Python's ruff and mypy, licences and links.
+# scripts/check_before_push.sh runs the same locally.
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  format-cpp:
+    # Every C++ file as .clang-format says (ADR-0055); clang-format 18, pinned: another version formats differently.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-format-18
+      - run: git ls-files -z '*.cpp' '*.hpp' | xargs -0 clang-format-18 --dry-run --Werror
+
+  lint-cpp:
+    # clang-tidy with the checks of .clang-tidy (zero warnings) on the core.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - run: scripts/install_deps.sh core && sudo apt-get install -y --no-install-recommends clang-tidy libomp-dev
+      - run: cmake -S superbuild -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+      - run: run-clang-tidy -p build -quiet 'strataslam_core/src/.*\.cpp$'
+
+  lint-python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # numpy as in ROS 2 Jazzy (Ubuntu 24.04), the platform the tools run on: the pinned mypy cannot read the stubs
+      # of numpy 2.x, so an unpinned install failed the type check on code that had not changed.
+      - run: pip install -e "strataslam_tools[dev,viewer]" "numpy==1.26.4"
+      - run: ruff check .
+      # mypy reads its configuration from strataslam_tools/pyproject.toml, so it runs from there.
+      - run: mypy strataslam_tools
+        working-directory: strataslam_tools
+
+  license-audit:
+    # Build files against THIRD_PARTY.md (the linked libraries are checked in core.yml).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 scripts/license_audit.py
+
+  docs:
+    # Every relative link of the Markdown pages resolves.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 scripts/check_links.py

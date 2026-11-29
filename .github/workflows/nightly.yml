@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v5
       - run: scripts/install_deps.sh core && sudo apt-get install -y --no-install-recommends unzip
       - run: cmake -S superbuild -B build -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build -j 2  # memory: see ci.yml
+      - run: cmake --build build -j 2  # memory: see core.yml
       - if: matrix.part == 'other'
         run: scripts/download_datasets.sh data
       - run: scripts/make_results.sh build data results 4

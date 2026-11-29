@@ -90,7 +90,9 @@ rosbag2_py); `imu-noise` on a CSV does not. `strataslam vocab train` needs the c
 - The tests of `strataslam_tools` skip what needs an optional dependency that is missing (Open3D for the three
   cloud-compatibility tests, Rerun for the live-view test, the core executables `strataslam_write_sample_clouds`
   and `strataslam_eval_tool`). `STRATASLAM_TEST_STRICT=1`, as in CI, makes each of those a failure instead.
-- What the CI jobs need beyond `install_deps.sh` (`.github/workflows/ci.yml`): `gcovr` for coverage,
+- The CI is four workflows, each with its badge in the README: `core.yml` (core, simulator and tools without ROS,
+  coverage, sanitizers), `ros-jazzy.yml` and `ros-lyrical.yml` (this guide in a ROS 2 container, through `ros.yml`)
+  and `lint.yml` (format, clang-tidy, ruff, mypy, licences, links). What its jobs need beyond `install_deps.sh`: `gcovr` for coverage,
   `clang-tidy` and `libomp-dev` for the C++ lint, Python 3.12 with `pip install -e "strataslam_tools[dev]"` for
   ruff, mypy and pytest. `ctest` takes about 20 minutes in series (the scenarios); `-j` with as many jobs as cores
   shortens it. `colcon test` does not fail the shell on test failures: `colcon test-result --verbose` does.
