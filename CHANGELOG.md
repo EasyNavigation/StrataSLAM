@@ -25,6 +25,11 @@
 
 ### Added
 
+- `use_sim_time:=true` in `strataslam.launch.py`: the node and the viewer run on the `/clock` of a bag played with
+  `ros2 bag play --clock`, as the other nodes playing along must (a `robot_localization` filter). With `bag:=` the
+  launch refuses it. A node announces its start on `~/instance` in wall-clock time, so that a node on simulated time
+  does not look older than one started before it. With no `/clock` after 5 s of messages (a bag played without
+  `--clock`) it says so once, since everything it publishes is stamped 0 until then.
 - The live view shows where the robot faces: an arrow from its ball along its x axis in the horizontal, in 3D and in
   the top view, from the odometry's orientation.
 - The node takes colour images in `rgba8` and `bgra8` (a ZED publishes `bgra8`), besides `mono8`, `rgb8` and `bgr8`,

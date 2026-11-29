@@ -100,7 +100,10 @@ far. Playing a bag with `ros2 bag play` instead goes through the
 subscriptions' queues: when processing is slower than the sensor, scans are dropped and the result changes from run to
 run (on one recording two single-thread runs received 2179 and 2376 of 5038 scans, and the climbs came out different).
 If you must play the bag (to watch it in another tool), `ros2 bag play -r 0.5` halves the rate and gives the node
-time for every scan; the node logs how many scans it received when it saves the map.
+time for every scan; the node logs how many scans it received when it saves the map. A bag played with `--clock` for
+other nodes that need its time (a `robot_localization` filter fed by it) needs `use_sim_time:=true` in the launch
+too: the node and the viewer then run on the bag's `/clock` (without one, the node warns after 5 s of messages). With
+`bag:=` the launch refuses it, since the node reads the bag itself.
 Offline there is no loss, and the result is identical run after run whatever `runtime.threads` is: the LiDAR
 registration groups its sums the same way with one thread or twenty (ADR-0048), so the map does not depend on the
 machine's number of cores either. It supports LiDAR (3D point clouds, or the sweeps of a 2D scanner with

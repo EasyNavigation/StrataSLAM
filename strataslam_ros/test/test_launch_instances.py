@@ -96,3 +96,64 @@ def test_instances_in_one_domain(tmp_path: Path) -> None:
     finally:
         for p in others + [first]:
             stop(p)
+
+
+def test_sim_time(tmp_path: Path) -> None:
+    """use_sim_time:=true reaches the node; a node on simulated time started second is still the newcomer (its start
+    is announced in wall-clock time, while its own clock reads 0 until a /clock arrives); and bag:= refuses it."""
+    profile = profile_with_map_dir(PROFILES / "ground_lidar.yaml", tmp_path / "map", tmp_path / "profiles" / "ground_lidar.yaml")
+    first = launch(profile, tmp_path / "first.log")
+    others: list[subprocess.Popen] = []
+    try:
+        assert wait_for_node("/strataslam_node"), (tmp_path / "first.log").read_text()[-2000:]
+        dup = launch(profile, tmp_path / "dup.log", "use_sim_time:=true")
+        others.append(dup)
+        assert "another /strataslam_node is running" in wait_exit(dup, tmp_path / "dup.log")
+        assert first.poll() is None, "a node on simulated time, started second, stopped the first one"
+
+        sim = launch(profile, tmp_path / "sim.log", "use_sim_time:=true", "namespace:=robot2")
+        others.append(sim)
+        assert wait_for_node("/robot2/strataslam_node"), (tmp_path / "sim.log").read_text()[-2000:]
+        value = subprocess.run(["ros2", "param", "get", "/robot2/strataslam_node", "use_sim_time", "--no-daemon"],
+                               capture_output=True, text=True, env=env(), timeout=30, check=False).stdout
+        assert "True" in value, value
+
+        bag = launch(profile, tmp_path / "bag.log", "use_sim_time:=true", f"bag:={tmp_path}", "namespace:=robot3")
+        others.append(bag)
+        assert "use_sim_time:=true is for a bag played" in wait_exit(bag, tmp_path / "bag.log")
+    finally:
+        for p in others + [first]:
+            stop(p)
+
+
+def test_sim_time_without_clock(tmp_path: Path) -> None:
+    """A node on simulated time waits for its bag without a word; once sensor messages come with no /clock (a bag
+    played without --clock) it says so once; with a /clock it does not."""
+    profile = profile_with_map_dir(PROFILES / "ground_lidar.yaml", tmp_path / "map", tmp_path / "profiles" / "ground_lidar.yaml")
+    warning = "no /clock has come"
+
+    def pub(*args: str) -> subprocess.Popen:
+        return subprocess.Popen(["ros2", "topic", "pub", *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                env=env())
+
+    procs: list[subprocess.Popen] = []
+    try:
+        lone = launch(profile, tmp_path / "lone.log", "use_sim_time:=true", "namespace:=robot4")
+        procs.append(lone)
+        assert wait_for_node("/robot4/strataslam_node"), (tmp_path / "lone.log").read_text()[-2000:]
+        time.sleep(7.0)
+        assert warning not in (tmp_path / "lone.log").read_text(), "it warned before any sensor message"
+        procs.append(pub("-r", "10", "/points", "sensor_msgs/msg/PointCloud2", "{header: {frame_id: lidar_link}}"))
+        assert eventually(lambda: warning in (tmp_path / "lone.log").read_text(), 30.0), \
+            (tmp_path / "lone.log").read_text()[-2000:]
+        stop(lone)
+
+        procs.append(pub("-r", "20", "/clock", "rosgraph_msgs/msg/Clock", "{clock: {sec: 100}}"))
+        clocked = launch(profile, tmp_path / "clocked.log", "use_sim_time:=true", "namespace:=robot5")
+        procs.append(clocked)
+        assert wait_for_node("/robot5/strataslam_node"), (tmp_path / "clocked.log").read_text()[-2000:]
+        time.sleep(12.0)
+        assert warning not in (tmp_path / "clocked.log").read_text(), (tmp_path / "clocked.log").read_text()[-2000:]
+    finally:
+        for p in procs:
+            stop(p)

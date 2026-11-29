@@ -1,5 +1,5 @@
 """ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml [mode:=map] [features_topic:=...] [vocabulary:=...]
-                                                   [bag:=...] [viewer:=true] [namespace:=robot1]
+                                                   [bag:=...] [viewer:=true] [namespace:=robot1] [use_sim_time:=true]
 
 The profile is validated with the core's own code (pybind11) before any node starts: every error is
 printed as `config error: <path>: <message>` and the launch is aborted.
@@ -59,6 +59,13 @@ def _launch_setup(context, *args, **kwargs):
         "features_topic": LaunchConfiguration("features_topic").perform(context),
         "bag": os.path.expanduser(LaunchConfiguration("bag").perform(context)),
     }
+    # A bag played with `ros2 bag play --clock`: the node and the viewer run on its /clock, like every other node
+    # playing along (a robot_localization filter). With bag:= the node reads the bag itself and no /clock comes.
+    use_sim_time = LaunchConfiguration("use_sim_time").perform(context).lower() in ("true", "1", "yes")
+    if use_sim_time and params["bag"]:
+        raise RuntimeError("use_sim_time:=true is for a bag played with `ros2 bag play --clock`; bag:= reads the bag "
+                           "itself, in its own time: drop one of the two")
+    params["use_sim_time"] = use_sim_time
     namespace = LaunchConfiguration("namespace").perform(context).strip("/")
     log_level = LaunchConfiguration("log_level").perform(context).lower()
     if log_level not in ("debug", "info", "warn", "error", "fatal"):
@@ -74,7 +81,8 @@ def _launch_setup(context, *args, **kwargs):
                                "(the releases that work with the numpy 1.x of ROS 2 Jazzy)") from None
         # A bag starts once the viewer listens (so it sees every pose), and the floor cloud is sent every second.
         params.update({"wait_for_viewer_s": 30.0, "cloud_period_s": 1.0})
-        viewer = Node(package="strataslam_ros", executable="strataslam_viewer", namespace=namespace, output="screen")
+        viewer = Node(package="strataslam_ros", executable="strataslam_viewer", namespace=namespace, output="screen",
+                      parameters=[{"use_sim_time": use_sim_time}])
         actions.append(viewer)
     else:
         viewer = None
@@ -129,6 +137,8 @@ def generate_launch_description():
             DeclareLaunchArgument("viewer", default_value="false", description="Live view in Rerun: 3D, top view and level line"),
             DeclareLaunchArgument("namespace", default_value="",
                                   description="Namespace of the node, its topics and services (to run several in one ROS domain)"),
+            DeclareLaunchArgument("use_sim_time", default_value="false",
+                                  description="Run on the /clock of a bag played with `ros2 bag play --clock`"),
             DeclareLaunchArgument("log_level", default_value="info",
                                   description="Log level of the node: debug shows the traces of the STRATASLAM_DEBUG_<CHANNEL> channels"),
             OpaqueFunction(function=_launch_setup),

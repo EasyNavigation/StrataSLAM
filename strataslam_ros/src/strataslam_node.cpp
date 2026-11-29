@@ -299,6 +299,7 @@ class StrataslamNode : public rclcpp::Node {
     camera_view_pub_ = create_publisher<strataslam_msgs::msg::CameraView>(
         "strataslam/camera_view", rclcpp::SensorDataQoS().keep_last(1));
 
+    use_sim_time_ = get_parameter("use_sim_time").as_bool();
     if (bag_path_.empty()) create_subscriptions();
     save_srv_ = create_service<std_srvs::srv::Trigger>(
         "~/save_map", [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>,
@@ -407,6 +408,26 @@ class StrataslamNode : public rclcpp::Node {
     return false;
   }
 
+  /// With use_sim_time the node's clock is the /clock of a bag played with `ros2 bag play --clock`.
+  /// Played without it, the clock stays at 0 and everything the node publishes is stamped 0: said
+  /// once, after 5 s of sensor messages (called on their arrival only: a node started before its
+  /// bag waits without a word).
+  void check_sim_clock() {
+    if (!use_sim_time_ || sim_clock_checked_.load()) return;
+    if (get_clock()->now().nanoseconds() != 0) {
+      sim_clock_checked_ = true;
+      return;
+    }
+    const int64_t t = std::chrono::steady_clock::now().time_since_epoch().count();
+    int64_t first = 0;
+    if (first_message_.compare_exchange_strong(first, t)) return;
+    if (std::chrono::steady_clock::duration(t - first) < std::chrono::seconds(5)) return;
+    if (!sim_clock_checked_.exchange(true))
+      RCLCPP_WARN(get_logger(),
+                  "use_sim_time is true but no /clock has come in 5 s of messages: play the bag "
+                  "with `ros2 bag play --clock` (everything published is stamped 0 until then)");
+  }
+
   std::string duplicate_hint() const {
     const char* domain = std::getenv("ROS_DOMAIN_ID");
     return std::string("another ") + get_fully_qualified_name() + " is running in ROS_DOMAIN_ID " +
@@ -419,7 +440,9 @@ class StrataslamNode : public rclcpp::Node {
   /// (transient local); a node that hears of an older one with its name refuses to run, whenever
   /// that happens. The older one never stops because of a newcomer.
   void announce_instance() {
-    instance_.started = now();
+    // The wall clock, not now(): with use_sim_time the node's clock reads 0 until a bag's /clock
+    // arrives, and an instance on simulated time would look older than one started before it.
+    instance_.started = rclcpp::Clock(RCL_SYSTEM_TIME).now();
     instance_.id = std::random_device{}() * 4294967296ULL + std::random_device{}();
     const auto qos = rclcpp::QoS(10).reliable().transient_local();
     instance_pub_ = create_publisher<strataslam_msgs::msg::Instance>("~/instance", qos);
@@ -583,31 +606,38 @@ class StrataslamNode : public rclcpp::Node {
       }
     }
     if (s.lidar.enabled && s.lidar.type == strataslam::LidarType::Planar)
-      scan_sub_ = create_subscription<sm::LaserScan>(
-          s.lidar.topic, qos,
-          [this](sm::LaserScan::ConstSharedPtr m) { guard("lidar", [&] { dispatch_scan(m); }); });
+      scan_sub_ = create_subscription<sm::LaserScan>(s.lidar.topic, qos,
+                                                     [this](sm::LaserScan::ConstSharedPtr m) {
+                                                       check_sim_clock();
+                                                       guard("lidar", [&] { dispatch_scan(m); });
+                                                     });
     else if (s.lidar.enabled)
       lidar_sub_ = create_subscription<sm::PointCloud2>(
           s.lidar.topic, qos, [this](sm::PointCloud2::ConstSharedPtr m) {
+            check_sim_clock();
             guard("lidar", [&] { dispatch_cloud(m); });
           });
     if (s.imu.enabled)
       imu_sub_ = create_subscription<sm::Imu>(s.imu.topic, qos, [this](sm::Imu::ConstSharedPtr m) {
+        check_sim_clock();
         guard("imu", [&] { on_imu(*m); });
       });
     if (s.barometer.enabled)
       baro_sub_ = create_subscription<sm::FluidPressure>(
           s.barometer.topic, qos, [this](sm::FluidPressure::ConstSharedPtr m) {
+            check_sim_clock();
             guard("barometer", [&] { on_baro(*m); });
           });
     if (s.barometer.enabled && !s.barometer.reference_topic.empty())
       baro_ref_sub_ = create_subscription<sm::FluidPressure>(
           s.barometer.reference_topic, qos, [this](sm::FluidPressure::ConstSharedPtr m) {
+            check_sim_clock();
             guard("barometer reference", [&] { on_baro_reference(*m); });
           });
     if (s.external_odometry.enabled && !s.external_odometry.topic.empty())
       ext_odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
           s.external_odometry.topic, qos, [this](nav_msgs::msg::Odometry::ConstSharedPtr m) {
+            check_sim_clock();
             guard("external odometry", [&] { on_ext_odom(*m); });
           });
     if (s.external_odometry.enabled && !s.external_odometry.frame.empty())
@@ -621,12 +651,14 @@ class StrataslamNode : public rclcpp::Node {
   void on_features_guarded(const sm::Image::ConstSharedPtr& depth,
                            const strataslam_msgs::msg::FeatureFrame::ConstSharedPtr& feat,
                            const sm::CameraInfo::ConstSharedPtr& info) {
+    check_sim_clock();
     queue_frame(stamp_ns(depth->header.stamp), [this, depth, feat, info] {
       guard("camera features", [&] { on_features(depth, feat, info); });
     });
   }
   void on_rgb_guarded(const sm::Image::ConstSharedPtr& depth, const sm::Image::ConstSharedPtr& rgb,
                       const sm::CameraInfo::ConstSharedPtr& info) {
+    check_sim_clock();
     queue_frame(stamp_ns(depth->header.stamp),
                 [this, depth, rgb, info] { guard("camera", [&] { on_rgb(depth, rgb, info); }); });
   }
@@ -1768,6 +1800,9 @@ class StrataslamNode : public rclcpp::Node {
   rclcpp::TimerBase::SharedPtr startup_failed_timer_;
   std::string profile_path_, vocabulary_path_, features_topic_, profile_text_;
   bool visual_loops_off_ = false;  ///< loops would come from the camera, but there is no vocabulary
+  bool use_sim_time_ = false;      ///< see check_sim_clock
+  std::atomic<bool> sim_clock_checked_{false};
+  std::atomic<int64_t> first_message_{0};  ///< steady-clock ticks of the first message (0: none)
   double cloud_period_s_ = 5.0;
   std::map<int, double> view_voxel_;  ///< voxel of each floor's published cloud (see publish_cloud)
   std::chrono::steady_clock::time_point cloud_not_before_{};  ///< see publish_cloud
