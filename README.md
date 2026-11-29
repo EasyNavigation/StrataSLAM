@@ -3,14 +3,19 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/core.yml"><img src="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/core.yml/badge.svg?branch=main" alt="core"></a>
-  <a href="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/ros-jazzy.yml"><img src="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/ros-jazzy.yml/badge.svg?branch=main" alt="ROS 2 Jazzy"></a>
-  <a href="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/ros-lyrical.yml"><img src="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/ros-lyrical.yml/badge.svg?branch=main" alt="ROS 2 Lyrical"></a>
-  <a href="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/lint.yml"><img src="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/lint.yml/badge.svg?branch=main" alt="lint"></a>
-  <a href="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/nightly.yml"><img src="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/nightly.yml/badge.svg" alt="nightly benchmarks"></a>
-  <a href="https://codecov.io/gh/EasyNavigation/StrataSLAM"><img src="https://codecov.io/gh/EasyNavigation/StrataSLAM/branch/main/graph/badge.svg" alt="coverage"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/C%2B%2B-17-00599C.svg" alt="C++17">
+  <a href="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/core.yml"><img src="https://img.shields.io/github/actions/workflow/status/EasyNavigation/StrataSLAM/core.yml?branch=main&label=core&logo=githubactions&logoColor=white" alt="core"></a>
+  <a href="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/ros-jazzy.yml"><img src="https://img.shields.io/github/actions/workflow/status/EasyNavigation/StrataSLAM/ros-jazzy.yml?branch=main&label=ROS%202%20Jazzy&logo=ros&logoColor=white" alt="ROS 2 Jazzy"></a>
+  <a href="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/ros-lyrical.yml"><img src="https://img.shields.io/github/actions/workflow/status/EasyNavigation/StrataSLAM/ros-lyrical.yml?branch=main&label=ROS%202%20Lyrical&logo=ros&logoColor=white" alt="ROS 2 Lyrical"></a>
+  <a href="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/lint.yml"><img src="https://img.shields.io/github/actions/workflow/status/EasyNavigation/StrataSLAM/lint.yml?branch=main&label=lint&logo=githubactions&logoColor=white" alt="lint"></a>
+  <a href="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/nightly.yml"><img src="https://img.shields.io/github/actions/workflow/status/EasyNavigation/StrataSLAM/nightly.yml?branch=main&label=nightly&logo=githubactions&logoColor=white" alt="nightly"></a>
+  <a href="https://codecov.io/gh/EasyNavigation/StrataSLAM"><img src="https://img.shields.io/codecov/c/github/EasyNavigation/StrataSLAM/main?label=coverage&logo=codecov&logoColor=white" alt="coverage"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/EasyNavigation/StrataSLAM/releases/latest"><img src="https://img.shields.io/github/v/release/EasyNavigation/StrataSLAM?label=release&color=2b7489" alt="latest release"></a>
+  <a href="docs/user/install.md"><img src="https://img.shields.io/badge/ROS%202-Jazzy%20%7C%20Lyrical-22314E?logo=ros&logoColor=white" alt="ROS 2 Jazzy | Lyrical"></a>
+  <img src="https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white" alt="C++17">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
 </p>
 
 # StrataSLAM
