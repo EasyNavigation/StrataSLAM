@@ -161,6 +161,59 @@ TEST(Backend, NewSessionIsBridgedWithAWeakFactor) {
   EXPECT_NEAR(be.pose_odom(1).x(), 1.0, 0.05);
 }
 
+// A new session after a blind gap: the body walked 12 m and turned 47 deg unseen while the new
+// odometry starts where the old one ended. A loop back to the earlier session that measures the
+// real gap passes the Mahalanobis gate (a fixed 1 m bridge refused it) and places the session.
+TEST(Backend, ALoopAfterABlindGapPassesTheGate) {
+  Backend be(BackendConfig{});
+  const auto at = [](KeyframeId id, double t, const gtsam::Pose3& p, SessionId s) {
+    KeyframeInput k = kf(id, 0, p, s);
+    k.stamp = static_cast<Timestamp>(t * 1e9);
+    return k;
+  };
+  std::vector<gtsam::Pose3> truth;
+  for (int i = 0; i < 10; ++i) {  // session 0: 1 m/s along x, a keyframe a second
+    truth.emplace_back(gtsam::Rot3(), Vector3d(i, 0, 1.2));
+    std::optional<KeyframeId> from;
+    if (i > 0) from = i - 1;
+    ASSERT_TRUE(be.add_keyframe(at(i, i, truth[i], 0), from,
+                                i > 0 ? truth[i - 1].between(truth[i]) : gtsam::Pose3(),
+                                std::nullopt)
+                    .ok());
+  }
+  const gtsam::Pose3 real(gtsam::Rot3::Yaw(47.0 * M_PI / 180.0), Vector3d(17.0, 9.0, 1.2));
+  const gtsam::Pose3 odom(gtsam::Rot3(), Vector3d(9.13, 0, 1.2));  // where the old one ended
+  ASSERT_TRUE(be.add_keyframe(at(10, 21.0, odom, 1), std::nullopt, {}, 9).ok());
+  const auto edges = be.floor(0).edge_records();
+  ASSERT_EQ(edges.back().type, "bridge");
+  EXPECT_NEAR(edges.back().information[15], 1.0 / std::pow(1.4 * 12.0, 2), 1e-9);
+  ASSERT_TRUE(be.add_loop(5, 10, truth[5].between(real)).ok());
+  be.optimize_all();
+  EXPECT_LT((be.pose_odom(10).translation() - real.translation()).norm(), 0.5);
+}
+
+// The bridge's uncertainty follows the blind time and the speed before it; within one session (a
+// floor revisited, measured by the odometry all along) it keeps the base sigmas.
+TEST(Backend, TheBridgeLoosensWithTheBlindTimeOnly) {
+  const auto sigma_t = [](double v, double gap, SessionId s) {
+    Backend be(BackendConfig{});
+    KeyframeInput a = kf(0, 0, gtsam::Pose3(), 0), b = kf(1, 0, gtsam::Pose3(), 0);
+    b.T_odom_base = gtsam::Pose3(gtsam::Rot3(), Vector3d(v, 0, 0));
+    a.stamp = 0;
+    b.stamp = 1'000'000'000;
+    KeyframeInput c = kf(2, 0, b.T_odom_base, s);
+    c.stamp = b.stamp + static_cast<Timestamp>(gap * 1e9);
+    EXPECT_TRUE(be.add_keyframe(a, std::nullopt, {}, std::nullopt).ok());
+    EXPECT_TRUE(be.add_keyframe(b, 0, a.T_odom_base.between(b.T_odom_base), std::nullopt).ok());
+    EXPECT_TRUE(be.add_keyframe(c, std::nullopt, {}, 1).ok());
+    return 1.0 / std::sqrt(be.floor(0).edge_records().back().information[15]);
+  };
+  EXPECT_NEAR(sigma_t(3.0, 6.0, 1), 18.0, 1e-6);       // faster than walking: its own speed
+  EXPECT_NEAR(sigma_t(0.0, 6.0, 1), 1.4 * 6.0, 1e-6);  // stopped: at least walking pace
+  EXPECT_NEAR(sigma_t(1.0, 0.3, 1), 1.0, 1e-6);        // a short gap: the base sigma
+  EXPECT_NEAR(sigma_t(1.0, 60.0, 0), 1.0, 1e-6);       // the same session: the base sigma
+}
+
 // The barometer and the gravity prior are wired into the floor graph with the right sign: with an
 // uncertain (degraded) odometry step, the optimized height follows the barometric height difference
 // and the optimized attitude follows the measured up direction. A sign error or a missing factor

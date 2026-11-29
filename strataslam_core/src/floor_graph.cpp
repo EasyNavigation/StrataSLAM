@@ -82,11 +82,10 @@ void FloorGraph::add_keyframe(KeyframeId id, Timestamp stamp, SessionId session,
         estimate_.exists(key(*bridge_from))
             ? estimate_.at<gtsam::Pose3>(key(*bridge_from)).between(T_floor_base)
             : nodes_.at(*bridge_from).initial.between(T_floor_base);
-    fg.add(gtsam::BetweenFactor<gtsam::Pose3>(
-        key(*bridge_from), key(id), rel,
-        diag_model(cfg_.bridge_sigma_rot, cfg_.bridge_sigma_trans)));
-    edges_.push_back(
-        make_edge("bridge", *bridge_from, id, rel, cfg_.bridge_sigma_rot, cfg_.bridge_sigma_trans));
+    const auto [sigma_rot, sigma_trans] = bridge_sigmas(*bridge_from, stamp, session);
+    fg.add(gtsam::BetweenFactor<gtsam::Pose3>(key(*bridge_from), key(id), rel,
+                                              diag_model(sigma_rot, sigma_trans)));
+    edges_.push_back(make_edge("bridge", *bridge_from, id, rel, sigma_rot, sigma_trans));
   }
   if (order_.size() > 1 && fg.size() == 0) {
     // Nothing links this keyframe to the graph (its predecessor is on another floor or was never
@@ -100,6 +99,32 @@ void FloorGraph::add_keyframe(KeyframeId id, Timestamp stamp, SessionId session,
   graph_.push_back(fg);
   isam_->update(fg, vals);
   estimate_ = isam_->calculateEstimate();
+}
+
+// The odometry of a new session starts where the last one ended, but the body went on moving while
+// the frontend was blind (a lost tracking's timeout, a relocalization that failed): a fixed 1 m
+// left a 10 s blackout's 12 m and 47 deg so unlikely that the Mahalanobis gate refused every right
+// loop back to the earlier session (222 on a simulated run), and the map stayed in two pieces. A
+// link within one session (a floor revisited) is measured by the odometry all along and keeps the
+// base sigmas.
+std::pair<double, double> FloorGraph::bridge_sigmas(KeyframeId from, Timestamp stamp,
+                                                    SessionId session) const {
+  const Node& a = nodes_.at(from);
+  if (a.session == session) return {cfg_.bridge_sigma_rot, cfg_.bridge_sigma_trans};
+  const double blind = std::max(0.0, (stamp - a.stamp) * 1e-9);
+  // The speed before the loss: from the keyframe before `from` in its session.
+  double speed = cfg_.bridge_speed;
+  const auto at = std::find(order_.rbegin(), order_.rend(), from);
+  for (auto it = at == order_.rend() ? at : std::next(at); it != order_.rend(); ++it) {
+    const Node& b = nodes_.at(*it);
+    if (b.session != a.session) continue;
+    const double dt = (a.stamp - b.stamp) * 1e-9;
+    if (dt > 0)
+      speed = std::max(speed, (a.initial.translation() - b.initial.translation()).norm() / dt);
+    break;
+  }
+  return {std::min(M_PI, std::max(cfg_.bridge_sigma_rot, cfg_.bridge_turn_rate * blind)),
+          std::max(cfg_.bridge_sigma_trans, speed * blind)};
 }
 
 void FloorGraph::add_gravity(KeyframeId id, const Eigen::Vector3d& up_body, double sigma) {

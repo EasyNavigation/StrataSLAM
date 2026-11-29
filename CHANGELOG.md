@@ -224,6 +224,11 @@
   `STRATASLAM_RESULTS_SCENARIOS`, and `scripts/run_seeds.py --input` summarizes runs already made.
 ### Fixed
 
+- A session started after a tracking loss was linked to its floor with a fixed 1 m and 0.2 rad, however long the
+  frontend was blind: after a 10 s camera blackout the body was 12 m and 47 deg away, and the loop gate refused every
+  right loop back to the earlier session, leaving the floor in two pieces. The link across a restart now loosens with
+  the blind time, at the speed before the loss (at least 1.4 m/s) and 0.3 rad/s. The scenarios over seeds 1001-1020
+  are unchanged (ADR-0085).
 - `strataslam fuse` applied an elevator's barometric height between the floor frames with the keyframes' heights
   in them reversed: a floor left at a keyframe above its origin, or reached at one below its own, was placed twice
   that difference off, against the ride's relative pose, which then rejected it as an outlier. On Elevator-VIGS

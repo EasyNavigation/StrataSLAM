@@ -1702,3 +1702,28 @@ decimetres; the scenarios are the same.
 
 **Tests.** `floor_manager_test.cpp`: a ride opened late (a gentle cabin leaving while a robot rolls in) is counted from
 where its push began; counted from the crossing it came out a sixth of its height.
+
+## ADR-0085 · A link across a frontend restart loosens with the time the body moved unseen
+
+A session that starts after a tracking loss is linked to the last keyframe of its floor by a bridge, the odometry's
+new origin taken as where the old one ended. The bridge's uncertainty was fixed, 1 m and 0.2 rad. The body went on
+moving while the frontend was blind (the tracking loss's timeout, the relocalizations that failed): after a 10 s
+camera blackout on a walking robot it was 12 m and 47 degrees away, a pose the fixed bridge made so unlikely that the
+Mahalanobis gate refused every right loop back to the earlier session, and the floor's map stayed in two pieces, its
+second half where the restarted odometry put it. A 3 s blackout, under the bridge's metre and a few degrees, rejoined.
+
+**Decision.** A bridge across sessions spans the blind time between the keyframes it joins: its translation sigma
+grows with that time at the speed before the loss (the last two keyframes of the earlier session), and at least at
+walking pace (`bridge_speed`, 1.4 m/s); its rotation sigma at `bridge_turn_rate` (0.3 rad/s), up to pi. Neither falls
+below the fixed sigmas. A bridge within one session (a floor revisited) is measured by the odometry all along and keeps
+them.
+
+**Alternatives.** A looser fixed bridge: it lets the graph slide wherever a short restart already knows where it is.
+No bridge across sessions: the new session floats until its first loop, and a floor that never closes one has no pose.
+
+**Evidence** (offline, one thread). *The simulated 10 s blackout* (S14's walk, planar): the loops back are accepted and
+the trajectory's error falls from metres to centimetres. *Scenarios* over seeds 1001-1020: the same passes and values,
+within a millimetre, and one loop more in a run of S15.
+
+**Tests.** `backend_test.cpp`: a loop after a 12 s blind gap passes the gate and puts the keyframe where it was; the
+bridge loosens with the blind time and the speed before it, not over a short gap nor within one session.

@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "strataslam/common/result.hpp"
@@ -25,6 +26,11 @@ struct BackendConfig {
   double loop_cauchy_k = 1.0;       ///< robust kernel parameter (whitened units)
   double bridge_sigma_trans = 1.0;  ///< weak link between consecutive sessions of a floor
   double bridge_sigma_rot = 0.2;
+  /// A link across a frontend restart spans the time the body moved unseen: its uncertainty grows
+  /// with that time, at the speed before the loss and at least at bridge_speed (walking pace), and
+  /// turning up to bridge_turn_rate.
+  double bridge_speed = 1.4;           ///< m/s
+  double bridge_turn_rate = 0.3;       ///< rad/s
   double baro_sigma = 0.10;            ///< m, per consecutive-keyframe barometric height difference
   double gravity_sigma = 0.02;         ///< rad, attitude prior from a quasi-static IMU window
   double plane_sigma = 0.01;           ///< m, planar mode: height of the base in the floor frame
@@ -80,6 +86,9 @@ class FloorGraph {
 
  private:
   void rebuild_isam();
+  /// Rotation and translation sigmas of a bridge from `from` to a keyframe at `stamp` of `session`.
+  std::pair<double, double> bridge_sigmas(KeyframeId from, Timestamp stamp,
+                                          SessionId session) const;
 
   FloorId id_;
   gtsam::Pose3 T_odom_floor_;
