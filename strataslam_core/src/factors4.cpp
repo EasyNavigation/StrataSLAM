@@ -12,9 +12,8 @@ Eigen::Matrix<double, 3, 4> point_jacobian(const Pose4& X, const Eigen::Vector3d
 }
 }  // namespace
 
-gtsam::Vector AnchorFactor::evaluateError(const Pose4& Xa, const Pose4& Xb,
-                                          boost::optional<gtsam::Matrix&> Ha,
-                                          boost::optional<gtsam::Matrix&> Hb) const {
+gtsam::Vector AnchorFactor::evaluateError(const Pose4& Xa, const Pose4& Xb, MaybeJacobian Ha,
+                                          MaybeJacobian Hb) const {
   const Eigen::Index d = use_z_ ? 3 : 2;
   const auto n = static_cast<Eigen::Index>(pa_.size());
   gtsam::Vector e(d * n);

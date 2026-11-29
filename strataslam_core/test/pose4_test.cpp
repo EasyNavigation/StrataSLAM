@@ -329,7 +329,7 @@ TEST(Pose4Gtsam, ExactErrorChainJacobiansAtNonzeroError) {
     };
     gtsam::Matrix44 Hb1, Hb2, Hl;
     const Pose4 hx = X1.between(X2, Hb1, Hb2);
-    meas.localCoordinates(hx, boost::none, Hl);
+    meas.localCoordinates(hx, {}, Hl);
     const gtsam::Matrix44 A1 = Hl * Hb1, A2 = Hl * Hb2;
     EXPECT_LT((gtsam::numericalDerivative21<gtsam::Vector4, Pose4, Pose4>(err, X1, X2) - A1)
                   .cwiseAbs()

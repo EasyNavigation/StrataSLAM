@@ -1,17 +1,11 @@
 // strataslam_node: hosts the ROS-free core pipeline (SlamSystem) behind the topics, services and TF
 // of the plan (section 11). All SLAM logic lives in strataslam_core; this file only converts
 // messages.
-#include <message_filters/subscriber.h>
-#include <message_filters/sync_policies/approximate_time.h>
-#include <message_filters/synchronizer.h>
 #include <pwd.h>
-#include <tf2_ros/buffer.h>
-#include <tf2_ros/transform_broadcaster.h>
-#include <tf2_ros/transform_listener.h>
 #include <unistd.h>
 
 #include <algorithm>
-#include <ament_index_cpp/get_package_share_directory.hpp>
+#include <ament_index_cpp/get_package_share_path.hpp>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -28,6 +22,9 @@
 #include <iomanip>
 #include <map>
 #include <memory>
+#include <message_filters/subscriber.hpp>
+#include <message_filters/sync_policies/approximate_time.hpp>
+#include <message_filters/synchronizer.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <optional>
@@ -48,7 +45,12 @@
 #include <std_srvs/srv/trigger.hpp>
 #include <string>
 #include <tf2_msgs/msg/tf_message.hpp>
+#include <tf2_ros/buffer.hpp>
+#include <tf2_ros/transform_broadcaster.hpp>
+#include <tf2_ros/transform_listener.hpp>
 #include <thread>
+#include <type_traits>
+#include <utility>
 
 #include "strataslam/config/config_loader.hpp"
 #include "strataslam/frontend/depth_utils.hpp"
@@ -68,6 +70,23 @@ using strataslam::Timestamp;
 namespace sm = sensor_msgs::msg;
 
 namespace {
+
+/// Whether a message_filters subscriber takes an rclcpp::QoS (ROS 2 Lyrical) or only the rmw
+/// profile (Jazzy).
+template <typename Sub, typename = void>
+struct TakesQos : std::false_type {};
+template <typename Sub>
+struct TakesQos<Sub, std::void_t<decltype(std::declval<Sub&>().subscribe(
+                         std::declval<rclcpp::Node*>(), std::declval<const std::string&>(),
+                         std::declval<const rclcpp::QoS&>()))>> : std::true_type {};
+
+template <typename Sub>
+void subscribe(Sub& sub, rclcpp::Node* node, const std::string& topic, const rclcpp::QoS& qos) {
+  if constexpr (TakesQos<Sub>::value)
+    sub.subscribe(node, topic, qos);
+  else
+    sub.subscribe(node, topic, qos.get_rmw_qos_profile());
+}
 
 /// Where the colour of a pixel is in an image of one of the colour encodings the camera takes:
 /// bytes per pixel and the offsets of red, green and blue in them. A ZED publishes bgra8.
@@ -499,8 +518,9 @@ class StrataslamNode : public rclcpp::Node {
     const bool from_launch = !vocabulary_path_.empty();
     std::string vocabulary = from_launch ? vocabulary_path_ : cfg_.fusion.vocabulary;
     if (vocabulary == "default") {  // the one shipped with the package (ADR-0054)
-      vocabulary = ament_index_cpp::get_package_share_directory("strataslam_ros") +
-                   "/vocabularies/tum_rgbd.bin";
+      vocabulary = (ament_index_cpp::get_package_share_path("strataslam_ros") / "vocabularies" /
+                    "tum_rgbd.bin")
+                       .string();
     }
     vocabulary = expand_home(vocabulary);
     if (!vocabulary.empty()) {
@@ -587,17 +607,17 @@ class StrataslamNode : public rclcpp::Node {
     const auto qos = rclcpp::SensorDataQoS();
     const auto& s = cfg_.sensors;
     if (s.camera.enabled) {
-      depth_sub_.subscribe(this, s.camera.depth_topic, qos.get_rmw_qos_profile());
-      info_sub_.subscribe(this, s.camera.info_topic, qos.get_rmw_qos_profile());
+      subscribe(depth_sub_, this, s.camera.depth_topic, qos);
+      subscribe(info_sub_, this, s.camera.info_topic, qos);
       if (!features_topic_.empty()) {
-        feat_sub_.subscribe(this, features_topic_, qos.get_rmw_qos_profile());
+        subscribe(feat_sub_, this, features_topic_, qos);
         feat_sync_ = std::make_unique<message_filters::Synchronizer<FeatPolicy>>(
             FeatPolicy(10), depth_sub_, feat_sub_, info_sub_);
         feat_sync_->registerCallback(std::bind(&StrataslamNode::on_features_guarded, this,
                                                std::placeholders::_1, std::placeholders::_2,
                                                std::placeholders::_3));
       } else {
-        rgb_sub_.subscribe(this, s.camera.rgb_topic, qos.get_rmw_qos_profile());
+        subscribe(rgb_sub_, this, s.camera.rgb_topic, qos);
         rgb_sync_ = std::make_unique<message_filters::Synchronizer<RgbPolicy>>(
             RgbPolicy(10), depth_sub_, rgb_sub_, info_sub_);
         rgb_sync_->registerCallback(std::bind(&StrataslamNode::on_rgb_guarded, this,

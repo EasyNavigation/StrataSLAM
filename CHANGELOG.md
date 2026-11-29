@@ -25,6 +25,14 @@
 
 ### Added
 
+- ROS 2 Lyrical (Ubuntu 26.04) besides Jazzy, both built and tested by the CI; the scenarios' acceptance is measured
+  on Jazzy, since Lyrical's OpenCV, Eigen and compiler move a run's numbers (over seeds 1001-1020 the same rates but
+  for S16, 18 of 20). The core builds with GTSAM 4.2 and 4.3, which passes a factor's optional Jacobians and its
+  pointers with the standard library instead of Boost (`strataslam/common/gtsam_compat.hpp`); the node links the
+  packages' exported targets (`ament_target_dependencies` is gone in Lyrical) and subscribes its synchronized images
+  with the QoS each `message_filters` takes; the viewer logs with `warning` (`warn` is gone from Lyrical's rclpy, and
+  stopping without saving failed). `scripts/install_deps.sh ros` installs the packages of the sourced distribution
+  (`$ROS_DISTRO`), and `scripts/check_install.sh` checks Lyrical with `STRATASLAM_ROS_IMAGE=ros:lyrical`.
 - `strataslam_sim_export_bag` writes `profile.yaml` beside the bag: the profile given, or the scenario's own
   settings (a tracking-loss timeout, wheel odometry, the platform), with the bag's topics, the vocabulary beside it and
   the command that maps it. The wheels' `nav_msgs/Odometry` carries its velocity in the base frame, and the wheels'

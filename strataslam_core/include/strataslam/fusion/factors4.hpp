@@ -5,6 +5,7 @@
 #include <cmath>
 #include <vector>
 
+#include "strataslam/common/gtsam_compat.hpp"
 #include "strataslam/geometry/pose4.hpp"
 
 namespace strataslam {
@@ -12,11 +13,10 @@ namespace strataslam {
 /// Exact error for a relative Pose4 measurement: Local(Z, Between(Xa, Xb)) with the full chain-rule
 /// Jacobians (GTSAM's stock BetweenFactor approximates the Local Jacobian by the identity).
 inline gtsam::Vector pose4_between_error(const Pose4& Xa, const Pose4& Xb, const Pose4& Z,
-                                         const boost::optional<gtsam::Matrix&>& Ha,
-                                         const boost::optional<gtsam::Matrix&>& Hb) {
+                                         const MaybeJacobian& Ha, const MaybeJacobian& Hb) {
   gtsam::Matrix44 Hb1, Hb2, Hl;
   const Pose4 h = Xa.between(Xb, Hb1, Hb2);
-  const Pose4::Vector4 e = Z.localCoordinates(h, boost::none, Hl);
+  const Pose4::Vector4 e = Z.localCoordinates(h, {}, Hl);
   if (Ha) *Ha = Hl * Hb1;
   if (Hb) *Hb = Hl * Hb2;
   return e;
@@ -28,15 +28,13 @@ class TransitionFactor : public gtsam::NoiseModelFactor2<Pose4, Pose4> {
   TransitionFactor(gtsam::Key a, gtsam::Key b, const Pose4& measured,
                    const gtsam::SharedNoiseModel& model)
       : gtsam::NoiseModelFactor2<Pose4, Pose4>(model, a, b), z_(measured) {}
-  gtsam::Vector evaluateError(const Pose4& Xa, const Pose4& Xb,
-                              boost::optional<gtsam::Matrix&> Ha = boost::none,
-                              boost::optional<gtsam::Matrix&> Hb = boost::none) const override {
+  gtsam::Vector evaluateError(const Pose4& Xa, const Pose4& Xb, MaybeJacobian Ha = {},
+                              MaybeJacobian Hb = {}) const override {
     return pose4_between_error(Xa, Xb, z_, Ha, Hb);
   }
   const Pose4& measured() const { return z_; }
   gtsam::NonlinearFactor::shared_ptr clone() const override {
-    return boost::static_pointer_cast<gtsam::NonlinearFactor>(
-        gtsam::NonlinearFactor::shared_ptr(new TransitionFactor(*this)));
+    return gtsam::NonlinearFactor::shared_ptr(new TransitionFactor(*this));
   }
 
  private:
@@ -49,8 +47,7 @@ class CrossFloorMatchFactor : public TransitionFactor {
  public:
   using TransitionFactor::TransitionFactor;
   gtsam::NonlinearFactor::shared_ptr clone() const override {
-    return boost::static_pointer_cast<gtsam::NonlinearFactor>(
-        gtsam::NonlinearFactor::shared_ptr(new CrossFloorMatchFactor(*this)));
+    return gtsam::NonlinearFactor::shared_ptr(new CrossFloorMatchFactor(*this));
   }
 };
 
@@ -61,9 +58,8 @@ class HeightDifferenceFactor : public gtsam::NoiseModelFactor2<Pose4, Pose4> {
   HeightDifferenceFactor(gtsam::Key a, gtsam::Key b, double dz,
                          const gtsam::SharedNoiseModel& model)
       : gtsam::NoiseModelFactor2<Pose4, Pose4>(model, a, b), dz_(dz) {}
-  gtsam::Vector evaluateError(const Pose4& Xa, const Pose4& Xb,
-                              boost::optional<gtsam::Matrix&> Ha = boost::none,
-                              boost::optional<gtsam::Matrix&> Hb = boost::none) const override {
+  gtsam::Vector evaluateError(const Pose4& Xa, const Pose4& Xb, MaybeJacobian Ha = {},
+                              MaybeJacobian Hb = {}) const override {
     // X.retract(xi) = X exp(xi) leaves the rotation about z and adds R V rho: dz'/d rho_z = 1.
     if (Ha) {
       *Ha = gtsam::Matrix::Zero(1, 4);
@@ -77,8 +73,7 @@ class HeightDifferenceFactor : public gtsam::NoiseModelFactor2<Pose4, Pose4> {
   }
   double dz() const { return dz_; }
   gtsam::NonlinearFactor::shared_ptr clone() const override {
-    return boost::static_pointer_cast<gtsam::NonlinearFactor>(
-        gtsam::NonlinearFactor::shared_ptr(new HeightDifferenceFactor(*this)));
+    return gtsam::NonlinearFactor::shared_ptr(new HeightDifferenceFactor(*this));
   }
 
  private:
@@ -89,8 +84,7 @@ class BaroHeightFactor : public HeightDifferenceFactor {
  public:
   using HeightDifferenceFactor::HeightDifferenceFactor;
   gtsam::NonlinearFactor::shared_ptr clone() const override {
-    return boost::static_pointer_cast<gtsam::NonlinearFactor>(
-        gtsam::NonlinearFactor::shared_ptr(new BaroHeightFactor(*this)));
+    return gtsam::NonlinearFactor::shared_ptr(new BaroHeightFactor(*this));
   }
 };
 
@@ -99,8 +93,7 @@ class FloorHeightPrior : public HeightDifferenceFactor {
  public:
   using HeightDifferenceFactor::HeightDifferenceFactor;
   gtsam::NonlinearFactor::shared_ptr clone() const override {
-    return boost::static_pointer_cast<gtsam::NonlinearFactor>(
-        gtsam::NonlinearFactor::shared_ptr(new FloorHeightPrior(*this)));
+    return gtsam::NonlinearFactor::shared_ptr(new FloorHeightPrior(*this));
   }
 };
 
@@ -123,13 +116,11 @@ class AnchorFactor : public gtsam::NoiseModelFactor2<Pose4, Pose4> {
         pb_(std::move(pts_b)),
         use_z_(use_z) {}
 
-  gtsam::Vector evaluateError(const Pose4& Xa, const Pose4& Xb,
-                              boost::optional<gtsam::Matrix&> Ha = boost::none,
-                              boost::optional<gtsam::Matrix&> Hb = boost::none) const override;
+  gtsam::Vector evaluateError(const Pose4& Xa, const Pose4& Xb, MaybeJacobian Ha = {},
+                              MaybeJacobian Hb = {}) const override;
   size_t size_points() const { return pa_.size(); }
   gtsam::NonlinearFactor::shared_ptr clone() const override {
-    return boost::static_pointer_cast<gtsam::NonlinearFactor>(
-        gtsam::NonlinearFactor::shared_ptr(new AnchorFactor(*this)));
+    return gtsam::NonlinearFactor::shared_ptr(new AnchorFactor(*this));
   }
 
  private:

@@ -431,11 +431,11 @@ def main(args: list[str] | None = None) -> None:
                     node.get_logger().info("stopping the SLAM: it saves its map")
                 elif answer == DISCARD:
                     if node.discard_map(executor):
-                        node.get_logger().warn("stopping the SLAM without saving its map")
+                        node.get_logger().warning("stopping the SLAM without saving its map")
                     else:  # an old node, or no answer: stopping saves, which loses nothing
                         node.get_logger().error("the SLAM did not accept discarding its map: it saves it as it stops")
                 else:  # no Tk (python3-tk is not installed): the viewer closes, as before
-                    node.get_logger().warn("no dialog (python3-tk is missing): the viewer is closed, the SLAM goes on")
+                    node.get_logger().warning("no dialog (python3-tk is missing): the viewer is closed, the SLAM goes on")
                     code = VIEWER_ONLY
                 break
             if exited(window):

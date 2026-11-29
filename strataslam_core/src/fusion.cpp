@@ -574,7 +574,7 @@ void collect_results(FusionContext& c, const FusionGraph& g, const gtsam::Values
     const size_t gi = static_cast<size_t>(factor_of_constraint[i]);
     r.weight = weights(static_cast<Eigen::Index>(gi));
     r.accepted = r.weight > 0.5;
-    const auto nm = boost::dynamic_pointer_cast<gtsam::NoiseModelFactor>(graph.at(gi));
+    const auto* nm = dynamic_cast<const gtsam::NoiseModelFactor*>(graph.at(gi).get());
     r.residual = nm ? std::sqrt(2.0 * nm->error(result)) : 0.0;
     if (!r.accepted)
       res.warnings.push_back("constraint rejected as an outlier: " + r.kind + " " + r.label);

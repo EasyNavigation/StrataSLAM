@@ -7,7 +7,7 @@
   <a href="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/nightly.yml"><img src="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/nightly.yml/badge.svg" alt="nightly benchmarks"></a>
   <a href="https://codecov.io/gh/EasyNavigation/StrataSLAM"><img src="https://codecov.io/gh/EasyNavigation/StrataSLAM/branch/main/graph/badge.svg" alt="coverage"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
-  <a href="docs/user/install.md"><img src="https://img.shields.io/badge/ROS%202-Jazzy-22314E.svg" alt="ROS 2 Jazzy"></a>
+  <a href="docs/user/install.md"><img src="https://img.shields.io/badge/ROS%202-Jazzy%20%7C%20Lyrical-22314E.svg" alt="ROS 2 Jazzy | Lyrical"></a>
   <img src="https://img.shields.io/badge/C%2B%2B-17-00599C.svg" alt="C++17">
 </p>
 
@@ -32,7 +32,8 @@ transition constraints, the barometer, structural anchors and a weak floor-heigh
 ## Quick start
 
 ```bash
-# ROS 2 Jazzy, Ubuntu 24.04. The first build downloads small_gicp (pinned commit): it needs network.
+# ROS 2 Jazzy (Ubuntu 24.04) or Lyrical (Ubuntu 26.04: lyrical for jazzy below). The first build downloads
+# small_gicp (pinned commit): it needs network.
 mkdir -p ~/strataslam_ws/src && cd ~/strataslam_ws/src
 git clone https://github.com/EasyNavigation/StrataSLAM.git && cd ..
 source /opt/ros/jazzy/setup.bash

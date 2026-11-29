@@ -6,6 +6,7 @@
 
 #include <memory>
 
+#include "strataslam/common/gtsam_compat.hpp"
 #include "strataslam/config/config.hpp"
 #include "strataslam/sensors/measurements.hpp"
 
@@ -35,7 +36,7 @@ class ImuPreintegrator {
   const gtsam::PreintegratedCombinedMeasurements& measurements() const { return *pim_; }
 
  private:
-  boost::shared_ptr<gtsam::PreintegrationCombinedParams> params_;
+  GtsamPtr<gtsam::PreintegrationCombinedParams> params_;
   std::unique_ptr<gtsam::PreintegratedCombinedMeasurements> pim_;
   gtsam::imuBias::ConstantBias bias_;
 };

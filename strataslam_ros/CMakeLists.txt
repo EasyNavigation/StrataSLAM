@@ -32,7 +32,10 @@ set(STRATASLAM_WARNINGS -Wall -Wextra -Werror)
 # ---- node (composable) ----
 add_library(strataslam_node SHARED src/strataslam_node.cpp)
 target_link_libraries(strataslam_node PUBLIC strataslam::core)
-ament_target_dependencies(strataslam_node PUBLIC rclcpp rclcpp_components sensor_msgs nav_msgs geometry_msgs tf2_ros tf2_msgs message_filters std_srvs strataslam_msgs rosbag2_cpp ament_index_cpp)
+# The packages' exported targets, not ament_target_dependencies (gone in ROS 2 Lyrical).
+target_link_libraries(strataslam_node PUBLIC rclcpp::rclcpp rclcpp_components::component ${sensor_msgs_TARGETS}
+  ${nav_msgs_TARGETS} ${geometry_msgs_TARGETS} tf2_ros::tf2_ros ${tf2_msgs_TARGETS} message_filters::message_filters
+  ${std_srvs_TARGETS} ${strataslam_msgs_TARGETS} rosbag2_cpp::rosbag2_cpp ament_index_cpp::ament_index_cpp)
 target_compile_options(strataslam_node PRIVATE ${STRATASLAM_WARNINGS})
 rclcpp_components_register_node(strataslam_node PLUGIN "strataslam_ros::StrataslamNode" EXECUTABLE strataslam_node_exe)
 install(TARGETS strataslam_node LIBRARY DESTINATION lib ARCHIVE DESTINATION lib RUNTIME DESTINATION bin)
@@ -41,7 +44,8 @@ install(TARGETS strataslam_node LIBRARY DESTINATION lib ARCHIVE DESTINATION lib 
 if(strataslam_sim_FOUND)
   add_executable(strataslam_sim_export_bag src/sim_bag_exporter.cpp)
   target_link_libraries(strataslam_sim_export_bag PRIVATE strataslam::sim strataslam::core)
-  ament_target_dependencies(strataslam_sim_export_bag PUBLIC rclcpp rosbag2_cpp sensor_msgs geometry_msgs nav_msgs tf2_msgs strataslam_msgs)
+  target_link_libraries(strataslam_sim_export_bag PRIVATE rclcpp::rclcpp rosbag2_cpp::rosbag2_cpp ${sensor_msgs_TARGETS}
+    ${geometry_msgs_TARGETS} ${nav_msgs_TARGETS} ${tf2_msgs_TARGETS} ${strataslam_msgs_TARGETS})
   target_compile_options(strataslam_sim_export_bag PRIVATE ${STRATASLAM_WARNINGS})
   install(TARGETS strataslam_sim_export_bag RUNTIME DESTINATION lib/${PROJECT_NAME})
 else()

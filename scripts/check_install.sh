@@ -4,6 +4,8 @@
 #   scripts/check_install.sh core [log]   # ubuntu:24.04, no ROS: core + simulator build and ctest
 #   scripts/check_install.sh ros  [log]   # ROS 2 Jazzy image: colcon build of the five packages, CLI, the
 #                                         # first-map tutorial of docs/user/mapping.md, colcon test
+# STRATASLAM_ROS_IMAGE=ros:lyrical checks ROS 2 Lyrical (Ubuntu 26.04) instead; STRATASLAM_DOCKER_ARGS adds options
+# to `docker run` (`--cpus 4` on a machine that has other work).
 #
 # The repository is copied (read-only mount, then cp) into the container; nothing on the host changes.
 set -euo pipefail
@@ -15,7 +17,8 @@ ros_image="${STRATASLAM_ROS_IMAGE:-osrf/ros:jazzy-desktop}"
 
 case "$mode" in
   core)
-    docker run --rm -v "$repo":/repo:ro ubuntu:24.04 bash -c '
+    # shellcheck disable=SC2086  # STRATASLAM_DOCKER_ARGS is a list of options
+    docker run --rm ${STRATASLAM_DOCKER_ARGS:-} -v "$repo":/repo:ro ubuntu:24.04 bash -c '
       set -euxo pipefail
       cp -r /repo /strataslam && cd /strataslam
       scripts/install_deps.sh core > /tmp/apt.log 2>&1 || { tail -20 /tmp/apt.log; exit 1; }
@@ -26,9 +29,10 @@ case "$mode" in
       echo CHECK_INSTALL_CORE_OK' > "$log" 2>&1
     ;;
   ros)
-    docker run --rm -v "$repo":/repo:ro "$ros_image" bash -c '
+    # shellcheck disable=SC2086
+    docker run --rm ${STRATASLAM_DOCKER_ARGS:-} -v "$repo":/repo:ro "$ros_image" bash -c '
       set -exo pipefail   # no -u: the ROS setup scripts read unset variables
-      source /opt/ros/jazzy/setup.bash
+      source /opt/ros/"$ROS_DISTRO"/setup.bash   # set by the ROS images
       mkdir -p /ws/src && cp -r /repo /ws/src/StrataSLAM
       /ws/src/StrataSLAM/scripts/install_deps.sh ros > /tmp/apt.log 2>&1 || { tail -20 /tmp/apt.log; exit 1; }
       cd /ws

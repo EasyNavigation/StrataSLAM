@@ -1,15 +1,16 @@
 # Install and build
 
-Ubuntu 24.04, C++17, CMake >= 3.22, Python 3.12. ROS 2 Jazzy for the node, the messages and the command
-line; the core library and the simulator also build without ROS.
+Ubuntu 24.04 with ROS 2 Jazzy, or Ubuntu 26.04 with ROS 2 Lyrical; C++17, CMake >= 3.22. ROS 2 for the node, the
+messages and the command line; the core library and the simulator also build without ROS (Ubuntu 24.04).
 
 The package lists live in one place, [scripts/install_deps.sh](../../scripts/install_deps.sh); CI runs both
 recipes below in clean containers (`scripts/check_install.sh` does the same locally with Docker).
 
-## Full system (ROS 2 Jazzy)
+## Full system (ROS 2 Jazzy or Lyrical)
 
 [Install ROS 2 Jazzy](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html) first (its apt
-repository provides `ros-jazzy-gtsam`). Then clone the repository **inside** the `src/` folder of a
+repository provides `ros-jazzy-gtsam`); with [Lyrical](https://docs.ros.org/en/lyrical/Installation/Ubuntu-Install-Debs.html),
+read `lyrical` for `jazzy` below (`install_deps.sh ros` takes the distribution from the sourced ROS 2, GTSAM 4.3 there). Then clone the repository **inside** the `src/` folder of a
 workspace and build it with colcon:
 
 ```bash

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Installs the system packages strataslam needs on Ubuntu 24.04 (single source of truth for the
-# install guide, the CI and scripts/check_install.sh).
+# Installs the system packages strataslam needs on Ubuntu 24.04, or 26.04 with ROS 2 Lyrical (single
+# source of truth for the install guide, the CI and scripts/check_install.sh).
 #
-#   scripts/install_deps.sh ros    # full system: core, simulator, ROS 2 node, messages, CLI (needs ROS 2 Jazzy apt repo)
+#   scripts/install_deps.sh ros    # full system: core, simulator, ROS 2 node, messages, CLI (needs the ROS 2 apt repo;
+#                                  # the distribution is $ROS_DISTRO, set by its setup.bash and its containers: jazzy
+#                                  # when unset)
 #   scripts/install_deps.sh core   # core + simulator only, plain Ubuntu, no ROS at all
 #   scripts/install_deps.sh runtime  # only the shared libraries a core + simulator built with `core` loads (to run
 #                                    # binaries built elsewhere, as the CI's Python job does)
@@ -27,12 +29,13 @@ common=(cmake make g++ git ca-certificates libeigen3-dev libyaml-cpp-dev libopen
 
 case "$mode" in
   ros)
+    r="ros-${ROS_DISTRO:-jazzy}"
     $SUDO "${apt[@]}" update
     # The launch/launch_testing packages are listed together so that apt brings them to one version:
     # a newer launch_testing_ros next to an older launch_testing breaks pytest's plugin loading.
-    $SUDO "${install[@]}" "${common[@]}" python3-dev pybind11-dev ros-jazzy-gtsam ros-jazzy-rosbag2 \
-      ros-jazzy-rosbag2-storage-default-plugins ros-jazzy-launch-ros ros-jazzy-launch-testing \
-      ros-jazzy-launch-testing-ros ros-jazzy-launch-testing-ament-cmake ros-jazzy-ament-cmake-pytest \
+    $SUDO "${install[@]}" "${common[@]}" python3-dev pybind11-dev "$r-gtsam" "$r-rosbag2" \
+      "$r-rosbag2-storage-default-plugins" "$r-launch-ros" "$r-launch-testing" \
+      "$r-launch-testing-ros" "$r-launch-testing-ament-cmake" "$r-ament-cmake-pytest" \
       python3-colcon-common-extensions python3-tk  # Tk: the viewer's question when its window is closed
     ;;
   core)

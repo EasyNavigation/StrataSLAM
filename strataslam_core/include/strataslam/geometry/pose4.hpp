@@ -59,8 +59,8 @@ class Pose4 : public gtsam::LieGroup<Pose4, 4> {
   Pose4 interpolate(const Pose4& other, double s) const;
 
   // ---- Lie algebra ----
-  static Pose4 Expmap(const Vector4& xi, ChartJacobian H = boost::none);
-  static Vector4 Logmap(const Pose4& X, ChartJacobian H = boost::none);
+  static Pose4 Expmap(const Vector4& xi, ChartJacobian H = {});
+  static Vector4 Logmap(const Pose4& X, ChartJacobian H = {});
 
   /// Left/right Jacobians of exp: exp(xi+d) ≈ exp(J_l d)·exp(xi) ≈ exp(xi)·exp(J_r d).
   static Matrix4 LeftJacobian(const Vector4& xi);
@@ -73,12 +73,10 @@ class Pose4 : public gtsam::LieGroup<Pose4, 4> {
 
   struct ChartAtOrigin {
     // Signatures fixed by GTSAM's LieGroup traits (ChartJacobian is passed by value there).
-    static Pose4 Retract(const Vector4& xi, ChartJacobian H = boost::none) {
+    static Pose4 Retract(const Vector4& xi, ChartJacobian H = {}) {
       return Expmap(xi, std::move(H));
     }
-    static Vector4 Local(const Pose4& X, ChartJacobian H = boost::none) {
-      return Logmap(X, std::move(H));
-    }
+    static Vector4 Local(const Pose4& X, ChartJacobian H = {}) { return Logmap(X, std::move(H)); }
   };
 
   // ---- Testable ----
