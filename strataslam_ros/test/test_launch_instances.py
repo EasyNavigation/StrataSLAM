@@ -7,6 +7,7 @@ container (fixed container name) and both `ros2 launch` hung; a missing vocabula
 
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -42,6 +43,32 @@ def eventually(check, timeout: float = 40.0) -> bool:  # type: ignore[no-untyped
             return True
         time.sleep(1.0)
     return False
+
+
+# A node's parameter through its get_parameters service, waited for: `ros2 param get --no-daemon` answered nothing on
+# the CI's runner although the node was in the graph (its discovery gave up before the service was seen).
+PARAMETER_PROBE = """
+import sys
+import rclpy
+from rcl_interfaces.srv import GetParameters
+rclpy.init()
+node = rclpy.create_node("strataslam_test_parameter_probe")
+client = node.create_client(GetParameters, sys.argv[1] + "/get_parameters")
+if not client.wait_for_service(timeout_sec=40.0):
+    print("no get_parameters service")
+    sys.exit(1)
+future = client.call_async(GetParameters.Request(names=[sys.argv[2]]))
+rclpy.spin_until_future_complete(node, future, timeout_sec=30.0)
+values = future.result().values if future.result() else []
+print(values[0].bool_value if values and values[0].type == 1 else values)
+"""
+
+
+def parameter(node: str, name: str) -> str:
+    """The value of a boolean parameter of `node`, as Python prints it (or what went wrong)."""
+    r = subprocess.run([sys.executable, "-c", PARAMETER_PROBE, node, name], capture_output=True, text=True, env=env(),
+                       timeout=90, check=False)
+    return r.stdout.strip() or r.stderr[-1000:]
 
 
 def wait_for_node(name: str, timeout: float = 40.0) -> bool:
@@ -114,9 +141,8 @@ def test_sim_time(tmp_path: Path) -> None:
         sim = launch(profile, tmp_path / "sim.log", "use_sim_time:=true", "namespace:=robot2")
         others.append(sim)
         assert wait_for_node("/robot2/strataslam_node"), (tmp_path / "sim.log").read_text()[-2000:]
-        value = subprocess.run(["ros2", "param", "get", "/robot2/strataslam_node", "use_sim_time", "--no-daemon"],
-                               capture_output=True, text=True, env=env(), timeout=30, check=False).stdout
-        assert "True" in value, value
+        value = parameter("/robot2/strataslam_node", "use_sim_time")
+        assert value == "True", value
 
         bag = launch(profile, tmp_path / "bag.log", "use_sim_time:=true", f"bag:={tmp_path}", "namespace:=robot3")
         others.append(bag)
