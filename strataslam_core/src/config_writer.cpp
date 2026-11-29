@@ -113,7 +113,11 @@ std::vector<std::string> profile_changes(const Config& config, const Config& bas
   std::vector<std::string> out;
   for (const auto& [k, v] : options(profile_to_yaml(config))) {
     const auto it = before.find(k);
-    if (it == before.end() || it->second != v) out.push_back(k + ": " + v);
+    if (it != before.end() && it->second == v) continue;
+    std::string line = k;
+    line += ": ";
+    line += v;
+    out.push_back(std::move(line));
   }
   return out;
 }

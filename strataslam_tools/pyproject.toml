@@ -10,6 +10,8 @@ license = { text = "Apache-2.0" }
 dependencies = ["numpy>=1.26", "pyyaml>=6.0"]
 
 [project.optional-dependencies]
+# colcon picks pytest from `test` (as in setup.py, which a newer setuptools overrides with this table: ROS 2 Lyrical).
+test = ["pytest"]
 dev = ["pytest>=7.4", "open3d>=0.18", "ruff==0.17.3", "mypy==1.9.0", "types-PyYAML>=6.0"]
 plot = ["matplotlib>=3.6"]
 # Live view (strataslam_tools.live_view, launch argument viewer:=true). ROS 2 Jazzy ships numpy 1.x: rerun-sdk 0.22.1,
