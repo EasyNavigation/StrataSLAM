@@ -82,6 +82,7 @@ if(BUILD_TESTING)
   if(strataslam_sim_FOUND)
     ament_add_pytest_test(test_node_with_profiles test/test_node_with_profiles.py TIMEOUT 900)
     ament_add_pytest_test(test_doctor_bags test/test_doctor_bags.py TIMEOUT 900)
+    ament_add_pytest_test(test_sim_export test/test_sim_export.py TIMEOUT 600)
   endif()
 endif()
 

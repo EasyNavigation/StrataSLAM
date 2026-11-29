@@ -1,0 +1,99 @@
+"""The simulator's bag exporter: the wheels' and the IMU's messages carry what a filter playing along needs (a
+velocity, covariances from the simulator's noise), and the profile it writes beside the bag maps the bag as the
+scenario is meant to (its timeouts, its wheel odometry, the vocabulary of its descriptors)."""
+
+import itertools
+import math
+import os
+import re
+import shlex
+import subprocess
+from pathlib import Path
+
+import rosbag2_py
+from nav_msgs.msg import Odometry
+from rclpy.serialization import deserialize_message
+from ros_helpers import export_bag
+from sensor_msgs.msg import Imu
+
+from strataslam_ros import _strataslam_py
+from strataslam_tools import mapio
+
+# The simulator's noise (strataslam_sim::SimConfig): IMU densities and rate, the wheels' per-step sigmas and rate.
+ACCEL_DENSITY, GYRO_DENSITY, IMU_HZ = 2.0e-3, 1.7e-4, 200.0
+ODOM_TRANS_SIGMA, ODOM_ROT_SIGMA, ODOM_SCALE_SIGMA, ODOM_HZ = 5e-4, 5e-4, 0.01, 20.0
+
+
+def messages(bag: Path, topic: str, kind: type) -> list:
+    reader = rosbag2_py.SequentialReader()
+    reader.open(rosbag2_py.StorageOptions(uri=str(bag)), rosbag2_py.ConverterOptions("", ""))
+    reader.set_filter(rosbag2_py.StorageFilter(topics=[topic]))
+    out = []
+    while reader.has_next():
+        _, data, _ = reader.read_next()
+        out.append(deserialize_message(data, kind))
+    return out
+
+
+def test_the_wheels_carry_their_velocity_and_noise(tmp_path: Path) -> None:
+    bag = export_bag(tmp_path, seconds=4.0, scenario="S14")
+    odom = messages(bag, "/odom", Odometry)
+    assert len(odom) > 60
+    first = odom[0]
+    assert first.twist.twist.linear.x == 0.0 and first.pose.covariance[0] == 0.0  # nothing moved yet
+    for prev, cur in itertools.pairwise(odom):
+        dt = (cur.header.stamp.sec - prev.header.stamp.sec) + (cur.header.stamp.nanosec - prev.header.stamp.nanosec) * 1e-9
+        p, q = prev.pose.pose.position, cur.pose.pose.position
+        speed = math.dist((p.x, p.y, p.z), (q.x, q.y, q.z)) / dt
+        v = cur.twist.twist.linear
+        assert math.isclose(math.hypot(v.x, v.y, v.z), speed, rel_tol=1e-6, abs_tol=1e-9)
+        # The step's noise as a velocity's, the scale error growing with the speed.
+        var_v = (ODOM_TRANS_SIGMA / dt) ** 2 + (ODOM_SCALE_SIGMA * speed) ** 2
+        assert math.isclose(cur.twist.covariance[0], var_v, rel_tol=1e-6)
+        assert cur.twist.covariance[0] == cur.twist.covariance[7] == cur.twist.covariance[14]
+        assert math.isclose(cur.twist.covariance[35], (ODOM_ROT_SIGMA / dt) ** 2, rel_tol=1e-6)
+        # The pose's: what the steps so far added.
+        assert cur.pose.covariance[0] > prev.pose.covariance[0]
+        assert cur.pose.covariance[35] > prev.pose.covariance[35]
+    walking = odom[-1].twist.twist.linear
+    assert 0.5 < math.hypot(walking.x, walking.y) < 2.0  # the simulated walk, in the base frame
+    assert abs(walking.x) > abs(walking.y)  # forward
+    assert math.isclose(odom[-1].pose.covariance[35], (len(odom) - 1) * ODOM_ROT_SIGMA**2, rel_tol=1e-6)
+
+
+def test_the_imu_carries_its_noise(tmp_path: Path) -> None:
+    bag = export_bag(tmp_path, seconds=1.0, scenario="S06")
+    imu = messages(bag, "/camera/imu", Imu)
+    assert len(imu) > 100
+    for m in imu[:: len(imu) // 10]:
+        for i in (0, 4, 8):  # the diagonal: white noise of each axis at the IMU's rate
+            assert math.isclose(m.linear_acceleration_covariance[i], ACCEL_DENSITY**2 * IMU_HZ, rel_tol=1e-9)
+            assert math.isclose(m.angular_velocity_covariance[i], GYRO_DENSITY**2 * IMU_HZ, rel_tol=1e-9)
+        assert m.orientation_covariance[0] == -1.0  # no orientation (REP-145)
+
+
+def test_the_written_profile_maps_the_bag(tmp_path: Path) -> None:
+    out = tmp_path / "sim"
+    bag = export_bag(out, seconds=12.0, scenario="S14")
+    profile = out / "profile.yaml"
+    errors, warnings = _strataslam_py.validate_profile(str(profile))
+    assert errors == [] and warnings == []
+    text = profile.read_text()
+    # The scenario's settings: its tracking-loss timeout, its wheels on /odom, the vocabulary of its descriptors.
+    assert "  tracking_loss_timeout: 0.5\n" in text
+    assert re.search(r'external_odometry:\n    enabled: true\n    topic: "/odom"', text)
+    assert '  vocabulary: "vocab.bin"\n' in text and (out / "vocab.bin").exists()
+    # The command in its header maps the bag; its map goes to the test's folder, not to the user's.
+    header = next(ln for ln in text.splitlines() if "ros2 launch" in ln)
+    command = shlex.split(header.lstrip("# "))
+    assert f"bag:={bag}" in command and "features_topic:=/strataslam/features" in command
+    map_dir = tmp_path / "map"
+    text = re.sub(r'  map_dir: ".*"\n', f'  map_dir: "{map_dir}"\n', text)
+    text = text.replace("  threads: 0\n", "  threads: 1\n")
+    profile.write_text(text)
+    env = {**os.environ, "RCUTILS_COLORIZED_OUTPUT": "0", "ROS_DOMAIN_ID": str(10 + (os.getpid() + 53) % 80)}
+    log = tmp_path / "launch.log"
+    with open(log, "w") as f:
+        subprocess.run(command, stdout=f, stderr=subprocess.STDOUT, env=env, timeout=600, check=False)
+    assert mapio.validate_map(map_dir) == [], log.read_text()[-3000:]
+    assert len(mapio.read_manifest(map_dir)["floors"]) == 1

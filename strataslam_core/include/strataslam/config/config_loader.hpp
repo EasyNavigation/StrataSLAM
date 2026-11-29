@@ -33,4 +33,12 @@ ConfigResult load_profile_file(const std::string& path);
 /// knows them.
 std::vector<std::string> profile_keys();
 
+/// The configuration as a profile: every option, so that loading it gives the same configuration
+/// (`multifloor.mode`, not its old spelling `enabled`; `fusion.colorize_cloud` only when set).
+std::string profile_to_yaml(const Config& config);
+
+/// The options of `config` that differ from `base`, as profile lines ("sensors.lidar.enabled:
+/// true"), in the profile's order.
+std::vector<std::string> profile_changes(const Config& config, const Config& base = Config{});
+
 }  // namespace strataslam

@@ -37,6 +37,7 @@ FetchContent_MakeAvailable(small_gicp)
 
 add_library(strataslam_core SHARED
   src/config_loader.cpp
+  src/config_writer.cpp
   src/factors4.cpp
   src/fusion.cpp
   src/registration4.cpp

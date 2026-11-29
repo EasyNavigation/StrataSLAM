@@ -25,6 +25,11 @@
 
 ### Added
 
+- `strataslam_sim_export_bag` writes `profile.yaml` beside the bag: the profile given, or the scenario's own
+  settings (a tracking-loss timeout, wheel odometry, the platform), with the bag's topics, the vocabulary beside it and
+  the command that maps it. The wheels' `nav_msgs/Odometry` carries its velocity in the base frame, and the wheels'
+  and the IMU's messages the simulator's noise as covariances (the IMU without an orientation, `-1`), for a filter
+  playing along. `profile_to_yaml` (core) writes any configuration as a profile that reads back as itself.
 - `use_sim_time:=true` in `strataslam.launch.py`: the node and the viewer run on the `/clock` of a bag played with
   `ros2 bag play --clock`, as the other nodes playing along must (a `robot_localization` filter). With `bag:=` the
   launch refuses it. A node announces its start on `~/instance` in wall-clock time, so that a node on simulated time

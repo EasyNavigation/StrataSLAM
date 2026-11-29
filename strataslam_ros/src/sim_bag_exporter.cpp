@@ -4,9 +4,12 @@
 //
 //   strataslam_sim_export_bag <S01..S12> <out_dir> [--profile profile.yaml] [--corrupt <kind>]
 //                           [--camera-hz 15] [--lidar-hz 12] [--seconds N]
-// Writes <out_dir>/bag (mcap/sqlite3), <out_dir>/vocab.bin and <out_dir>/trajectory.tum (ground
-// truth, bag time). Corruptions for the doctor tests: no_tf, depth_encoding, rgb_depth_offset,
-// imu_z_flip, no_camera_info.
+// Writes <out_dir>/bag (mcap/sqlite3), <out_dir>/vocab.bin, <out_dir>/trajectory.tum (ground
+// truth, bag time) and <out_dir>/profile.yaml (the scenario's settings and the bag's topics: what
+// the node needs to map it). The IMU and wheel messages carry the simulator's noise as their
+// covariances, for a filter (robot_localization) playing along. Corruptions for the doctor tests:
+// no_tf, depth_encoding, rgb_depth_offset, imu_z_flip, no_camera_info.
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -62,6 +65,52 @@ geometry_msgs::msg::TransformStamped transform_stamped(const std::string& parent
   t.transform.rotation.y = q.y();
   t.transform.rotation.z = q.z();
   return t;
+}
+
+/// Variance of one sample of white noise of continuous-time `density` sampled at `hz`.
+double sample_variance(double density, double hz) { return density * density * hz; }
+
+/// The wheels' message: the pose, the velocity in the base frame since the previous sample
+/// (`prev`, none at the first), and as covariances the noise the simulator adds to each step (a
+/// translation per axis, a scale error of the step, a rotation per axis), the pose's summed over
+/// the steps so far in `pose_var` (the heading's lever arm aside).
+nav_msgs::msg::Odometry odometry_message(const geometry_msgs::msg::TransformStamped& t,
+                                         const gtsam::Pose3& pose, const gtsam::Pose3* prev,
+                                         double dt, const strataslam_sim::SimConfig& sim,
+                                         std::array<double, 2>& pose_var) {
+  nav_msgs::msg::Odometry msg;
+  msg.header = t.header;
+  msg.child_frame_id = t.child_frame_id;
+  msg.pose.pose.position.x = pose.x();
+  msg.pose.pose.position.y = pose.y();
+  msg.pose.pose.position.z = pose.z();
+  msg.pose.pose.orientation = t.transform.rotation;
+  double step = 0.0;
+  if (prev != nullptr && dt > 0) {
+    const gtsam::Pose3 d = prev->between(pose);
+    const gtsam::Vector3 v = d.translation() / dt, w = gtsam::Rot3::Logmap(d.rotation()) / dt;
+    msg.twist.twist.linear.x = v.x();
+    msg.twist.twist.linear.y = v.y();
+    msg.twist.twist.linear.z = v.z();
+    msg.twist.twist.angular.x = w.x();
+    msg.twist.twist.angular.y = w.y();
+    msg.twist.twist.angular.z = w.z();
+    step = d.translation().norm();
+    pose_var[0] +=
+        sim.odom_trans_sigma * sim.odom_trans_sigma + std::pow(sim.odom_scale_sigma * step, 2);
+    pose_var[1] += sim.odom_rot_sigma * sim.odom_rot_sigma;
+  }
+  const double hz = prev != nullptr && dt > 0 ? 1.0 / dt : sim.odom_hz;
+  const double var_v =
+      std::pow(sim.odom_trans_sigma * hz, 2) + std::pow(sim.odom_scale_sigma * step * hz, 2);
+  const double var_w = std::pow(sim.odom_rot_sigma * hz, 2);
+  for (int i = 0; i < 3; ++i) {
+    msg.pose.covariance[i * 7] = pose_var[0];
+    msg.pose.covariance[(i + 3) * 7] = pose_var[1];
+    msg.twist.covariance[i * 7] = var_v;
+    msg.twist.covariance[(i + 3) * 7] = var_w;
+  }
+  return msg;
 }
 
 }  // namespace
@@ -151,6 +200,9 @@ int main(int argc, char** argv) {
   const auto K = sim.intrinsics();
   using T = strataslam_sim::SensorEvent::Type;
   const double t_end = std::min(seconds, sim.trajectory().duration());
+  gtsam::Pose3 prev_odom;
+  int64_t prev_odom_stamp = 0;
+  std::array<double, 2> odom_var{0.0, 0.0};  // the pose's: translation, rotation
   for (const auto& ev : sim.events()) {
     if (sim.time_of(ev.stamp) > t_end) break;
     switch (ev.type) {
@@ -166,6 +218,14 @@ int main(int argc, char** argv) {
         msg.angular_velocity.x = m.gyro.x();
         msg.angular_velocity.y = m.gyro.y();
         msg.angular_velocity.z = m.gyro.z();
+        // White noise only: the bias walk is no sample's noise. No orientation (-1, REP-145).
+        const double va = sample_variance(spec.sim.accel_noise_density, spec.sim.imu_hz),
+                     vg = sample_variance(spec.sim.gyro_noise_density, spec.sim.imu_hz);
+        for (int i = 0; i < 3; ++i) {
+          msg.linear_acceleration_covariance[i * 4] = va;
+          msg.angular_velocity_covariance[i * 4] = vg;
+        }
+        msg.orientation_covariance[0] = -1.0;
         write(writer, imu_t, msg, m.stamp);
         break;
       }
@@ -185,19 +245,18 @@ int main(int argc, char** argv) {
         const std::string odom_frame = ext.frame.empty() ? cfg.robot.odom_frame : ext.frame;
         auto t = transform_stamped(odom_frame, base, o.pose, o.stamp);
         if (!ext.topic.empty()) {
-          nav_msgs::msg::Odometry msg;
-          msg.header = t.header;
-          msg.child_frame_id = base;
-          msg.pose.pose.position.x = o.pose.x();
-          msg.pose.pose.position.y = o.pose.y();
-          msg.pose.pose.position.z = o.pose.z();
-          msg.pose.pose.orientation = t.transform.rotation;
-          write(writer, ext.topic, msg, o.stamp);
+          const gtsam::Pose3* prev = ev.index > 0 ? &prev_odom : nullptr;
+          write(writer, ext.topic,
+                odometry_message(t, o.pose, prev, (o.stamp - prev_odom_stamp) * 1e-9, spec.sim,
+                                 odom_var),
+                o.stamp);
         } else {
           tf2_msgs::msg::TFMessage tf;
           tf.transforms.push_back(t);
           write(writer, "/tf", tf, o.stamp);
         }
+        prev_odom = o.pose;
+        prev_odom_stamp = o.stamp;
         break;
       }
       case T::Rgbd: {
@@ -295,6 +354,22 @@ int main(int argc, char** argv) {
     std::cerr << vr.error().message << "\n";
     return 1;
   }
+  // The profile to map the bag with: the scenario's settings (or the one given) with the topics
+  // written and the vocabulary beside it.
+  cfg.sensors.camera.rgb_topic = rgb_t;
+  cfg.sensors.camera.depth_topic = depth_t;
+  cfg.sensors.camera.info_topic = info_t;
+  cfg.sensors.lidar.topic = lidar_t;
+  cfg.sensors.imu.topic = imu_t;
+  cfg.sensors.barometer.topic = baro_t;
+  cfg.robot.base_frame = base;
+  if (cfg.sensors.camera.enabled) cfg.fusion.vocabulary = "vocab.bin";
+  std::ofstream(out + "/profile.yaml")
+      << "# " << scenario << " exported by strataslam_sim_export_bag. Map it with\n"
+      << "#   ros2 launch strataslam_ros strataslam.launch.py profile:=" << out
+      << "/profile.yaml bag:=" << bag
+      << (cfg.sensors.camera.enabled ? " features_topic:=/strataslam/features" : "") << "\n"
+      << strataslam::profile_to_yaml(cfg);
   std::cout << "wrote " << bag << "\n";
   return 0;
 }

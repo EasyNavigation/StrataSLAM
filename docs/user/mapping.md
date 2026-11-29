@@ -25,6 +25,12 @@ strataslam fuse $MAP        # -> $MAP/fused/global_cloud.pcd, floor_transforms.y
 strataslam eval $MAP --gt ~/strataslam_demo   # ATE against trajectory.tum
 ```
 
+Beside the bag, the exporter writes `profile.yaml`: the profile it was given, or without `--profile` the scenario's
+own settings (the tracking-loss timeout of S07, S12 and S14, the wheel odometry of S14 on `/odom`), with the topics
+of the bag and the vocabulary beside it. Its first line is the command that maps the bag. The wheels'
+`nav_msgs/Odometry` carries the velocity in the base frame, and the wheels' and the IMU's messages carry the
+simulator's noise as their covariances, for a filter playing along (`robot_localization`).
+
 With a real camera, step 1 is your robot or `ros2 bag record`, and step 3 drops `features_topic` (the node extracts ORB
 from the colour images). The example profiles with a camera use `fusion.vocabulary: default`, the vocabulary shipped
 with the package (trained on TUM RGB-D, indoor offices). Without any vocabulary the node starts and warns "no

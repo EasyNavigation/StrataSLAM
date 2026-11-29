@@ -7,6 +7,7 @@
 #include <map>
 #include <optional>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -722,4 +723,189 @@ TEST(Rules, ColourViewsAndImageScale) {
                         "keyframe's own image only)"));
   EXPECT_TRUE(
       has_error(r, "config error: fusion.colorize_image_scale: must be 1, 0.5, 0.333 or 0.25"));
+}
+
+namespace {
+
+/// The key paths of a profile written by `profile_to_yaml` (two spaces a level), sections included.
+std::set<std::string> written_keys(const std::string& yaml) {
+  std::set<std::string> keys;
+  std::vector<std::string> stack;
+  std::istringstream in(yaml);
+  for (std::string line; std::getline(in, line);) {
+    const size_t indent = line.find_first_not_of(' ');
+    const size_t colon = line.find(':');
+    if (indent == std::string::npos || colon == std::string::npos) continue;
+    stack.resize(indent / 2);
+    stack.push_back(line.substr(indent, colon - indent));
+    std::string path;
+    for (const auto& k : stack) path += (path.empty() ? "" : ".") + k;
+    keys.insert(path);
+  }
+  return keys;
+}
+
+/// Every option away from its default (and the strings that YAML would read as something else).
+Config unusual_config() {
+  Config c;
+  c.robot = {Platform::Ground, "true", "odom: x", "map \"quoted\""};
+  auto& s = c.sensors;
+  s.camera = {true, "/rgb", "/depth", "/info", 0.25, 7.5, FeatureType::Xfeat, 600};
+  s.lidar = {true, "/scan", LidarType::Planar, 0.1, 30.0, DeskewMode::False};
+  s.imu.enabled = true;
+  s.imu.topic = "/imu/data";
+  s.imu.floor_changes = false;
+  s.imu.accel_bias = std::array<double, 3>{0.1, -0.02, 1e-7};
+  s.imu.accel_bias_auto = false;
+  s.imu.noise = {1e-3, 2e-4, 0.1, 3e-6};
+  s.barometer = {true, "/baro", "/baro_ref", 290.5, 3.0};
+  s.external_odometry = {true, "/odom", "", OdometryPrior::True};
+  c.fusion.odometry_from = OdometryFrom::Lidar;
+  c.fusion.loop_closure_from = LoopClosureFrom::Both;
+  c.fusion.colorize_cloud = false;
+  c.fusion.colorize_cloud_explicit = true;
+  c.fusion.colorize_views = 0;
+  c.fusion.colorize_image_scale = 0.25;
+  c.fusion.vocabulary = "/vocab.bin";
+  c.multifloor.mode = LevelMode::Planar;
+  c.multifloor.enabled = false;
+  c.multifloor.floor_height_prior = 3.92;
+  c.multifloor.split_on_tracking_loss = false;
+  c.multifloor.tracking_loss_timeout = 0.5;
+  c.multifloor.min_vertical_change = 1.2;
+  c.output = {"/maps/x", 0.1, 0.5, 15.0, false};
+  c.runtime = {18446744073709551615ULL, 1};
+  return c;
+}
+
+}  // namespace
+
+// A configuration written as a profile reads back as itself, every option and every spelling.
+TEST(ProfileWriter, ReadsBackAsTheSameConfiguration) {
+  const Config c = unusual_config();
+  const std::string yaml = profile_to_yaml(c);
+  const auto r = load_profile_string(yaml);
+  ASSERT_TRUE(r.ok()) << errors_of(r).front() << "\n" << yaml;
+  const Config& b = *r.config;
+  EXPECT_EQ(profile_to_yaml(b), yaml);
+  EXPECT_EQ(b.robot.platform, Platform::Ground);
+  EXPECT_EQ(b.robot.base_frame, "true");
+  EXPECT_EQ(b.robot.odom_frame, "odom: x");
+  EXPECT_EQ(b.robot.map_frame, "map \"quoted\"");
+  EXPECT_EQ(b.sensors.camera.features, FeatureType::Xfeat);
+  EXPECT_EQ(b.sensors.lidar.type, LidarType::Planar);
+  EXPECT_EQ(b.sensors.lidar.deskew, DeskewMode::False);
+  ASSERT_TRUE(b.sensors.imu.accel_bias.has_value());
+  EXPECT_EQ((*b.sensors.imu.accel_bias)[2], 1e-7);
+  EXPECT_EQ(b.sensors.imu.noise.gyro_random_walk, 3e-6);
+  EXPECT_EQ(b.sensors.barometer.reference_topic, "/baro_ref");
+  EXPECT_EQ(b.sensors.external_odometry.prior, OdometryPrior::True);
+  EXPECT_EQ(b.fusion.odometry_from, OdometryFrom::Lidar);
+  EXPECT_EQ(b.fusion.loop_closure_from, LoopClosureFrom::Both);
+  EXPECT_FALSE(b.fusion.colorize_cloud);
+  EXPECT_EQ(b.multifloor.mode, LevelMode::Planar);
+  EXPECT_EQ(b.multifloor.floor_height_prior, 3.92);
+  EXPECT_EQ(b.output.publish_tf, false);
+  EXPECT_EQ(b.runtime.seed, 18446744073709551615ULL);
+}
+
+// What the defaults leave out reads back too: no height prior, the bias measured or only said, the
+// colouring the default (written, it would be a choice and warn without a camera).
+TEST(ProfileWriter, KeepsTheChoicesLeftToTheNode) {
+  Config c;
+  c.sensors.lidar.enabled = true;
+  c.multifloor.floor_height_prior.reset();
+  for (const bool bias_auto : {true, false}) {
+    c.sensors.imu.accel_bias_auto = bias_auto;
+    const auto r = load_profile_string(profile_to_yaml(c));
+    ASSERT_TRUE(r.ok()) << errors_of(r).front();
+    EXPECT_TRUE(r.warnings.empty()) << r.warnings.front().message;
+    EXPECT_FALSE(r.config->multifloor.floor_height_prior.has_value());
+    EXPECT_FALSE(r.config->sensors.imu.accel_bias.has_value());
+    EXPECT_EQ(r.config->sensors.imu.accel_bias_auto, bias_auto);
+    EXPECT_TRUE(r.config->fusion.colorize_cloud);
+    EXPECT_FALSE(r.config->fusion.colorize_cloud_explicit);
+  }
+  for (const Platform p : {Platform::Handheld, Platform::Ground, Platform::Aerial}) {
+    c.robot.platform = p;
+    c.sensors.imu.enabled = true;  // an aerial platform without one is warned about
+    const auto r = load_profile_string(profile_to_yaml(c));
+    ASSERT_TRUE(r.ok()) << errors_of(r).front();
+    EXPECT_EQ(r.config->robot.platform, p);
+  }
+}
+
+// Every option the loader knows is written (an option added to the loader has to be added to the
+// writer), and nothing else.
+TEST(ProfileWriter, WritesEveryOption) {
+  std::set<std::string> expected;
+  for (const auto& k : profile_keys())
+    if (k != "multifloor.enabled") expected.insert(k);  // the old spelling of `mode`
+  EXPECT_EQ(written_keys(profile_to_yaml(unusual_config())), expected);
+}
+
+// What a configuration changes from another, as profile lines: what a scenario's report lists.
+TEST(ProfileWriter, ListsTheChangesFromTheDefaults) {
+  EXPECT_TRUE(profile_changes(Config{}).empty());
+  Config c;
+  c.sensors.lidar.enabled = true;
+  c.multifloor.tracking_loss_timeout = 0.5;
+  c.multifloor.floor_height_prior.reset();
+  c.robot.platform = Platform::Ground;
+  EXPECT_EQ(profile_changes(c),
+            (std::vector<std::string>{"robot.platform: ground", "sensors.lidar.enabled: true",
+                                      "multifloor.floor_height_prior: null",
+                                      "multifloor.tracking_loss_timeout: 0.5"}));
+  Config base = c;
+  base.sensors.lidar.enabled = false;
+  EXPECT_EQ(profile_changes(c, base), (std::vector<std::string>{"sensors.lidar.enabled: true"}));
+  c.fusion.colorize_cloud_explicit = true;  // written only when set: a change of its own
+  EXPECT_EQ(profile_changes(c, base).back(), "fusion.colorize_cloud: true");
+}
+
+// Every value of every choice is written as the loader spells it (`odometry_from: external` is no
+// valid profile, but a configuration that holds it is still written as it is).
+TEST(ProfileWriter, WritesEveryChoiceAsTheLoaderSpellsIt) {
+  Config c;
+  c.robot.platform = Platform::Ground;
+  c.sensors.camera = {true, "/rgb", "/depth", "/info"};
+  c.sensors.lidar.enabled = true;
+  c.sensors.external_odometry = {true, "/odom", "", OdometryPrior::Auto};
+  const auto reads_back = [](const Config& cfg) {
+    const auto r = load_profile_string(profile_to_yaml(cfg));
+    EXPECT_TRUE(r.ok()) << (r.ok() ? "" : errors_of(r).front());
+    return r.ok() ? *r.config : Config{};
+  };
+  for (const auto o : {OdometryFrom::Auto, OdometryFrom::Camera, OdometryFrom::Lidar}) {
+    c.fusion.odometry_from = o;
+    EXPECT_EQ(reads_back(c).fusion.odometry_from, o);
+  }
+  c.fusion.odometry_from = OdometryFrom::External;
+  EXPECT_NE(profile_to_yaml(c).find("  odometry_from: external\n"), std::string::npos);
+  c.fusion.odometry_from = OdometryFrom::Auto;
+  for (const auto l : {LoopClosureFrom::Auto, LoopClosureFrom::Camera, LoopClosureFrom::Lidar,
+                       LoopClosureFrom::Both}) {
+    c.fusion.loop_closure_from = l;
+    EXPECT_EQ(reads_back(c).fusion.loop_closure_from, l);
+  }
+  for (const auto m : {LevelMode::Floors, LevelMode::Single, LevelMode::Planar}) {
+    c.multifloor.mode = m;
+    EXPECT_EQ(reads_back(c).multifloor.mode, m);
+  }
+  for (const auto d : {DeskewMode::Auto, DeskewMode::True, DeskewMode::False}) {
+    c.sensors.lidar.deskew = d;
+    EXPECT_EQ(reads_back(c).sensors.lidar.deskew, d);
+  }
+  for (const auto p : {OdometryPrior::Auto, OdometryPrior::True, OdometryPrior::False}) {
+    c.sensors.external_odometry.prior = p;
+    EXPECT_EQ(reads_back(c).sensors.external_odometry.prior, p);
+  }
+  for (const auto f : {FeatureType::Orb, FeatureType::Xfeat}) {
+    c.sensors.camera.features = f;
+    EXPECT_EQ(reads_back(c).sensors.camera.features, f);
+  }
+  for (const auto t : {LidarType::ThreeD, LidarType::Planar}) {
+    c.sensors.lidar.type = t;
+    EXPECT_EQ(reads_back(c).sensors.lidar.type, t);
+  }
 }
