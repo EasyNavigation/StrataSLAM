@@ -1,9 +1,18 @@
 {
   "title": "StrataSLAM: open multi-floor 3D SLAM for ROS 2",
-  "description": "Open multi-floor 3D SLAM for ROS 2: one point cloud per floor and a global one, without floors collapsing into each other. RGB-D camera, 3D LiDAR or both, with IMU, barometer and external odometry. One YAML profile, a setup checker (strataslam doctor) and offline floor fusion in SE(2)xR.",
+  "description": "Open multi-floor 3D SLAM for ROS 2: one point cloud per floor and a global one, without the floors collapsing into each other. RGB-D camera, 3D LiDAR or both, or a 2D laser scanner on a ground robot; IMU, barometer and external odometry are optional. One YAML profile, a setup checker (strataslam doctor) and offline floor fusion in a gravity-aligned 4-degree-of-freedom group (SE(2)xR). This work is part of the project AURORAS (PID2024-161761OB-C22), funded by MICIU/AEI/10.13039/501100011033.",
   "upload_type": "software",
   "license": "Apache-2.0",
-  "creators": [{"name": "Guerrero, José Miguel", "affiliation": "Universidad Rey Juan Carlos"}],
-  "keywords": ["SLAM", "multi-floor", "ROS 2", "LiDAR", "RGB-D", "Lie groups", "pose graph"],
-  "access_right": "open"
+  "creators": [
+    {
+      "name": "Guerrero Hernández, José Miguel",
+      "affiliation": "Universidad Rey Juan Carlos",
+      "orcid": "0000-0003-2521-514X"
+    }
+  ],
+  "keywords": ["SLAM", "multi-floor mapping", "ROS 2", "mobile robots", "LiDAR", "RGB-D", "pose graph"],
+  "access_right": "open",
+  "related_identifiers": [
+    {"identifier": "https://github.com/EasyNavigation/StrataSLAM", "relation": "isSupplementTo", "scheme": "url"}
+  ]
 }
