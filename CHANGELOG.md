@@ -15,6 +15,7 @@
   run, and on Elevator-VIGS it had raised the summed height error of the real sequences from 8.15 m to 12.32 m. Only
   the time the odometry was blind loosens it now (ADR-0086).
 
+## [0.3.0] - 2026-11-29
 
 ### Removed
 
