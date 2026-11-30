@@ -16,6 +16,7 @@
   <a href="docs/user/install.md"><img src="https://img.shields.io/badge/ROS%202-Jazzy%20%7C%20Lyrical-22314E?logo=ros&logoColor=white" alt="ROS 2 Jazzy | Lyrical"></a>
   <img src="https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white" alt="C++17">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
+  <a href="https://doi.org/10.5281/zenodo.24682464"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24682464-1682D4?logo=zenodo&logoColor=white" alt="DOI 10.5281/zenodo.24682464"></a>
 </p>
 
 # StrataSLAM
@@ -155,7 +156,8 @@ real-data and performance figures, one row per measurement, taken from the same 
 
 ## Citing
 
-See [CITATION.cff](CITATION.cff).
+Archived on Zenodo: [10.5281/zenodo.24682464](https://doi.org/10.5281/zenodo.24682464) (every version; each release
+has its own DOI there too). The citation metadata are in [CITATION.cff](CITATION.cff).
 
 ## Acknowledgements
 

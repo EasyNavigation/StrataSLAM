@@ -20,5 +20,6 @@ keywords:
   - ROS 2
   - mobile robots
 date-released: 2026-11-29
+# The concept DOI: every version of StrataSLAM, resolving to the latest.
+doi: 10.5281/zenodo.24682464
 repository-code: "https://github.com/EasyNavigation/StrataSLAM"
-# TODO(decision): add `doi:` after archiving the tagged release on Zenodo (see docs/release_checklist.md).

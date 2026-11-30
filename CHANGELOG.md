@@ -229,9 +229,6 @@
 - `-Wall -Wextra -Werror` on the ROS node and tools.
 - `THIRD_PARTY.md` registers the transitive libraries; `planned` rows removed; matplotlib is the optional extra `plot` (ADR-0036).
 - `docs/user/install.md` rewritten and tested; `docs/data_format.md` documents `fused/`, the optional payload folders and the integrity checks.
-
-### Changed
-
 - The live view's 3D map is one view instead of three tabs: switching between the floors in their colour, the
   height colours and the camera's colours keeps the camera, since each tab had a camera of its own (Rerun 0.22 cannot
   share one). The three are layers (`floors`, `height`, `colour`) that the eye in the panel shows or hides; `height` and
