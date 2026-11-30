@@ -1,0 +1,277 @@
+// A ground robot rides an elevator up and back down through the whole pipeline (ADR-0086), as a
+// Summit XL did on a recorded campaign: it drives into the cabin, stands while the IMU and the
+// barometer measure the ride, backs out on the other floor, drives there and comes back. At the
+// arrival the LiDAR's registration in the cabin rose by a few decimetres (on the recording, 0.25 m
+// as the doors opened): the floor reached must not inherit it.
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <map>
+#include <memory>
+#include <random>
+#include <vector>
+
+#include "strataslam/common/logging.hpp"
+#include "strataslam/config/config.hpp"
+#include "strataslam/floors/transition_frame.hpp"
+#include "strataslam/pipeline/slam_system.hpp"
+#include "strataslam/sensors/barometer.hpp"
+
+using namespace strataslam;
+using Eigen::Vector3d;
+
+namespace {
+
+constexpr double kStorey = 3.9;      // m between the two floors
+constexpr double kDensity = 4;       // points per m^2 of the halls
+constexpr double kCabinDensity = 8;  // and of the cabin, which is all a scan sees in it
+constexpr double kSensor = 0.5;      // m, the LiDAR above the floor
+constexpr double kCabinX = -0.8;     // the cabin's centre; its door is at x = 0
+constexpr double kCabinJump = 0.25;  // m, the registration's rise in the cabin at the arrival
+
+void face(std::vector<Vector3d>& pts, std::mt19937& rng, const Vector3d& o, const Vector3d& a,
+          const Vector3d& b, double density = kDensity) {
+  std::uniform_real_distribution<double> u(0, 1);
+  const int n = static_cast<int>(a.norm() * b.norm() * density);
+  for (int i = 0; i < n; ++i) pts.push_back(o + u(rng) * a + u(rng) * b);
+}
+
+/// A hall in front of the elevator (its door in the wall x = 0), at height z: 10 x 8 m with
+/// pillars. `upper`: the floor above, the same hall with its pillars elsewhere (alike, not the same
+/// place).
+void hall(std::vector<Vector3d>& w, std::mt19937& rng, double z, bool upper) {
+  face(w, rng, {0, -4, z}, {10, 0, 0}, {0, 8, 0});  // floor
+  face(w, rng, {10, -4, z}, {0, 8, 0}, {0, 0, 3});  // far wall
+  face(w, rng, {0, -4, z}, {10, 0, 0}, {0, 0, 3});  // side walls
+  face(w, rng, {0, 4, z}, {10, 0, 0}, {0, 0, 3});
+  face(w, rng, {0, -4, z}, {0, 3.3, 0}, {0, 0, 3});  // the wall with the door, 1.4 m wide
+  face(w, rng, {0, 0.7, z}, {0, 3.3, 0}, {0, 0, 3});
+  const std::vector<std::pair<double, double>> pillars =
+      upper ? std::vector<std::pair<double, double>>{{3.0, 2.2}, {6.5, -2.0}, {8.0, 1.0}}
+            : std::vector<std::pair<double, double>>{{2.5, -2.5}, {5.0, 2.0}, {7.5, -1.0}};
+  for (const auto& [x, y] : pillars) {
+    face(w, rng, {x, y, z}, {0.5, 0, 0}, {0, 0, 3});
+    face(w, rng, {x, y, z}, {0, 0.5, 0}, {0, 0, 3});
+  }
+}
+
+/// The cabin, 1.6 x 1.4 x 2.4 m, its floor at z; `closed`: its doors too.
+std::vector<Vector3d> cabin(double z, bool closed) {
+  std::vector<Vector3d> c;
+  std::mt19937 rng(5);
+  face(c, rng, {-1.6, -0.7, z}, {1.6, 0, 0}, {0, 1.4, 0}, kCabinDensity);
+  face(c, rng, {-1.6, -0.7, z + 2.4}, {1.6, 0, 0}, {0, 1.4, 0}, kCabinDensity);
+  face(c, rng, {-1.6, -0.7, z}, {0, 1.4, 0}, {0, 0, 2.4}, kCabinDensity);
+  face(c, rng, {-1.6, -0.7, z}, {1.6, 0, 0}, {0, 0, 2.4}, kCabinDensity);
+  face(c, rng, {-1.6, 0.7, z}, {1.6, 0, 0}, {0, 0, 2.4}, kCabinDensity);
+  face(c, rng, {-0.3, -0.4, z}, {0, 0.8, 0}, {0, 0, 1.0},
+       kCabinDensity);  // a handrail, not symmetric
+  if (closed) face(c, rng, {0, -0.7, z}, {0, 1.4, 0}, {0, 0, 2.4}, kCabinDensity);
+  return c;
+}
+
+struct Ride {
+  std::unique_ptr<SlamSystem> slam;
+  std::vector<Vector3d> halls;
+  double t = 0, x = 4.0, yaw = 0, last_yaw = 0;
+  double floor_z = 0;  ///< the floor the robot stands on (the cabin's, during a ride)
+  double jump = 0;     ///< the registration's error, as a sensor raised by it (it stays)
+  bool in_cabin = false, doors_closed = false;
+  double vz = 0, az = 0;                    ///< the cabin's vertical speed and acceleration
+  std::map<Timestamp, gtsam::Pose3> truth;  ///< the base at every scan
+
+  Ride() {
+    std::mt19937 rng(3);
+    hall(halls, rng, 0.0, false);
+    hall(halls, rng, kStorey, true);
+    Config cfg;
+    cfg.robot.platform = Platform::Ground;
+    cfg.sensors.lidar.enabled = true;
+    cfg.sensors.imu.enabled = true;
+    cfg.sensors.imu.floor_changes = true;
+    cfg.sensors.barometer.enabled = true;
+    cfg.fusion.odometry_from = OdometryFrom::Lidar;
+    cfg.multifloor.floor_height_prior.reset();
+    slam = std::make_unique<SlamSystem>(cfg, Extrinsics(), SystemTuning(),
+                                        std::make_shared<NullLogger>());
+  }
+  /// A scan (5 Hz) with the IMU (100 Hz) and the barometer since the last one.
+  void scan() {
+    const Timestamp stamp = 1'000'000'000LL + static_cast<Timestamp>(std::llround(t * 1e9));
+    for (int k = 19; k >= 0; --k) {
+      ImuSample m;
+      m.stamp = stamp - k * 10'000'000LL;
+      m.accel = Vector3d(0, 0, kStandardGravity + az);
+      m.gyro = Vector3d(0, 0, std::remainder(yaw - last_yaw, 2 * M_PI) / 0.2);
+      slam->add_imu(m);
+    }
+    last_yaw = yaw;
+    const double h = floor_z;  // the barometer's height
+    slam->add_baro(
+        {stamp, 101325.0 * std::exp(-h * kStandardGravity / (kDryAirGasConstant * 288.15))});
+    const gtsam::Pose3 base(gtsam::Rot3::Yaw(yaw), gtsam::Point3(x, 0, floor_z + kSensor));
+    truth[stamp] = base;
+    const gtsam::Pose3 sensor(base.rotation(), base.translation() + Vector3d(0, 0, jump));
+    LidarScan s;
+    s.stamp = stamp;
+    const auto see = [&](const Vector3d& p) {
+      if ((p - sensor.translation()).norm() < 12.0)
+        s.points.push_back(sensor.transformTo(p).cast<float>());
+    };
+    for (const auto& p : cabin(floor_z, doors_closed)) see(p);
+    if (!doors_closed)
+      for (const auto& p : halls)
+        if (std::abs(p.z() - floor_z) < 3.2) see(p);  // a hall's slab hides the other one
+    slam->add_lidar(s);
+    t += 0.2;
+  }
+  void stand(double seconds) {
+    for (double e = 0; e < seconds - 1e-9; e += 0.2) scan();
+  }
+  /// To `to` along x at `speed` m/s, facing `yaw` (backwards when it faces away).
+  void drive_to(double to, double speed = 0.4) {
+    const double step = (to < x ? -0.2 : 0.2) * speed;
+    while (std::abs(to - x) > 1e-9) {
+      x = std::abs(to - x) < std::abs(step) ? to : x + step;
+      scan();
+    }
+  }
+  /// Half a turn on the spot, at 0.5 rad/s.
+  void turn_round() {
+    const double to = yaw + M_PI;
+    while (yaw < to - 1e-9) {
+      yaw = std::min(to, yaw + 0.1);
+      scan();
+    }
+    yaw = std::remainder(yaw, 2 * M_PI);
+    last_yaw = std::remainder(last_yaw, 2 * M_PI);
+  }
+  /// Doors closed, a ride of `dz` (1 m/s^2 up to 1 m/s), the doors open. `rise`: the
+  /// registration rises by kCabinJump in the cabin once it stopped.
+  void ride(double dz, bool rise) {
+    doors_closed = true;
+    stand(3);
+    const double sign = dz > 0 ? 1 : -1, ramp = 1.0, cruise = std::abs(dz) - 1.0;
+    const double z0 = floor_z;
+    double s = 0;
+    for (double e = 0; e < 2 * ramp + cruise - 1e-9; e += 0.2) {
+      az = sign * (e < ramp ? 1.0 : e < ramp + cruise ? 0.0 : -1.0);
+      vz += az * 0.2;
+      s += vz * 0.2;
+      floor_z = z0 + s;
+      scan();
+    }
+    az = vz = 0;
+    floor_z = z0 + dz;
+    for (int k = 0; rise && k < 5; ++k) {
+      jump += kCabinJump / 5;
+      scan();
+    }
+    stand(3);
+    doors_closed = false;
+  }
+  /// Out of the hall into the cabin, facing it, the ride, and back out into the hall.
+  void elevator(double dz, bool rise = false) {
+    if (std::abs(yaw - M_PI) > 1e-6) turn_round();
+    drive_to(kCabinX);
+    ride(dz, rise);
+    stand(2);
+    drive_to(1.5, 0.2);  // backwards and slowly: it went in facing the cabin
+    stand(3);
+  }
+  /// A lap of the hall: to its far end and back to the door.
+  void lap() {
+    if (std::abs(yaw) > 1e-6) turn_round();
+    drive_to(5.0, 0.8);
+    turn_round();
+    drive_to(1.5, 0.8);
+  }
+};
+
+}  // namespace
+
+TEST(ElevatorRide, AGroundRobotsRideIsMeasuredInOneFrameAndItsFloorIsNotRaisedByTheDoors) {
+  Ride r;
+  r.stand(2);
+  r.elevator(kStorey, /*rise=*/true);
+  r.lap();
+  r.elevator(-kStorey);
+  r.lap();
+  r.stand(2);
+
+  const auto& tr = r.slam->transitions();
+  ASSERT_EQ(tr.size(), 2u);
+  const auto& kfs = r.slam->keyframes();
+  const auto info = [&](KeyframeId id) {
+    for (const auto& k : kfs)
+      if (k.id == id) return k;
+    ADD_FAILURE() << "no keyframe " << id;
+    return KeyframeInfo{};
+  };
+  for (size_t i = 0; i < tr.size(); ++i) {
+    SCOPED_TRACE("ride " + std::to_string(i));
+    EXPECT_EQ(tr[i].type, TransitionType::Elevator);
+    ASSERT_TRUE(tr[i].delta_z.has_value());
+    EXPECT_NEAR(*tr[i].delta_z, i == 0 ? kStorey : -kStorey, 0.1);
+    // The relative pose is the body's own motion from the keyframe before the ride to the first
+    // one after it, in one frame.
+    ASSERT_TRUE(tr[i].relative.has_value());
+    const gtsam::Pose3 a = r.truth.at(info(tr[i].kf_before).stamp);
+    const gtsam::Pose3 b = r.truth.at(info(tr[i].kf_after).stamp);
+    const gtsam::Pose3 rel = a.between(b);
+    EXPECT_NEAR(std::remainder((*tr[i].relative)[0] - rel.rotation().yaw(), 2 * M_PI), 0.0, 0.05);
+    // The LiDAR's own error backing out through the door: 0.16 m short.
+    EXPECT_NEAR((*tr[i].relative)[1], rel.x(), 0.25);
+    EXPECT_NEAR((*tr[i].relative)[2], rel.y(), 0.05);
+  }
+  // The floor reached starts as high above the one left as the ride measured, not the cabin's rise
+  // higher: the odometry's z of the first keyframe up against the last one down.
+  const double z_down = info(tr[0].kf_before).T_odom_base.z();
+  const double z_up = info(tr[0].kf_after).T_odom_base.z();
+  EXPECT_NEAR(z_up - z_down, *tr[0].delta_z, 0.08);
+  // Back on floor 0 after riding up and down, followed all along: the link to its earlier keyframes
+  // keeps the base sigmas (a bridge loosened by the time spent upstairs let a wrong loop turn the
+  // return on a recorded run).
+  bool bridged = false;
+  for (const auto& e : r.slam->backend().floor(0).edge_records())
+    if (e.type == "bridge") {
+      bridged = true;
+      EXPECT_NEAR(1.0 / std::sqrt(e.information[0]), 0.2, 1e-6);
+      EXPECT_NEAR(1.0 / std::sqrt(e.information[15]), 1.0, 1e-6);
+    }
+  EXPECT_TRUE(bridged);
+}
+
+// The keyframe before a ride was recorded in the odometry's frame of then; the frontend restarted
+// at the depart from the pose the graph had corrected, and again at the arrival, raised by the
+// ride. Taken through both restarts, the keyframe's relative pose to the arrival is the body's own
+// motion; read in its old frame it carried the graph's correction (1.45 m on a recorded ride).
+TEST(TransitionFrame, AKeyframeBeforeTheRestartsIsTakenToTheFrameOfTheArrival) {
+  const auto yaw = [](double deg, double x, double y, double z) {
+    return gtsam::Pose3(gtsam::Rot3::Yaw(deg * M_PI / 180.0), gtsam::Point3(x, y, z));
+  };
+  const gtsam::Pose3 before = yaw(180, 1.0, 0.0, 0.5);   // the body, in the world
+  const gtsam::Pose3 depart = yaw(180, -0.8, 0.0, 0.5);  // in the cabin
+  const gtsam::Pose3 arrive = yaw(180, -0.8, 0.0, 4.4);  // the same, a floor up
+  const gtsam::Pose3 after = yaw(270, 1.5, 0.3, 4.4);    // out, turning
+  // Three odometry frames: the drifted one, the corrected one of the depart, the arrival's.
+  const gtsam::Pose3 f0 = yaw(3, 1.45, -0.2, 0.1), f1 = yaw(1, 0.1, 0.0, 0.0),
+                     f2 = yaw(1, 0.1, 0.0, -0.3);
+  TransitionFrame frame{gtsam::Pose3(), f0 * depart};
+  frame.restarted(f0 * depart, f1 * depart);
+  frame.restarted(f1 * arrive, f2 * arrive);
+  EXPECT_TRUE(frame.start.equals(f2 * depart, 1e-9));
+  const auto rel = transition_relative(f0 * before, frame, f2 * after, 3.9);
+  const gtsam::Pose3 truth = before.between(after);
+  EXPECT_NEAR(rel[0], truth.rotation().yaw(), 1e-9);
+  EXPECT_NEAR(rel[1], truth.x(), 1e-9);
+  EXPECT_NEAR(rel[2], truth.y(), 1e-9);
+  EXPECT_DOUBLE_EQ(rel[3], 3.9);
+  // Read in its own frame, the keyframe carries the frames' difference.
+  const auto mixed = transition_relative(f0 * before, std::nullopt, f2 * after, 3.9);
+  EXPECT_GT(std::hypot(mixed[1] - truth.x(), mixed[2] - truth.y()), 1.0);
+  // Without a sensor's height, the odometry's; without restarts, nothing to take.
+  const auto plain = transition_relative(before, std::nullopt, after, std::nullopt);
+  EXPECT_NEAR(plain[3], truth.z(), 1e-9);
+  EXPECT_NEAR(plain[1], truth.x(), 1e-9);
+}

@@ -1716,7 +1716,8 @@ second half where the restarted odometry put it. A 3 s blackout, under the bridg
 grows with that time at the speed before the loss (the last two keyframes of the earlier session), and at least at
 walking pace (`bridge_speed`, 1.4 m/s); its rotation sigma at `bridge_turn_rate` (0.3 rad/s), up to pi. Neither falls
 below the fixed sigmas. A bridge within one session (a floor revisited) is measured by the odometry all along and keeps
-them.
+them. Amended by ADR-0086: the blind time is that of the sessions started in between, not the whole time
+between the keyframes (a robot back from another floor by elevator had been followed all along).
 
 **Alternatives.** A looser fixed bridge: it lets the graph slide wherever a short restart already knows where it is.
 No bridge across sessions: the new session floats until its first loop, and a floor that never closes one has no pose.
@@ -1727,3 +1728,49 @@ within a millimetre, and one loop more in a run of S15.
 
 **Tests.** `backend_test.cpp`: a loop after a 12 s blind gap passes the gate and puts the keyframe where it was; the
 bridge loosens with the blind time and the speed before it, not over a short gap nor within one session.
+
+## ADR-0086 · An elevator ride is one frame for its relative pose, its arrival height and the link back
+
+A Summit XL with a 3D LiDAR, an IMU, its wheels and a barometer rode an elevator one floor up, drove the same
+circuit on the floor above (identical to the one below) and rode back down, 25 minutes in all. Three faults showed:
+
+- **The ride's relative pose mixed two frames.** The frontend restarts at the depart from the pose the graph has
+  corrected (the loop closures of eight minutes on the floor), and again at the arrival. The relative pose of the
+  transition took the keyframe before the ride in the odometry's frame of then and the first one after it in the
+  restarted frame: it carried the graph's correction, 1.45 m. `strataslam fuse` rejected the ride as an outlier and
+  left the floor above turned 146 degrees.
+- **The floor reached took the cabin's height error.** In the cabin the LiDAR sees its walls: its registration rose
+  0.2 m as the robot drove in and 0.25 m more as the doors opened, and the arrival raised the odometry by the
+  barometer's 3.89 m on top of that. The floor above was mapped 4.34 m over the one below (3.92 m measured).
+- **The link back was loosened by the time spent on the other floor (ADR-0085).** Back on the floor it left, the new
+  session's bridge to that floor's last keyframe counted the 527 s since then as blind time: 3.1 rad and 738 m, no
+  constraint at all. A loop closure 100 degrees off in the elevator hall was accepted and the whole return turned.
+
+**Decision.** The transition keeps the frame from its start (`TransitionFrame`): every frontend restart in it takes
+the keyframe before the ride, and the body where the transition began, into the new frame, and the relative pose is
+read between poses of one frame. A ground robot arrives as high above the new floor as it left the old one plus the
+height the ride measured: it rode standing on the cabin's floor (ADR-0070), so the odometry's z inside the cabin is
+not motion. A hand-held rig keeps the odometry's: it may be raised or lowered in the cabin. A session declares how
+long its odometry was blind when it started (`Backend::start_session`): a tracking loss its blind time, a restart for
+a ride none; a bridge spans the blind time of the sessions in between, and the whole time between its keyframes only
+for sessions not declared.
+
+**Evidence** (offline, one thread). *The 25-minute recording*: the two rides place the floor above within 1.7 degrees
+and 0.5 m of each other (they disagreed by 90 degrees), `strataslam fuse` accepts both and puts it 4.00 m over the
+floor below and on it within 1 degree and 0.6 m (it was turned 146 degrees); the saved map has the floors 3.99 m
+apart (4.34 m); the return on the floor below lies on the first lap, its loops back to it accepted. *An earlier ride of
+the same robot* (up, a corridor, down, the corridor back): the return was pulled to the start by two loop closures 25 m
+off and its rides placed the floor above 90 degrees apart; it now retraces the corridor with seven loops back to it, the
+rides within 12 degrees and 0.3 m. *Its ramp recordings*: the same to the bit. *A three-floor recording without a
+barometer*: its second ride 3 degrees and 0.9 m different. *Elevator-VIGS* (32 hand-held sequences) against 0.3.0: the
+real ones' height errors sum 8.15 m (12.32 m; Residential3 0.53 m instead of 4.19 m and a level fewer, a false one), the
+simulated ones' ATE 3.75 m (12.83 m; Office1-M 0.45 m instead of 9.54 m): ADR-0085 had loosened the link across
+their rides too. *Scenarios* over seeds 1001-1020: the same passes and failures, the values within a millimetre (0.1
+degree in one fusion of S11) and one loop more in a run of S15.
+
+**Tests.** `elevator_ride_test.cpp`: a ground robot rides up and down a synthetic building, its registration rising
+0.25 m in the cabin at the arrival; the floor reached starts the ride's height above the one left, the rides' relative
+poses are the body's motion, and the link back keeps the base sigmas (each fails without its change: 0.25 m higher,
+3.1 rad and 99 m); a keyframe taken through two restarts gives the body's own motion, read in its old frame it is 1.45 m
+off. `backend_test.cpp`: only the blind time of the sessions in between loosens a bridge; undeclared sessions count the
+whole time.

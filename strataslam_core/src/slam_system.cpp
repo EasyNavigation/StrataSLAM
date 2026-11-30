@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "strataslam/common/version.hpp"
+#include "strataslam/floors/transition_frame.hpp"
 #include "strataslam/geometry/gravity.hpp"
 #include "strataslam/mapping/colorize.hpp"
 #include "strataslam/mapping/voxel_grid.hpp"
@@ -156,6 +157,9 @@ struct SlamSystem::Impl {
   std::optional<Timestamp> lift_trigger;  ///< a lift seen starting, until it settles
   int lift_sign = 0;                      ///< +1 picked up, -1 put down
 
+  /// The floor transition under way, from its start: how the restarts in it moved the odometry's
+  /// frame (ADR-0086).
+  std::optional<TransitionFrame> tr_frame;
   // A floor change in progress whose record is completed by the first keyframe on the new floor.
   struct OpenTransition {
     bool active = false;
@@ -167,6 +171,7 @@ struct SlamSystem::Impl {
         false;  ///< the odometry did not see the height change: use `dz` in the relative pose
     bool tracking_gap = false;  ///< tracking was lost and restarted during the climb
     std::optional<KeyframeId> kf_before;
+    std::optional<TransitionFrame> frame;  ///< from the transition's start (tr_frame)
   } open_tr;
   // A session whose floor is not known yet (after a tracking loss): placed by relocalization, or
   // on a new floor when relocalization keeps failing.
@@ -994,21 +999,17 @@ struct SlamSystem::Impl {
     t.continuous_tracking = open_tr.continuous && !open_tr.tracking_gap;
     t.covariance = transition_covariance(open_tr.type, t.continuous_tracking);
     if (open_tr.continuous && open_tr.kf_before) {
-      // In the gravity-aligned (yaw only) frames, which is what Pose4 and the fusion assume:
-      // expressed in the tilted body frame of a keyframe that already stands on the foot of a ramp,
-      // the climb would leak into x and the height come out wrong.
-      const auto yaw_frame = [](const gtsam::Pose3& T) {
-        const auto R = T.rotation().matrix();
-        return gtsam::Pose3(gtsam::Rot3::Yaw(std::atan2(R(1, 0), R(0, 0))), T.translation());
-      };
-      const gtsam::Pose3 rel = yaw_frame(backend.keyframe(*open_tr.kf_before).T_odom_base)
-                                   .between(yaw_frame(first_on_new_floor.T_odom_base));
-      const auto R = rel.rotation().matrix();
-      t.relative = std::array<double, 4>{std::atan2(R(1, 0), R(0, 0)), rel.x(), rel.y(),
-                                         open_tr.dz_from_sensor ? open_tr.dz : rel.z()};
+      // The keyframe before was recorded in the frame the odometry had then; the arrival is
+      // tracked in the one the restarts left (ADR-0086: before, a ride's relative pose carried the
+      // graph's correction at the depart, 1.45 m on a recorded ride, and the fusion rejected it).
+      t.relative = transition_relative(
+          backend.keyframe(*open_tr.kf_before).T_odom_base, open_tr.frame,
+          first_on_new_floor.T_odom_base,
+          open_tr.dz_from_sensor ? std::optional<double>(open_tr.dz) : std::nullopt);
     }
     transitions.push_back(t);
     open_tr.active = false;
+    open_tr.frame.reset();
   }
 
   static Eigen::Matrix4d transition_covariance(TransitionType type, bool continuous) {
@@ -1608,7 +1609,8 @@ struct SlamSystem::Impl {
   /// backend's correction, is not compensated in the manager, so the altitude moves by it.
   /// `rebase_dz` raises it too, as a height the manager has already counted (a ride the IMU or the
   /// barometer measured): the altitude stays, and the odometry's z is the height again.
-  void restart_frontend(double climb_dz = 0.0, bool level = true, double rebase_dz = 0.0) {
+  void restart_frontend(double climb_dz = 0.0, bool level = true, double rebase_dz = 0.0,
+                        std::optional<double> arrival_z = std::nullopt) {
     if (!odom_fe || !last_pose) return;
     gtsam::Pose3 start = corrected_last_pose();
     if (const auto turn = gyro_turn(last_pose_stamp, frame_stamp)) {
@@ -1621,10 +1623,16 @@ struct SlamSystem::Impl {
     }
     // On stairs or a ramp the visible "ground" is the slope: only the IMU may re-level there.
     const gtsam::Pose3 corrected = level ? relevel(start, !mgr.in_observed_transition()) : start;
-    mgr.odometry_rebased(corrected.z() - last_pose->z() + rebase_dz);
+    // `arrival_z`: where the body is known to be (a ground robot off an elevator), whatever the
+    // odometry made of the ride.
+    const double rebase = arrival_z ? *arrival_z - corrected.z() - climb_dz : rebase_dz;
+    mgr.odometry_rebased(corrected.z() - last_pose->z() + rebase);
     const gtsam::Pose3 restart(corrected.rotation(),
-                               corrected.translation() + gtsam::Point3(0, 0, climb_dz + rebase_dz));
+                               corrected.translation() + gtsam::Point3(0, 0, climb_dz + rebase));
     odom_fe->reset(restart);
+    // The frame changed: a transition's poses from before follow it.
+    for (auto* f : {&tr_frame, &open_tr.frame})
+      if (*f) (*f)->restarted(*last_pose, restart);
     held_drift = heading_drift();
     heading_obs.clear();  // another frame
     scan_poses.clear();
@@ -1693,6 +1701,7 @@ struct SlamSystem::Impl {
       last_kf.reset();
       last_kf_pose.reset();
       ++session;
+      backend.start_session(session, (stamp - blind_since) * 1e-9);
       lost_since = 0;
       log->log(LogLevel::Warn, "tracking lost: new session (floor pending)");
     }
@@ -1757,6 +1766,11 @@ struct SlamSystem::Impl {
                            ev.near_level));
       }
     }
+    if (ev.kind == FloorEvent::Kind::TransitionStarted && !tr_frame)
+      tr_frame = TransitionFrame{gtsam::Pose3(), last_pose ? *last_pose : gtsam::Pose3()};
+    // Ended: the frame goes with the transition it closes (open_tr), or nowhere.
+    std::optional<TransitionFrame> ended_frame;
+    if (ev.kind == FloorEvent::Kind::TransitionEnded) std::swap(ended_frame, tr_frame);
     if (ev.kind == FloorEvent::Kind::TransitionStarted)
       log->log(LogLevel::Info,
                std::string("floor transition started") +
@@ -1813,6 +1827,7 @@ struct SlamSystem::Impl {
     open_tr.dz = ev.delta_z;
     open_tr.continuous = ev.continuous_tracking;
     open_tr.dz_from_sensor = ev.needs_frontend_reset;
+    open_tr.frame = ended_frame;
     if (last_kf_on_floor.count(ev.from)) open_tr.kf_before = last_kf_on_floor[ev.from];
     // Returning to a floor that already has keyframes: link with a weak factor in its own graph.
     if (last_kf_on_floor.count(ev.to)) bridge_from = last_kf_on_floor[ev.to];
@@ -1822,10 +1837,17 @@ struct SlamSystem::Impl {
       // told it is no motion (it is not counted twice). Left at the height before the ride, the
       // odometry's z linked a floor reached again by the stairs to its keyframes 15 m off
       // (a recorded walk: back on floor 0, its loop closures with the start were rejected).
-      restart_frontend(0.0, true, ev.reset_dz);
+      // A ground robot rode standing on the cabin's floor: it arrives as high above the new floor
+      // as it left the old one, whatever the odometry made of the cabin (ADR-0086: on a recorded
+      // ride it rose 0.2 m when the doors opened, and the floor reached was mapped that high).
+      std::optional<double> arrival_z;
+      if (cfg.robot.platform == Platform::Ground && open_tr.frame)
+        arrival_z = open_tr.frame->start.z() + ev.delta_z;
+      restart_frontend(0.0, true, ev.reset_dz, arrival_z);
       last_kf.reset();
       last_kf_pose.reset();
       ++session;
+      backend.start_session(session, 0.0);  // restarted where it was: not blind
     }
     if (pending.active && pending.in_transition && ev.continuous_tracking && ev.from != ev.to) {
       // Lost and restarted in the middle of this climb: its keyframes are the rest of the climb, so

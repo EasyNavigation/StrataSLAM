@@ -60,8 +60,8 @@ Pose4 FloorGraph::origin() const {
 void FloorGraph::add_keyframe(KeyframeId id, Timestamp stamp, SessionId session,
                               const gtsam::Pose3& T_floor_base, std::optional<KeyframeId> odom_from,
                               const gtsam::Pose3& odom_rel, double noise_scale,
-                              std::optional<KeyframeId> bridge_from,
-                              std::optional<double> baro_dz) {
+                              std::optional<KeyframeId> bridge_from, std::optional<double> baro_dz,
+                              std::optional<double> bridge_blind_s) {
   nodes_[id] = {id, stamp, session, T_floor_base};
   order_.push_back(id);
   gtsam::NonlinearFactorGraph fg;
@@ -82,7 +82,8 @@ void FloorGraph::add_keyframe(KeyframeId id, Timestamp stamp, SessionId session,
         estimate_.exists(key(*bridge_from))
             ? estimate_.at<gtsam::Pose3>(key(*bridge_from)).between(T_floor_base)
             : nodes_.at(*bridge_from).initial.between(T_floor_base);
-    const auto [sigma_rot, sigma_trans] = bridge_sigmas(*bridge_from, stamp, session);
+    const auto [sigma_rot, sigma_trans] =
+        bridge_sigmas(*bridge_from, stamp, session, bridge_blind_s);
     fg.add(gtsam::BetweenFactor<gtsam::Pose3>(key(*bridge_from), key(id), rel,
                                               diag_model(sigma_rot, sigma_trans)));
     edges_.push_back(make_edge("bridge", *bridge_from, id, rel, sigma_rot, sigma_trans));
@@ -106,12 +107,14 @@ void FloorGraph::add_keyframe(KeyframeId id, Timestamp stamp, SessionId session,
 // left a 10 s blackout's 12 m and 47 deg so unlikely that the Mahalanobis gate refused every right
 // loop back to the earlier session (222 on a simulated run), and the map stayed in two pieces. A
 // link within one session (a floor revisited) is measured by the odometry all along and keeps the
-// base sigmas.
+// base sigmas, and so does one across sessions that the odometry followed all along (a ride it
+// restarted for, ADR-0086): only the time it was blind counts.
 std::pair<double, double> FloorGraph::bridge_sigmas(KeyframeId from, Timestamp stamp,
-                                                    SessionId session) const {
+                                                    SessionId session,
+                                                    std::optional<double> blind_s) const {
   const Node& a = nodes_.at(from);
   if (a.session == session) return {cfg_.bridge_sigma_rot, cfg_.bridge_sigma_trans};
-  const double blind = std::max(0.0, (stamp - a.stamp) * 1e-9);
+  const double blind = std::max(0.0, blind_s ? *blind_s : (stamp - a.stamp) * 1e-9);
   // The speed before the loss: from the keyframe before `from` in its session.
   double speed = cfg_.bridge_speed;
   const auto at = std::find(order_.rbegin(), order_.rend(), from);

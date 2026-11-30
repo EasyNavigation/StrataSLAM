@@ -56,11 +56,14 @@ class FloorGraph {
   };
 
   /// `bridge_from` = previous keyframe of an earlier session to link with a weak factor.
+  /// `bridge_blind_s`: how long the odometry was blind between the two (seconds); unknown, the
+  /// time between the keyframes.
   void add_keyframe(KeyframeId id, Timestamp stamp, SessionId session,
                     const gtsam::Pose3& T_floor_base, std::optional<KeyframeId> odom_from,
                     const gtsam::Pose3& odom_rel, double noise_scale,
                     std::optional<KeyframeId> bridge_from,
-                    std::optional<double> baro_dz = std::nullopt);
+                    std::optional<double> baro_dz = std::nullopt,
+                    std::optional<double> bridge_blind_s = std::nullopt);
   /// Gravity-attitude prior on one keyframe: `up_body` is the measured unit up direction.
   void add_gravity(KeyframeId id, const Eigen::Vector3d& up_body, double sigma_rad);
   /// Planar mode: the keyframe's base stays on the floor's plane (height 0 in the floor frame) with
@@ -86,9 +89,10 @@ class FloorGraph {
 
  private:
   void rebuild_isam();
-  /// Rotation and translation sigmas of a bridge from `from` to a keyframe at `stamp` of `session`.
-  std::pair<double, double> bridge_sigmas(KeyframeId from, Timestamp stamp,
-                                          SessionId session) const;
+  /// Rotation and translation sigmas of a bridge from `from` to a keyframe at `stamp` of `session`,
+  /// the odometry blind for `blind_s` between them (unknown: the whole time between them).
+  std::pair<double, double> bridge_sigmas(KeyframeId from, Timestamp stamp, SessionId session,
+                                          std::optional<double> blind_s) const;
 
   FloorId id_;
   gtsam::Pose3 T_odom_floor_;

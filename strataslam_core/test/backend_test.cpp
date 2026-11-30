@@ -214,6 +214,41 @@ TEST(Backend, TheBridgeLoosensWithTheBlindTimeOnly) {
   EXPECT_NEAR(sigma_t(1.0, 60.0, 0), 1.0, 1e-6);       // the same session: the base sigma
 }
 
+// Only the time the odometry was blind loosens a bridge (ADR-0086). A session restarted where the
+// odometry was (an elevator ride: it tracks the cabin, only the height is not its) is not blind,
+// however long it spent on another floor before coming back: a recorded robot rode up, drove 470 s
+// and rode down, and a bridge loosened by those 527 s let a loop 100 degrees off turn the whole
+// return. A tracking loss counts its own blind time, and the sessions in between add up; a session
+// the backend was not told about counts the whole time between the keyframes, as before.
+TEST(Backend, OnlyTheBlindTimeOfTheSessionsInBetweenLoosensTheBridge) {
+  const auto sigmas = [](const std::vector<std::pair<SessionId, double>>& declared) {
+    Backend be(BackendConfig{});
+    for (const auto& [s, blind] : declared) be.start_session(s, blind);
+    KeyframeInput a = kf(0, 0, gtsam::Pose3(), 0), b = kf(1, 0, gtsam::Pose3(), 0);
+    b.T_odom_base = gtsam::Pose3(gtsam::Rot3(), Vector3d(1, 0, 0));
+    a.stamp = 0;
+    b.stamp = 1'000'000'000;
+    KeyframeInput c = kf(2, 0, b.T_odom_base, 2);  // back after 527 s, two sessions later
+    c.stamp = b.stamp + 527'000'000'000LL;
+    EXPECT_TRUE(be.add_keyframe(a, std::nullopt, {}, std::nullopt).ok());
+    EXPECT_TRUE(be.add_keyframe(b, 0, a.T_odom_base.between(b.T_odom_base), std::nullopt).ok());
+    EXPECT_TRUE(be.add_keyframe(c, std::nullopt, {}, 1).ok());
+    const std::vector<double> info = be.floor(0).edge_records().back().information;
+    return std::make_pair(1.0 / std::sqrt(info[0]), 1.0 / std::sqrt(info[15]));
+  };
+  const auto rides = sigmas({{1, 0.0}, {2, 0.0}});  // up and down, followed all along
+  EXPECT_NEAR(rides.first, 0.2, 1e-6);
+  EXPECT_NEAR(rides.second, 1.0, 1e-6);
+  const auto lost = sigmas({{1, 0.0}, {2, 6.0}});  // the ride down, then 6 s lost
+  EXPECT_NEAR(lost.first, 0.3 * 6.0, 1e-6);
+  EXPECT_NEAR(lost.second, 1.4 * 6.0, 1e-6);
+  const auto both = sigmas({{1, 4.0}, {2, 6.0}});  // two losses: their blind times add up
+  EXPECT_NEAR(both.second, 1.4 * 10.0, 1e-6);
+  const auto unknown = sigmas({{2, 0.0}});  // session 1 not declared: the whole time
+  EXPECT_NEAR(unknown.first, M_PI, 1e-6);
+  EXPECT_NEAR(unknown.second, 1.4 * 527.0, 1e-6);
+}
+
 // The barometer and the gravity prior are wired into the floor graph with the right sign: with an
 // uncertain (degraded) odometry step, the optimized height follows the barometric height difference
 // and the optimized attitude follows the measured up direction. A sign error or a missing factor

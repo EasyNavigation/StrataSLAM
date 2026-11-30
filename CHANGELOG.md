@@ -1,6 +1,20 @@
 # Changelog
 
-## [0.3.0] - 2026-11-29
+## [Unreleased]
+
+### Fixed
+
+- An elevator ride's relative pose took the keyframe before it in the odometry's frame of then and the first one after
+  it in the frame the restarts left, carrying the graph's correction (1.45 m on a recorded ride): `strataslam fuse`
+  rejected the ride and turned the floor reached. Both are now read in one frame (ADR-0086).
+- A ground robot's floor reached by an elevator inherited the cabin's height error of its LiDAR registration (0.45 m
+  on a recorded ride: floors 4.34 m apart instead of 3.92 m); it now arrives the measured ride above the floor it left
+  (ADR-0086).
+- Back on a floor after an elevator round trip, the link to that floor's earlier keyframes counted the time spent on
+  the other floor as blind (ADR-0085, 0.3.0): a wrong loop closure turned the whole return by 100 degrees on a recorded
+  run, and on Elevator-VIGS it had raised the summed height error of the real sequences from 8.15 m to 12.32 m. Only
+  the time the odometry was blind loosens it now (ADR-0086).
+
 
 ### Removed
 
