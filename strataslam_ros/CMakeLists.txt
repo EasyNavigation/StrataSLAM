@@ -20,6 +20,7 @@ find_package(tf2_ros REQUIRED)
 find_package(tf2_msgs REQUIRED)
 find_package(message_filters REQUIRED)
 find_package(std_srvs REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(rosbag2_cpp REQUIRED)
 find_package(ament_index_cpp REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter Development)
@@ -35,7 +36,7 @@ target_link_libraries(strataslam_node PUBLIC strataslam::core)
 # The packages' exported targets, not ament_target_dependencies (gone in ROS 2 Lyrical).
 target_link_libraries(strataslam_node PUBLIC rclcpp::rclcpp rclcpp_components::component ${sensor_msgs_TARGETS}
   ${nav_msgs_TARGETS} ${geometry_msgs_TARGETS} tf2_ros::tf2_ros ${tf2_msgs_TARGETS} message_filters::message_filters
-  ${std_srvs_TARGETS} ${strataslam_msgs_TARGETS} rosbag2_cpp::rosbag2_cpp ament_index_cpp::ament_index_cpp)
+  ${std_srvs_TARGETS} ${std_msgs_TARGETS} ${strataslam_msgs_TARGETS} rosbag2_cpp::rosbag2_cpp ament_index_cpp::ament_index_cpp)
 target_compile_options(strataslam_node PRIVATE ${STRATASLAM_WARNINGS})
 rclcpp_components_register_node(strataslam_node PLUGIN "strataslam_ros::StrataslamNode" EXECUTABLE strataslam_node_exe)
 install(TARGETS strataslam_node LIBRARY DESTINATION lib ARCHIVE DESTINATION lib RUNTIME DESTINATION bin)

@@ -117,9 +117,14 @@ std::optional<LevelCandidate> same_level_candidate(FloorId a, const PointCloud& 
                                                    const FusionOptions& options = FusionOptions(),
                                                    std::string* why = nullptr);
 
-/// Writes `<dir>/floor_transforms.yaml`, `fusion_report.yaml` and `global_cloud.ply`.
+/// Writes `<dir>/floor_transforms.yaml`, `fusion_report.yaml` and `global_cloud.pcd`.
 Result<void> write_fusion_outputs(const std::string& dir, const MapData& map,
                                   const FusionResult& result);
+
+/// Fuses a saved map and writes the result into `<map_dir>/fused/`, as `strataslam fuse` does: the
+/// map's own files stay as the odometry left them (ADR-0064). `map` is the map in `map_dir`.
+Result<FusionResult> fuse_and_write(const std::string& map_dir, const MapData& map,
+                                    const FusionOptions& options = FusionOptions());
 
 /// Reads anchors from YAML:
 ///   anchors: [ {name, use_z, sigma, points: {0: [[x,y,z],...], 1: [[...]]}} ]

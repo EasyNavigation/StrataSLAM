@@ -41,6 +41,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from strataslam_tools.live_view import LOST, LiveView
 from tf2_msgs.msg import TFMessage
@@ -145,8 +146,13 @@ class Viewer(Node):
         self.create_subscription(TFMessage, "/tf", self.on_tf, reliable)
         rosout = QoSProfile(depth=1000, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(Log, "/rosout", self.on_log, rosout)
+        # Where the node saved the map: its fused building, when it was fused, is shown from there.
+        self.create_subscription(String, "strataslam/map_saved", self.on_map_saved, latched)
         # The last stretch of path is sent even when poses stop arriving (end of a bag, robot stopped).
         self.create_timer(0.5, self.view.flush_paths)
+
+    def on_map_saved(self, m: String) -> None:
+        self.view.saved_map(self.t if self.t is not None else 0.0, Path(m.data))
 
     def discard_map(self, executor: SingleThreadedExecutor, timeout_s: float = 5.0) -> bool:
         """Asks the SLAM node not to save its map when it stops (~/discard_map); whether it agreed."""

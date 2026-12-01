@@ -97,3 +97,28 @@ def test_the_written_profile_maps_the_bag(tmp_path: Path) -> None:
         subprocess.run(command, stdout=f, stderr=subprocess.STDOUT, env=env, timeout=600, check=False)
     assert mapio.validate_map(map_dir) == [], log.read_text()[-3000:]
     assert len(mapio.read_manifest(map_dir)["floors"]) == 1
+
+
+def test_a_profile_that_fuses_on_save_leaves_the_fused_building_beside_the_map(tmp_path: Path) -> None:
+    """output.fuse_on_save: the saved map gets `fused/` as `strataslam fuse` writes it, and the node says so; the map
+    itself is the same as without it (ADR-0087)."""
+    out = tmp_path / "sim"
+    bag = export_bag(out, seconds=8.0, scenario="S14")
+    text = (out / "profile.yaml").read_text()
+    map_dir = tmp_path / "map"
+    text = re.sub(r'  map_dir: ".*"\n', f'  map_dir: "{map_dir}"\n', text)
+    text = text.replace("  threads: 0\n", "  threads: 1\n").replace("  fuse_on_save: false\n", "  fuse_on_save: true\n")
+    assert "  fuse_on_save: true\n" in text
+    (out / "profile.yaml").write_text(text)
+    header = next(ln for ln in text.splitlines() if "ros2 launch" in ln)
+    command = shlex.split(header.lstrip("# "))
+    env = {**os.environ, "RCUTILS_COLORIZED_OUTPUT": "0", "ROS_DOMAIN_ID": str(10 + (os.getpid() + 59) % 80)}
+    log = tmp_path / "launch.log"
+    with open(log, "w") as f:
+        subprocess.run(command, stdout=f, stderr=subprocess.STDOUT, env=env, timeout=600, check=False)
+    assert mapio.validate_map(map_dir) == [], log.read_text()[-3000:]
+    assert set(mapio.read_fused(map_dir)) == {int(f["id"]) for f in mapio.read_manifest(map_dir)["floors"]}
+    assert (map_dir / "fused" / "global_cloud.pcd").exists() and (map_dir / "fused" / "fusion_report.yaml").exists()
+    assert "fused into" in log.read_text(), log.read_text()[-3000:]
+    assert bag.exists()
+

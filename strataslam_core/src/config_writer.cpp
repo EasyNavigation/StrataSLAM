@@ -204,7 +204,8 @@ std::string profile_to_yaml(const Config& c) {
     << "  voxel_size: " << num(out.voxel_size) << "\n"
     << "  keyframe_translation: " << num(out.keyframe_translation) << "\n"
     << "  keyframe_rotation_deg: " << num(out.keyframe_rotation_deg) << "\n"
-    << "  publish_tf: " << boolean(out.publish_tf) << "\n";
+    << "  publish_tf: " << boolean(out.publish_tf) << "\n"
+    << "  fuse_on_save: " << boolean(out.fuse_on_save) << "\n";
 
   o << "runtime:\n"
     << "  seed: " << c.runtime.seed << "\n"

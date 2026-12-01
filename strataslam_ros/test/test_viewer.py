@@ -19,6 +19,7 @@ from geometry_msgs.msg import Quaternion, Transform
 from nav_msgs.msg import Odometry
 from rcl_interfaces.msg import Log
 from sensor_msgs.msg import Image
+from std_msgs.msg import String
 from strataslam_ros.viewer import (
     Viewer,
     depth_array,
@@ -40,6 +41,7 @@ class FakeView:
         self.frames: list[tuple] = []
         self.clouds: dict[int, np.ndarray] = {}
         self.transitions: list[tuple] = []
+        self.saved: list[tuple] = []
 
     def pose(self, t, xyz, floor, heading=None) -> None:
         self.poses.append((t, xyz, floor))
@@ -65,6 +67,9 @@ class FakeView:
 
     def baro(self, t, z) -> None:
         self.baros.append((t, z))
+
+    def saved_map(self, t, map_dir) -> None:
+        self.saved.append((t, map_dir))
 
 
 @pytest.fixture
@@ -432,3 +437,15 @@ def test_the_launch_waits_for_the_viewer_and_ends_with_it() -> None:
     assert not launch.ends_on_slam_exit(viewer_running=True)  # the window stays, to look at the result
     assert launch.ends_on_viewer_exit(0)  # closed after the SLAM, or "stop the SLAM": everything ends
     assert not launch.ends_on_viewer_exit(viewer_mod.VIEWER_ONLY)  # only the viewer was closed: the SLAM goes on
+
+
+def test_where_the_node_saved_the_map_is_passed_to_the_view(viewer) -> None:
+    """strataslam/map_saved: the view shows the saved map's fused building from there (at the data time, or 0 before
+    any data)."""
+    v = viewer
+    v.on_map_saved(String(data="/tmp/maps/run"))
+    v.on_floor_state(state(0))
+    v.on_odometry(odometry(7, 0.0))
+    v.on_map_saved(String(data="/tmp/maps/run2"))
+    assert v.view.saved == [(0.0, Path("/tmp/maps/run")), (7.0, Path("/tmp/maps/run2"))]
+

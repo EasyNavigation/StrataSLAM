@@ -81,6 +81,8 @@ output:
   # keyframe_rotation_deg: 10.0
   # publish_tf: true  # map -> floor_<k> -> odom (REP-105); false when another node owns map -> odom (a
   #   localizer such as AMCL): then only floor_<k> -> strataslam_odom
+  # fuse_on_save: false  # true: when the map is saved its floors are also fused into one building
+  #   (<map>/fused/, as `strataslam fuse <map>`), which the live view shows in a tab of its own
 
 runtime:
   # seed: 42

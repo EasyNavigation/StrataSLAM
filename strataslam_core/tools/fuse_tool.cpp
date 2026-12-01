@@ -47,14 +47,9 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "%s\n", map.error().message.c_str());
     return 1;
   }
-  const auto result = strataslam::fuse(map.value(), opt);
+  const auto result = strataslam::fuse_and_write(dir, map.value(), opt);
   if (!result) {
     std::fprintf(stderr, "%s\n", result.error().message.c_str());
-    return 1;
-  }
-  const auto w = strataslam::write_fusion_outputs(dir + "/fused", map.value(), result.value());
-  if (!w) {
-    std::fprintf(stderr, "%s\n", w.error().message.c_str());
     return 1;
   }
   for (const auto& warn : result.value().warnings)

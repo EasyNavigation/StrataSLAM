@@ -91,6 +91,36 @@ def floor_colour(floor: int) -> tuple[int, int, int]:
     return LOST_COLOUR if floor == LOST else TRANSIT_COLOUR
 
 
+def fused_building(map_dir: Path) -> tuple[NDArray[np.float32], NDArray[np.uint8], list[str]] | None:
+    """The building `strataslam fuse` made of a saved map (`<map>/fused/`, also written at save time with
+    `output.fuse_on_save`): every floor's cloud placed by the fusion, each point in its floor's colour, and the fusion's
+    warnings (a rejected transition, an ambiguous stacking: where the building may be wrong). None when the map was
+    not fused."""
+    import yaml
+
+    from strataslam_tools import mapio
+
+    placed = mapio.read_fused(map_dir)
+    if not placed:
+        return None
+    points: list[NDArray[np.float32]] = []
+    colours: list[NDArray[np.uint8]] = []
+    for f in mapio.read_manifest(map_dir)["floors"]:
+        floor, cloud = int(f["id"]), Path(map_dir) / f["dir"] / "floor_cloud.pcd"
+        if floor not in placed or not cloud.exists():
+            continue
+        theta, t = placed[floor]
+        p, _ = mapio.read_pcd(cloud)
+        points.append(mapio.apply_pose4(theta, t, p).astype(np.float32))
+        colours.append(np.tile(np.array(floor_colour(floor), dtype=np.uint8), (len(p), 1)))
+    report = Path(map_dir) / "fused" / "fusion_report.yaml"
+    doc = yaml.safe_load(report.read_text()) if report.exists() else None
+    warnings = [str(w) for w in ((doc or {}).get("warnings") or [])]
+    if not points:
+        return np.zeros((0, 3), dtype=np.float32), np.zeros((0, 3), dtype=np.uint8), warnings
+    return np.concatenate(points), np.concatenate(colours), warnings
+
+
 def _floor_name(floor: int) -> str:
     return f"floor_{floor}" if floor >= 0 else ("lost" if floor == LOST else "transition")
 
@@ -115,6 +145,8 @@ class LiveView:
         elif spawn:
             rr.spawn()
         self._camera = False
+        # The fused building of the saved map (points, colours), in a 3D tab of its own once the map is saved.
+        self._fused: tuple[NDArray[np.float32], NDArray[np.uint8]] | None = None
         self._floor_clouds: dict[int, NDArray[np.float32]] = {}  # latest cloud of each floor (sent again on reopen)
         # What the top view draws of each floor: its box (top-view coordinates, every point), what the view frames.
         self._topdown_boxes: dict[int, tuple[NDArray[np.float32], NDArray[np.float32]]] = {}
@@ -160,6 +192,7 @@ class LiveView:
         self._baro_styled = False
         for floor, p in self._floor_clouds.items():
             self._log_floor_cloud(floor, p)
+        self._log_fused()
         self._log_height_layer()
         self._log_colour_layer()
         self._dirty = True
@@ -178,15 +211,21 @@ class LiveView:
                 rrb.Spatial2DView(origin="/depth", name="Depth used"),
                 column_shares=[2, 1, 1],
             )
+        # One 3D view, so that one camera looks at every layer of the map: each floor in its colour (`floors`, shown),
+        # coloured by height (`height`) and with the camera's colours (`colour`, when the map has them), the last two
+        # hidden; the eye of each in the panel shows or hides it.
+        live: Any = rrb.Spatial3DView(origin="/world", name="3D (layers in the panel: floors, height, colour)",
+                                      overrides={"world/height": [rrb.components.Visible(False)],
+                                                 "world/colour": [rrb.components.Visible(False)]})
+        if self._fused is not None:
+            # Once the map is saved and fused: its building in a tab of its own, in front; the live map, as the
+            # odometry left it, one tab behind to compare (Rerun 0.22 cannot hide the floors under `world` for it).
+            live = rrb.Tabs(rrb.Spatial3DView(origin="/fused", name="Fused building (strataslam fuse)"), live,
+                            active_tab=0)
         self.rr.send_blueprint(rrb.Blueprint(
             rrb.Vertical(
                 rrb.Horizontal(
-                    # One 3D view, so that one camera looks at every layer of the map: each floor in its colour
-                    # (`floors`, shown), coloured by height (`height`) and with the camera's colours (`colour`, when
-                    # the map has them), the last two hidden; the eye of each in the panel shows or hides it.
-                    rrb.Spatial3DView(origin="/world", name="3D (layers in the panel: floors, height, colour)",
-                                      overrides={"world/height": [rrb.components.Visible(False)],
-                                                 "world/colour": [rrb.components.Visible(False)]}),
+                    live,
                     rrb.Vertical(
                         rrb.Spatial2DView(origin="/topdown", name="Top view"),
                         rrb.TimeSeriesView(origin="/levels", name="Level line (z over time)",
@@ -535,6 +574,31 @@ class LiveView:
         p = np.concatenate(list(self._floor_clouds.values()))
         p = p[::max(1, len(p) // WORLD_MAX_POINTS)]
         self.rr.log("world/height", self.rr.Points3D(p, colors=height_colours(p[:, 2], lo, hi), radii=self._radius(1.0)),
+                    static=True)
+
+    def saved_map(self, t: float, map_dir: Path) -> None:
+        """The node saved its map in `map_dir`. If its floors were fused (`output.fuse_on_save`, or `strataslam fuse`
+        before), the fused building opens in a 3D tab of its own, each floor in its colour, and the fusion's warnings
+        go to the log; the live map stays in the other tab."""
+        building = fused_building(Path(map_dir))
+        if building is None:
+            self.event(t, f"map saved to {map_dir}")
+            return
+        points, colours, warnings = building
+        self._fused = (points, colours)
+        self._log_fused()
+        self._send_blueprint(camera=self._camera)
+        self.event(t, f"map saved to {map_dir}, its floors fused: tab \"Fused building\"")
+        for w in warnings:
+            self.event(t, f"fusion: {w}", "WARN")
+
+    def _log_fused(self) -> None:
+        if self._fused is None:
+            return
+        p, c = self._fused
+        step = max(1, len(p) // WORLD_MAX_POINTS)
+        self.rr.log("fused", self.rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
+        self.rr.log("fused/building", self.rr.Points3D(p[::step], colors=c[::step], radii=self._radius(1.0)),
                     static=True)
 
     def sensor_cloud(self, t: float, sensor: str, points: Points) -> None:

@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `output.fuse_on_save` (false by default): when the map is saved the node also fuses its floors into `<map>/fused/`,
+  as `strataslam fuse` does, and logs the fusion's warnings; the live view shows the fused building in a 3D tab of its
+  own, the live map one tab behind. The node says where it saved each map on `strataslam/map_saved` (ADR-0087).
+
 ## [0.3.1] - 2026-11-30
 
 ### Fixed

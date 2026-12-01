@@ -1774,3 +1774,27 @@ poses are the body's motion, and the link back keeps the base sigmas (each fails
 3.1 rad and 99 m); a keyframe taken through two restarts gives the body's own motion, read in its old frame it is 1.45 m
 off. `backend_test.cpp`: only the blind time of the sessions in between loosens a bridge; undeclared sessions count the
 whole time.
+
+## ADR-0087 · The floors can be fused when the map is saved, the fused building in a view of its own
+
+At the end of a run the map holds every floor where the odometry left it (ADR-0064), and that is what the live view
+shows. The building fused from it took three more commands and another viewer: `strataslam fuse`, `strataslam export`,
+a cloud opened by hand.
+
+**Decision.** `output.fuse_on_save` (false by default): when the node saves the map it also fuses it, as
+`strataslam fuse <map>` with its defaults (`fuse_and_write`, which the command uses too), into `<map>/fused/`; the map's
+own files are not touched, and each warning of the fusion is logged. Saved or not, the node says where on
+`strataslam/map_saved` (latched), and the live view, when that map was fused, opens its building in a 3D tab of its
+own in front, each floor in its colour, with the warnings in its log; the live map stays one tab behind.
+
+**Why not the default, nor in place of the saved map.** ADR-0064's reasons hold: the fusion can be wrong without
+showing it. On a recorded elevator ride it turned the floor above 146 degrees (ADR-0086), and on another it placed a
+floor by one ride after rejecting the other. Shown alone, such a building reads as the building; the warnings and the
+live map beside it are what tell. **Why a tab, not a layer of the live 3D view.** Rerun 0.22 cannot start the floors
+under `world` hidden, and the two buildings drawn over each other at once do not compare.
+
+**Tests.** `fusion_test.cpp`: a map fused when saved gets `fused/` beside it, the transforms of fusing it in memory,
+its own files untouched, and nothing for a map that cannot be fused. `config_test.cpp`: the option reads back.
+`test_live_view.py`: the fused building is every floor placed by the fusion in its colour, with its warnings, and a
+saved fused map opens it in its tab. `test_viewer.py`: `strataslam/map_saved` reaches the view. `test_sim_export.py`:
+a profile with the option leaves `fused/` beside the map of a bag and the node says so.

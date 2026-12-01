@@ -398,6 +398,7 @@ void parse_output(Section s, OutputConfig& o, Diagnostics* d) {
   s.get("keyframe_translation", o.keyframe_translation);
   s.get("keyframe_rotation_deg", o.keyframe_rotation_deg);
   s.get("publish_tf", o.publish_tf);
+  s.get("fuse_on_save", o.fuse_on_save);
   if (o.map_dir.empty()) d->error(s.child_path("map_dir"), "must not be empty");
   if (!(o.voxel_size >= 0.005 && o.voxel_size <= 1.0)) {
     d->error(s.child_path("voxel_size"), "must be in [0.005, 1.0]");

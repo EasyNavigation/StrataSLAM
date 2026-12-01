@@ -97,7 +97,8 @@ another localizer owns `map -> odom` (AMCL), set `output.publish_tf: false` in t
 ([TF](docs/user/mapping.md#reference)).
 
 What the node publishes: `/strataslam/odometry`, `/strataslam/path`, `/strataslam/floor_state` (current floor and
-transitions) and `/strataslam/floor_cloud` (the current floor's cloud, for RViz); services `~/save_map`,
+transitions), `/strataslam/floor_cloud` (the current floor's cloud, for RViz) and `/strataslam/map_saved` (where
+the last map was saved); services `~/save_map`,
 `~/new_session` and `~/mark_floor_change`. `viewer:=true` needs `rerun-sdk`
 ([live view](docs/user/mapping.md)). Each run is saved under `~/strataslam_maps/<date>_<time>/`; afterwards:
 

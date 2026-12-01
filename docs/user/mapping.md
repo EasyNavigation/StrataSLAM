@@ -55,7 +55,8 @@ and nothing starts.
   (relative to it) or `vocabulary:=` at launch. Without one the system still works but visual loop closure is off;
   `save_map` reports how many loops closed and repeats the warning.
 - **Topics.** `/strataslam/odometry`, `/strataslam/path`, `/strataslam/floor_state` (floor, state, transition
-  type), `/strataslam/floor_cloud` (current floor).
+  type), `/strataslam/floor_cloud` (current floor), `/strataslam/map_saved` (where the last map was saved, latched:
+  the live view shows its fused building from there).
 - **TF.** The node owns the frames above the robot's odometry, as a SLAM does in REP-105:
   `map -> floor_<k> -> odom -> base_frame`. `map` (`robot.map_frame`) is the first floor; every other floor hangs from
   it where the robot entered it, as the floor it came from had it on its corrected map, its height included
@@ -97,7 +98,9 @@ and nothing starts.
 - **Stopping.** Ctrl+C saves the map of the run to `output.map_dir`, live as with `bag:=`, unless nothing was mapped
   since the last `~/save_map`. The map holds every floor in its own frame and, in `global_cloud.pcd`, the whole
   building as the live view showed it at the end: each floor where the odometry left it, with its drift.
-  `strataslam fuse` refines it into `fused/global_cloud.pcd`.
+  `strataslam fuse` refines it into `fused/global_cloud.pcd`; with `output.fuse_on_save: true` in the profile the node
+  does that itself when it saves the map (the map's own files stay as the odometry left them), says what the fusion
+  could not use, and the live view shows the fused building (ADR-0087).
 
 ## Processing a rosbag offline
 
@@ -169,7 +172,10 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=tr
 
 Everything is drawn in the map frame of the node's TF: each floor where the odometry entered it (with its height
 drift), the robot on the optimized map through the loop closures' correction (ADR-0075); the building as fused is
-the output of `strataslam fuse`. The panel on
+the output of `strataslam fuse`. With `output.fuse_on_save: true`, once the map is saved the fused building opens in a
+3D tab of its own, **Fused building**, each floor in its colour, the live map one tab behind to compare, and the
+fusion's warnings in the log (a transition it rejected, a stacking it could not decide: where that building may be
+wrong). The panel on
 the left lists what is drawn, with an eye to show or hide each item: every floor cloud at once (`floors`), one
 floor, the path or the robot. The timeline at the bottom rewinds the robot, the level line and the log; the clouds,
 the path and the camera images show their latest state (keeping every refresh of them would take gigabytes on a long run). With a bag, processing waits for the window (up to 30 s) so it sees every pose, and

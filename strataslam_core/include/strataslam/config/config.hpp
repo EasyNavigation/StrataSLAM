@@ -153,6 +153,10 @@ struct OutputConfig {
   /// False when another node owns map -> odom (a localizer such as AMCL): only its own branch
   /// floor_<k> -> strataslam_odom, beside it.
   bool publish_tf = true;
+  /// When the map is saved, the floors are also fused into one building in `<map>/fused/`, as
+  /// `strataslam fuse <map>` with its defaults would; the saved map stays as the odometry left it
+  /// (ADR-0064, ADR-0087). The live view shows the fused building as a layer of its own.
+  bool fuse_on_save = false;
 };
 
 struct RuntimeConfig {

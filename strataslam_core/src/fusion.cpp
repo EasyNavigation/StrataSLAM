@@ -754,4 +754,13 @@ Result<std::vector<AnchorSet>> load_anchors(const std::string& path) {
   }
 }
 
+Result<FusionResult> fuse_and_write(const std::string& map_dir, const MapData& map,
+                                    const FusionOptions& options) {
+  auto result = fuse(map, options);
+  if (!result) return result;
+  const auto written = write_fusion_outputs(map_dir + "/fused", map, result.value());
+  if (!written) return Error{written.error().message};
+  return result;
+}
+
 }  // namespace strataslam

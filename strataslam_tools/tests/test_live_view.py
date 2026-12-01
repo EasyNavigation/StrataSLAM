@@ -300,3 +300,57 @@ def test_the_camera_colours_are_a_layer_of_the_same_view(tmp_path: Path) -> None
     view.floor_cloud(4.0, 1, rng.random((300, 3)), rng.integers(0, 255, (299, 3), dtype=np.uint8))  # mismatched
     # The colours are not taken; floor 1's old ones no longer fit its points, so the layer goes without it.
     assert len(view._floor_colours[1]) == 200 and sent == [1, 2, 2]
+
+
+def _fused_map(tmp_path: Path, fused: bool) -> Path:
+    """A saved map of two floors, each a two-point cloud in its own frame; `fused`: with what `strataslam fuse` writes
+    (floor 1 turned 90 degrees and 4 m up, and a warning in the report)."""
+    from strataslam_tools import mapio
+
+    m = tmp_path / "map"
+    (m / "manifest.yaml").parent.mkdir(parents=True)
+    (m / "manifest.yaml").write_text("format_version: 1\nfloors:\n  - {id: 0, dir: floor_000, keyframes: 1}\n"
+                                     "  - {id: 1, dir: floor_001, keyframes: 1}\n")
+    for f in ("floor_000", "floor_001"):
+        (m / f).mkdir()
+        mapio.write_pcd(m / f / "floor_cloud.pcd", np.array([[1.0, 0.0, 0.0], [2.0, 0.0, 0.5]]))
+    if fused:
+        (m / "fused").mkdir()
+        (m / "fused" / "floor_transforms.yaml").write_text(
+            "floors:\n  - {floor: 0, theta: 0, t: [0, 0, 0]}\n  - {floor: 1, theta: 1.5707963267948966, t: [0, 0, 4]}\n")
+        (m / "fused" / "fusion_report.yaml").write_text(
+            'converged: true\nwarnings:\n  - "constraint rejected as an outlier: transition elevator 0->1"\n')
+    return m
+
+
+def test_the_fused_building_is_every_floor_placed_by_the_fusion_in_its_colour(tmp_path: Path) -> None:
+    """What `strataslam fuse` wrote of a saved map: the floor clouds placed by its transforms, each in its floor's colour,
+    and its warnings; nothing for a map that was not fused."""
+    assert live_view.fused_building(_fused_map(tmp_path / "a", fused=False)) is None
+    building = live_view.fused_building(_fused_map(tmp_path / "b", fused=True))
+    assert building is not None
+    points, colours, warnings = building
+    np.testing.assert_allclose(points, [[1, 0, 0], [2, 0, 0.5], [0, 1, 4], [0, 2, 4.5]], atol=1e-6)
+    assert [tuple(c) for c in colours] == [live_view.floor_colour(0)] * 2 + [live_view.floor_colour(1)] * 2
+    assert warnings == ["constraint rejected as an outlier: transition elevator 0->1"]
+
+
+def test_a_saved_map_shows_its_fused_building_in_a_tab_of_its_own(tmp_path: Path) -> None:
+    """When the node saves a fused map, the building opens in a 3D tab of its own (the layout is sent again with it)
+    and the fusion's warnings go to the log; a map that was not fused only says where it is."""
+    require_module("rerun", "pip install rerun-sdk, the optional extra `viewer`")
+    view = live_view.LiveView(save=tmp_path / "run.rrd")
+    sent: list[bool] = []
+    view._send_blueprint = lambda camera: sent.append(view._fused is not None)  # type: ignore[method-assign]
+    events: list[tuple[str, str]] = []
+    view.event = lambda t, text, level="INFO": events.append((text, level))  # type: ignore[method-assign]
+    plain = _fused_map(tmp_path / "a", fused=False)
+    view.saved_map(5.0, plain)
+    assert sent == [] and view._fused is None and events == [(f"map saved to {plain}", "INFO")]
+    fused = _fused_map(tmp_path / "b", fused=True)
+    view.saved_map(6.0, fused)
+    assert sent == [True] and view._fused is not None and len(view._fused[0]) == 4
+    assert ("fusion: constraint rejected as an outlier: transition elevator 0->1", "WARN") in events
+    assert any("Fused building" in text for text, _ in events)
+    # The real layout takes the tab (Rerun builds it without complaint).
+    live_view.LiveView._send_blueprint(view, camera=False)

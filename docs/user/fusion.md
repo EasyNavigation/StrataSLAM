@@ -7,6 +7,10 @@ strataslam export <map_dir> --format grid [--resolution 0.05] [--min-height 0.05
 strataslam eval <map_dir> --gt <ground_truth_dir> [--json]
 ```
 
+With `output.fuse_on_save: true` in the profile the node runs the first command itself, with its defaults, each time
+it saves the map, and the live view shows the result (ADR-0087). Run it again by hand for its options (anchors, a
+floor height prior, `--same-level`): it rewrites `fused/`.
+
 `export --format grid` writes an occupancy grid per floor, `export/floor_<k>.pgm` and `.yaml` as nav2's map_server
 loads them (trinary), in the frame of that floor's cloud. A cell is occupied where the keyframes' points (and, with a
 planar scanner and a camera, their depth clouds) lie between `--min-height` and `--max-height` above the robot's base

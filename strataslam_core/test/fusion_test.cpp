@@ -12,6 +12,7 @@
 
 #include "strataslam/fusion/factors4.hpp"
 #include "strataslam/fusion/registration4.hpp"
+#include "strataslam/io/map_io.hpp"
 
 using namespace strataslam;
 using Eigen::Vector3d;
@@ -323,6 +324,35 @@ TEST(Fusion, ReportAndOutputsAreWritten) {
   const std::string text((std::istreambuf_iterator<char>(in)), {});
   EXPECT_NE(text.find("constraints:"), std::string::npos);
   EXPECT_NE(text.find("sigma:"), std::string::npos);
+}
+
+// A map fused when it is saved (`output.fuse_on_save`, ADR-0087) gets what `strataslam fuse`
+// writes: `fused/` beside the map, the same transforms as fusing it in memory, and the map's files
+// untouched.
+TEST(Fusion, AMapFusedWhenSavedGetsTheFusedFolderBesideIt) {
+  const Synthetic s;
+  MapData m = s.map;
+  PointCloud pc;
+  pc.points = {Eigen::Vector3f(1, 2, 3), Eigen::Vector3f(0, 0, 1)};
+  for (auto& f : m.floors) f.floor_cloud = pc;
+  const std::string dir = ::testing::TempDir() + "/strataslam_fuse_on_save";
+  std::filesystem::remove_all(dir);
+  ASSERT_TRUE(write_map(dir, m).ok());
+  const auto before = std::filesystem::last_write_time(dir + "/manifest.yaml");
+  const auto r = fuse_and_write(dir, m);
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  for (const char* f : {"floor_transforms.yaml", "fusion_report.yaml", "global_cloud.pcd"})
+    EXPECT_TRUE(std::filesystem::exists(dir + "/fused/" + f)) << f;
+  EXPECT_EQ(std::filesystem::last_write_time(dir + "/manifest.yaml"), before);
+  const auto in_memory = fuse(m, FusionOptions());
+  ASSERT_TRUE(in_memory.ok());
+  EXPECT_EQ(r.value().transforms_yaml(), in_memory.value().transforms_yaml());
+  // A map that cannot be fused says why and writes nothing.
+  MapData empty;
+  const std::string none = ::testing::TempDir() + "/strataslam_fuse_on_save_empty";
+  std::filesystem::remove_all(none);
+  EXPECT_FALSE(fuse_and_write(none, empty).ok());
+  EXPECT_FALSE(std::filesystem::exists(none + "/fused"));
 }
 
 TEST(Fusion, AnchorsLoadFromYaml) {

@@ -24,7 +24,7 @@ marks a complete map. Readers reject any `format_version` other than 1.
 ├── floor_001/ ...
 ├── export/              written by `strataslam export` (optional): the clouds (PCD or PLY), or with `--format grid`
 │                        an occupancy grid per floor, floor_<k>.pgm + floor_<k>.yaml (nav2 map_server, trinary)
-└── fused/               written by `strataslam fuse` (optional)
+└── fused/               written by `strataslam fuse`, or by the node at save time with output.fuse_on_save (optional)
     ├── floor_transforms.yaml   T_map_floor of every floor (Pose4: yaw, x, y, z) and its covariance
     ├── fusion_report.yaml      constraints used/rejected, warnings, same-level candidates
     └── global_cloud.pcd        all floor clouds in the map frame (binary PCD; ADR-0039)

@@ -21,6 +21,7 @@
   <depend>message_filters</depend>
   <depend>ament_index_cpp</depend>
   <depend>std_srvs</depend>
+  <depend>std_msgs</depend>
   <depend>rosbag2_cpp</depend>
   <depend>pybind11</depend>
   <exec_depend>launch_ros</exec_depend>

@@ -42,6 +42,7 @@
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <set>
 #include <sstream>
+#include <std_msgs/msg/string.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #include <string>
 #include <tf2_msgs/msg/tf_message.hpp>
@@ -317,6 +318,9 @@ class StrataslamNode : public rclcpp::Node {
                                                          rclcpp::SensorDataQoS().keep_last(1));
     camera_view_pub_ = create_publisher<strataslam_msgs::msg::CameraView>(
         "strataslam/camera_view", rclcpp::SensorDataQoS().keep_last(1));
+    // Where the last map was saved (latched): the live view shows its fused building from there.
+    map_saved_pub_ = create_publisher<std_msgs::msg::String>(
+        "strataslam/map_saved", rclcpp::QoS(1).transient_local().reliable());
 
     use_sim_time_ = get_parameter("use_sim_time").as_bool();
     if (bag_path_.empty()) create_subscriptions();
@@ -1761,6 +1765,12 @@ class StrataslamNode : public rclcpp::Node {
         get_logger(),
         "save_map: %s (%zu keyframes, %zu loop closures accepted, lidar scans received: %zu)",
         res->message.c_str(), slam_->keyframes().size(), slam_->loops().size(), lidar_received_);
+    if (w && cfg_.output.fuse_on_save) fuse_saved_map(dir, map);
+    if (w) {
+      std_msgs::msg::String saved;
+      saved.data = dir;
+      map_saved_pub_->publish(saved);
+    }
     // Said again at the end: the warning at start-up scrolls away, and a map without loops looks
     // like a failed SLAM.
     if (visual_loops_off_) {
@@ -1769,6 +1779,21 @@ class StrataslamNode : public rclcpp::Node {
                   "(set fusion.vocabulary in "
                   "the profile or pass vocabulary:=)");
     }
+  }
+
+  /// output.fuse_on_save: the floors fused into one building in `<dir>/fused/`, as `strataslam
+  /// fuse` would (ADR-0087). What the fusion could not use is said: a rejected transition or an
+  /// ambiguous stacking is where the building it shows may be wrong.
+  void fuse_saved_map(const std::string& dir, const strataslam::MapData& map) {
+    const auto fused = strataslam::fuse_and_write(dir, map);
+    if (!fused) {
+      RCLCPP_WARN(get_logger(), "save_map: the floors were not fused: %s",
+                  fused.error().message.c_str());
+      return;
+    }
+    RCLCPP_INFO(get_logger(), "save_map: %zu floor(s) fused into %s/fused", map.floors.size(),
+                dir.c_str());
+    for (const auto& w : fused.value().warnings) RCLCPP_WARN(get_logger(), "fusion: %s", w.c_str());
   }
 
   void on_mark_floor_change(const strataslam_msgs::srv::MarkFloorChange::Request& req,
@@ -1855,6 +1880,7 @@ class StrataslamNode : public rclcpp::Node {
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
   rclcpp::Publisher<strataslam_msgs::msg::FloorState>::SharedPtr state_pub_;
   rclcpp::Publisher<sm::PointCloud2>::SharedPtr cloud_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr map_saved_pub_;
   DepthSub depth_sub_, rgb_sub_;
   InfoSub info_sub_;
   FeatSub feat_sub_;

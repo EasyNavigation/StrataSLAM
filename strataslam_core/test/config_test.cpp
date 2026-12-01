@@ -773,7 +773,7 @@ Config unusual_config() {
   c.multifloor.split_on_tracking_loss = false;
   c.multifloor.tracking_loss_timeout = 0.5;
   c.multifloor.min_vertical_change = 1.2;
-  c.output = {"/maps/x", 0.1, 0.5, 15.0, false};
+  c.output = {"/maps/x", 0.1, 0.5, 15.0, false, true};
   c.runtime = {18446744073709551615ULL, 1};
   return c;
 }
@@ -806,6 +806,7 @@ TEST(ProfileWriter, ReadsBackAsTheSameConfiguration) {
   EXPECT_EQ(b.multifloor.mode, LevelMode::Planar);
   EXPECT_EQ(b.multifloor.floor_height_prior, 3.92);
   EXPECT_EQ(b.output.publish_tf, false);
+  EXPECT_TRUE(b.output.fuse_on_save);
   EXPECT_EQ(b.runtime.seed, 18446744073709551615ULL);
 }
 
