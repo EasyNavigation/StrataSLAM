@@ -156,27 +156,54 @@ std::optional<StackingMatch> match_floor_structure(const PointCloud& a_cloud,
   if (coarse.best.score < o.min_score)
     return fail("the structures do not overlap enough (best score " +
                 std::to_string(coarse.best.score) + ")");
-  // Best score at a distinct pose (another place or another heading).
-  double runner = 0;
-  for (const auto& c : coarse.candidates) {
-    const double dyaw = std::abs(Pose4::WrapAngle(c.yaw - coarse.best.yaw)) * 180.0 / M_PI;
-    if ((c.t - coarse.best.t).norm() > o.exclusion_m || dyaw > o.exclusion_deg)
-      runner = std::max(runner, c.score);
+  // Best score at a distinct pose (another place or another heading). With a prior on the initial
+  // pose, the pose chosen is the best the prior allows when it scores nearly as well as any (a long
+  // straight corridor matches itself slid along it, by as much at every column), and only the poses
+  // the prior allows compete with it (ADR-0088). A pose outside that scores clearly better is the
+  // structure's answer, judged against every other as without a prior.
+  const bool has_prior = o.prior_xy_sigma && o.prior_yaw_sigma;
+  const auto within_prior = [&](const Peak& c) {
+    if (!has_prior) return true;
+    const double r = std::max(o.prior_min_xy, o.prior_sigmas * *o.prior_xy_sigma);
+    const double y =
+        std::max(o.prior_min_yaw_deg * M_PI / 180.0, o.prior_sigmas * *o.prior_yaw_sigma);
+    return (c.t - t0).norm() <= r && std::abs(Pose4::WrapAngle(c.yaw - yaw0)) <= y;
+  };
+  Peak best = coarse.best;
+  bool prior_decides = false;
+  if (has_prior) {
+    Peak inside;
+    for (const auto& c : coarse.candidates)
+      if (within_prior(c) && c.score > inside.score) inside = c;
+    if (inside.score >= o.min_score && o.peak_ratio * inside.score >= coarse.best.score) {
+      best = inside;
+      prior_decides = true;
+    }
   }
-  const bool ambiguous = runner > 0 && coarse.best.score < o.peak_ratio * runner;
+  double runner = 0, ruled_out = 0;
+  for (const auto& c : coarse.candidates) {
+    const double dyaw = std::abs(Pose4::WrapAngle(c.yaw - best.yaw)) * 180.0 / M_PI;
+    if ((c.t - best.t).norm() <= o.exclusion_m && dyaw <= o.exclusion_deg) continue;
+    if (!prior_decides || within_prior(c))
+      runner = std::max(runner, c.score);
+    else
+      ruled_out = std::max(ruled_out, c.score);
+  }
+  const bool ambiguous = runner > 0 && best.score < o.peak_ratio * runner;
   if (ambiguous && !o.allow_ambiguous)
-    return fail("ambiguous: best score " + std::to_string(coarse.best.score) + " against " +
+    return fail("ambiguous: best score " + std::to_string(best.score) + " against " +
                 std::to_string(runner) + " at another pose");
   // Refinement on a finer raster around the coarse optimum.
   const double fine = o.cell * 0.5;
   const int cb_fine = count_cells(b, fine);
-  Search refined = search(a, b, fine, coarse.best.yaw, 1.5 * step, 0.25 * step, coarse.best.t,
-                          1.5 * o.cell + 0.5, cb_fine, 0.0);
-  const Peak& p = refined.best.score >= 0 ? refined.best : coarse.best;
+  Search refined = search(a, b, fine, best.yaw, 1.5 * step, 0.25 * step, best.t, 1.5 * o.cell + 0.5,
+                          cb_fine, 0.0);
+  const Peak& p = refined.best.score >= 0 ? refined.best : best;
   StackingMatch m;
   m.a_to_b = Pose4(p.yaw, Eigen::Vector3d(p.t.x(), p.t.y(), initial.translation().z()));
-  m.score = coarse.best.score;
+  m.score = best.score;
   m.runner_up = runner;
+  m.ruled_out = ruled_out;
   m.ambiguous = ambiguous;
   m.cells_a = ca;
   m.cells_b = cb;

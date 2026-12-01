@@ -8,6 +8,12 @@
   as `strataslam fuse` does, and logs the fusion's warnings; the live view shows the fused building in a 3D tab of its
   own, the live map one tab behind. The node says where it saved each map on `strataslam/map_saved` (ADR-0087).
 
+### Changed
+
+- `strataslam fuse` stacks floors whose structure fits elsewhere too (identical floors along a long corridor fit slid
+  by a bay) when the transitions rule those other poses out: they carry their uncertainty to the registration, which
+  judges the ambiguity among the poses they allow (ADR-0088).
+
 ## [0.3.1] - 2026-11-30
 
 ### Fixed

@@ -106,6 +106,9 @@ struct FusionContext {
   std::set<std::pair<FloorId, FloorId>> height_constrained;
   std::set<std::pair<FloorId, FloorId>> declared_same_level;
   std::map<FloorId, Pose4> init;  ///< initial values propagated from the root
+  /// Variances (yaw rad^2, horizontal m^2) of the initial values, through the relative constraints
+  /// that chained them; none for a floor placed by its height only (ADR-0088).
+  std::map<FloorId, Eigen::Vector2d> init_var;
 };
 
 /// The factor graph over the floors' Pose4 nodes.
@@ -376,8 +379,20 @@ void add_placement_constraints(FusionContext& c) {
 void propagate_initial_values(FusionContext& c) {
   std::vector<Constraint>& cons = c.cons;
   std::map<FloorId, Pose4>& init = c.init;
+  std::map<FloorId, Eigen::Vector2d>& var = c.init_var;
   const FloorId root = c.root;
   init[root] = Pose4();
+  var[root] = Eigen::Vector2d::Zero();
+  // The variance of a floor reached through a relative pose: its own plus the constraint's, and the
+  // yaw's uncertainty swinging the step (first order).
+  const auto chained_var = [&](FloorId from,
+                               const Constraint& k) -> std::optional<Eigen::Vector2d> {
+    if (!var.count(from)) return std::nullopt;
+    const Eigen::Vector2d& v = var.at(from);
+    const double lever = k.z.translation().head<2>().squaredNorm();
+    return Eigen::Vector2d(v(0) + k.cov(0, 0),
+                           v(1) + std::max(k.cov(1, 1), k.cov(2, 2)) + v(0) * lever);
+  };
   bool grew = true;
   while (grew) {
     grew = false;
@@ -385,9 +400,11 @@ void propagate_initial_values(FusionContext& c) {
       if (!c.has_relative) continue;
       if (init.count(c.a) && !init.count(c.b)) {
         init[c.b] = init[c.a] * c.z;
+        if (const auto v = chained_var(c.a, c)) var[c.b] = *v;
         grew = true;
       } else if (init.count(c.b) && !init.count(c.a)) {
         init[c.a] = init[c.b] * c.z.inverse();
+        if (const auto v = chained_var(c.b, c)) var[c.a] = *v;
         grew = true;
       }
     }
@@ -434,6 +451,14 @@ void add_stacking_constraints(FusionContext& c) {
       so.allow_ambiguous =
           true;  // an ambiguous pose is no constraint, but it can still be a candidate
       const Pose4 chained = init[a].inverse() * init[b];
+      // How well the transitions placed one floor on the other (ADR-0088): the variances of both
+      // initial values, a's yaw swinging b.
+      if (c.init_var.count(a) && c.init_var.count(b)) {
+        const Eigen::Vector2d &va = c.init_var.at(a), &vb = c.init_var.at(b);
+        const double lever = chained.translation().head<2>().squaredNorm();
+        so.prior_yaw_sigma = std::sqrt(va(0) + vb(0));
+        so.prior_xy_sigma = std::sqrt(va(1) + vb(1) + va(0) * lever);
+      }
       const auto m = match_floor_structure(*cloud_a, *cloud_b, chained, so, &why);
       const std::string label = std::to_string(a) + "<->" + std::to_string(b);
       if (!m) {
@@ -460,6 +485,9 @@ void add_stacking_constraints(FusionContext& c) {
       Constraint c;
       c.kind = Constraint::Kind::Match;
       c.label = "stacking " + label;
+      // Said in the report: the structure alone would have been ambiguous.
+      if (m->ruled_out >= m->score / so.peak_ratio)
+        c.label += " (a pose the transitions rule out scored " + std::to_string(m->ruled_out) + ")";
       c.a = a;
       c.b = b;
       c.z = m->a_to_b;
@@ -623,7 +651,7 @@ Result<FusionResult> fuse(const MapData& map, const FusionOptions& opt) {
   const auto t0 = std::chrono::steady_clock::now();
   FusionResult res;
   if (map.floors.empty()) return Error{"the map has no floors"};
-  FusionContext c{map, opt, res, {}, {}, 0, {}, {}, {}, {}};
+  FusionContext c{map, opt, res, {}, {}, 0, {}, {}, {}, {}, {}};
   for (const auto& f : map.floors) {
     c.floors.push_back(f.metadata.id);
     if (f.metadata.altitude_m) c.altitude[f.metadata.id] = *f.metadata.altitude_m;

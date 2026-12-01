@@ -1798,3 +1798,36 @@ its own files untouched, and nothing for a map that cannot be fused. `config_tes
 `test_live_view.py`: the fused building is every floor placed by the fusion in its colour, with its warnings, and a
 saved fused map opens it in its tab. `test_viewer.py`: `strataslam/map_saved` reaches the view. `test_sim_export.py`:
 a profile with the option leaves `fused/` beside the map of a bag and the node says so.
+
+## ADR-0088 · The transitions decide a stacking that the structure alone leaves ambiguous
+
+The structural registration of two floors (ADR-0027) is used only when its best pose scores 1.25 times the best at a
+distinct pose (3 m or 6 degrees away) within 25 m and 30 degrees of the pose the transitions chained. Identical floors
+along a long straight corridor fit slid by a bay nearly as well: on a 25-minute Summit XL recording between two such
+floors the best scored 0.954 and the best elsewhere 0.764, a ratio of 1.249, and the stacking was left out. The two
+elevator rides that placed one floor on the other agreed within 0.5 m and 1.7 degrees: a pose metres along the
+corridor was ruled out by them.
+
+**Decision.** The fusion carries the variance of each floor's initial pose along the relative constraints that chained
+it (the yaw's uncertainty swinging the step), and the registration of a pair gets the variance of their relative pose.
+Within 3 sigmas of it (at least 1 m and 3 degrees), the best pose is chosen when it scores at least 1/1.25 of the best
+anywhere, and only poses also within that region compete with it; a pose outside that scores clearly better is the
+structure's answer, judged against every other as before. A floor placed by its height only has no variance and is
+registered as before. The report names a stacking so decided with the score of the pose it ruled out.
+
+**Why not narrow the search to the region.** Searched only there, a structure could confirm a transition that is wrong
+(the frame mix of ADR-0086 put a ride 1.45 m off) and the fusion could no longer reject it; searched as before and
+only judged in the region, a pose the structure clearly prefers elsewhere still wins or is refused.
+
+**Evidence** (offline). *Scenarios* over seeds 1001-1020: the same passes and failures; S07's fused rotation error
+0.092 degrees on average instead of 0.12 (worst 0.25 instead of 0.78), S11's without anchors 0.13 m and 0.66 degrees
+instead of 0.22 m and 1.34 degrees. *Elevator-VIGS* (its 32 maps fused): the stacking is used in 13, none before; the
+simulated sequences' ATE against their truth sums 4.91 m instead of 4.99 m (none worse by more than 0.01 m), the real
+ones' against the rig's LIO 31.00 m instead of 30.99 m (Station3 0.11 m better, Campus3 0.14 m worse); the heights
+are the same (the stacking leaves z to the transitions and the barometer). *Summit XL recordings*: the stacking is used
+in four of five, the floor above laid on the one below within 0.5 degrees instead of 1.
+
+**Tests.** `stacking_test.cpp`: a corridor of identical bays is matched where the transitions put it, the bay beside
+ruled out; between two bays, outside what the transitions allow, it stays ambiguous; with a loose prior nothing is
+ruled out. `fusion_test.cpp`: two floors of that corridor joined by a ramp measured within centimetres are stacked,
+and not when the ramp is known to metres.

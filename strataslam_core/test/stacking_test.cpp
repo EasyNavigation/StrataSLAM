@@ -150,3 +150,43 @@ TEST(SameLevel, FloorsWithDifferentStructureAreNotCandidates) {
   const Pose4 near(0.0, Eigen::Vector3d(0, 0, 1.0));
   EXPECT_FALSE(same_level_candidate(0, building(), 1, other, near).has_value());
 }
+
+// A long corridor matches itself slid by a column (ADR-0088). The transitions that placed one floor
+// on the other say how far off that placement can be: a pose they rule out competes no more, and
+// the match is made. They never make one the structure does not: when the best pose lies outside
+// what they allow, it is judged against every other, as without them.
+TEST(FloorStacking, TheTransitionsRuleOutThePosesTheyExclude) {
+  PointCloud corridor;  // as above: two long walls and identical columns every 4 m
+  wall(corridor, 0, 0, 60, 0);
+  wall(corridor, 0, 6, 60, 6);
+  for (double x = 2; x < 60; x += 4) wall(corridor, x, 3, x + 0.5, 3);
+  PointCloud middle;
+  for (const auto& p : corridor.points)
+    if (p.x() >= 10 && p.x() <= 50) middle.points.push_back(p);
+  StackingOptions o;
+  o.prior_xy_sigma = 0.2;    // m: a ride's relative pose
+  o.prior_yaw_sigma = 0.03;  // rad
+  std::string why;
+  const auto near =
+      match_floor_structure(corridor, middle, Pose4(0.01, Eigen::Vector3d(0.4, 0, 3)), o, &why);
+  ASSERT_TRUE(near.has_value()) << why;
+  EXPECT_FALSE(near->ambiguous);
+  // Where it puts the middle of the stretch seen (a long thin structure trades a little yaw for a
+  // sideways shift at its origin, 30 m away): on itself, and not a column along.
+  const Eigen::Vector3d centre = near->a_to_b.act(Eigen::Vector3d(30, 3, 0));
+  EXPECT_NEAR(centre.x(), 30.0, 0.3);
+  EXPECT_NEAR(centre.y(), 3.0, 0.3);
+  EXPECT_LT(std::abs(near->a_to_b.theta()), 1.5 * M_PI / 180.0);
+  EXPECT_GT(near->ruled_out, near->score / o.peak_ratio);  // the column beside it, ruled out
+  // Between two columns: both lie outside what the transitions allow (1 m), the best one is judged
+  // against the other.
+  const auto between =
+      match_floor_structure(corridor, middle, Pose4(0, Eigen::Vector3d(2.0, 0, 3)), o, &why);
+  EXPECT_FALSE(between.has_value());
+  EXPECT_NE(why.find("ambiguous"), std::string::npos) << why;
+  // A loose prior (a floor placed through an unmeasured change) rules nothing out.
+  o.prior_xy_sigma = 30.0;
+  o.prior_yaw_sigma = 1.0;
+  EXPECT_FALSE(
+      match_floor_structure(corridor, middle, Pose4(0, Eigen::Vector3d(0.4, 0, 3)), o, &why));
+}

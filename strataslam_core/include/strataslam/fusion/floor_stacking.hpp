@@ -29,12 +29,24 @@ struct StackingOptions {
   double exclusion_deg = 6.0;    ///< ... or turned by more than this from the best pose
   bool allow_ambiguous = false;  ///< return the best pose flagged `ambiguous` instead of refusing
                                  ///< (to report candidates)
+  /// How far the initial relative pose can be off, one sigma (unset: unknown), as the transitions
+  /// that chained it measured it. When the best pose lies within `prior_sigmas` of them of the
+  /// initial one, a pose outside that region competes no more: the transitions rule it out. It
+  /// never makes a match where there was none, and a best pose outside the region is judged
+  /// against every other, as without it (ADR-0088).
+  std::optional<double> prior_xy_sigma;   ///< m
+  std::optional<double> prior_yaw_sigma;  ///< rad
+  double prior_sigmas = 3.0;
+  double prior_min_xy = 1.0;       ///< m: the region is never narrower than this ...
+  double prior_min_yaw_deg = 3.0;  ///< ... nor than this
 };
 
 struct StackingMatch {
   Pose4 a_to_b;      ///< pose of floor b's frame in floor a's frame (the height is the initial one)
   double score = 0;  ///< fraction of the smaller structure explained by the other floor
-  double runner_up = 0;    ///< best score at a distinct pose
+  double runner_up = 0;  ///< best score at a distinct pose (the prior allows, when it decided)
+  /// The best score at a distinct pose the prior ruled out (0: none, or no prior used).
+  double ruled_out = 0;
   bool ambiguous = false;  ///< only with `allow_ambiguous`: another pose scores almost as well
   int cells_a = 0, cells_b = 0;
   Eigen::Matrix4d covariance =

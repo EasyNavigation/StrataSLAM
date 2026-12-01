@@ -8,6 +8,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <random>
 
 #include "strataslam/fusion/factors4.hpp"
@@ -393,18 +394,21 @@ PointCloud asymmetric_building() {
 }
 
 /// Two floors joined by one ramp that the odometry measured as `dz` m high; floor 1 sees the same
-/// structure.
-MapData two_floors(double dz) {
+/// structure (`seen`: what of floor 0's it saw, all of it by default). `sigma`: the ramp's relative
+/// pose, one sigma of each component.
+MapData two_floors(double dz, const PointCloud& a = asymmetric_building(),
+                   const std::function<bool(const Eigen::Vector3f&)>& seen = {},
+                   double sigma = 0.01) {
   MapData map;
   const Pose4 rel(0.05, Vector3d(2.0, -1.0, dz));
-  const PointCloud a = asymmetric_building();
   PointCloud b;  // floor a's structure as seen from floor b's frame
   const Pose4 inv = rel.inverse();
   const double cs = std::cos(inv.theta()), sn = std::sin(inv.theta());
   for (const auto& p : a.points)
-    b.points.emplace_back(static_cast<float>(cs * p.x() - sn * p.y() + inv.translation().x()),
-                          static_cast<float>(sn * p.x() + cs * p.y() + inv.translation().y()),
-                          p.z());
+    if (!seen || seen(p))
+      b.points.emplace_back(static_cast<float>(cs * p.x() - sn * p.y() + inv.translation().x()),
+                            static_cast<float>(sn * p.x() + cs * p.y() + inv.translation().y()),
+                            p.z());
   for (int f = 0; f < 2; ++f) {
     FloorData fd;
     fd.metadata.id = f;
@@ -425,12 +429,49 @@ MapData two_floors(double dz) {
   t.relative = std::array<double, 4>{rel.theta(), rel.translation().x(), rel.translation().y(),
                                      rel.translation().z()};
   t.continuous_tracking = true;
-  t.covariance = Eigen::Matrix4d::Identity() * 1e-4;
+  t.covariance = Eigen::Matrix4d::Identity() * sigma * sigma;
   map.transitions.push_back(t);
   return map;
 }
 
 }  // namespace
+
+// Identical floors of a long corridor (ADR-0088): their structure fits slid by a column too, which
+// a ramp measured within centimetres rules out, so it stacks them; placed by a transition known to
+// metres, it is still ambiguous and not used.
+TEST(Fusion, TheTransitionsDecideAStackingTheStructureAloneLeavesAmbiguous) {
+  PointCloud corridor;
+  const auto wall = [&](double x0, double y0, double x1, double y1) {
+    const double len = std::hypot(x1 - x0, y1 - y0);
+    for (double s = 0; s <= len; s += 0.05)
+      for (double z = 0.5; z <= 2.5; z += 0.5)
+        corridor.points.emplace_back(static_cast<float>(x0 + (x1 - x0) * s / len),
+                                     static_cast<float>(y0 + (y1 - y0) * s / len),
+                                     static_cast<float>(z));
+  };
+  wall(0, 0, 60, 0);
+  wall(0, 6, 60, 6);
+  for (double x = 2; x < 60; x += 4) wall(x, 3, x + 0.5, 3);
+  const auto middle = [](const Eigen::Vector3f& p) { return p.x() >= 10 && p.x() <= 50; };
+  FusionOptions opt;
+  opt.floor_height_prior = std::nullopt;
+  const auto measured = fuse(two_floors(3.0, corridor, middle), opt);
+  ASSERT_TRUE(measured.ok());
+  bool stacked = false;
+  for (const auto& c : measured.value().constraints)
+    stacked = stacked || (c.kind == "cross_floor_match" &&
+                          c.label.find("rule out") != std::string::npos && c.accepted);
+  EXPECT_TRUE(stacked) << measured.value().report_yaml();
+  for (const auto& w : measured.value().warnings)
+    EXPECT_EQ(w.find("ambiguous"), std::string::npos) << w;
+  EXPECT_NEAR(measured.value().floor_to_map.at(1).translation().x(), 2.0, 0.3);
+  const auto loose = fuse(two_floors(3.0, corridor, middle, 5.0), opt);
+  ASSERT_TRUE(loose.ok());
+  bool said = false;
+  for (const auto& w : loose.value().warnings)
+    said = said || w.find("ambiguous") != std::string::npos;
+  EXPECT_TRUE(said);
+}
 
 TEST(Fusion, ADeclaredSameLevelBringsTheTwoFloorsToTheSameHeight) {
   const MapData map =

@@ -32,6 +32,12 @@ constraint of all, and the report says so (`odometry_placement`): give anchors t
 `global_cloud.pcd` and `fusion_report.yaml` (accepted/rejected constraints, residuals, marginal sigma of
 every floor, warnings such as "floor 2 has no usable rotation constraint").
 
+The structure of every pair of floors (their walls, between 0.4 and 3 m above the floor) is registered too, and laid
+on each other when the fit is unambiguous (ADR-0027): identical floors along a long corridor also fit slid by a
+bay, and the transitions decide between such poses when they rule all but one out (ADR-0088). The report lists the
+stacking it used (`stacking 0<->1`, with the score of the pose the transitions ruled out) and says why it did not use
+one (`ambiguous`, `do not overlap enough`). `--stacking off` leaves it out.
+
 ## Anchors
 
 Structural points that look the same from several floors (elevator door frame, shaft corners), measured in
