@@ -14,6 +14,13 @@
   by a bay) when the transitions rule those other poses out: they carry their uncertainty to the registration, which
   judges the ambiguity among the poses they allow (ADR-0088).
 
+### Fixed
+
+- `strataslam.launch.py` included in another launch that ends with a Shutdown event: the exit of the SLAM container
+  (or of the viewer) emitted a second one, launch_ros shut its ROS adapter down twice and `ros2 launch` ended with
+  "Cannot shutdown a ROS adapter that is not running" and exit code 1. The launch no longer acts on those exits when
+  it is already ending.
+
 ## [0.3.1] - 2026-11-30
 
 ### Fixed

@@ -423,6 +423,15 @@ def test_without_a_slam_closing_the_window_just_ends(life) -> None:  # type: ign
 
 
 def test_the_launch_waits_for_the_viewer_and_ends_with_it() -> None:
+    launch = _launch_module()
+    assert launch.VIEWER_ONLY == viewer_mod.VIEWER_ONLY
+    assert launch.ends_on_slam_exit(viewer_running=False)  # no window: the launch ends with the SLAM, as before
+    assert not launch.ends_on_slam_exit(viewer_running=True)  # the window stays, to look at the result
+    assert launch.ends_on_viewer_exit(0)  # closed after the SLAM, or "stop the SLAM": everything ends
+    assert not launch.ends_on_viewer_exit(viewer_mod.VIEWER_ONLY)  # only the viewer was closed: the SLAM goes on
+
+
+def _launch_module():
     import importlib.util
 
     from ament_index_python.packages import get_package_share_directory
@@ -432,11 +441,41 @@ def test_the_launch_waits_for_the_viewer_and_ends_with_it() -> None:
     assert spec and spec.loader
     launch = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(launch)
-    assert launch.VIEWER_ONLY == viewer_mod.VIEWER_ONLY
-    assert launch.ends_on_slam_exit(viewer_running=False)  # no window: the launch ends with the SLAM, as before
-    assert not launch.ends_on_slam_exit(viewer_running=True)  # the window stays, to look at the result
-    assert launch.ends_on_viewer_exit(0)  # closed after the SLAM, or "stop the SLAM": everything ends
-    assert not launch.ends_on_viewer_exit(viewer_mod.VIEWER_ONLY)  # only the viewer was closed: the SLAM goes on
+    return launch
+
+
+def test_a_launch_already_ending_is_not_shut_down_twice() -> None:
+    """A parent launch that includes this one and emits Shutdown ends the container and the viewer: their exit
+    handlers must not emit a second Shutdown (launch_ros would shut its ROS adapter down twice and `ros2 launch`
+    would exit with 1). Before that, they end the launch as the exit rules say."""
+    from launch import LaunchContext
+    from launch.actions import EmitEvent, LogInfo
+    from launch.events import Shutdown
+
+    launch = _launch_module()
+    context = LaunchContext()
+    viewer_exited = types.SimpleNamespace(returncode=0)
+
+    def emits_shutdown(actions) -> bool:
+        return any(isinstance(a, EmitEvent) and isinstance(a.event, Shutdown) for a in actions or [])
+
+    # Running: the SLAM's exit ends the launch without a viewer and waits for an open one; closing the viewer ends it.
+    assert emits_shutdown(launch.container_exit_handler({"value": False})(None, context))
+    waits = launch.container_exit_handler({"value": True})(None, context)
+    assert not emits_shutdown(waits) and isinstance(waits[0], LogInfo)
+    viewer_running = {"value": True}
+    assert emits_shutdown(launch.viewer_exit_handler(viewer_running)(viewer_exited, context))
+    assert not viewer_running["value"]
+    only_viewer = types.SimpleNamespace(returncode=viewer_mod.VIEWER_ONLY)
+    assert not emits_shutdown(launch.viewer_exit_handler({"value": True})(only_viewer, context))
+
+    # Already ending: nothing, and the viewer is still known as closed.
+    context._set_is_shutdown(True)
+    assert launch.container_exit_handler({"value": False})(None, context) is None
+    viewer_running = {"value": True}
+    killed = types.SimpleNamespace(returncode=-signal.SIGINT)  # ended by the parent's shutdown, not by its user
+    assert launch.viewer_exit_handler(viewer_running)(killed, context) is None
+    assert not viewer_running["value"]
 
 
 def test_where_the_node_saved_the_map_is_passed_to_the_view(viewer) -> None:

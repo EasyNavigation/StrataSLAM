@@ -39,6 +39,37 @@ def ends_on_viewer_exit(returncode: int | None) -> bool:
     return returncode != VIEWER_ONLY
 
 
+def container_exit_handler(viewer_running: dict):
+    """What the launch does when the SLAM container exits: end with it, or wait for the viewer (ends_on_slam_exit).
+    Nothing when the launch is already ending (Ctrl+C, or a parent launch that includes this one emitted Shutdown):
+    a second Shutdown would make launch_ros shut its ROS adapter down twice, and `ros2 launch` would end with
+    "Cannot shutdown a ROS adapter that is not running" and exit code 1."""
+
+    def on_exit(event, context):  # type: ignore[no-untyped-def]
+        if context.is_shutdown:
+            return None
+        if ends_on_slam_exit(viewer_running["value"]):
+            return [EmitEvent(event=Shutdown(reason="strataslam container exited"))]
+        return [LogInfo(msg="the SLAM has ended: close the viewer window, or press Ctrl+C, to end")]
+
+    return on_exit
+
+
+def viewer_exit_handler(viewer_running: dict):
+    """What the launch does when the viewer exits (ends_on_viewer_exit); nothing when the launch is already ending,
+    whose signal ended the viewer (see container_exit_handler)."""
+
+    def on_exit(event, context):  # type: ignore[no-untyped-def]
+        viewer_running["value"] = False
+        if context.is_shutdown:
+            return None
+        if ends_on_viewer_exit(event.returncode):
+            return [EmitEvent(event=Shutdown(reason="viewer closed"))]
+        return [LogInfo(msg="the viewer was closed; the SLAM goes on (Ctrl+C stops it and saves the map)")]
+
+    return on_exit
+
+
 def _launch_setup(context, *args, **kwargs):
     profile = os.path.expanduser(LaunchConfiguration("profile").perform(context))
     errors, warnings = validate_profile(profile)
@@ -108,21 +139,11 @@ def _launch_setup(context, *args, **kwargs):
     # refused to run as a duplicate). Without this, a container that exits before its answer to the node load
     # reaches the launch (a race in the ROS 2 service layer) leaves `ros2 launch` waiting for that answer.
     viewer_running = {"value": viewer is not None}
-
-    def on_container_exit(event, context):  # type: ignore[no-untyped-def]
-        if ends_on_slam_exit(viewer_running["value"]):
-            return [EmitEvent(event=Shutdown(reason="strataslam container exited"))]
-        return [LogInfo(msg="the SLAM has ended: close the viewer window, or press Ctrl+C, to end")]
-
-    handlers = [RegisterEventHandler(OnProcessExit(target_action=container, on_exit=on_container_exit))]
+    handlers = [RegisterEventHandler(OnProcessExit(target_action=container,
+                                                   on_exit=container_exit_handler(viewer_running)))]
     if viewer is not None:
-        def on_viewer_exit(event, context):  # type: ignore[no-untyped-def]
-            viewer_running["value"] = False
-            if ends_on_viewer_exit(event.returncode):
-                return [EmitEvent(event=Shutdown(reason="viewer closed"))]
-            return [LogInfo(msg="the viewer was closed; the SLAM goes on (Ctrl+C stops it and saves the map)")]
-
-        handlers.append(RegisterEventHandler(OnProcessExit(target_action=viewer, on_exit=on_viewer_exit)))
+        handlers.append(RegisterEventHandler(OnProcessExit(target_action=viewer,
+                                                           on_exit=viewer_exit_handler(viewer_running))))
     return actions + [container] + handlers
 
 
