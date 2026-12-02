@@ -1831,3 +1831,43 @@ in four of five, the floor above laid on the one below within 0.5 degrees instea
 ruled out; between two bays, outside what the transitions allow, it stays ambiguous; with a loose prior nothing is
 ruled out. `fusion_test.cpp`: two floors of that corridor joined by a ramp measured within centimetres are stacked,
 and not when the ramp is known to metres.
+
+## ADR-0089 · A ground robot's sustained turn is taken out of the IMU's gravity
+
+The IMU's gravity (ADR-0058, ADR-0083) is the specific force low-passed over a second and followed with a 10 s time
+constant: a robot's own accelerations average out. A turn held longer than that does not: a car up the spiral ramp of a
+car park (Odyssey's ParkingGarage1: an Ouster OS1-128 and an automotive IMU, a navigation-grade reference) turns at
+25 deg/s at 5 m/s for half a minute, 2 m/s^2 towards the centre, and the accelerometer's vertical leaned 11-13 degrees
+into the turn while the ramp is 3.5 degrees. The LiDAR, its roll and pitch bounded by that vertical, climbed the spiral
+as 21 m for 14 and never came back down to the floor it started on (height error 8.6 m RMSE). Without the IMU the
+same run was right within 0.8 m.
+
+**Decision.** On a ground robot the odometry gives the turn's centripetal acceleration, w x v of the base's mean rate
+and velocity over its last five frames (base frame), to the gravity tracker. Once a turn above 0.3 m/s^2 has lasted
+3 s it is taken out of the specific force. Before the IMU's heading on the base has been learned (a TF turned half
+around would read the turn the other way) it is never taken out: while it is large the accelerometer does not correct
+the vertical, which the gyroscope carries, and the low-pass takes none of those samples. A hand-held or flying sensor
+is left as it was.
+
+**Why not every turn, or every platform.** On Elevator-VIGS (hand-held) every variant tried moved the sequences both
+ways and opened a false level, with no gain in all: taking out the gyroscope's rate of the moment times the
+odometry's velocity (which lags it) gave a simulated ATE sum of 6.81 m for 3.75; the mean turn, 4.50; holding the
+accelerometer back through every large turn let the real rigs' MEMS gyroscope bias tilt the vertical (real sum 26.1 m
+for 8.15); taking out only sustained turns, 9.00 m with a false level. A person's turns are short and the time
+constant averages them; a vehicle's are the ones that last. A drone's coordinated turn would need it too, but there is
+no data to check it: left open.
+
+**Evidence** (offline, one thread). *Odyssey ParkingGarage1*: the spiral climbs 12.2 m (reference 12.3 there, 14.3 at
+the top deck), the descent comes back to the start floor (-13.7 m), height error 0.90 m RMSE and 1.7 m at worst
+instead of 8.6 and 12.4; *ParkingGarage2* and *3*: 0.48 and 0.74 m instead of 8.8 and 8.7, back on the start floor (they ended
+13 m above it, a fourth level opened); *UndergroundCarPark1* (within 1 m of flat): the same, one level. *Elevator-VIGS* (32 sequences): identical to before. *Scenarios* over seeds 1001-1020: 306/320
+as before, the same failures. *Summit XL recordings* (ground robot, 0.5 m/s): prueba_00, the elevator ride and the
+hand-held portable rig unchanged; prueba_03's last ramp -2.88 m instead of -2.78; on the six recordings of an elevator
+and ramp campaign between two identical floors (and a third) the marks' heights are as before or better, none worse
+by more than 0.06 m, no floor collapsed in any.
+
+**Tests.** `imu_mount_test.cpp`: a turn held a minute leans the tracker unless taken out, and a turn given once a
+minute before does not count; a short turn is left as before even with a wrong estimate; not aligned, a fast turn
+holds the accelerometer back. `turning_car_test.cpp`: a car circles a hall at 5 m/s for half a minute through the whole
+pipeline; without this the flat circle climbed 6.4 m tilted 4.4 degrees (20 m and 6.5 degrees in a minute), now it
+stays within 0.3 m and 1 degree.

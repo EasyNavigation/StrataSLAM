@@ -112,18 +112,22 @@ class ImuMount {
 /// The integral term estimates the gyroscope's bias, which a long time constant would otherwise
 /// turn into a fixed tilt (bias times tau). During the first `settle_s` the time constant is short;
 /// if the body was at rest then, the bias is the gyroscope's mean and `up` is ready at once, else
-/// only once the integral term has had three time constants to converge.
+/// only once the integral term has had three time constants to converge. A turn held longer than
+/// the time constant is not averaged out: given the body's velocity, its centripetal acceleration
+/// is taken out of the specific force (set_turn_acceleration).
 class GravityTracker {
  public:
   explicit GravityTracker(double tau_s = 10.0, double settle_s = 1.0)
       : tau_s_(tau_s), settle_s_(settle_s) {}
   /// A sample already in the base frame, with its accelerometer corrected (sign and scale).
-  void add(Timestamp stamp, const Eigen::Vector3d& accel_base, const Eigen::Vector3d& gyro_base);
+  void add(Timestamp stamp, const Eigen::Vector3d& specific_force,
+           const Eigen::Vector3d& gyro_base);
   /// Up in the base frame, once it can be trusted (see the class).
   std::optional<Eigen::Vector3d> up() const;
   void reset() {
     up_.reset();
     lp_.reset();
+    turn_.reset();
     bias_.setZero();
     first_ = last_ = 0;
     gyro_sum_.setZero();
@@ -138,7 +142,30 @@ class GravityTracker {
     if (lp_) lp_ = dR * *lp_;
     bias_ = dR * bias_;
     gyro_sum_ = dR * gyro_sum_;
+    // The turn stays: the odometry gives it in the base frame, the samples' frame from now on.
   }
+  /// The centripetal acceleration of the body's turn (base frame, m/s^2), w x v of its mean rate
+  /// and velocity over the last half second by the odometry, at `stamp`, for the samples within
+  /// kTurnHold of it. A car on a spiral ramp, 25 deg/s at 5 m/s, feels 2 m/s^2 sideways for as long
+  /// as the spiral lasts, longer than the time constant, and up leaned 11-13 deg into the turn: the
+  /// LiDAR, bounded by it, climbed 21 m for 14 (ADR-0089). Once a turn above kTurnAccel has lasted
+  /// kSustained, it is taken out of the specific force. A shorter one (a corner walked) is left to
+  /// the time constant as before: taken out, the estimate's own noise cost more than it gave, and
+  /// holding the accelerometer back through them let a real MEMS gyroscope's bias tilt up
+  /// (Elevator-VIGS). `aligned` false: the samples' frame may be turned from the base's (a ground
+  /// robot's IMU heading not learned yet), so nothing is taken out; while the turn is above
+  /// kTurnAccel the accelerometer does not correct up, which the gyroscope carries.
+  void set_turn_acceleration(Timestamp stamp, const Eigen::Vector3d& a_base, bool aligned = true) {
+    const bool large = a_base.norm() > kTurnAccel;
+    const bool going_on = turn_ && stamp - turn_stamp_ <= kTurnHold && turn_->norm() > kTurnAccel;
+    if (large && !going_on) turn_start_ = stamp;
+    turn_ = a_base;
+    turn_stamp_ = stamp;
+    turn_aligned_ = aligned;
+  }
+  static constexpr Timestamp kTurnHold = 500'000'000;     ///< ns
+  static constexpr double kTurnAccel = 0.3;               ///< m/s^2: 1.7 deg of lean
+  static constexpr Timestamp kSustained = 3'000'000'000;  ///< ns
   /// The accelerometer's offset changed by what moves up by `d` (base frame, small): up follows at
   /// once instead of over three time constants, its gyroscope bias undisturbed.
   void shift_up(const Eigen::Vector3d& d) {
@@ -158,6 +185,9 @@ class GravityTracker {
   bool still_ = true;         // at rest so far during the settling
   bool static_start_ = true;  // it was, once settled
   Timestamp first_ = 0, last_ = 0;
+  std::optional<Eigen::Vector3d> turn_;        // the turn's acceleration (set_turn_acceleration)
+  Timestamp turn_stamp_ = 0, turn_start_ = 0;  // the turn's last value, and since when it is large
+  bool turn_aligned_ = true;
 };
 
 /// The IMU's up against the floors the LiDAR sees, in the base frame, over a sliding window of

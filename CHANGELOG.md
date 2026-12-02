@@ -16,6 +16,11 @@
 
 ### Fixed
 
+- A ground robot turning for long at speed (a car up a spiral ramp: 25 deg/s at 5 m/s) leaned the IMU's gravity
+  11-13 degrees into the turn, and the LiDAR, bounded by it, climbed 21 m for 14 on a recorded car park. A turn
+  sustained for 3 s now has its centripetal acceleration, from the odometry's mean rate and velocity, taken out of
+  it; while the IMU's heading on the base is not learned yet, a fast turn holds the accelerometer back instead.
+  Hand-held and flying sensors are unchanged (ADR-0089).
 - `strataslam.launch.py` included in another launch that ends with a Shutdown event: the exit of the SLAM container
   (or of the viewer) emitted a second one, launch_ros shut its ROS adapter down twice and `ros2 launch` ended with
   "Cannot shutdown a ROS adapter that is not running" and exit code 1. The launch no longer acts on those exits when

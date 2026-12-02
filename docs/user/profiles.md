@@ -75,7 +75,10 @@ Rules (validated before anything starts, all errors reported at once as `config 
   the driver are wrong (ADR-0044). It bounds the camera tracking's roll and pitch by gravity. `imu.floor_changes:
   false` keeps it to that (no elevator detection by vertical acceleration). On a ground robot that rides elevators,
   `true` measures the rides: a cabin carries the robot standing still, so the IMU measures a ride only while the base
-  does not travel, and its vibration while driving is ignored (ADR-0070).
+  does not travel, and its vibration while driving is ignored (ADR-0070). On a ground robot, the
+  centripetal acceleration of a turn sustained for 3 s, from the odometry's rate and speed, is taken out of its
+  gravity: a car round a spiral ramp feels 2 m/s² sideways for as long as the spiral lasts, which would lean the
+  vertical 12 degrees (ADR-0089).
 - `imu.accel_bias` is the accelerometer's offset: `[x, y, z]` (m/s², in the IMU's own frame) subtracted from every
   sample, `auto` (the default) or `false`. An uncalibrated MEMS accelerometer (an OAK-D Lite's BMI270: 0.3 m/s²)
   gives a gravity tilted by 1-2 deg, and since the IMU bounds the LiDAR's roll and pitch, every metre walked then

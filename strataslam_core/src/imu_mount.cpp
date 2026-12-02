@@ -3,6 +3,7 @@
 #include <Eigen/SVD>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <vector>
 
 #include "strataslam/sensors/barometer.hpp"  // kStandardGravity
@@ -161,8 +162,18 @@ std::optional<ImuMount::Estimate> ImuMount::estimate() const {
   return e;
 }
 
-void GravityTracker::add(Timestamp stamp, const Eigen::Vector3d& accel_base,
+void GravityTracker::add(Timestamp stamp, const Eigen::Vector3d& specific_force,
                          const Eigen::Vector3d& gyro_base) {
+  // A sustained turn is taken out of the specific force; a large one, when it cannot be, holds the
+  // accelerometer back (set_turn_acceleration).
+  Eigen::Vector3d accel_base = specific_force;
+  bool turning = false;
+  if (turn_ && std::abs(stamp - turn_stamp_) <= kTurnHold && turn_->norm() > kTurnAccel) {
+    if (!turn_aligned_)
+      turning = true;
+    else if (stamp - turn_start_ >= kSustained)
+      accel_base -= *turn_;
+  }
   const double n = accel_base.norm();
   const bool at_rest = std::abs(n - kStandardGravity) < kAccelTolerance * kStandardGravity;
   if (!up_) {
@@ -194,10 +205,12 @@ void GravityTracker::add(Timestamp stamp, const Eigen::Vector3d& accel_base,
   // was tilted by the gait's own fore-and-aft acceleration (ADR-0083).
   if (!lp_) lp_ = accel_base;
   *lp_ -= w.cross(*lp_) * dt;
-  *lp_ += (accel_base - *lp_) * std::min(1.0, dt / kLowPassS);
+  // Held back by a turn, it takes none of the turn's samples either: they would correct up as the
+  // turn ended (a 1.5 s turn left 0.3 deg of lean, none without holding back).
+  if (!turning) *lp_ += (accel_base - *lp_) * std::min(1.0, dt / kLowPassS);
   const double nl = lp_->norm();
   const bool lp_at_rest = std::abs(nl - kStandardGravity) < kAccelTolerance * kStandardGravity;
-  if (at_rest && lp_at_rest) {
+  if (at_rest && lp_at_rest && !turning) {
     const Eigen::Vector3d e = (*lp_ / nl).cross(*up_);
     w += kp * e;
     bias_ -= ki * e * dt;

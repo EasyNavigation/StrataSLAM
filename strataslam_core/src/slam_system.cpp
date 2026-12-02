@@ -55,6 +55,10 @@ struct SlamSystem::Impl {
   // sum of w x v dt, sum of up dt.
   std::optional<Eigen::Vector3d> win_v0, last_v;
   std::deque<Eigen::Vector3d> recent_v;  // the last per-frame velocities: their mean is last_v
+  // The base's rate and velocity of the last frames for the gravity tracker (track_turn), and the
+  // stamp of the frame before (0 after a loss or a restart).
+  std::deque<std::pair<Eigen::Vector3d, Eigen::Vector3d>> vel_recent;
+  Timestamp vel_stamp = 0;
   Eigen::Vector3d win_w_x_v = Eigen::Vector3d::Zero(), win_up = Eigen::Vector3d::Zero();
   std::vector<ImuSample> imu_since_update;
   // A LiDAR with a camera: the frames of the last half second, for each keyframe's image (its
@@ -557,6 +561,36 @@ struct SlamSystem::Impl {
       return;
     }
     for (const auto& m : recent) use_imu(m);
+  }
+
+  /// A ground robot's turn, w x v of its mean rate and velocity over the last five frames by the
+  /// odometry (base frame), to the gravity tracker: a sustained one is taken out of the specific
+  /// force (ADR-0089). Means of the same frames: the gyroscope's rate of the moment, times a
+  /// velocity that lags it, was noise. Taken out only while the IMU's mounting can be trusted for
+  /// it, once its heading on the base has been learned (a TF turned half around reads the turn's
+  /// acceleration the other way, and taking it out would double it); until then a fast turn only
+  /// holds the accelerometer back (on the synthetic car, 9 s of turning before the heading was
+  /// learned left a 2 deg lean, a minute to fade). Not for a hand-held or flying sensor: on
+  /// Elevator-VIGS every way of taking its turns out or holding the accelerometer back moved the
+  /// sequences both ways and opened a false level, with no gain in all.
+  void track_turn(const FrontendResult& r, Timestamp stamp) {
+    if (cfg.robot.platform != Platform::Ground) return;
+    const double dt = (stamp - vel_stamp) * 1e-9;
+    if (vel_stamp == 0 || dt <= 1e-3 || dt > 0.5) {
+      vel_recent.clear();
+    } else {
+      vel_recent.push_back(
+          {gtsam::Rot3::Logmap(r.delta.rotation()) / dt, r.delta.translation() / dt});
+      if (vel_recent.size() > 5) vel_recent.pop_front();
+      Eigen::Vector3d w = Eigen::Vector3d::Zero(), v = Eigen::Vector3d::Zero();
+      for (const auto& [wi, vi] : vel_recent) {
+        w += wi;
+        v += vi;
+      }
+      const double n = static_cast<double>(vel_recent.size());
+      gravity.set_turn_acceleration(stamp, (w / n).cross(v / n), imu_trusted && imu_learned);
+    }
+    vel_stamp = stamp;
   }
 
   /// The odometry turned the base between the last valid pose and this one: summed over about a
@@ -1636,6 +1670,7 @@ struct SlamSystem::Impl {
     held_drift = heading_drift();
     heading_obs.clear();  // another frame
     scan_poses.clear();
+    vel_stamp = 0;  // the first increment after a restart is not the body's motion
     last_pose = restart;
     last_pose_stamp = frame_stamp;
     restart_stamp = frame_stamp;
@@ -1664,6 +1699,7 @@ struct SlamSystem::Impl {
 
   void handle_lost(Timestamp stamp) {
     last_fe_stamp = 0;   // the next rotation for the IMU mounting starts at the next valid pose
+    vel_stamp = 0;       // and the next turn for the gravity tracker
     scan_poses.clear();  // the motion while lost is not known
     if (lost_since == 0) lost_since = stamp;
     const double lost_s = (stamp - lost_since) * 1e-9;
@@ -2096,6 +2132,7 @@ void SlamSystem::add_rgbd(const RgbdFrame& f) {
   s.last_pose_stamp = f.stamp;
   if (r.quality.state == TrackingState::Good) s.last_good = {f.stamp, r.T_odom_base};
   s.learn_imu_mounting(r, f.stamp);
+  s.track_turn(r, f.stamp);
   s.feed_manager(r, f.stamp);
   if (r.is_keyframe) {
     const VisualKeyframeData& kd = s.visual_fe->last_keyframe();
@@ -2189,6 +2226,7 @@ void SlamSystem::add_lidar(const LidarScan& scan) {
   s.last_pose_stamp = scan.stamp;
   if (r.quality.state == TrackingState::Good) s.last_good = {scan.stamp, r.T_odom_base};
   s.learn_imu_mounting(r, scan.stamp);
+  s.track_turn(r, scan.stamp);
   s.feed_manager(r, scan.stamp);
   // Also in a confined scan: a sensor put on the floor sees only what is near (a recorded walk:
   // 17 s unseen, the put-down closed as a ramp and a level). In a cabin the odometry
