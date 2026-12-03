@@ -2,6 +2,8 @@
 
 #include <map>
 #include <memory>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include "strataslam/backend/floor_graph.hpp"
@@ -74,6 +76,15 @@ class Backend {
   /// relocalization puts them. The odometry between them is unchanged.
   void correct_session(SessionId session, const gtsam::Pose3& T_odom_session);
 
+  /// A floor reached again, with the odometry's height drifted since it was last on it: the
+  /// keyframes of `session` that join `floor` from now on are raised by `dz` in its frame (lowered
+  /// when negative), the odometry between them unchanged. Replaces an earlier shift of the pair.
+  void level_floor_session(FloorId floor, SessionId session, double dz);
+  /// The height in `floor`'s frame at which a keyframe of `session` at `T_odom_base` would join it,
+  /// before any level_floor_session shift; none while the floor has no graph.
+  std::optional<double> floor_height(FloorId floor, SessionId session,
+                                     const gtsam::Pose3& T_odom_base) const;
+
   /// A new session's odometry starts after `blind_s` seconds in which it saw nothing (a tracking
   /// loss), or 0 when it was restarted at a pose it followed (a ride the odometry did not see the
   /// height of). A bridge into a session links across the blind time of the sessions in between:
@@ -112,7 +123,10 @@ class Backend {
   std::vector<KeyframeId> order_;
   std::vector<AcceptedLoop> loops_;
   std::map<SessionId, gtsam::Pose3> session_correction_;  ///< see correct_session
-  std::map<SessionId, double> session_blind_s_;           ///< see start_session
+  /// The odometry pose of a keyframe of `session`, with the session's correction.
+  gtsam::Pose3 corrected(SessionId session, const gtsam::Pose3& T_odom_base) const;
+  std::map<SessionId, double> session_blind_s_;                  ///< see start_session
+  std::map<std::pair<FloorId, SessionId>, double> level_shift_;  ///< see level_floor_session
   /// The blind time between a keyframe of `from` and one of `to` (later), when every session
   /// started in between was declared.
   std::optional<double> blind_between(SessionId from, SessionId to) const;

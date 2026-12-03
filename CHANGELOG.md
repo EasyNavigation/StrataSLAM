@@ -31,6 +31,10 @@
 - A ride the IMU suspected and the odometry did not see restarted the frontend without a session of its own: when the
   ride proved false, the graph's correction at the restart entered the map as motion (a hand-held rig jumped 4.4 m in
   0.2 s on VBR DIAG). It now starts a session, like every restart (ADR-0091).
+- A floor reached again kept the odometry's height, with the drift it gathered on the other floors, held to the floor
+  only by a soft bridge: on a ramp round trip through a mezzanine the mezzanine came back 2.5 m over itself and the
+  floors' fusion rejected the ramps. Arriving on a floor's level (its place seen, or the transition's height within
+  the level tolerance) now puts the keyframes on that level (ADR-0092).
 
 ## [0.4.0] - 2026-12-02
 

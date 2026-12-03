@@ -1929,3 +1929,33 @@ flight in 0.2 s (it did not before, by chance of the frame), the descent from th
 
 **Tests.** `elevator_ride_test.cpp`: a ride felt by the IMU alone, the body standing in a hall, restarts the frontend
 in a later session and the floor's keyframes are joined by a bridge, with no transition.
+
+## ADR-0092 · A floor reached again takes its level, not the odometry's height
+
+A floor reached again by a transition joins its own graph through a bridge from its last keyframe, as soft as one
+session's odometry can drift (1 m). The keyframes of the arrival keep the odometry's height, and with it all the drift
+it gathered on the other floors. On a Summit XL ramp round trip through a mezzanine (the barometer had the levels
+right, the odometry climbed 3.7 m too much on the way up to the top floor) the mezzanine came back 2.5 m over its first
+visit, and the lowest floor stood 2 m over its level (-1.63 m for -3.67); the floors' fusion took the bridge for the
+truth and rejected the ramps' transitions between them.
+
+**Decision.** When a transition ends on a floor that has a graph, and the arrival is on that floor's level, the
+keyframes of the session that join it are shifted in height in its frame so that the first one is at the height of the
+floor's first keyframe. The odometry between them is unchanged. The arrival is on the level when its place was seen
+there (ADR-0073), or when the level reached by the transition's height is within the level tolerance of the floor's
+(0.4 of the prior, 0.6 m without one). A level matched only through the uncertainty the transitions gathered is left
+alone. On the hand-held portable rig a descent closed on a landing 3.3 m down a 4.6 m flight, 1.05 m from the floor's
+level. Shifted, the landing would sit on the floor, and the floor itself, reached 20 s later, 3.3 m under it.
+
+**Evidence** (offline, one thread). *Ramp round trip*: height error 0.40 m RMSE fused and 0.42 m unfused, instead of
+1.51 and 0.80. *Summit XL campaign*: fused height error 0.05 m RMSE on E2 instead of 0.09 and 0.29 on E4 instead of
+0.30, the other recordings within 0.01 m. *Elevator-VIGS* real: error sum 6.43 m over 16 instead of 8.05: Residential3
+0.35 m with two levels instead of 1.33 with three, Campus6 0.66 instead of 1.37, Station2 and Office3 0.04 and 0.03
+worse. Sim ATE sum 3.73 m, as before. *VBR diag_train0*: ATE 0.98 m RMSE instead of 0.99. *Portable rig, recording of
+2026-11-17*: the top floor revisited at -0.06 m instead of +3.10, its first visit at -0.03; the landing left as before.
+*Scenarios* over seeds 1001-1020: 306/320 as before, the same failures, and 67/80 with 1 px of pixel noise. The
+recordings prueba_00 and prueba_03 (one floor): the same maps.
+
+**Tests.** `elevator_ride_test.cpp`: a floor reached again after the odometry drifted 1 m upstairs takes the height of
+its first keyframe; a level matched outside its tolerance (an IMU reading 10 % short on the way down a 10 m shaft) keeps
+the odometry's height.

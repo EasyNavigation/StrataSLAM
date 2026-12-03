@@ -36,10 +36,7 @@ void Backend::insert_into_graph(const KeyframeInput& kf, std::optional<KeyframeI
                                 const gtsam::Pose3& odom_rel,
                                 std::optional<KeyframeId> bridge_from) {
   const FloorId g = kf.floor;
-  const auto correction = session_correction_.find(kf.session);
-  const gtsam::Pose3 T_odom_base = correction == session_correction_.end()
-                                       ? kf.T_odom_base
-                                       : correction->second * kf.T_odom_base;
+  const gtsam::Pose3 T_odom_base = corrected(kf.session, kf.T_odom_base);
   auto it = graphs_.find(g);
   if (it == graphs_.end()) {
     // Floor frame origin: yaw and translation of this keyframe, gravity-aligned (no roll/pitch).
@@ -49,7 +46,10 @@ void Backend::insert_into_graph(const KeyframeInput& kf, std::optional<KeyframeI
     it = graphs_.emplace(g, std::make_unique<FloorGraph>(g, T_odom_floor, cfg_)).first;
   }
   FloorGraph& fg = *it->second;
-  const gtsam::Pose3 T_floor_base = fg.T_odom_floor().between(T_odom_base);
+  gtsam::Pose3 T_floor_base = fg.T_odom_floor().between(T_odom_base);
+  if (const auto shift = level_shift_.find({g, kf.session}); shift != level_shift_.end())
+    T_floor_base = gtsam::Pose3(T_floor_base.rotation(),
+                                T_floor_base.translation() + gtsam::Point3(0, 0, shift->second));
   const double scale = kf.tracking == TrackingState::Degraded ? cfg_.degraded_scale : 1.0;
   // Only link with a keyframe that lives in this graph.
   std::optional<KeyframeId> from = (odom_from && fg.has(*odom_from)) ? odom_from : std::nullopt;
@@ -162,6 +162,22 @@ void Backend::add_gravity(KeyframeId id, const Eigen::Vector3d& up_body, double 
 
 void Backend::correct_session(SessionId session, const gtsam::Pose3& T_odom_session) {
   session_correction_[session] = T_odom_session;
+}
+
+gtsam::Pose3 Backend::corrected(SessionId session, const gtsam::Pose3& T_odom_base) const {
+  const auto it = session_correction_.find(session);
+  return it == session_correction_.end() ? T_odom_base : it->second * T_odom_base;
+}
+
+void Backend::level_floor_session(FloorId floor, SessionId session, double dz) {
+  level_shift_[{floor, session}] = dz;
+}
+
+std::optional<double> Backend::floor_height(FloorId floor, SessionId session,
+                                            const gtsam::Pose3& T_odom_base) const {
+  const auto it = graphs_.find(floor);
+  if (it == graphs_.end()) return std::nullopt;
+  return it->second->T_odom_floor().between(corrected(session, T_odom_base)).z();
 }
 
 Result<void> Backend::verify_loop_allowed(KeyframeId a, KeyframeId b) const {

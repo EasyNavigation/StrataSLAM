@@ -77,15 +77,17 @@ struct Ride {
   double floor_z = 0;  ///< the floor the robot stands on (the cabin's, during a ride)
   double jump = 0;     ///< the registration's error, as a sensor raised by it (it stays)
   bool in_cabin = false, doors_closed = false;
-  double vz = 0, az = 0;                    ///< the cabin's vertical speed and acceleration
+  double vz = 0, az = 0;  ///< the cabin's vertical speed and acceleration
+  double drift = 0;       ///< the registration's height drift at every scan (m), as `jump`
   std::map<Timestamp, gtsam::Pose3> truth;  ///< the base at every scan
 
   bool baro = true;
+  double imu_scale = 1.0;  ///< the accelerometer's scale error on the cabin's acceleration
 
-  explicit Ride(bool with_baro = true) : baro(with_baro) {
+  explicit Ride(bool with_baro = true, double storey = kStorey) : baro(with_baro) {
     std::mt19937 rng(3);
     hall(halls, rng, 0.0, false);
-    hall(halls, rng, kStorey, true);
+    hall(halls, rng, storey, true);
     Config cfg;
     cfg.robot.platform = Platform::Ground;
     cfg.sensors.lidar.enabled = true;
@@ -103,11 +105,12 @@ struct Ride {
     for (int k = 19; k >= 0; --k) {
       ImuSample m;
       m.stamp = stamp - k * 10'000'000LL;
-      m.accel = Vector3d(0, 0, kStandardGravity + az);
+      m.accel = Vector3d(0, 0, kStandardGravity + imu_scale * az);
       m.gyro = Vector3d(0, 0, std::remainder(yaw - last_yaw, 2 * M_PI) / 0.2);
       slam->add_imu(m);
     }
     last_yaw = yaw;
+    jump += drift;
     const double h = floor_z;  // the barometer's height
     if (baro)
       slam->add_baro(
@@ -282,6 +285,57 @@ TEST(ElevatorRide, AFalseRideRestartsTheFrontendInASessionOfItsOwn) {
   bool bridged = false;
   for (const auto& e : r.slam->backend().floor(0).edge_records()) bridged |= e.type == "bridge";
   EXPECT_TRUE(bridged);
+}
+
+// The odometry's height drifts 1 m upstairs (a recorded ramp round trip drifted 3.7 m), then the
+// robot rides back down. The floor reached again is where it was first reached, in its frame:
+// linked to its first visit by a bridge alone, it would stand the drift higher than itself.
+TEST(ElevatorRide, AFloorReachedAgainTakesItsLevelNotTheOdometrysDrift) {
+  Ride r;
+  r.stand(2);
+  r.lap();
+  r.elevator(kStorey);
+  r.drift = 0.01;  // 1 cm a scan, 0.05 m/s: about 1 m over the lap
+  r.lap();
+  r.drift = 0;
+  ASSERT_GT(r.jump, 0.9);
+  r.elevator(-kStorey);
+  r.stand(1);
+
+  const auto& tr = r.slam->transitions();
+  ASSERT_EQ(tr.size(), 2u);
+  EXPECT_EQ(tr[1].to, 0);
+  const FloorGraph& f0 = r.slam->backend().floor(0);
+  const KeyframeId first = f0.keyframe_ids().front();
+  // The first keyframe back: as high in floor 0's frame as the floor's first one, the robot on the
+  // same floor at the same height, not the drift higher.
+  EXPECT_NEAR(f0.pose(tr[1].kf_after).z(), f0.pose(first).z(), 0.1);
+}
+
+// Without a barometer, in a 10 m shaft: the IMU measures the ride down 10 % short and the level is
+// matched only through the rides' uncertainty, 0.9 m from it. The arrival is not taken to be on the
+// level: the odometry places it (stairs closing on a landing were matched like that, and the floor
+// reached a moment later went 3.3 m under itself).
+TEST(ElevatorRide, AFloorMatchedOutsideItsToleranceKeepsTheOdometrysHeight) {
+  constexpr double kShaft = 10.0;
+  Ride r(/*with_baro=*/false, kShaft);
+  r.stand(2);
+  r.lap();
+  r.elevator(kShaft);
+  r.lap();
+  r.imu_scale = 0.9;
+  r.elevator(-kShaft);
+  r.stand(1);
+
+  const auto& tr = r.slam->transitions();
+  ASSERT_EQ(tr.size(), 2u);
+  ASSERT_EQ(tr[1].to, 0);
+  ASSERT_TRUE(tr[1].delta_z.has_value());
+  // Back at the level it left by 0.9 m: beyond the level tolerance, within the ride's uncertainty.
+  ASSERT_GT(std::abs(*tr[0].delta_z + *tr[1].delta_z), 0.6);
+  const FloorGraph& f0 = r.slam->backend().floor(0);
+  const KeyframeId first = f0.keyframe_ids().front();
+  EXPECT_GT(std::abs(f0.pose(tr[1].kf_after).z() - f0.pose(first).z()), 0.5);
 }
 
 // The keyframe before a ride was recorded in the odometry's frame of then; the frontend restarted

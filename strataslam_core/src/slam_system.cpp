@@ -111,6 +111,8 @@ struct SlamSystem::Impl {
       transit_kfs;  // keyframes created while a transition was open (no floor yet)
   std::map<FloorId, KeyframeId> last_kf_in_graph;  // keyed like the backend's graphs (all floors
                                                    // share one in the control mode)
+  // The keyframe each floor was first reached at: where its level is, in the floor's frame.
+  std::map<FloorId, KeyframeId> level_kf;
   std::optional<gtsam::Pose3> last_pose;
   std::optional<gtsam::Pose3> last_kf_pose;
   Timestamp lost_since = 0;
@@ -176,6 +178,9 @@ struct SlamSystem::Impl {
     bool tracking_gap = false;  ///< tracking was lost and restarted during the climb
     std::optional<KeyframeId> kf_before;
     std::optional<TransitionFrame> frame;  ///< from the transition's start (tr_frame)
+    /// The arrival is on the floor's level: its place was seen there, or the transition measured
+    /// the level within its tolerance (level_arrival).
+    bool on_level = false;
   } open_tr;
   // A session whose floor is not known yet (after a tracking loss): placed by relocalization, or
   // on a new floor when relocalization keeps failing.
@@ -854,6 +859,29 @@ struct SlamSystem::Impl {
     return best;
   }
 
+  /// The first keyframe on a floor reached again by a transition that ended on the floor's level
+  /// (open_tr.on_level): that is where the floor was first reached, at the height its keyframe has
+  /// in the floor's frame. The odometry's height carries the drift it gathered since, on the other
+  /// floors: the keyframes of this session join the floor from that level, not from the drift. A
+  /// ramp round trip through a mezzanine came back to it 2.5 m over its first visit (the odometry
+  /// climbed 3.7 m too much on the way up to the top floor, the barometer had the levels right):
+  /// linked to the first visit by a bridge alone, the mezzanine stood 2.5 m over itself, and the
+  /// floors' fusion took the bridge for the truth and rejected the ramps' transitions. Not a level
+  /// matched only through the uncertainty its transitions gathered: stairs that closed on a
+  /// landing, 3.3 m down a 4.6 m flight (1.05 m from the level), would put the landing on the
+  /// floor and the floor itself, reached a moment later, 3.3 m under it.
+  void level_arrival(const KeyframeInput& in) {
+    const auto lk = level_kf.find(in.floor);
+    if (lk == level_kf.end() || backend.floor_of(lk->second) != in.floor) return;
+    const auto raw = backend.floor_height(in.floor, in.session, in.T_odom_base);
+    if (!raw) return;
+    const double dz = backend.floor(in.floor).pose(lk->second).z() - *raw;
+    backend.level_floor_session(in.floor, in.session, dz);
+    log->log(LogLevel::Info, strprintf("floor %d reached again: its level, %+.2f m from the "
+                                       "odometry's height",
+                                       in.floor, dz));
+  }
+
   void insert_keyframe(const FrontendResult& r, std::vector<Eigen::Vector3f> cloud,
                        const gtsam::Pose3& T_base_sensor, Timestamp stamp,
                        std::optional<VisualKf> vis) {
@@ -905,7 +933,11 @@ struct SlamSystem::Impl {
     std::optional<KeyframeId> link = bridge_from;
     if (in.floor >= 0 && !odom_from && !link && last_kf_in_graph.count(in.floor))
       link = last_kf_in_graph[in.floor];
+    if (in.floor >= 0 && open_tr.active && open_tr.on_level && open_tr.to == in.floor &&
+        open_tr.from != open_tr.to)
+      level_arrival(in);
     auto added = backend.add_keyframe(in, odom_from, rel, link);
+    if (in.floor >= 0 && !level_kf.count(in.floor)) level_kf[in.floor] = in.id;
     if (!added) log->log(LogLevel::Error, added.error().message);
     kfs.push_back({in.id, stamp, session, in.floor, T_odom_base});
     last_kf = in.id;
@@ -1560,6 +1592,7 @@ struct SlamSystem::Impl {
   void commit_pending(FloorId floor, std::optional<KeyframeId> bridge) {
     const auto r = backend.promote_to_floor(pending.kfs, floor, bridge);
     if (!r) log->log(LogLevel::Error, r.error().message);
+    if (!pending.kfs.empty() && !level_kf.count(floor)) level_kf[floor] = pending.kfs.front();
     for (KeyframeId id : pending.kfs) {
       for (auto& k : kfs)
         if (k.id == id) k.floor = floor;
@@ -1786,6 +1819,7 @@ struct SlamSystem::Impl {
 
   /// Returns the event as it was decided: its arrival may be revised to a level seen again.
   FloorEvent on_floor_event(FloorEvent ev) {
+    bool seen_on_level = false;
     // A new level near an existing one: the place decides (ADR-0073).
     if (ev.kind == FloorEvent::Kind::TransitionEnded && ev.near_level >= 0 && ev.from != ev.to) {
       const double dz_level = mgr.level_altitude(ev.to) - mgr.level_altitude(ev.near_level);
@@ -1796,6 +1830,7 @@ struct SlamSystem::Impl {
                            "measured %.2f m)",
                            ev.near_level, *dz, dz_level));
         ev.to = ev.near_level;
+        seen_on_level = true;
       } else {
         log->log(LogLevel::Info,
                  strprintf("a new level %.2f m from floor %d: not seen as the same place", dz_level,
@@ -1871,6 +1906,9 @@ struct SlamSystem::Impl {
     open_tr.continuous = ev.continuous_tracking;
     open_tr.dz_from_sensor = ev.needs_frontend_reset;
     open_tr.frame = ended_frame;
+    open_tr.on_level =
+        seen_on_level || std::abs(mgr.level_altitude(ev.from) + ev.delta_z -
+                                  mgr.level_altitude(ev.to)) <= mgr.level_tolerance();
     if (last_kf_on_floor.count(ev.from)) open_tr.kf_before = last_kf_on_floor[ev.from];
     // Returning to a floor that already has keyframes: link with a weak factor in its own graph.
     if (last_kf_on_floor.count(ev.to)) bridge_from = last_kf_on_floor[ev.to];
