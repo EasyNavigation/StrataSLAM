@@ -27,7 +27,7 @@ barometer and external odometry are optional; everything is configured with one 
 map, and an offline tool fuses the floors, even without any visual overlap, in a gravity-aligned
 4-degree-of-freedom group (SE(2)×ℝ).
 
-Status: **v0.4.0**. Licensed under Apache-2.0; third-party dependencies are in [THIRD_PARTY.md](THIRD_PARTY.md).
+Status: **v0.5.0**. Licensed under Apache-2.0; third-party dependencies are in [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## Why
 
