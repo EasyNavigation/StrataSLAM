@@ -1820,9 +1820,16 @@ struct SlamSystem::Impl {
       // The height change is invisible to the odometry (elevator): restart the frontend now, so
       // that it cannot match the old floor's map against an identical-looking arrival floor. Not
       // re-levelled here: the cabin is about to accelerate; it is at the arrival (TransitionEnded).
+      // A session of its own, as after every restart: the frontend starts again from the pose the
+      // graph corrected, and the motion across it is not the odometry's. Chained by odometry when
+      // the ride proved false (back on the floor it left), the keyframes after it carried the
+      // graph's correction as motion: a hand-held rig walking a building, its IMU suspecting
+      // rides, jumped 4.4 m in 0.2 s after loop closures had corrected its drift (VBR DIAG).
       restart_frontend(0.0, /*level=*/false);
       last_kf.reset();
       last_kf_pose.reset();
+      ++session;
+      backend.start_session(session, 0.0);  // restarted where it was: not blind
       if (pending.active && pending.kfs.empty()) pending = Pending{};
       return ev;
     }

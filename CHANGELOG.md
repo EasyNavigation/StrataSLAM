@@ -24,6 +24,9 @@
 - With a barometer, the odometry's height drift is no longer taken for stairs: a walked transition whose odometry
   height exceeds the barometer's by more than its noise and the odometry's own drift explain takes the barometer's
   (ADR-0090). A Summit XL's 3D LiDAR without its IMU opened 8 and 5 levels for 2 on the campaign's elevator recordings.
+- A ride the IMU suspected and the odometry did not see restarted the frontend without a session of its own: when the
+  ride proved false, the graph's correction at the restart entered the map as motion (a hand-held rig jumped 4.4 m in
+  0.2 s on VBR DIAG). It now starts a session, like every restart (ADR-0091).
 
 ## [0.4.0] - 2026-12-02
 

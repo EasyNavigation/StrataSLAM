@@ -1902,3 +1902,30 @@ failures. *Elevator-VIGS* has no barometer: unchanged by construction.
 **Tests.** `floor_manager_test.cpp`: an odometry drifting 20 m over 100 m of driving with the barometer still stays on
 one floor with its altitude back at 0, and real stairs with the barometer 0.4 m short still go to the floor above,
 3 m.
+
+## ADR-0091 · The frontend restarted for a ride starts a session of its own
+
+When the IMU feels a ride the odometry does not see, the frontend restarts at once, from the pose the graph has
+corrected (so that the old floor's map cannot be matched against an identical arrival floor). Every other restart
+starts a new session, and the backend relies on it: keyframes of one session are chained by the odometry's relative
+pose, across sessions only by a bridge. This one did not. When the ride proved false and the keyframes after it
+joined the floor they never left, the odometry edge across the restart carried the graph's correction as motion. On
+VBR DIAG (a hand-held Ouster walked 1 km over the roofs, stairs and courtyard of a building, 14 rides suspected by its
+IMU) loop closures had corrected the drift by 3 m and 2.2 m in height: two such edges made the body jump 4.4 m in
+0.2 s, the floor revisited lay 4.5 m above itself and its loops back to the first visit were never found. On the
+hand-held portable rig the same edges sank the frame 1.1 m at each of the eight suspected rides of its second floor.
+
+**Decision.** The restart at a suspected ride starts a session, not blind, like the restart at the arrival of a ride.
+A false ride's keyframes join the floor through the bridge, a climb broken by it splits at the restart.
+
+**Evidence** (offline, one thread). *VBR diag_train0*: height error 1.01 m RMSE instead of 2.27, ending 0.27 m from
+its start instead of 1.72. *Summit XL campaign* (ground robot, every ride real): the eight recordings identical.
+*Scenarios* over seeds 1001-1020: 306/320 as before, the same failures. *Elevator-VIGS* real: Office1, which never
+reached its second floor, now does (0.24 m); the sum 8.05 m over 16 instead of 7.91 over 15; Residential3 opens a level
+1.07 m under its floor where before it closed 0.97 m over it (the rig put down, a level threshold between the two);
+sim ATE sum 3.72 m instead of 3.75. *Portable rig, recording of 2026-11-17*: the registration snapped 0.7 m up a stair
+flight in 0.2 s (it did not before, by chance of the frame), the descent from the second floor measured 2.92 m for
+3.8 and opened a level: a registration fault of its own, left open.
+
+**Tests.** `elevator_ride_test.cpp`: a ride felt by the IMU alone, the body standing in a hall, restarts the frontend
+in a later session and the floor's keyframes are joined by a bridge, with no transition.

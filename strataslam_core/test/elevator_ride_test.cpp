@@ -80,7 +80,9 @@ struct Ride {
   double vz = 0, az = 0;                    ///< the cabin's vertical speed and acceleration
   std::map<Timestamp, gtsam::Pose3> truth;  ///< the base at every scan
 
-  Ride() {
+  bool baro = true;
+
+  explicit Ride(bool with_baro = true) : baro(with_baro) {
     std::mt19937 rng(3);
     hall(halls, rng, 0.0, false);
     hall(halls, rng, kStorey, true);
@@ -89,7 +91,7 @@ struct Ride {
     cfg.sensors.lidar.enabled = true;
     cfg.sensors.imu.enabled = true;
     cfg.sensors.imu.floor_changes = true;
-    cfg.sensors.barometer.enabled = true;
+    cfg.sensors.barometer.enabled = baro;
     cfg.fusion.odometry_from = OdometryFrom::Lidar;
     cfg.multifloor.floor_height_prior.reset();
     slam = std::make_unique<SlamSystem>(cfg, Extrinsics(), SystemTuning(),
@@ -107,8 +109,9 @@ struct Ride {
     }
     last_yaw = yaw;
     const double h = floor_z;  // the barometer's height
-    slam->add_baro(
-        {stamp, 101325.0 * std::exp(-h * kStandardGravity / (kDryAirGasConstant * 288.15))});
+    if (baro)
+      slam->add_baro(
+          {stamp, 101325.0 * std::exp(-h * kStandardGravity / (kDryAirGasConstant * 288.15))});
     const gtsam::Pose3 base(gtsam::Rot3::Yaw(yaw), gtsam::Point3(x, 0, floor_z + kSensor));
     truth[stamp] = base;
     const gtsam::Pose3 sensor(base.rotation(), base.translation() + Vector3d(0, 0, jump));
@@ -169,6 +172,18 @@ struct Ride {
     }
     stand(3);
     doors_closed = false;
+  }
+  /// The IMU alone feels a ride that is not one (up at 1 m/s^2 to 1 m/s and straight back down,
+  /// `dz` each way) while the body stands in the hall and the LiDAR sees it still.
+  void false_ride(double dz) {
+    const double cruise = dz - 1.0;
+    for (double sign : {1.0, -1.0})
+      for (double e = 0; e < 2.0 + cruise - 1e-9; e += 0.2) {
+        az = sign * (e < 1.0 ? 1.0 : e < 1.0 + cruise ? 0.0 : -1.0);
+        scan();
+      }
+    az = 0;
+    stand(3);
   }
   /// Out of the hall into the cabin, facing it, the ride, and back out into the hall.
   void elevator(double dz, bool rise = false) {
@@ -239,6 +254,33 @@ TEST(ElevatorRide, AGroundRobotsRideIsMeasuredInOneFrameAndItsFloorIsNotRaisedBy
       EXPECT_NEAR(1.0 / std::sqrt(e.information[0]), 0.2, 1e-6);
       EXPECT_NEAR(1.0 / std::sqrt(e.information[15]), 1.0, 1e-6);
     }
+  EXPECT_TRUE(bridged);
+}
+
+// The IMU suspects a ride the LiDAR does not see (a hand-held rig walking a building did 14 times
+// in 17 minutes, VBR DIAG), and the frontend restarts from the pose the graph corrected. Back on
+// the same floor, the keyframes after the restart are another session, joined to the ones before
+// by a bridge: chained by odometry, the restart's correction counted as motion (4.4 m in 0.2 s).
+TEST(ElevatorRide, AFalseRideRestartsTheFrontendInASessionOfItsOwn) {
+  Ride r(/*with_baro=*/false);
+  r.stand(2);
+  r.lap();
+  r.stand(2);
+  const auto before = r.slam->keyframes();
+  ASSERT_FALSE(before.empty());
+  r.false_ride(2.0);
+  r.lap();
+  r.stand(2);
+
+  EXPECT_TRUE(r.slam->transitions().empty());
+  SessionId last = 0;
+  for (const auto& k : r.slam->keyframes()) {
+    EXPECT_EQ(k.floor, 0);
+    last = std::max(last, k.session);
+  }
+  EXPECT_GT(last, before.back().session);
+  bool bridged = false;
+  for (const auto& e : r.slam->backend().floor(0).edge_records()) bridged |= e.type == "bridge";
   EXPECT_TRUE(bridged);
 }
 
