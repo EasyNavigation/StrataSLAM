@@ -138,8 +138,9 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=tr
 
 - **3D**: the cloud of each floor in its own colour, the path travelled in white on the floors, in cyan across
   transitions (stairs, ramps, an elevator ride from the floor it left to the one it reached) and in grey while the
-  tracking is lost (a step in the path, joined in cyan, is where a floor's loop closures corrected part of a climb
-  that the rest of the transition, in no floor's map, keeps as the odometry left it); where each transition joins two floors, a cyan marker where it left and a larger one, labelled
+  tracking is lost (a transition, in no floor's map, takes at each end the correction the loop closures made to the
+  floor's path next to it, so it leaves the one and reaches the other); where each transition joins two floors, a
+  cyan marker where it left and a larger one, labelled
   with its type and height (`elevator 0→1 +3.67 m`), where it arrived (`transitions` in the panel, also in the top
   view), and
   the robot in yellow, as a map pin: a

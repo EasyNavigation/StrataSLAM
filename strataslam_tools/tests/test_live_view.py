@@ -322,9 +322,10 @@ def test_where_floors_join_is_marked_and_labelled(tmp_path: Path) -> None:
     view.flush_paths()
 
 
-def test_a_trail_cut_by_a_floors_path_is_joined_to_it(tmp_path: Path) -> None:
-    """Stairs down on a recorded walk: the lower half joined floor 0, whose loop closures moved it 2 m; the upper half stays the
-    trail the odometry left. They are joined at the cut, so the path goes on and the step shows."""
+def test_a_trail_cut_by_a_floors_path_takes_its_correction(tmp_path: Path) -> None:
+    """Stairs down on a recorded walk: the lower half joined floor 0, whose loop closures moved it 2 m aside; the upper
+    half stays the trail the odometry left. The trail takes the 2 m at the cut, shared out along it, and is joined to
+    the path there by the step the robot took; its top, with no floor's path near, stays where it was drawn."""
     require_module("rerun", "pip install rerun-sdk, the optional extra `viewer`")
     view = live_view.LiveView(save=tmp_path / "run.rrd")
     view.pose(0.0, (0.0, 0.0, 3.0), 1)
@@ -334,8 +335,56 @@ def test_a_trail_cut_by_a_floors_path_is_joined_to_it(tmp_path: Path) -> None:
     # Floor 0's path took the lower half (t 6-11 s), placed 2 m aside by its loop closures.
     view.floor_path(0, [[(6.0, 2.0, 1.2), (8.0, 2.0, 0.6), (11.0, 2.0, 0.0)]], [(6.0, 11.0)], [[6.0, 8.0, 11.0]])
     assert view._transit_t[0][-1] == 5.0  # the trail ends where the floor's path begins (with its margin)
-    assert [(5.0, 0.0, 1.5), (6.0, 2.0, 1.2)] in view._cut_joins()
+    pieces, stamps = view._drawn()
+    assert stamps == view._transit_t
+    trail = np.asarray(pieces[0])
+    assert trail[0] == pytest.approx((1.0, 0.0, 2.7))  # the top: no floor's path near, the pose
+    assert trail[2] == pytest.approx((3.0, 1.0, 2.1))  # half way: half the correction
+    assert trail[-1] == pytest.approx((5.0, 2.0, 1.5))  # the cut: the whole correction
+    assert [tuple(trail[-1]), (6.0, 2.0, 1.2)] in view._cut_joins()  # and the step down to floor 0's path
     view.flush_paths()
+
+
+def test_a_trail_between_two_floors_paths_takes_their_corrections(tmp_path: Path) -> None:
+    """A ramp up whose odometry drifted 0.7 m up: floor 0, reached, put the robot back on its level (its place). The
+    trail leaves floor 1's path and reaches floor 0's, each end moved by what the floor's path corrected there; the
+    arrival marked is on floor 0's path, the departure where the trail now leaves floor 1."""
+    require_module("rerun", "pip install rerun-sdk, the optional extra `viewer`")
+    view = live_view.LiveView(save=tmp_path / "run.rrd")
+    view.pose(0.0, (0.0, 0.0, -3.0), 1)
+    view.pose(1.0, (1.0, 0.0, -3.0), 1)
+    for i in range(2, 12):
+        view.pose(float(i), (float(i), 0.0, -3.0 + 0.37 * (i - 1)), -1)  # the ramp up, 3.7 m for 3
+    view.pose(12.0, (12.0, 0.0, 0.7), 0)
+    view.pose(13.0, (13.0, 0.0, 0.7), 0)
+    view.transition(12.0, "ramp", 1, 0, 3.7)
+    view.floor_path(1, [[(0.0, 0.0, -3.1), (1.0, 0.0, -3.1)]], [(0.0, 1.0)], [[0.0, 1.0]])
+    view.floor_path(0, [[(12.0, 0.0, 0.0), (13.0, 0.0, 0.0)]], [(12.0, 13.0)], [[12.0, 13.0]])
+    pieces, _ = view._drawn()
+    trail = np.asarray(pieces[0])
+    assert trail[0] == pytest.approx((2.0, 0.0, -3.0 + 0.37 - 0.1))  # floor 1's path is 0.1 m under its poses
+    assert trail[-1] == pytest.approx((11.0, 0.0, 0.0))  # 0.7 m too high, brought down with floor 0
+    assert np.all(np.diff(trail[:, 2]) > 0.0)  # still a ramp up
+    arrivals, _, departures = view._transition_marks()
+    assert arrivals == [(12.0, 0.0, 0.0)]
+    assert departures[0] == pytest.approx(tuple(trail[0]))
+    view.flush_paths()
+
+
+def test_a_ride_the_odometry_did_not_see_is_not_taken_for_a_correction(tmp_path: Path) -> None:
+    """In the cabin the odometry stays 3 m up; floor 0's first keyframe, 3 m below, is where the poses then are too:
+    nothing was corrected, the trail stays in the cabin and the ride is the join. A keyframe with no pose drawn near
+    its stamp corrects nothing either."""
+    require_module("rerun", "pip install rerun-sdk, the optional extra `viewer`")
+    view = live_view.LiveView(save=tmp_path / "run.rrd")
+    view.pose(0.0, (6.0, 0.0, 3.0), 1)
+    for i in range(1, 4):
+        view.pose(float(i), (6.0, 0.0, 3.0), -1)
+    view.pose(4.0, (6.0, 0.0, 0.0), 0)
+    view.floor_path(0, [[(6.0, 0.0, 0.0)]], [(4.0, 4.0)], [[4.0]])
+    assert view._drawn()[0] == [[(6.0, 0.0, 3.0), (6.0, 0.0, 3.0), (6.0, 0.0, 3.0)]]
+    view.floor_path(1, [[(6.0, 0.0, 2.0)]], [(-5.0, -5.0)], [[-5.0]])
+    assert view._correction(-6.0, 0.0, 0.0) == pytest.approx((0.0, 0.0, 0.0))  # 5 s from every pose
 
 
 def test_a_large_floor_is_thinned_for_the_3d_views(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]

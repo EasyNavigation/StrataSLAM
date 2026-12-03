@@ -15,6 +15,10 @@
   clouds, a ball at its foot), in the top view the same shape with a dark border. The ball and arrow before mixed
   sizes on screen with lengths in the scene, and the arrow grew long and thin up close and short and fat from afar,
   and in the top view dwarfed the ball; the pole crossed the whole building.
+- The live view's transitions take the correction of the floors' paths they join: each end of a stairway, ramp or
+  ride is moved by what the floor's loop closures corrected next to it, shared out along it. On a recorded ramp round
+  trip the way up hung in the air with its markers, 3.7 m over the floor reached, whose loop closures had put the
+  robot back on its level; stairs whose lower half joined the floor showed a step at the cut.
 
 ### Fixed
 

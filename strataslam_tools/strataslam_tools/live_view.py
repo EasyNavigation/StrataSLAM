@@ -11,6 +11,7 @@ Jazzy, `rerun-sdk==0.22.1` with `pyarrow==16.0.0`, the releases that work with i
 
 from __future__ import annotations
 
+import bisect
 import time
 from pathlib import Path
 from typing import Any
@@ -77,8 +78,8 @@ KEYPOINT_RADIUS = 3.0  # UI points
 PATH_PERIOD_S = 0.25  # the paths are re-sent at most this often (wall clock): they grow with the run
 JOIN_WINDOW_S = 10.0  # s: a join meets a floor's path or a transition's trail only at a point this near its time (a floor
 # reached gets its first keyframe once the transition settles, 3 s after on a Summit XL elevator recording)
-# s: a transition's trail cut by a floor's path (the part of a climb that joined the floor) is joined to it when the
-# floor's path has a point this near the cut in time.
+# s: a floor's path corrects the end of a transition's trail (the part of a climb that joined the floor, a floor reached)
+# when it has a point this near that end in time.
 CUT_WINDOW_S = 2.0
 TRANSIT_MARGIN_S = 0.5  # s around a floor's keyframes whose transition poses its path replaces (a keyframe's spacing)
 TOPDOWN_MAX_POINTS = 300_000
@@ -206,6 +207,17 @@ class LiveView:
         self._baro_styled = False
         self._strips: dict[int, list[list[tuple[float, float, float]]]] = {}  # floor -> path pieces
         self._transit_t: list[list[float]] = []  # the stamps of the points of the transitions' pieces (floor -1)
+        # The trail as drawn (_drawn_transit), worked out again only once the paths have changed since (_version).
+        self._version = 0
+        self._trail: tuple[list[list[tuple[float, float, float]]], list[list[float]]] = ([], [])
+        self._trail_version = -1
+        # Every pose drawn, by stamp: what a floor's path corrected at a keyframe is the keyframe less the pose then.
+        self._pose_t: list[float] = []
+        self._pose_xyz: list[tuple[float, float, float]] = []
+        # The floors' paths by stamp (_floor_point_near), sorted again once a floor's path came (_paths_version).
+        self._paths_version = 0
+        self._index: tuple[list[float], list[tuple[float, float, float]]] = ([], [])
+        self._index_version = -1
         self._last_floor: int | None = None
         # Where the floor changed (time, floor left, floor reached, last pose before, first pose after), drawn as a
         # transition from the path left to the path reached. An elevator ride the odometry did not see (the cabin does
@@ -365,6 +377,10 @@ class LiveView:
                 self._transit_t.append([])
             self._last_floor = floor
         self._strips[floor][-1].append(xyz)
+        i = bisect.bisect_right(self._pose_t, t)  # two sources can come a little out of order
+        self._pose_t.insert(i, t)
+        self._pose_xyz.insert(i, xyz)
+        self._version += 1
         self._last_xyz = (x, y, z)
         if floor == -1:
             self._transit_t[-1].append(t)
@@ -391,6 +407,7 @@ class LiveView:
             pieces = [s for s in self._strips.get(floor, []) if len(s) >= 2]
             colour = PATH_COLOUR if floor >= 0 else floor_colour(floor)
             if floor == -1:
+                pieces = [s for s in self._drawn()[0] if len(s) >= 2]
                 pieces = pieces + [[self._path_point(a, t, p), self._path_point(b, t, q)] for t, a, b, p, q in self._joins]
                 pieces = pieces + self._cut_joins()
             rr.log(f"world/path/{name}", rr.LineStrips3D(pieces, colors=[colour], radii=self._radius(2.0)),
@@ -450,21 +467,81 @@ class LiveView:
 
     def _floor_point_between(self, t0: float, t1: float, nearest: float) -> tuple[float, float, float] | None:
         """The point of any floor's optimized path stamped within [t0, t1], the nearest in time to `nearest`."""
-        best: tuple[float, tuple[float, float, float]] | None = None
-        for floor, stamps in self._path_times.items():
-            for piece, times in zip(self._strips.get(floor, []), stamps):
-                for point, s in zip(piece, times):
-                    if t0 <= s <= t1 and (best is None or abs(s - nearest) < best[0]):
-                        best = (abs(s - nearest), point)
-        return None if best is None else best[1]
+        found = self._floor_point_near(t0, t1, nearest)
+        return None if found is None else found[1]
+
+    def _floor_point_near(self, t0: float, t1: float,
+                          nearest: float) -> tuple[float, tuple[float, float, float]] | None:
+        """The stamp and the point of any floor's optimized path within [t0, t1], the nearest in time to `nearest`."""
+        if self._index_version != self._paths_version:  # every point of the floors' paths, by stamp
+            pairs = sorted((s, point) for floor, stamps in self._path_times.items()
+                           for piece, times in zip(self._strips.get(floor, []), stamps)
+                           for point, s in zip(piece, times))
+            self._index = ([s for s, _ in pairs], [point for _, point in pairs])
+            self._index_version = self._paths_version
+        stamps, points = self._index
+        lo, hi = bisect.bisect_left(stamps, t0), bisect.bisect_right(stamps, t1)
+        if lo >= hi:
+            return None
+        i = bisect.bisect_left(stamps, nearest, lo, hi)
+        k = min((j for j in (i - 1, i) if lo <= j < hi), key=lambda j: abs(stamps[j] - nearest))
+        return stamps[k], points[k]
+
+    def _drawn(self) -> tuple[list[list[tuple[float, float, float]]], list[list[float]]]:
+        """The trail as drawn (_drawn_transit), worked out once for every change of the paths."""
+        if self._trail_version != self._version:
+            self._trail = self._drawn_transit()
+            self._trail_version = self._version
+        return self._trail
+
+    def _drawn_transit(self) -> tuple[list[list[tuple[float, float, float]]], list[list[float]]]:
+        """The transitions' trail as drawn, with its stamps: each piece moved by the correction the floors' optimized
+        paths made next to it. The trail is the poses as they came; a floor's path, next to it in time (within
+        CUT_WINDOW_S), is where the floor's loop closures put the robot, and how far that is from the pose drawn at the
+        same time is what the graph corrected there. Each end of a piece takes the correction next to it, shared out
+        along the piece by time, so a trail that drifted (a ramp up 3.7 m too high on a recorded round trip, the
+        floor reached put right by its loop closures) leaves the one path and reaches the other instead of hanging
+        off them. What the robot moved is not corrected: an elevator ride the odometry did not see stays the join it
+        is. An end with no path near keeps its pose (the live piece, where the robot is)."""
+        pieces: list[list[tuple[float, float, float]]] = []
+        stamps: list[list[float]] = []
+        for piece, times in zip(self._strips.get(-1, []), self._transit_t):
+            if not piece:  # the live piece, before its first pose
+                pieces.append(list(piece))
+                stamps.append(list(times))
+                continue
+            t0, t1 = times[0], times[-1]
+            d0 = self._correction(t0 - CUT_WINDOW_S, t0, t0)
+            d1 = self._correction(t1, t1 + CUT_WINDOW_S, t1)
+            span = t1 - t0
+            bent = []
+            for point, s in zip(piece, times):
+                w = (s - t0) / span if span > 0.0 else 0.0
+                q = np.asarray(point, dtype=float) + (1.0 - w) * d0 + w * d1
+                bent.append((float(q[0]), float(q[1]), float(q[2])))
+            pieces.append(bent)
+            stamps.append(list(times))
+        return pieces, stamps
+
+    def _correction(self, t0: float, t1: float, nearest: float) -> NDArray[np.float64]:
+        """What the floors' optimized paths corrected at their point within [t0, t1] nearest in time to `nearest`: that
+        point less the pose drawn at its stamp. Zero with no such point, or no pose drawn then."""
+        found = self._floor_point_near(t0, t1, nearest)
+        if found is None or not self._pose_t:
+            return np.zeros(3)
+        s, point = found
+        i = bisect.bisect_right(self._pose_t, s)  # the pose drawn at the keyframe's stamp (a tie: the later)
+        j = min((k for k in (i - 1, i) if 0 <= k < len(self._pose_t)), key=lambda k: (abs(self._pose_t[k] - s), -k))
+        if abs(self._pose_t[j] - s) > TRANSIT_MARGIN_S:
+            return np.zeros(3)
+        return np.subtract(point, self._pose_xyz[j])
 
     def _cut_joins(self) -> list[list[tuple[float, float, float]]]:
         """Where a floor's path took over part of a transition's trail (stairs whose lower half joined the floor
-        reached), the trail and the path meet at the cut: the trail as the odometry left it, the path as the floor's
-        loop closures corrected it. They are joined there, so that the path goes on and the step between the two
-        shows (on a recorded walk, 2.1 m on the stairs back to floor 0)."""
+        reached), the trail as drawn and the path meet at the cut, a step apart: what the robot moved between the last
+        pose of the one and the first keyframe of the other. They are joined there, so that the path goes on."""
         joins: list[list[tuple[float, float, float]]] = []
-        for piece, times in zip(self._strips.get(-1, []), self._transit_t):
+        for piece, times in zip(*self._drawn()):
             if not piece or not times:
                 continue
             before = self._floor_point_between(times[0] - CUT_WINDOW_S, times[0], times[0])
@@ -484,8 +561,11 @@ class LiveView:
         floor's path)."""
         best: tuple[float, tuple[float, float, float]] | None = None
         # A floor's optimized path, or the transitions' trail as drawn (what a floor's path took is no longer in it).
-        stamps = self._path_times.get(floor, []) if floor >= 0 else (self._transit_t if floor == -1 else [])
-        for piece, times in zip(self._strips.get(floor, []) if floor >= -1 else [], stamps):
+        if floor >= 0:
+            strips, stamps = self._strips.get(floor, []), self._path_times.get(floor, [])
+        else:
+            strips, stamps = self._drawn() if floor == -1 else ([], [])
+        for piece, times in zip(strips, stamps):
             for point, s in zip(piece, times):
                 if abs(s - t) <= JOIN_WINDOW_S and (best is None or abs(s - t) < best[0]):
                     best = (abs(s - t), point)
@@ -506,11 +586,13 @@ class LiveView:
             return
         if times is not None:
             self._path_times[floor] = times
+        self._paths_version += 1
         if spans:
             self._drop_transit(spans)
         if floor == self._last_floor:
             pieces.append([pieces[-1][-1]])  # the live tail, from the last keyframe
         self._strips[floor] = pieces
+        self._version += 1
         self._dirty = True
 
     def _drop_transit(self, spans: list[tuple[float, float]]) -> None:
@@ -537,6 +619,7 @@ class LiveView:
                 times.append(keep_t)
         self._strips[-1] = strips
         self._transit_t = times
+        self._version += 1
         self._dirty = True
 
     def floor_cloud(self, t: float, floor: int, points: Points, colours: NDArray[np.uint8] | None = None) -> None:
