@@ -93,11 +93,16 @@ def image_array(img) -> np.ndarray | None:
 
 
 def depth_array(img) -> np.ndarray | None:
-    """H x W metres of a 32FC1 sensor_msgs/Image; None if empty or another encoding."""
-    if img.encoding != "32FC1" or img.width == 0 or img.height == 0:
+    """H x W metres of a 16UC1 (millimetres, the node's camera view) or 32FC1 (metres) sensor_msgs/Image; None if
+    empty or another encoding."""
+    size = {"16UC1": 2, "32FC1": 4}.get(img.encoding)
+    if size is None or img.width == 0 or img.height == 0:
         return None
     rows = np.frombuffer(bytes(img.data), dtype=np.uint8).reshape(img.height, img.step)
-    return rows[:, :img.width * 4].copy().view(np.float32)
+    a = rows[:, :img.width * size].copy()
+    if size == 2:
+        return a.view("<u2").astype(np.float32) / 1000.0
+    return a.view(np.float32)
 
 
 TRANSITION_ENDED = re.compile(r"floor transition ended: (\S+) (\d+)->(\d+) dz=(-?[0-9.]+)")

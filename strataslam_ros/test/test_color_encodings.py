@@ -2,7 +2,9 @@
 
 Each image is two flat colours, left and right; the live camera view (strataslam/camera_view, rgb8) must show the
 same two colours whatever the encoding. Until 2026-11-16 the node took mono8, rgb8 and bgr8 only and read the rows
-packed: a ZED's frames were dropped with "unsupported color encoding".
+packed: a ZED's frames were dropped with "unsupported color encoding". The view's depth is in millimetres (16UC1):
+with 32-bit metres the view took 537 KB, more than a Fast DDS shared-memory segment, and as a best-effort message
+split over UDP it was lost whole now and then (this test failed 4 runs in 10).
 """
 
 import os
@@ -167,6 +169,10 @@ def test_every_colour_encoding_shows_its_colours_in_the_camera_view(
             assert img.encoding == "rgb8"
             assert pixel(img, img.height // 2, 5) == LEFT, encoding
             assert pixel(img, img.height // 2, img.width - 5) == RIGHT, encoding
+            d = v.depth
+            assert d.encoding == "16UC1" and len(d.data) == d.step * d.height < 200_000
+            mid = (d.height // 2) * d.step + (d.width // 2) * 2
+            assert struct.unpack_from("<H", bytes(d.data), mid)[0] == 2000  # 2.0 m
         assert "unsupported color" not in log_path.read_text()
     finally:
         proc.send_signal(2)

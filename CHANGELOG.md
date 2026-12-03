@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- The live view's camera froze now and then: `strataslam/camera_view` took 537 KB with its depth in 32-bit metres,
+  more than a Fast DDS shared-memory segment (512 KB), and as a best-effort message split over UDP it was lost whole
+  whenever a piece was. Its depth is now in millimetres (`16UC1`), 384 KB.
+
 ## [0.4.0] - 2026-12-02
 
 ### Added

@@ -267,6 +267,12 @@ def test_images_are_read_with_their_row_padding() -> None:
     depth = Image(width=2, height=1, encoding="32FC1", step=8)
     depth.data = np.array([1.5, 0.0], dtype=np.float32).tobytes()
     np.testing.assert_array_equal(depth_array(depth), [[1.5, 0.0]])
+    # The node's view: millimetres in 16 bits (with row padding), 0 where there is no depth.
+    depth = Image(width=2, height=2, encoding="16UC1", step=6)
+    depth.data = (np.array([1500, 0], dtype="<u2").tobytes() + b"\x00\x00"
+                  + np.array([2000, 65535], dtype="<u2").tobytes() + b"\x00\x00")
+    np.testing.assert_allclose(depth_array(depth), [[1.5, 0.0], [2.0, 65.535]])
+    assert depth_array(Image(width=1, height=1, encoding="mono16", step=2, data=b"\x00\x00")) is None
 
 
 def test_camera_frames_and_the_barometer_reach_the_view(viewer) -> None:

@@ -1222,14 +1222,19 @@ class StrataslamNode : public rclcpp::Node {
     const auto& cam = cfg_.sensors.camera;
     v.depth.width = static_cast<uint32_t>(f.depth.width / step);
     v.depth.height = static_cast<uint32_t>(f.depth.height / step);
-    v.depth.encoding = "32FC1";
-    v.depth.step = v.depth.width * 4;
+    // Millimetres in 16 bits: the view stays under the 512 KB of a Fast DDS shared-memory segment
+    // (a 320 x 240 view with its depth in 32-bit metres took 537 KB, went by UDP in fragments, and
+    // as a best-effort message was lost whole whenever one was: the live view's camera froze).
+    v.depth.encoding = "16UC1";
+    v.depth.step = v.depth.width * 2;
     v.depth.data.resize(static_cast<size_t>(v.depth.step) * v.depth.height);
     for (uint32_t r = 0; r < v.depth.height; ++r) {
       for (uint32_t c = 0; c < v.depth.width; ++c) {
-        float z = f.depth.meters[static_cast<size_t>(r * step) * f.depth.width + c * step];
-        if (!(z >= cam.depth_min && z <= cam.depth_max)) z = 0.f;
-        std::memcpy(&v.depth.data[(static_cast<size_t>(r) * v.depth.width + c) * 4], &z, 4);
+        const float z = f.depth.meters[static_cast<size_t>(r * step) * f.depth.width + c * step];
+        const uint16_t mm = (z >= cam.depth_min && z <= cam.depth_max)
+                                ? static_cast<uint16_t>(std::min(65535.f, std::round(z * 1000.f)))
+                                : 0;
+        std::memcpy(&v.depth.data[(static_cast<size_t>(r) * v.depth.width + c) * 2], &mm, 2);
       }
     }
     const auto layout = rgb ? color_layout(rgb->encoding) : std::nullopt;

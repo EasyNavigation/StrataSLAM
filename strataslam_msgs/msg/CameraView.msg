@@ -2,7 +2,8 @@
 # the depth reduced to at most 320 px wide, and each keypoint with what the tracking did with it.
 std_msgs/Header header
 sensor_msgs/Image image    # rgb8 or mono8; empty with feature-frame input (no image reaches the node)
-sensor_msgs/Image depth    # 32FC1 metres, 0 where the depth is invalid or outside depth_min..depth_max
+sensor_msgs/Image depth    # 16UC1 millimetres, 0 where the depth is invalid or outside depth_min..depth_max
+                           # (16 bits keep the message under a shared-memory segment of the transport)
 float32[] u                # keypoint pixel coordinates in `image` / `depth`
 float32[] v
 uint8[] use                # per keypoint, one of:
