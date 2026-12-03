@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- `ground_lidar_camera_imu_baro`, the template with every sensor for a ground robot in a building with elevators (a
+  Summit XL): 3D LiDAR, RGB-D camera, IMU measuring the rides, barometer and the wheel odometry as the LiDAR's prior,
+  the floors fused when the map is saved.
+
 ### Changed
 
 - The live view draws the robot as one arrowhead pointing where it faces, all of it in metres like the map: in 3D at

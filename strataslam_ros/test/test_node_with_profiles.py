@@ -54,8 +54,8 @@ def ros_context():  # type: ignore[no-untyped-def]
     rclpy.shutdown()
 
 
-@pytest.mark.parametrize("name", ["ground_camera", "ground_lidar", "ground_lidar_camera_imu", "handheld_camera_imu",
-                                  "aerial_lidar_camera_imu"])
+@pytest.mark.parametrize("name", ["ground_camera", "ground_lidar", "ground_lidar_camera_imu",
+                                  "ground_lidar_camera_imu_baro", "handheld_camera_imu", "aerial_lidar_camera_imu"])
 def test_node_publishes_odometry_and_saves_a_valid_map(name: str, tmp_path: Path) -> None:
     bag_dir = tmp_path / "sim"
     export_bag(bag_dir, PROFILES / f"{name}.yaml", seconds=25.0)
@@ -101,6 +101,8 @@ def test_node_publishes_odometry_and_saves_a_valid_map(name: str, tmp_path: Path
         assert rate >= 10.0, f"odometry at {rate:.1f} Hz"
         assert node.states, "no floor_state published"
         assert node.states[-1].num_floors >= 1
+        if name == "ground_lidar_camera_imu_baro":  # every sensor of the profile reached the node
+            assert any(s.has_baro for s in node.states), "the barometer never reported"
         # QoS of section 11.1: odometry, path and floor_state reliable, floor_cloud transient local.
         for topic in ("/strataslam/odometry", "/strataslam/path", "/strataslam/floor_state"):
             infos = node.get_publishers_info_by_topic(topic)
@@ -138,8 +140,11 @@ def test_node_publishes_odometry_and_saves_a_valid_map(name: str, tmp_path: Path
     off = "visual loop closure was disabled for the whole run: no vocabulary"
     if name == "handheld_camera_imu":
         assert f"visual vocabulary: {profile.parent / 'vocab.bin'} (" in text and "from the profile)" in text, text[-3000:]
-    if name in ("ground_camera", "ground_lidar_camera_imu"):
+    if name in ("ground_camera", "ground_lidar_camera_imu", "ground_lidar_camera_imu_baro"):
         assert "vocabularies/tum_rgbd.bin (9964 words, from the profile)" in text, text[-3000:]
+    if name == "ground_lidar_camera_imu_baro":
+        assert "nothing on /odom" not in text, text[-3000:]  # the wheels' odometry came
+        assert (map_dir / "fused" / "floor_transforms.yaml").exists()  # fuse_on_save
     if name == "ground_lidar":
         assert "words, from the launch)" in text, text[-3000:]
     if name == "aerial_lidar_camera_imu":

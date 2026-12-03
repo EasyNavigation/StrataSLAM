@@ -10,6 +10,7 @@ frames.
 | `ground_camera.yaml` | ground robot | RGB-D camera (RealSense D435i topics), the wheel odometry as its motion prior (TF `odom -> base_link`); no LiDAR, no IMU |
 | `ground_lidar.yaml` | ground robot | 3D LiDAR only |
 | `ground_lidar_camera_imu.yaml` | ground robot | 3D LiDAR (odometry), RGB-D camera (loop closures, colours), IMU (gravity only); camera and LiDAR loop closures |
+| `ground_lidar_camera_imu_baro.yaml` | ground robot | every sensor, for a building with elevators (a Summit XL): 3D LiDAR (odometry), RGB-D camera (loop closures, colours), IMU (gravity and the elevator rides), barometer (the height of rides and floors), wheel odometry (the LiDAR's motion prior); the floors fused when the map is saved |
 | `ground_scan_camera_imu.yaml` | ground robot | 2D laser scanner (odometry), RGB-D camera (loop closures verified by the scans, colours), IMU (gravity only); one flat map |
 | `handheld_camera_imu.yaml` | hand-held | RealSense D435i (RGB-D camera + its IMU) |
 | `aerial_lidar_camera_imu.yaml` | drone | RealSense D435i (RGB-D camera + its IMU) and a 3D LiDAR |
