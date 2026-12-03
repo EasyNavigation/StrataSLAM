@@ -141,9 +141,11 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=tr
   that the rest of the transition, in no floor's map, keeps as the odometry left it); where each transition joins two floors, a cyan marker where it left and a larger one, labelled
   with its type and height (`elevator 0→1 +3.67 m`), where it arrived (`transitions` in the panel, also in the top
   view), and
-  the robot in yellow, with a
-  vertical pole through every level mapped so far that shows where it is from any angle and an arrow along where it
-  faces (its x axis, in the horizontal; none while it faces nearly straight up or down); in magenta, what the
+  the robot in yellow, as a map pin: a
+  vertical pole from where it is up to just above the cloud mapped over it (on any floor), which finds it from any
+  angle (a ball at its foot marks the robot's place), and at its top a flat arrowhead pointing where it faces (its x axis, in the horizontal; the
+  last direction while it faces nearly straight up or down, an octagon before it has one), in metres like the map,
+  so it keeps its shape at any zoom; in the top view, the same arrowhead with a dark border; in magenta, what the
   sensors see right now (the LiDAR scan, the camera's depth) within the extent of the map, so that far returns do
   not move the framing, under `sensor` in the entity tree. One 3D view, so that switching what it shows keeps the camera, with
   the map in layers that the eye of each in the panel shows or hides: `floors`, each floor in its colour (shown; one

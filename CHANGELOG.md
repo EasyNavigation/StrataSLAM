@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The live view draws the robot as one arrowhead pointing where it faces, all of it in metres like the map: in 3D at
+  the top of a pole that rises from the robot to just above the cloud over it (a map pin, its head not hidden by the
+  clouds, a ball at its foot), in the top view the same shape with a dark border. The ball and arrow before mixed
+  sizes on screen with lengths in the scene, and the arrow grew long and thin up close and short and fat from afar,
+  and in the top view dwarfed the ball; the pole crossed the whole building.
+
 ### Fixed
 
 - The live view's camera froze now and then: `strataslam/camera_view` took 537 KB with its depth in 32-bit metres,

@@ -38,18 +38,36 @@ KEYPOINT_CLASSES = [(0, "unmatched", (230, 40, 40)), (1, "matched, rejected", (2
 # The views fit what is drawn: the live scan (far returns that change every frame) is cut to the map's extent
 # plus this margin, so the framing follows the map and does not jump with each scan.
 SENSOR_MARGIN_M = 1.0
-# The robot's pole in 3D crosses every level mapped so far: from below the lowest point to above the highest.
-POLE_BELOW_M, POLE_ABOVE_M = 1.0, 3.0
-ROBOT_RADIUS, POLE_RADIUS = 14.0, 3.0  # UI points: the ball stands out around the pole
-# Where the robot faces: an arrow from the ball along its x axis in the horizontal, this thick (UI points). In 3D it is
-# HEADING_M long, an object of the scene that the camera's distance scales like the rest (Rerun sizes a length in
-# the scene's units only). In the top view, which frames the whole map, it is a share of what the view draws, so it
-# keeps its size on screen (a fixed length vanished under the ball, whose size is in UI points, once a building's
-# map made the view zoom out), at least HEADING_M; and an invisible frame round the map, as far out as the arrow
-# reaches, keeps the arrow from moving the framing: one pointing out of the map at its edge zoomed the view out and
-# in as the robot turned, and the arrow seemed to grow and shrink.
-HEADING_M, HEADING_RADIUS = 1.5, 5.0
-TOPDOWN_HEADING_SHARE = 0.12
+# The robot in 3D is a map pin: a pole from where it is up to just above the cloud over it, and at its top the mark,
+# where no cloud hides it (at the robot's height the floor's and the walls' points covered it). The pole's lower end is
+# the robot's place, its floor the level it is on. It rises POLE_ABOVE_M above the highest point mapped within
+# PIN_RADIUS_M of the robot (cells of PIN_CELL_M), not above the whole map: on the ground floor of a tall building the
+# pole crossed every floor above even where none was over the robot.
+POLE_ABOVE_M = 0.5
+PIN_CELL_M = 1.0
+PIN_RADIUS_M = 1.5
+PIN_SAMPLE = 200_000  # points of a floor that its columns' heights are taken from
+POLE_RADIUS = 3.0  # UI points: the pole finds the robot from afar, a line keeping its look at any zoom
+# The robot: a flat arrowhead with a notch at its back (a navigation app's), centred on where it is and pointing where
+# it faces, wholly in the scene's units: the camera's distance scales all of it alike. An arrow from a ball, its
+# length in metres and the ball and its thickness in UI points (Rerun sizes only radii in UI points), grew long and
+# thin up close and short and fat from afar, and in the top view dwarfed the ball or vanished under it. In 3D it is
+# filled, ROBOT_MARK_M long, with a thin dark outline that keeps it apart from light clouds. In the top view, which
+# frames the whole map, it is an outline TOPDOWN_MARK_SHARE of what the view draws long (at least ROBOT_MARK_M); an
+# invisible frame round the map, as far out as the mark reaches, keeps it from moving the framing (one pointing out of
+# the map at its edge zoomed the view out and in as the robot turned). Without a direction yet, an octagon. In 3D it is
+# the head of the robot's pin (POLE_ABOVE_M).
+ROBOT_MARK_M = 1.5
+TOPDOWN_MARK_SHARE = 0.04
+OUTLINE_RADIUS = 1.5  # UI points
+OUTLINE_COLOUR = (40, 40, 40)
+# The top view has no filled shapes: the outline is drawn yellow over a wider dark one, a dark border either side.
+TOPDOWN_MARK_RADIUS, TOPDOWN_BORDER_RADIUS = 2.5, 4.0  # UI points
+# A ball at the pin's foot, where the robot is: in metres too, about a robot's size.
+ROBOT_BASE_M = 0.3
+# The arrowhead in the robot's frame (x forward, y left), in lengths of the mark: tip, back left, notch, back right.
+ARROWHEAD = np.array([(0.55, 0.0), (-0.45, 0.375), (-0.15, 0.0), (-0.45, -0.375)])
+OCTAGON = 0.4 * np.array([(np.cos(a), np.sin(a)) for a in np.arange(8) * np.pi / 4])
 # Top view layering (Rerun draws 2D points above lines by default): clouds, live scan, path, transitions, robot.
 DRAW_SENSOR, DRAW_PATH, DRAW_TRANSITION, DRAW_ROBOT = 35.0, 40.0, 45.0, 50.0
 # Where floors join: a transition's arrival (labelled with its type and height) and its departure, in UI points.
@@ -83,6 +101,37 @@ def height_colours(z: NDArray[np.float32], lo: float, hi: float) -> NDArray[np.u
     b = 0.10667330 + x * (12.64194608 + x * (-60.58204836 + x * (110.36276771 + x * (-89.90310912 + x * 27.34824973))))
     rgb: NDArray[np.uint8] = (np.clip(np.stack([r, g, b], axis=-1), 0.0, 1.0) * 255.0).astype(np.uint8)
     return rgb
+
+
+def robot_mark(heading: tuple[float, float] | None) -> NDArray[np.float64]:
+    """The robot's mark, unit length, centred on it (N x 2, map frame, x y): the arrowhead turned to `heading` (a
+    horizontal direction, any length), or the octagon without one."""
+    if heading is None or float(np.hypot(*heading)) <= 1e-6:
+        return OCTAGON.copy()
+    c, s = np.asarray(heading, dtype=np.float64) / float(np.hypot(*heading))
+    rot: NDArray[np.float64] = ARROWHEAD @ np.array([[c, s], [-s, c]])
+    return rot
+
+
+def column_tops(points: NDArray[np.float32], cell: float, sample: int) -> dict[tuple[int, int], float]:
+    """The highest point of a cloud in each cell of `cell` metres (x, y), from at most `sample` of its points; the
+    top 0.5 % of heights is left out, so that a stray point does not lift the robot's pin."""
+    p = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    if len(p) > sample:
+        p = p[:: int(np.ceil(len(p) / sample))]
+    if not len(p):
+        return {}
+    p = p[p[:, 2] <= np.percentile(p[:, 2], 99.5)]
+    ij = np.floor(p[:, :2] / cell).astype(np.int64)
+    keys, inverse = np.unique(ij, axis=0, return_inverse=True)
+    tops = np.full(len(keys), -np.inf)
+    np.maximum.at(tops, inverse.reshape(-1), p[:, 2])
+    return {(int(i), int(j)): float(z) for (i, j), z in zip(keys, tops)}
+
+
+def mark_triangles(n: int) -> list[tuple[int, int, int]]:
+    """A fan from the first vertex: the arrowhead's two halves either side of the notch (4 vertices), or the octagon."""
+    return [(0, i, i + 1) for i in range(1, n - 1)]
 
 
 def floor_colour(floor: int) -> tuple[int, int, int]:
@@ -148,6 +197,7 @@ class LiveView:
         # The fused building of the saved map (points, colours), in a 3D tab of its own once the map is saved.
         self._fused: tuple[NDArray[np.float32], NDArray[np.uint8]] | None = None
         self._floor_clouds: dict[int, NDArray[np.float32]] = {}  # latest cloud of each floor (sent again on reopen)
+        self._columns: dict[int, dict[tuple[int, int], float]] = {}  # each floor's highest point per cell (the pin)
         # What the top view draws of each floor: its box (top-view coordinates, every point), what the view frames.
         self._topdown_boxes: dict[int, tuple[NDArray[np.float32], NDArray[np.float32]]] = {}
         self._floor_colours: dict[int, NDArray[np.uint8]] = {}  # the camera's colours of those clouds, when they have
@@ -162,6 +212,7 @@ class LiveView:
         # not move against the LiDAR) is all here: its height comes at once.
         self._joins: list[tuple[float, int, int, tuple[float, float, float], tuple[float, float, float]]] = []
         self._last_xyz: tuple[float, float, float] | None = None
+        self._heading: tuple[float, float] | None = None  # the last direction the robot faced (kept while unknown)
         # The stamps of each floor's optimized path, piece by piece as in _strips: where a join meets it.
         self._path_times: dict[int, list[list[float]]] = {}
         # The transitions that changed floor, as the node closed them: (time, type, from, to, height).
@@ -283,24 +334,27 @@ class LiveView:
         self._time(t)
         colour = floor_colour(floor)
         x, y, z = xyz
-        rr.log("world/robot", rr.Points3D([xyz], colors=[ROBOT_COLOUR], radii=self._radius(ROBOT_RADIUS)))
-        top = max(z, self._z_top if self._z_top is not None else z) + POLE_ABOVE_M
-        bottom = min(z, self._z_bottom if self._z_bottom is not None else z) - POLE_BELOW_M
-        rr.log("world/robot/pole", rr.LineStrips3D([[(x, y, bottom), (x, y, top)]], colors=[ROBOT_COLOUR],
+        over = self._column_top(x, y)
+        top = max(z, over if over is not None else z) + POLE_ABOVE_M
+        rr.log("world/robot/pole", rr.LineStrips3D([[(x, y, z), (x, y, top)]], colors=[ROBOT_COLOUR],
                                                    radii=self._radius(POLE_RADIUS)))
-        rr.log("topdown/robot", rr.Points2D([(x, -y)], colors=[ROBOT_COLOUR], radii=self._radius(8.0),
-                                            draw_order=DRAW_ROBOT))
-        if heading is not None:
-            n = float(np.hypot(*heading))
-            if n > 1e-6:
-                ux, uy = heading[0] / n, heading[1] / n
-                d3, d2 = HEADING_M, self._topdown_heading_m()
-                rr.log("world/robot/heading", rr.Arrows3D(origins=[xyz], vectors=[(d3 * ux, d3 * uy, 0.0)],
-                                                          colors=[ROBOT_COLOUR], radii=self._radius(HEADING_RADIUS)))
-                rr.log("topdown/robot/heading", rr.Arrows2D(origins=[(x, -y)], vectors=[(d2 * ux, -d2 * uy)],
-                                                            colors=[ROBOT_COLOUR],
-                                                            radii=self._radius(HEADING_RADIUS),
-                                                            draw_order=DRAW_ROBOT))
+        rr.log("world/robot/base", rr.Points3D([xyz], colors=[ROBOT_COLOUR], radii=[ROBOT_BASE_M]))  # metres
+        if heading is not None and float(np.hypot(*heading)) > 1e-6:
+            self._heading = heading
+        shape = robot_mark(self._heading)
+        m3 = shape * ROBOT_MARK_M + (x, y)
+        rr.log("world/robot/mark", rr.Mesh3D(vertex_positions=[(u, v, top) for u, v in m3],
+                                             triangle_indices=mark_triangles(len(shape)),
+                                             vertex_colors=[ROBOT_COLOUR] * len(shape)))
+        rr.log("world/robot/outline", rr.LineStrips3D([[(u, v, top) for u, v in np.vstack([m3, m3[:1]])]],
+                                                      colors=[OUTLINE_COLOUR], radii=self._radius(OUTLINE_RADIUS)))
+        m2 = shape * self._topdown_mark_m() + (x, y)
+        outline = [[(u, -v) for u, v in np.vstack([m2, m2[:1]])]]
+        rr.log("topdown/robot/border", rr.LineStrips2D(outline, colors=[OUTLINE_COLOUR],
+                                                       radii=self._radius(TOPDOWN_BORDER_RADIUS),
+                                                       draw_order=DRAW_ROBOT - 1.0))
+        rr.log("topdown/robot/mark", rr.LineStrips2D(outline, colors=[ROBOT_COLOUR],
+                                                     radii=self._radius(TOPDOWN_MARK_RADIUS), draw_order=DRAW_ROBOT))
         if floor != self._last_floor:  # a new piece of path, joined to the last one as a transition
             if self._last_floor is not None:  # and a gap in the level line of the floor just left
                 rr.log(self._series_path(self._last_floor), rr.Clear(recursive=False))
@@ -501,11 +555,20 @@ class LiveView:
             self._map_lo = lo if self._map_lo is None else np.minimum(self._map_lo, lo)
             self._map_hi = hi if self._map_hi is None else np.maximum(self._map_hi, hi)
         self._floor_clouds[floor] = p
+        self._columns[floor] = column_tops(p, PIN_CELL_M, PIN_SAMPLE)
         self._recolour_heights()
         self._log_floor_cloud(floor, p)
         self._log_height_layer()
         if floor in self._floor_colours:
             self._log_colour_layer()
+
+    def _column_top(self, x: float, y: float) -> float | None:
+        """The highest point mapped over (x, y), within PIN_RADIUS_M, on any floor; None where nothing is."""
+        r = int(np.ceil(PIN_RADIUS_M / PIN_CELL_M))
+        ix, iy = int(np.floor(x / PIN_CELL_M)), int(np.floor(y / PIN_CELL_M))
+        tops = [c[(i, j)] for c in self._columns.values()
+                for i in range(ix - r, ix + r + 1) for j in range(iy - r, iy + r + 1) if (i, j) in c]
+        return max(tops) if tops else None
 
     def _topdown_box(self) -> tuple[NDArray[np.float32], NDArray[np.float32]] | None:
         """The box of every floor the top view draws (its coordinates), stray points included: what it frames."""
@@ -514,16 +577,17 @@ class LiveView:
         los, his = zip(*self._topdown_boxes.values())
         return np.min(los, axis=0), np.max(his, axis=0)
 
-    def _topdown_heading_m(self) -> float:
+    def _topdown_mark_m(self) -> float:
         box = self._topdown_box()
-        return max(HEADING_M, TOPDOWN_HEADING_SHARE * float(np.max(box[1] - box[0]))) if box else HEADING_M
+        return max(ROBOT_MARK_M, TOPDOWN_MARK_SHARE * float(np.max(box[1] - box[0]))) if box else ROBOT_MARK_M
 
     def _log_topdown_frame(self) -> None:
-        """The top view's invisible frame: what it draws of the map and the arrow's reach round it (see HEADING_M)."""
+        """The top view's invisible frame: what it draws of the map and the robot mark's reach round it (see
+        ROBOT_MARK_M)."""
         box = self._topdown_box()
         if box is None:
             return
-        m = self._topdown_heading_m()
+        m = self._topdown_mark_m()
         corners = np.stack([box[0] - m, box[1] + m])
         self.rr.log("topdown/frame", self.rr.Points2D(corners, colors=[(0, 0, 0, 0)], radii=self._radius(0.5)),
                     static=True)

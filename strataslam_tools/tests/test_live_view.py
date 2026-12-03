@@ -92,37 +92,104 @@ def test_a_run_across_two_floors_is_recorded(tmp_path: Path) -> None:
     assert out.stat().st_size > 0
 
 
-def test_the_robot_shows_where_it_faces(tmp_path: Path) -> None:
+def test_the_robot_mark_points_where_it_faces_and_scales_as_one_shape(tmp_path: Path) -> None:
+    """The robot is one arrowhead, centred on it and pointing where it faces, all of it in the scene's units: in 3D
+    ROBOT_MARK_M long whatever the map, the head of a pin whose pole rises from the robot above the map; in the top
+    view a share of what the view draws. Without a direction yet it is an octagon; a direction lost keeps the last
+    one."""
     require_module("rerun", "pip install rerun-sdk, the optional extra `viewer`")
     view = live_view.LiveView(save=tmp_path / "run.rrd")
     sent: list[tuple[str, Any]] = []
     real = view.rr.log
     view.rr.log = lambda path, *a, **kw: (sent.append((path, a[0])), real(path, *a, **kw))[1]  # type: ignore[method-assign]
-    view.pose(0.0, (1.0, 2.0, 0.0), 0)  # no orientation: no arrow
-    assert not [p for p, _ in sent if p.endswith("/heading")]
-    view.pose(1.0, (1.0, 2.0, 0.0), 0, (0.0, 2.0))  # facing +y (any length)
-    arrows = {p: a for p, a in sent if p.endswith("/heading")}
-    assert set(arrows) == {"world/robot/heading", "topdown/robot/heading"}
-    v3 = arrows["world/robot/heading"].vectors.as_arrow_array().to_pylist()[0]
-    np.testing.assert_allclose(v3, (0.0, live_view.HEADING_M, 0.0), atol=1e-6)
-    v2 = arrows["topdown/robot/heading"].vectors.as_arrow_array().to_pylist()[0]
-    np.testing.assert_allclose(v2, (0.0, -live_view.HEADING_M), atol=1e-6)  # the top view draws y downwards
-    # A building's map, 100 m across. In 3D the arrow stays an object of the scene, its length its own.
-    view.floor_cloud(2.0, 0, np.array([[0.0, 0.0, 0.0], [100.0, 40.0, 0.0]]))
-    sent.clear()
-    view.pose(3.0, (1.0, 2.0, 0.0), 0, (1.0, 0.0))
-    v3 = next(a for p, a in sent if p == "world/robot/heading").vectors.as_arrow_array().to_pylist()[0]
-    np.testing.assert_allclose(v3, (live_view.HEADING_M, 0.0, 0.0), atol=1e-6)
-    # The top view's arrow and its invisible frame go by every point the view draws (the view frames them all): the
-    # arrow keeps its size on screen, and one from inside the map never moves the framing.
-    reach = live_view.TOPDOWN_HEADING_SHARE * 100.0
-    v2 = next(a for p, a in sent if p == "topdown/robot/heading").vectors.as_arrow_array().to_pylist()[0]
-    np.testing.assert_allclose(v2, (reach, 0.0), atol=1e-3)
-    view.floor_cloud(4.0, 0, np.array([[0.0, 0.0, 0.0], [100.0, 40.0, 0.0]]))
-    frame = [a for p, a in sent if p == "topdown/frame"]
-    corners = np.array(frame[-1].positions.as_arrow_array().to_pylist())
+
+    def last(path: str) -> Any:
+        return next(a for p, a in reversed(sent) if p == path)
+
+    def mesh() -> np.ndarray:
+        return np.array(last("world/robot/mark").vertex_positions.as_arrow_array().to_pylist())
+
+    def outline_2d() -> np.ndarray:
+        return np.array(last("topdown/robot/mark").strips.as_arrow_array().to_pylist()[0])
+
+    view.pose(0.0, (1.0, 2.0, 0.5), 0)  # no orientation yet: no direction, the octagon round the robot
+    m = mesh()
+    assert len(m) == 8
+    np.testing.assert_allclose(np.hypot(m[:, 0] - 1.0, m[:, 1] - 2.0), 0.4 * live_view.ROBOT_MARK_M, atol=1e-6)
+    np.testing.assert_allclose(m[:, 2], 0.5 + live_view.POLE_ABOVE_M)  # flat, the head of the robot's pin
+    pole = np.array(last("world/robot/pole").strips.as_arrow_array().to_pylist()[0])
+    np.testing.assert_allclose(pole, [(1.0, 2.0, 0.5), (1.0, 2.0, 0.5 + live_view.POLE_ABOVE_M)])  # from the robot up
+    base = last("world/robot/base")  # a ball at its foot, in metres (positive radii: scene units)
+    np.testing.assert_allclose(base.positions.as_arrow_array().to_pylist(), [(1.0, 2.0, 0.5)])
+    assert base.radii.as_arrow_array().to_pylist() == pytest.approx([live_view.ROBOT_BASE_M])
+
+    view.pose(1.0, (1.0, 2.0, 0.5), 0, (0.0, 2.0))  # facing +y (any length)
+    m = mesh()
+    assert len(m) == 4
+    tip = m[np.argmax(m[:, 1])]
+    np.testing.assert_allclose(tip, (1.0, 2.0 + 0.55 * live_view.ROBOT_MARK_M, 0.5 + live_view.POLE_ABOVE_M), atol=1e-6)
+    np.testing.assert_allclose(np.ptp(m[:, 0]), 0.75 * live_view.ROBOT_MARK_M, atol=1e-6)  # its width across
+    assert last("world/robot/mark").triangle_indices is not None
+    o = np.array(last("world/robot/outline").strips.as_arrow_array().to_pylist()[0])
+    np.testing.assert_allclose(o[0], o[-1])  # the outline is closed
+    q = outline_2d()  # the top view draws y downwards
+    np.testing.assert_allclose(q[np.argmin(q[:, 1])], (1.0, -(2.0 + 0.55 * live_view.ROBOT_MARK_M)), atol=1e-6)
+    border = last("topdown/robot/border")  # the same outline, wider and dark, under the yellow one
+    np.testing.assert_allclose(np.array(border.strips.as_arrow_array().to_pylist()[0]), q)
+    assert border.colors.as_arrow_array().to_pylist() != last("topdown/robot/mark").colors.as_arrow_array().to_pylist()
+
+    view.pose(2.0, (1.0, 2.0, 0.5), 0)  # the direction lost: the last one stays
+    np.testing.assert_allclose(mesh()[np.argmax(mesh()[:, 1])][1], 2.0 + 0.55 * live_view.ROBOT_MARK_M, atol=1e-6)
+
+    # A building's map, 100 m across: in 3D the mark keeps its size in the scene; in the top view it is a share of what
+    # the view draws, and the view's invisible frame reaches as far as it does.
+    view.floor_cloud(3.0, 0, np.array([[0.0, 0.0, 0.0], [100.0, 40.0, 0.0]]))
+    view.pose(4.0, (1.0, 2.0, 0.5), 0, (1.0, 0.0))
+    m = mesh()
+    np.testing.assert_allclose(m[np.argmax(m[:, 0])][:2], (1.0 + 0.55 * live_view.ROBOT_MARK_M, 2.0), atol=1e-6)
+    reach = live_view.TOPDOWN_MARK_SHARE * 100.0
+    q = outline_2d()
+    np.testing.assert_allclose(np.ptp(q[:, 0]), reach, atol=1e-6)  # 0.55 + 0.45 of its length, tip to back
+    view.floor_cloud(5.0, 0, np.array([[0.0, 0.0, 0.0], [100.0, 40.0, 0.0]]))
+    corners = np.array(last("topdown/frame").positions.as_arrow_array().to_pylist())
     np.testing.assert_allclose(corners.min(axis=0), (-reach, -40.0 - reach), atol=1e-3)
     np.testing.assert_allclose(corners.max(axis=0), (100.0 + reach, reach), atol=1e-3)
+    assert not [p for p, _ in sent if p.endswith("/heading")]  # no arrow any more
+
+
+def test_the_pin_rises_just_above_the_cloud_over_the_robot(tmp_path: Path) -> None:
+    """The pin's head is POLE_ABOVE_M above the highest point mapped within PIN_RADIUS_M of the robot, on any floor:
+    a tower elsewhere on the map does not lift it, a floor above the robot does, and with nothing over it the head is
+    just above the robot. A stray point high up is left out."""
+    require_module("rerun", "pip install rerun-sdk, the optional extra `viewer`")
+    view = live_view.LiveView(save=tmp_path / "run.rrd")
+    sent: list[tuple[str, Any]] = []
+    real = view.rr.log
+    view.rr.log = lambda path, *a, **kw: (sent.append((path, a[0])), real(path, *a, **kw))[1]  # type: ignore[method-assign]
+
+    def head() -> float:
+        pole = next(a for p, a in reversed(sent) if p == "world/robot/pole")
+        return float(pole.strips.as_arrow_array().to_pylist()[0][1][2])
+
+    rng = np.random.default_rng(0)
+    gx, gy = np.meshgrid(np.arange(0.0, 40.0, 0.5), np.arange(0.0, 40.0, 0.5))
+    ceiling = np.c_[gx.ravel(), gy.ravel(), np.full(gx.size, 2.6)]
+    ground = np.vstack([ceiling, np.c_[rng.uniform(0, 40, (4000, 2)), rng.uniform(0.0, 2.6, 4000)]])  # 2.6 m high
+    tower = np.c_[rng.uniform(30, 32, (400, 2)), rng.uniform(0.0, 20.0, 400)]  # 20 m high, far from the robot
+    view.floor_cloud(1.0, 0, np.vstack([ground, tower]))
+    view.pose(2.0, (5.0, 5.0, 0.5), 0, (1.0, 0.0))
+    assert head() == pytest.approx(2.6 + live_view.POLE_ABOVE_M, abs=0.05)
+    above = np.c_[rng.uniform(0, 10, (2000, 2)), rng.uniform(3.9, 6.5, 2000)]  # a floor over the robot's corner
+    view.floor_cloud(3.0, 1, above)
+    view.pose(4.0, (5.0, 5.0, 0.5), 0, (1.0, 0.0))
+    assert head() == pytest.approx(6.5 + live_view.POLE_ABOVE_M, abs=0.05)
+    view.pose(5.0, (20.0, 20.0, 0.5), 0, (1.0, 0.0))  # out from under it
+    assert head() == pytest.approx(2.6 + live_view.POLE_ABOVE_M, abs=0.05)
+    view.pose(6.0, (60.0, 60.0, 0.5), 0, (1.0, 0.0))  # nothing mapped over it: just above the robot
+    assert head() == pytest.approx(0.5 + live_view.POLE_ABOVE_M)
+    # The columns' heights leave a stray point out.
+    cols = live_view.column_tops(np.vstack([ground, [[5.0, 5.0, 50.0]]]), 1.0, 10_000)
+    assert cols[(5, 5)] < 2.7
 
 
 def test_the_optimized_path_replaces_the_drifted_one_and_the_live_tail_continues_it(tmp_path: Path) -> None:
