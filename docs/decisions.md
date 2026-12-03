@@ -1756,17 +1756,16 @@ a ride none; a bridge spans the blind time of the sessions in between, and the w
 for sessions not declared.
 
 **Evidence** (offline, one thread). *The 25-minute recording*: the two rides place the floor above within 1.7 degrees
-and 0.5 m of each other (they disagreed by 90 degrees), `strataslam fuse` accepts both and puts it 4.00 m over the
-floor below and on it within 1 degree and 0.6 m (it was turned 146 degrees); the saved map has the floors 3.99 m
-apart (4.34 m); the return on the floor below lies on the first lap, its loops back to it accepted. *An earlier ride of
-the same robot* (up, a corridor, down, the corridor back): the return was pulled to the start by two loop closures 25 m
-off and its rides placed the floor above 90 degrees apart; it now retraces the corridor with seven loops back to it, the
-rides within 12 degrees and 0.3 m. *Its ramp recordings*: the same to the bit. *A three-floor recording without a
-barometer*: its second ride 3 degrees and 0.9 m different. *Elevator-VIGS* (32 hand-held sequences) against 0.3.0: the
-real ones' height errors sum 8.15 m (12.32 m; Residential3 0.53 m instead of 4.19 m and a level fewer, a false one), the
-simulated ones' ATE 3.75 m (12.83 m; Office1-M 0.45 m instead of 9.54 m): ADR-0085 had loosened the link across
-their rides too. *Scenarios* over seeds 1001-1020: the same passes and failures, the values within a millimetre (0.1
-degree in one fusion of S11) and one loop more in a run of S15.
+and 0.5 m of each other (they disagreed by 90 degrees), `strataslam fuse` accepts both and puts it 4.00 m over the floor
+below and on it within 1 degree and 0.6 m (it was turned 146 degrees); the saved map has the floors 3.99 m apart (4.34
+m); the return on the floor below lies on the first lap, its loops back to it accepted. *An earlier ride of the same
+robot* (up, a corridor, down, the corridor back): the return was pulled to the start by two loop closures 25 m off and
+its rides placed the floor above 90 degrees apart; it now retraces the corridor with seven loops back to it, the rides
+within 12 degrees and 0.3 m. *Its ramp recordings*: the same to the bit. *A three-floor recording without a barometer*:
+its second ride 3 degrees and 0.9 m different. *Public hand-held sequences with elevator rides* against 0.3.0: back to
+their errors before it, a false level gone (ADR-0085 had loosened the link across their rides too). *Scenarios* over
+seeds 1001-1020: the same passes and failures, the values within a millimetre (0.1 degree in one fusion of S11) and one
+loop more in a run of S15.
 
 **Tests.** `elevator_ride_test.cpp`: a ground robot rides up and down a synthetic building, its registration rising
 0.25 m in the cabin at the arrival; the floor reached starts the ride's height above the one left, the rides' relative
@@ -1821,10 +1820,10 @@ only judged in the region, a pose the structure clearly prefers elsewhere still 
 
 **Evidence** (offline). *Scenarios* over seeds 1001-1020: the same passes and failures; S07's fused rotation error
 0.092 degrees on average instead of 0.12 (worst 0.25 instead of 0.78), S11's without anchors 0.13 m and 0.66 degrees
-instead of 0.22 m and 1.34 degrees. *Elevator-VIGS* (its 32 maps fused): the stacking is used in 13, none before; the
-simulated sequences' ATE against their truth sums 4.91 m instead of 4.99 m (none worse by more than 0.01 m), the real
-ones' against the rig's LIO 31.00 m instead of 30.99 m (Station3 0.11 m better, Campus3 0.14 m worse); the heights
-are the same (the stacking leaves z to the transitions and the barometer). *Summit XL recordings*: the stacking is used
+instead of 0.22 m and 1.34 degrees. *Public hand-held sequences* (their maps fused): the stacking is used in
+about a third of them, in none before; the simulated ones a little closer to their truth, none worse by more than a
+centimetre, the real ones as before within decimetres; the heights the same (the stacking leaves z to the
+transitions and the barometer). *Summit XL recordings*: the stacking is used
 in four of five, the floor above laid on the one below within 0.5 degrees instead of 1.
 
 **Tests.** `stacking_test.cpp`: a corridor of identical bays is matched where the transitions put it, the bay beside
@@ -1836,11 +1835,10 @@ and not when the ramp is known to metres.
 
 The IMU's gravity (ADR-0058, ADR-0083) is the specific force low-passed over a second and followed with a 10 s time
 constant: a robot's own accelerations average out. A turn held longer than that does not: a car up the spiral ramp of a
-car park (Odyssey's ParkingGarage1: an Ouster OS1-128 and an automotive IMU, a navigation-grade reference) turns at
+car park (a recorded one: a 128-beam LiDAR and an automotive IMU, a navigation-grade reference) turns at
 25 deg/s at 5 m/s for half a minute, 2 m/s^2 towards the centre, and the accelerometer's vertical leaned 11-13 degrees
 into the turn while the ramp is 3.5 degrees. The LiDAR, its roll and pitch bounded by that vertical, climbed the spiral
-as 21 m for 14 and never came back down to the floor it started on (height error 8.6 m RMSE). Without the IMU the
-same run was right within 0.8 m.
+as 21 m for 14 and never came back down to the floor it started on. Without the IMU the same run was right.
 
 **Decision.** On a ground robot the odometry gives the turn's centripetal acceleration, w x v of the base's mean rate
 and velocity over its last five frames (base frame), to the gravity tracker. Once a turn above 0.3 m/s^2 has lasted
@@ -1849,22 +1847,21 @@ around would read the turn the other way) it is never taken out: while it is lar
 the vertical, which the gyroscope carries, and the low-pass takes none of those samples. A hand-held or flying sensor
 is left as it was.
 
-**Why not every turn, or every platform.** On Elevator-VIGS (hand-held) every variant tried moved the sequences both
-ways and opened a false level, with no gain in all: taking out the gyroscope's rate of the moment times the
-odometry's velocity (which lags it) gave a simulated ATE sum of 6.81 m for 3.75; the mean turn, 4.50; holding the
-accelerometer back through every large turn let the real rigs' MEMS gyroscope bias tilt the vertical (real sum 26.1 m
-for 8.15); taking out only sustained turns, 9.00 m with a false level. A person's turns are short and the time
+**Why not every turn, or every platform.** On hand-held rigs every variant tried moved the results both ways and
+opened a false level, with no gain overall: taking out the gyroscope's rate of the moment times the odometry's
+velocity (which lags it), or the mean turn, put the simulated walks farther from their truth; holding the
+accelerometer back through every large turn let a MEMS gyroscope's bias tilt the vertical; taking out only sustained
+turns opened a false level. A person's turns are short and the time
 constant averages them; a vehicle's are the ones that last. A drone's coordinated turn would need it too, but there is
 no data to check it: left open.
 
-**Evidence** (offline, one thread). *Odyssey ParkingGarage1*: the spiral climbs 12.2 m (reference 12.3 there, 14.3 at
-the top deck), the descent comes back to the start floor (-13.7 m), height error 0.90 m RMSE and 1.7 m at worst
-instead of 8.6 and 12.4; *ParkingGarage2* and *3*: 0.48 and 0.74 m instead of 8.8 and 8.7, back on the start floor (they ended
-13 m above it, a fourth level opened); *UndergroundCarPark1* (within 1 m of flat): the same, one level. *Elevator-VIGS* (32 sequences): identical to before. *Scenarios* over seeds 1001-1020: 306/320
-as before, the same failures. *Summit XL recordings* (ground robot, 0.5 m/s): prueba_00, the elevator ride and the
-hand-held portable rig unchanged; prueba_03's last ramp -2.88 m instead of -2.78; on the six recordings of an elevator
-and ramp campaign between two identical floors (and a third) the marks' heights are as before or better, none worse
-by more than 0.06 m, no floor collapsed in any.
+**Evidence** (offline, one thread). *Recorded car parks* (a car; three spiral ones and a flat one): the spirals climb to
+their reference height and come back down to the start floor, which they ended metres above before (a fourth level
+opened in two); the flat one the same, one level. *Public hand-held sequences*: identical to before. *Scenarios* over
+seeds 1001-1020: 306/320 as before, the same failures. *Summit XL recordings* (ground robot, 0.5 m/s): prueba_00, the
+elevator ride and the hand-held portable rig unchanged; prueba_03's last ramp -2.88 m instead of -2.78; on the six
+recordings of an elevator and ramp campaign between two identical floors (and a third) the marks' heights are as before
+or better, none worse by more than 0.06 m, no floor collapsed in any.
 
 **Tests.** `imu_mount_test.cpp`: a turn held a minute leans the tracker unless taken out, and a turn given once a
 minute before does not count; a short turn is left as before even with a wrong estimate; not aligned, a fast turn
@@ -1897,7 +1894,7 @@ open.
 **Evidence** (offline, one thread). *Summit XL recordings* (3D LiDAR, wheel odometry, barometer, no IMU): two floors
 for two on both, every change of floor the elevator's; with the IMU and the camera as well, the six recordings of the
 campaign identical to before (the rule never fires). *Scenarios* over seeds 1001-1020: 306/320 as before, the same
-failures. *Elevator-VIGS* has no barometer: unchanged by construction.
+failures. *Hand-held sequences without a barometer*: unchanged by construction.
 
 **Tests.** `floor_manager_test.cpp`: an odometry drifting 20 m over 100 m of driving with the barometer still stays on
 one floor with its altitude back at 0, and real stairs with the barometer 0.4 m short still go to the floor above,
@@ -1910,22 +1907,21 @@ corrected (so that the old floor's map cannot be matched against an identical ar
 starts a new session, and the backend relies on it: keyframes of one session are chained by the odometry's relative
 pose, across sessions only by a bridge. This one did not. When the ride proved false and the keyframes after it
 joined the floor they never left, the odometry edge across the restart carried the graph's correction as motion. On
-VBR DIAG (a hand-held Ouster walked 1 km over the roofs, stairs and courtyard of a building, 14 rides suspected by its
-IMU) loop closures had corrected the drift by 3 m and 2.2 m in height: two such edges made the body jump 4.4 m in
+a hand-held LiDAR walked 1 km over the roofs, stairs and courtyard of a building (14 rides suspected by its IMU) loop
+closures had corrected the drift by 3 m and 2.2 m in height: two such edges made the body jump 4.4 m in
 0.2 s, the floor revisited lay 4.5 m above itself and its loops back to the first visit were never found. On the
 hand-held portable rig the same edges sank the frame 1.1 m at each of the eight suspected rides of its second floor.
 
 **Decision.** The restart at a suspected ride starts a session, not blind, like the restart at the arrival of a ride.
 A false ride's keyframes join the floor through the bridge, a climb broken by it splits at the restart.
 
-**Evidence** (offline, one thread). *VBR diag_train0*: height error 1.01 m RMSE instead of 2.27, ending 0.27 m from
-its start instead of 1.72. *Summit XL campaign* (ground robot, every ride real): the eight recordings identical.
-*Scenarios* over seeds 1001-1020: 306/320 as before, the same failures. *Elevator-VIGS* real: Office1, which never
-reached its second floor, now does (0.24 m); the sum 8.05 m over 16 instead of 7.91 over 15; Residential3 opens a level
-1.07 m under its floor where before it closed 0.97 m over it (the rig put down, a level threshold between the two);
-sim ATE sum 3.72 m instead of 3.75. *Portable rig, recording of 2026-11-17*: the registration snapped 0.7 m up a stair
-flight in 0.2 s (it did not before, by chance of the frame), the descent from the second floor measured 2.92 m for
-3.8 and opened a level: a registration fault of its own, left open.
+**Evidence** (offline, one thread). *The walk over the roofs*: its height error less than half, and it ends close to its
+start. *Summit XL campaign* (ground robot, every ride real): the eight recordings identical. *Scenarios* over seeds
+1001-1020: 306/320 as before, the same failures. *Public hand-held sequences*: one that never reached its second floor
+now does; one whose rig is put down opens a level under its floor where before it closed one over it (a level threshold
+between the two); the simulated ones as before. *Portable rig, recording of 2026-11-17*: the registration snapped 0.7 m
+up a stair flight in 0.2 s (it did not before, by chance of the frame), the descent from the second floor measured 2.92
+m for 3.8 and opened a level: a registration fault of its own, left open.
 
 **Tests.** `elevator_ride_test.cpp`: a ride felt by the IMU alone, the body standing in a hall, restarts the frontend
 in a later session and the floor's keyframes are joined by a bridge, with no transition.
@@ -1949,9 +1945,9 @@ level. Shifted, the landing would sit on the floor, and the floor itself, reache
 
 **Evidence** (offline, one thread). *Ramp round trip*: height error 0.40 m RMSE fused and 0.42 m unfused, instead of
 1.51 and 0.80. *Summit XL campaign*: fused height error 0.05 m RMSE on E2 instead of 0.09 and 0.29 on E4 instead of
-0.30, the other recordings within 0.01 m. *Elevator-VIGS* real: error sum 6.43 m over 16 instead of 8.05: Residential3
-0.35 m with two levels instead of 1.33 with three, Campus6 0.66 instead of 1.37, Station2 and Office3 0.04 and 0.03
-worse. Sim ATE sum 3.73 m, as before. *VBR diag_train0*: ATE 0.98 m RMSE instead of 0.99. *Portable rig, recording of
+0.30, the other recordings within 0.01 m. *Public hand-held sequences*: closer on the
+whole, a false level gone, two a few centimetres worse; the simulated ones as before. *The walk over the roofs*: as
+before. *Portable rig, recording of
 2026-11-17*: the top floor revisited at -0.06 m instead of +3.10, its first visit at -0.03; the landing left as before.
 *Scenarios* over seeds 1001-1020: 306/320 as before, the same failures, and 67/80 with 1 px of pixel noise. The
 recordings prueba_00 and prueba_03 (one floor): the same maps.
@@ -1976,14 +1972,14 @@ frame, not motion). Its heading and height keep their sigmas: a loop 100 deg off
 (ADR-0086), and the height of a floor reached again is its level (ADR-0092).
 
 **Evidence** (offline, one thread). *Summit XL, three floors by elevator (2026-12-03)*: the elevator's marks on the
-three floors of the fused map 1.33 m apart instead of 12.97, 161 loop closures instead of 138, fused height error
-0.09 m RMSE instead of 0.06; the floor's second visit lies on the first. *Summit XL campaign*: the other recordings
-within 0.02 m in height and 0.2 m at the marks. *Ramp round trip*: unfused the same; fused 1.10 m RMSE instead of 0.40,
-the fusion picking the other of two ramps between the same floors that disagree by 0.7 m in height with the same
-residual (the ramps' heights are the odometry's, not the barometer's: left open). *Elevator-VIGS* real: error sum 6.22 m
-over 16 instead of 6.43 (Campus6 0.24 instead of 0.66, Office3 1.19 instead of 1.01); sim ATE sum 3.73 m, as before.
-*VBR diag_train0*: ATE 0.97 m RMSE as before. *Scenarios* over seeds 1001-1020: 306/320 as before, the same failures,
-and 67/80 with 1 px of pixel noise. The recordings prueba_00 and prueba_03 (one floor): the same maps.
+three floors of the fused map 1.33 m apart instead of 12.97, 161 loop closures instead of 138, fused height error 0.09 m
+RMSE instead of 0.06; the floor's second visit lies on the first. *Summit XL campaign*: the other recordings within 0.02
+m in height and 0.2 m at the marks. *Ramp round trip*: unfused the same; fused 1.10 m RMSE instead of 0.40, the fusion
+picking the other of two ramps between the same floors that disagree by 0.7 m in height with the same residual (the
+ramps' heights are the odometry's, not the barometer's: left open). *Public hand-held sequences*: closer on the whole,
+one worse by decimetres; the simulated ones as before. *The walk over the roofs*: as before. *Scenarios* over seeds
+1001-1020: 306/320 as before, the same failures, and 67/80 with 1 px of pixel noise. The recordings prueba_00 and
+prueba_03 (one floor): the same maps.
 
 **Tests.** `backend_test.cpp`: a floor reached again after 390 m on another one, the odometry 20 m from the elevator,
 has a bridge 19.5 m wide across the floor and 1 m and 0.2 rad otherwise; the loop at the elevator passes the gate and

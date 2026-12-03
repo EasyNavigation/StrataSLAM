@@ -30,7 +30,7 @@
   (ADR-0090). A Summit XL's 3D LiDAR without its IMU opened 8 and 5 levels for 2 on the campaign's elevator recordings.
 - A ride the IMU suspected and the odometry did not see restarted the frontend without a session of its own: when the
   ride proved false, the graph's correction at the restart entered the map as motion (a hand-held rig jumped 4.4 m in
-  0.2 s on VBR DIAG). It now starts a session, like every restart (ADR-0091).
+  0.2 s). It now starts a session, like every restart (ADR-0091).
 - A floor reached again kept the odometry's height, with the drift it gathered on the other floors, held to the floor
   only by a soft bridge: on a ramp round trip through a mezzanine the mezzanine came back 2.5 m over itself and the
   floors' fusion rejected the ramps. Arriving on a floor's level (its place seen, or the transition's height within
@@ -78,8 +78,8 @@
   (ADR-0086).
 - Back on a floor after an elevator round trip, the link to that floor's earlier keyframes counted the time spent on
   the other floor as blind (ADR-0085, 0.3.0): a wrong loop closure turned the whole return by 100 degrees on a recorded
-  run, and on Elevator-VIGS it had raised the summed height error of the real sequences from 8.15 m to 12.32 m. Only
-  the time the odometry was blind loosens it now (ADR-0086).
+  run, and hand-held elevator rides lost their heights too. Only the time the odometry was blind loosens it now
+  (ADR-0086).
 
 ## [0.3.0] - 2026-11-29
 
@@ -327,8 +327,8 @@
   are unchanged (ADR-0085).
 - `strataslam fuse` applied an elevator's barometric height between the floor frames with the keyframes' heights
   in them reversed: a floor left at a keyframe above its origin, or reached at one below its own, was placed twice
-  that difference off, against the ride's relative pose, which then rejected it as an outlier. On Elevator-VIGS
-  Office2 the upper floor was 3.34 m low. The map a run saves was not affected.
+  that difference off, against the ride's relative pose, which then rejected it as an outlier. The map a run saves
+  was not affected.
 - A hand-held rig picked up slowly while its bearer walked off, which the lift detection does not trigger on, kept
   its transition open for the walk and the stairs that followed, which closed minutes later as one ramp. A plateau is
   now the height kept, not uninterrupted calm (a carried rig's odometry bobs with each step), and one lived on decides:

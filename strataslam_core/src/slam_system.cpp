@@ -576,8 +576,8 @@ struct SlamSystem::Impl {
   /// acceleration the other way, and taking it out would double it); until then a fast turn only
   /// holds the accelerometer back (on the synthetic car, 9 s of turning before the heading was
   /// learned left a 2 deg lean, a minute to fade). Not for a hand-held or flying sensor: on
-  /// Elevator-VIGS every way of taking its turns out or holding the accelerometer back moved the
-  /// sequences both ways and opened a false level, with no gain in all.
+  /// hand-held rigs every way of taking its turns out or holding the accelerometer back moved the
+  /// results both ways and opened a false level, with no gain in all.
   void track_turn(const FrontendResult& r, Timestamp stamp) {
     if (cfg.robot.platform != Platform::Ground) return;
     const double dt = (stamp - vel_stamp) * 1e-9;
@@ -1859,7 +1859,7 @@ struct SlamSystem::Impl {
       // graph corrected, and the motion across it is not the odometry's. Chained by odometry when
       // the ride proved false (back on the floor it left), the keyframes after it carried the
       // graph's correction as motion: a hand-held rig walking a building, its IMU suspecting
-      // rides, jumped 4.4 m in 0.2 s after loop closures had corrected its drift (VBR DIAG).
+      // rides, jumped 4.4 m in 0.2 s after loop closures had corrected its drift.
       restart_frontend(0.0, /*level=*/false);
       last_kf.reset();
       last_kf_pose.reset();

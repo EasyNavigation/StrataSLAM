@@ -152,7 +152,7 @@ class GravityTracker {
   /// kSustained, it is taken out of the specific force. A shorter one (a corner walked) is left to
   /// the time constant as before: taken out, the estimate's own noise cost more than it gave, and
   /// holding the accelerometer back through them let a real MEMS gyroscope's bias tilt up
-  /// (Elevator-VIGS). `aligned` false: the samples' frame may be turned from the base's (a ground
+  /// (hand-held rigs). `aligned` false: the samples' frame may be turned from the base's (a ground
   /// robot's IMU heading not learned yet), so nothing is taken out; while the turn is above
   /// kTurnAccel the accelerometer does not correct up, which the gyroscope carries.
   void set_turn_acceleration(Timestamp stamp, const Eigen::Vector3d& a_base, bool aligned = true) {

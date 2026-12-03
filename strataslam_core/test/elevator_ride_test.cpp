@@ -261,7 +261,7 @@ TEST(ElevatorRide, AGroundRobotsRideIsMeasuredInOneFrameAndItsFloorIsNotRaisedBy
 }
 
 // The IMU suspects a ride the LiDAR does not see (a hand-held rig walking a building did 14 times
-// in 17 minutes, VBR DIAG), and the frontend restarts from the pose the graph corrected. Back on
+// in 17 minutes), and the frontend restarts from the pose the graph corrected. Back on
 // the same floor, the keyframes after the restart are another session, joined to the ones before
 // by a bridge: chained by odometry, the restart's correction counted as motion (4.4 m in 0.2 s).
 TEST(ElevatorRide, AFalseRideRestartsTheFrontendInASessionOfItsOwn) {
