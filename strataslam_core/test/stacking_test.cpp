@@ -63,6 +63,29 @@ TEST(FloorStacking, RecoversTheRelativePoseFromADriftedInitialGuess) {
   EXPECT_DOUBLE_EQ(m->a_to_b.translation().z(), 4.0);  // the height is the caller's
 }
 
+// A floor's frame starts where the floor was reached (an elevator), which can lie far from most of
+// its structure. Turned about that origin, the structure swings sideways: the best translation of a
+// heading a step off lies metres away, on the side of the same peak. That is not another pose,
+// wherever the headings searched fall around the true one (on a raster that the structure fills,
+// several headings score alike: a plateau, not a valley).
+TEST(FloorStacking, TheSideOfThePeakSeenFromAFarOriginIsNotAnotherPose) {
+  const PointCloud a = building();
+  const Pose4 truth(0.0, Eigen::Vector3d(-200.0, 0.0, 4.0));  // b's origin 200 m from the building
+  const PointCloud b = moved(a, truth);
+  for (const double yaw : {0.0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08}) {
+    SCOPED_TRACE(yaw);
+    std::string why;
+    const auto m = match_floor_structure(a, b, Pose4(yaw, Eigen::Vector3d(-199.0, 3.0, 4.0)),
+                                         StackingOptions(), &why);
+    ASSERT_TRUE(m.has_value()) << why;
+    EXPECT_FALSE(m->ambiguous);
+    const Eigen::Vector3d centre = m->a_to_b.act(Eigen::Vector3d(215, 10, 0));
+    EXPECT_NEAR(centre.x(), 15.0, 0.3);
+    EXPECT_NEAR(centre.y(), 10.0, 0.3);
+    EXPECT_LT(std::abs(m->a_to_b.theta()), 0.02);
+  }
+}
+
 TEST(FloorStacking, TheOtherWayRoundGivesTheInverse) {
   const PointCloud a = building();
   const Pose4 truth(-0.07, Eigen::Vector3d(-5.0, 2.0, 0.0));

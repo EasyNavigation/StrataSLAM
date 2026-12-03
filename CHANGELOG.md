@@ -39,6 +39,13 @@
   odometry put a robot 27 m from the elevator it rode down after 450 m of corridors on two other floors, the loop
   closures at the arrival were refused and the fusion turned the floor 15 deg. A bridge now loosens across the floor
   with the distance the odometry went, 0.05 m per metre (`bridge_drift`); its heading and height do not (ADR-0093).
+- The floors' structural stacking took the side of its own best match for another pose and refused it as ambiguous:
+  turned a step about the floor's origin (where it was reached, an elevator, 100 m from the far end of a corridor),
+  the structure swings metres sideways, and the best translation of that heading lay beyond the 3 m that tell one
+  pose from another. A pose now competes only from a peak of its own, with a valley between it and the best one. The
+  search windows of every heading turn about the structure's centre (the fine one could not turn the far end into
+  place before), and a heading's score counts the structure's cells at that heading. On two Summit XL recordings the
+  ground floor lay 5 and 6 deg turned under the others (ADR-0094).
 
 ## [0.4.0] - 2026-12-02
 

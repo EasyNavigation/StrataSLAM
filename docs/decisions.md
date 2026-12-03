@@ -1984,3 +1984,47 @@ prueba_03 (one floor): the same maps.
 **Tests.** `backend_test.cpp`: a floor reached again after 390 m on another one, the odometry 20 m from the elevator,
 has a bridge 19.5 m wide across the floor and 1 m and 0.2 rad otherwise; the loop at the elevator passes the gate and
 places the arrival, a loop 100 deg off is refused, and with no allowance for the distance the right loop is refused.
+
+## ADR-0094 · A stacking competitor needs a peak of its own
+
+The floors' fusion registers the structure of one floor on another's (ADR-0031) and refuses the match when a distinct
+pose scores almost as well (`peak_ratio`, 1.25): a pose farther than 3 m or turned more than 6 deg from the best
+(`exclusion_m`, `exclusion_deg`). The candidates were the best translation of every heading of the search and the
+local maxima of each heading's response, each heading on its own. The structure is turned about the floor's origin,
+where the floor was reached: on a Summit XL in a building of 100 m corridors, the elevator at one end. A heading a
+step off swings the far end of the corridor metres sideways, and that heading's best translation lies metres from the
+best pose, on the side of the same peak: 3.2 m and 3 deg, 3.6 m and 4.5 deg on two recordings, beyond the 3 m. The
+score fell steadily from the best pose to it, with no valley between. The match was refused as ambiguous (0.98
+against 0.87, 0.91 against 0.82), and the fused ground floor kept the heading of the elevator rides, 5 and 6 deg
+turned under the floors above (10 m at the far end of the corridor).
+
+Two more things kept the headings apart. The fine search, around the coarse optimum, turned the structure about the
+same origin within 1.1 m: a quarter of a step (0.4 deg) moved the far end farther than that, so it refined the
+position and never the heading. And the score of every heading was a count over the cells of the structure unturned:
+a turned raster occupies a few more cells, and a heading two steps off the true one could outscore the one next to
+it, a valley the structure does not have.
+
+**Decision.** A candidate competes with the best pose only from a peak of its own: no path joins the two, over
+heading and translation together, on which the score stays at or above the lower of them (a flood from the lower one;
+the next heading's response is read where the structure stays in place). A pose on the side of the best one's peak,
+or on a plateau with it, is that peak; two peaks with a valley between them (columns along a corridor) still compete,
+and the transitions still decide between them when they can (ADR-0088). Only a candidate that could make the answer
+ambiguous is followed. The search window of every heading, coarse and fine, turns about the centre of the structure
+instead of the floor's origin, and the score of a heading is the fraction of the structure's cells at that heading.
+
+**Evidence.** On the Summit XL recordings of 2026-12-01/03 (scored against the marks pressed on the move), the fused
+map's stacked marks went from 0.74 to 0.51 m (E4), 0.44 to 0.36 m (E3b, 2026-12-03) and 1.33 to 0.64 m (E4b,
+2026-12-03): the ground floor now takes the heading of the structure, not the rides'. The ramp round trip, whose
+floors were split by a ramp, kept its heights at 0.40 m RMSE instead of 1.10 m. R2 went from 0.73 to 0.90 m and R1
+from 2.40 to 2.76 m: on R1 a match between floors 0 and 2 is now made, and its walls line up better to the eye than
+before, which the marks do not show. E1, E2, E3 did not
+change. On the hand-held portable's three-floor walk of 2026-11-17, the ground floor and the basement were turned
+about 10 deg against the first floor; three stackings are now accepted and the floors line up. The seeded scenarios
+pass as before (306 of 320; 67 of 80 with pixel noise); S11's floors fused without anchors turned 0.33 deg on
+average instead of 0.66 (0.35 instead of 0.75 with noise), S07's fused rotation 0.10 deg instead of 0.09. Public
+hand-held elevator sequences gave the same results; a public LiDAR walk over several roofs a slightly lower ATE.
+
+**Tests.** `stacking_test.cpp`: a building matched on itself with the floor's origin 200 m away and the guess 3 m
+off is matched and placed within 0.3 m and 0.02 rad for every heading of the guess from 0 to 4.6 deg off (refused as
+ambiguous before, the best score 1.01 against 1.00 at another pose); the corridor of identical columns is still
+ambiguous, and still decided by the transitions.

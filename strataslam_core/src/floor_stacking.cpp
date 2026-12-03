@@ -1,6 +1,7 @@
 #include "strataslam/fusion/floor_stacking.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <opencv2/core.hpp>
@@ -57,10 +58,25 @@ Raster rasterize(const Pts& pts, double cell, bool dilate) {
   return r;
 }
 
+Eigen::Vector2d rotated(double yaw, const Eigen::Vector2d& q) {
+  return Eigen::Vector2d(std::cos(yaw) * q.x() - std::sin(yaw) * q.y(),
+                         std::sin(yaw) * q.x() + std::cos(yaw) * q.y());
+}
+
 struct Peak {
   double score = -1;
   double yaw = 0;
   Eigen::Vector2d t = Eigen::Vector2d::Zero();
+  int slice = -1;  ///< the yaw's response in Search::slices, and the cell of it
+  int u = 0, v = 0;
+};
+
+/// The response of one yaw: the score of every translation of the search window.
+struct Slice {
+  double yaw = 0;
+  cv::Mat resp;
+  int x0 = 0, y0 = 0;  ///< A's cell of the response's (0, 0)
+  Eigen::Vector2d b_origin = Eigen::Vector2d::Zero();
 };
 
 /// Scores of every candidate (yaw, translation): the fraction of b's (rotated) cells that fall on
@@ -69,13 +85,20 @@ struct Search {
   std::vector<Peak>
       candidates;  ///< best translation of every yaw, plus every local maximum above `floor_score`
   Peak best;
+  std::vector<Slice> slices;  ///< in order of yaw
+  Eigen::Vector2d a_origin = Eigen::Vector2d::Zero();
+  Eigen::Vector2d b_centre = Eigen::Vector2d::Zero();  ///< of b's points, in b's frame
+  double cell = 0;
 };
 
 Search search(const Pts& a_pts, const Pts& b_pts, double cell, double yaw0, double yaw_window,
-              double yaw_step, const Eigen::Vector2d& t0, double radius, int cells_b_for_score,
-              double floor_score) {
+              double yaw_step, const Eigen::Vector2d& t0, double radius, double floor_score) {
   Search s;
   const Raster A = rasterize(a_pts, cell, true);
+  s.a_origin = A.origin;
+  s.cell = cell;
+  for (const auto& p : b_pts) s.b_centre += p;
+  s.b_centre /= static_cast<double>(std::max<size_t>(1, b_pts.size()));
   const int R = static_cast<int>(std::ceil(radius / cell));
   const int n_yaw = static_cast<int>(std::floor(2.0 * yaw_window / yaw_step + 1e-9));
   for (int iy = 0; iy <= n_yaw; ++iy) {
@@ -86,8 +109,11 @@ Search search(const Pts& a_pts, const Pts& b_pts, double cell, double yaw0, doub
     for (const auto& p : b_pts) rb.emplace_back(c * p.x() - sn * p.y(), sn * p.x() + c * p.y());
     const Raster B = rasterize(rb, cell, false);
     // b placed at translation t has its pixel (0,0) at metric B.origin + t; in A's raster that is
-    // ((B.origin + t - A.origin) / cell). Search t in a window of +-R cells around t0.
-    const Eigen::Vector2d tl0 = (B.origin + t0 - A.origin) / cell;
+    // ((B.origin + t - A.origin) / cell). Search t in a window of +-R cells around t0, turned with
+    // b's structure about its centre: b's origin can lie far from it, and a turn about the origin
+    // would swing the structure out of the window.
+    const Eigen::Vector2d ty = t0 + rotated(yaw0, s.b_centre) - rotated(yaw, s.b_centre);
+    const Eigen::Vector2d tl0 = (B.origin + ty - A.origin) / cell;
     const int x0 = static_cast<int>(std::lround(tl0.x())) - R,
               y0 = static_cast<int>(std::lround(tl0.y())) - R;
     const int cw = 2 * R + B.img.cols, ch = 2 * R + B.img.rows;
@@ -95,10 +121,13 @@ Search search(const Pts& a_pts, const Pts& b_pts, double cell, double yaw0, doub
     const cv::Rect want(x0, y0, cw, ch), have(0, 0, A.img.cols, A.img.rows);
     const cv::Rect inter = want & have;
     if (inter.area() <= 0) continue;
+    const int slice = static_cast<int>(s.slices.size());
     A.img(inter).copyTo(crop(cv::Rect(inter.x - x0, inter.y - y0, inter.width, inter.height)));
     cv::Mat resp;
     cv::matchTemplate(crop, B.img, resp, cv::TM_CCORR);
-    resp /= static_cast<float>(std::max(1, cells_b_for_score));
+    // Over the cells of b turned to this yaw: a turned raster occupies a few more cells than b's
+    // own, and over those the score of a turned pose would grow with the turn.
+    resp /= static_cast<float>(std::max(1, B.cells));
     double mx;
     cv::Point loc;
     cv::minMaxLoc(resp, nullptr, &mx, nullptr, &loc);
@@ -107,6 +136,9 @@ Search search(const Pts& a_pts, const Pts& b_pts, double cell, double yaw0, doub
       p.score = score;
       p.yaw = yaw;
       p.t = A.origin + Eigen::Vector2d((x0 + l.x) * cell, (y0 + l.y) * cell) - B.origin;
+      p.slice = slice;
+      p.u = l.x;
+      p.v = l.y;
       return p;
     };
     if (mx > s.best.score) s.best = to_peak(mx, loc);
@@ -119,8 +151,49 @@ Search search(const Pts& a_pts, const Pts& b_pts, double cell, double yaw0, doub
       for (int u = 0; u < resp.cols; ++u)
         if (resp.at<float>(v, u) >= dil.at<float>(v, u) && resp.at<float>(v, u) > floor_score)
           s.candidates.push_back(to_peak(resp.at<float>(v, u), cv::Point(u, v)));
+    s.slices.push_back({yaw, resp, x0, y0, B.origin});
   }
   return s;
+}
+
+/// Whether two poses stand on one hill: a path joins them over yaw and translation together on
+/// which the score never falls below the lower of the two (no valley between them). A step of yaw
+/// is taken about the centre of b's structure, which keeps the structure in place: about b's
+/// origin, far from it, a step of yaw would swing it metres sideways, a valley that is not there.
+bool same_hill(const Search& s, const Peak& x, const Peak& y) {
+  if (x.slice < 0 || y.slice < 0) return false;
+  const Peak& from = x.score <= y.score ? x : y;
+  const Peak& to = x.score <= y.score ? y : x;
+  const float level = static_cast<float>(from.score);
+  std::vector<cv::Mat> seen;
+  for (const auto& sl : s.slices) seen.push_back(cv::Mat::zeros(sl.resp.size(), CV_8U));
+  std::vector<std::array<int, 3>> todo{{from.slice, from.u, from.v}};
+  seen[from.slice].at<uchar>(from.v, from.u) = 1;
+  while (!todo.empty()) {
+    const auto [i, u, v] = todo.back();
+    todo.pop_back();
+    if (i == to.slice && u == to.u && v == to.v) return true;
+    const Slice& here = s.slices[i];
+    const Eigen::Vector2d t = s.a_origin +
+                              Eigen::Vector2d((here.x0 + u) * s.cell, (here.y0 + v) * s.cell) -
+                              here.b_origin;
+    for (int j = std::max(0, i - 1); j <= std::min<int>(s.slices.size() - 1, i + 1); ++j) {
+      const Slice& sl = s.slices[j];
+      const Eigen::Vector2d tj = t + rotated(here.yaw, s.b_centre) - rotated(sl.yaw, s.b_centre);
+      const Eigen::Vector2d l = (tj + sl.b_origin - s.a_origin) / s.cell;
+      const int cu = static_cast<int>(std::lround(l.x())) - sl.x0,
+                cv_ = static_cast<int>(std::lround(l.y())) - sl.y0;
+      for (int dv = -1; dv <= 1; ++dv)
+        for (int du = -1; du <= 1; ++du) {
+          const int nu = cu + du, nv = cv_ + dv;
+          if (nu < 0 || nv < 0 || nu >= sl.resp.cols || nv >= sl.resp.rows) continue;
+          if (seen[j].at<uchar>(nv, nu) || sl.resp.at<float>(nv, nu) < level) continue;
+          seen[j].at<uchar>(nv, nu) = 1;
+          todo.push_back({j, nu, nv});
+        }
+    }
+  }
+  return false;
 }
 
 }  // namespace
@@ -152,7 +225,7 @@ std::optional<StackingMatch> match_floor_structure(const PointCloud& a_cloud,
   const double yaw0 = initial.theta();
   const Eigen::Vector2d t0(initial.translation().x(), initial.translation().y());
   const double window = o.yaw_window_deg * M_PI / 180.0, step = o.yaw_step_deg * M_PI / 180.0;
-  Search coarse = search(a, b, o.cell, yaw0, window, step, t0, o.search_radius, cb, 0.0);
+  Search coarse = search(a, b, o.cell, yaw0, window, step, t0, o.search_radius, 0.0);
   if (coarse.best.score < o.min_score)
     return fail("the structures do not overlap enough (best score " +
                 std::to_string(coarse.best.score) + ")");
@@ -180,14 +253,25 @@ std::optional<StackingMatch> match_floor_structure(const PointCloud& a_cloud,
       prior_decides = true;
     }
   }
+  // A pose competes only from a hill of its own: one joined to the best pose without a valley is
+  // the side of its peak, however far a yaw step moved it (a pose too low to make the answer
+  // ambiguous is not followed).
+  const auto near = [&](const Peak& x, const Peak& y) {
+    const double dyaw = std::abs(Pose4::WrapAngle(x.yaw - y.yaw)) * 180.0 / M_PI;
+    return (x.t - y.t).norm() <= o.exclusion_m && dyaw <= o.exclusion_deg;
+  };
+  std::vector<const Peak*> order;
+  for (const auto& c : coarse.candidates) order.push_back(&c);
+  std::sort(order.begin(), order.end(),
+            [](const Peak* x, const Peak* y) { return x->score > y->score; });
   double runner = 0, ruled_out = 0;
-  for (const auto& c : coarse.candidates) {
-    const double dyaw = std::abs(Pose4::WrapAngle(c.yaw - best.yaw)) * 180.0 / M_PI;
-    if ((c.t - best.t).norm() <= o.exclusion_m && dyaw <= o.exclusion_deg) continue;
-    if (!prior_decides || within_prior(c))
-      runner = std::max(runner, c.score);
-    else
-      ruled_out = std::max(ruled_out, c.score);
+  for (const Peak* c : order) {
+    const bool allowed = !prior_decides || within_prior(*c);
+    if ((allowed ? runner : ruled_out) >= c->score) continue;  // a higher one is already found
+    if (near(*c, best)) continue;
+    if (o.peak_ratio * c->score > best.score && same_hill(coarse, *c, best)) continue;
+    (allowed ? runner : ruled_out) = c->score;
+    if (runner > 0 && (!prior_decides || ruled_out > 0)) break;
   }
   const bool ambiguous = runner > 0 && best.score < o.peak_ratio * runner;
   if (ambiguous && !o.allow_ambiguous)
@@ -195,9 +279,8 @@ std::optional<StackingMatch> match_floor_structure(const PointCloud& a_cloud,
                 std::to_string(runner) + " at another pose");
   // Refinement on a finer raster around the coarse optimum.
   const double fine = o.cell * 0.5;
-  const int cb_fine = count_cells(b, fine);
-  Search refined = search(a, b, fine, best.yaw, 1.5 * step, 0.25 * step, best.t, 1.5 * o.cell + 0.5,
-                          cb_fine, 0.0);
+  Search refined =
+      search(a, b, fine, best.yaw, 1.5 * step, 0.25 * step, best.t, 1.5 * o.cell + 0.5, 0.0);
   const Peak& p = refined.best.score >= 0 ? refined.best : best;
   StackingMatch m;
   m.a_to_b = Pose4(p.yaw, Eigen::Vector3d(p.t.x(), p.t.y(), initial.translation().z()));
