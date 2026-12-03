@@ -916,6 +916,14 @@ bool FloorManager::base_still(const FloorSample& s) const {
   return open_run_ - it->second < kStillRunM;
 }
 
+namespace {
+// The odometry's height of a walked transition against the barometer's: they agree within this
+// (m) plus this share of the height (the barometer's noise and the weather over a transition, the
+// odometry's drift over a long ramp).
+constexpr double kBaroAgreeM = 1.5;
+constexpr double kBaroAgreeShare = 0.25;
+}  // namespace
+
 FloorEvent FloorManager::decide_transition(const FloorSample& s, bool forced) {
   FloorEvent ev;
   const double dz_odom = altitude_ - acc_.alt0;
@@ -925,6 +933,23 @@ FloorEvent FloorManager::decide_transition(const FloorSample& s, bool forced) {
                             : 0.0;
   double dz = std::abs(dz_baro) > std::abs(dz_odom) ? dz_baro : dz_odom;
   if (std::abs(dz_imu) > std::abs(dz)) dz = dz_imu;
+  // With a barometer, a height the odometry measured and the barometer did not is the odometry's
+  // drift: a Summit XL's 3D LiDAR without its IMU "climbed" 15-27 m in two minutes of driving on
+  // one floor, the barometer under 1 m, and opened stairs to floors that are not there. Beyond what
+  // the barometer's noise and the odometry's own drift explain, the barometer's height is taken and
+  // the altitude follows it. Not the other way round: in an elevator the odometry sees no climb
+  // and the barometer measures it.
+  if (acc_.had_baro && s.baro_height && std::abs(dz_odom) > std::abs(dz_baro) &&
+      std::abs(dz_odom - dz_baro) > kBaroAgreeM + kBaroAgreeShare * std::abs(dz_odom)) {
+    const double drift = dz_odom - dz_baro;
+    if (debug_channel("FLOORS"))
+      log_->log(LogLevel::Debug,
+                strprintf("decide: the odometry's %.2f m against the barometer's %.2f m: drift",
+                          dz_odom, dz_baro));
+    shift_altitude(drift);
+    altitude_ -= drift;
+    dz = dz_baro;
+  }
   if (debug_channel("FLOORS"))
     log_->log(LogLevel::Debug,
               strprintf("decide: dz_odom=%.3f dz_baro=%.3f dz_imu=%.3f unobserved=%d forced=%d "

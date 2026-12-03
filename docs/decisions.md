@@ -1871,3 +1871,34 @@ minute before does not count; a short turn is left as before even with a wrong e
 holds the accelerometer back. `turning_car_test.cpp`: a car circles a hall at 5 m/s for half a minute through the whole
 pipeline; without this the flat circle climbed 6.4 m tilted 4.4 degrees (20 m and 6.5 degrees in a minute), now it
 stays within 0.3 m and 1 degree.
+
+## ADR-0090 · With a barometer, a walked climb it did not see is the odometry's drift
+
+A transition's height was the larger of the odometry's and the barometer's (and the IMU's): an elevator ride is
+invisible to the odometry and the barometer measures it. The rule also took the odometry's drift for a climb. A Summit
+XL's 3D LiDAR with the wheel odometry and the barometer but no IMU, on the two elevator recordings of the campaign
+between two identical floors, "climbed" 15-27 m in two minutes of driving on one floor while the barometer stayed
+within 1 m: stairs up and down to floors that are not there, 8 and 5 levels for 2.
+
+**Decision.** When the transition had the barometer all along and the odometry's height exceeds the barometer's by more
+than 1.5 m plus a quarter of the odometry's height, the difference is the odometry's drift: the transition takes the
+barometer's height and the tracked altitude drops the drift, so the next transition starts from it. 1.5 m covers the
+barometer's noise and the weather over a transition; the quarter, the odometry's own drift over a long ramp (stairs of
+3 m with the barometer 0.4 m short are still 3 m). Only that way round: a height the barometer measured and the odometry
+did not is still a ride.
+
+**What it does not do.** The drift stays in that floor's map: the LiDAR's height within one floor is held only by the
+barometer's differences between consecutive keyframes (`baro_sigma`), weaker than the odometry. On the same two
+recordings the marks of one floor are now 1.3 and 6.5 m high where before each piece of the floor lay on a false floor
+of its own, aligned by the fusion (height error 1.65 and 0.70 m RMSE instead of 0.24 and 0.23 m, with the right two
+floors and three times the loop closures on the first). Holding the height within a floor to the barometer is left
+open.
+
+**Evidence** (offline, one thread). *Summit XL recordings* (3D LiDAR, wheel odometry, barometer, no IMU): two floors
+for two on both, every change of floor the elevator's; with the IMU and the camera as well, the six recordings of the
+campaign identical to before (the rule never fires). *Scenarios* over seeds 1001-1020: 306/320 as before, the same
+failures. *Elevator-VIGS* has no barometer: unchanged by construction.
+
+**Tests.** `floor_manager_test.cpp`: an odometry drifting 20 m over 100 m of driving with the barometer still stays on
+one floor with its altitude back at 0, and real stairs with the barometer 0.4 m short still go to the floor above,
+3 m.

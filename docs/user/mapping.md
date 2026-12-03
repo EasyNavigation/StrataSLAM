@@ -89,6 +89,7 @@ and nothing starts.
   a barometer or an IMU) and vertical flight are detected and recorded. With neither an IMU nor a
   barometer an elevator ride is unobservable: a new floor is opened when the session cannot relocalize and the
   transition is recorded as `unknown`; give anchors when fusing (see [fusion](fusion.md)).
+  With a barometer, a walked climb it did not see is taken as the odometry's drift, not as stairs (ADR-0090).
   **A building of one storey, without an IMU or a barometer**: the same rule makes every tracking loss the camera
   cannot relocalize from (a blackout of several seconds, a dark room) a floor of its own, in a building that has
   only one. Say so in the profile: `multifloor.mode: planar` (a ground robot on a flat floor) or `single` (slopes,

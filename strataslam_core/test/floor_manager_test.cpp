@@ -134,6 +134,37 @@ TEST(FloorManager, ElevatorIsDetectedFromTheBarometerWhileOdometryIsStatic) {
   EXPECT_NEAR(r.mgr.altitude(), 3.0, 0.1);
 }
 
+// The odometry "climbs" 20 m over 100 m driven on one floor (a 3D LiDAR whose tilt drifted without
+// an IMU) while the barometer stays on the floor: drift, not stairs; the robot stays on its floor
+// and its altitude follows the barometer. Real stairs, the barometer a little off, still climb.
+TEST(FloorManager, AClimbTheBarometerDoesNotSeeIsTheOdometrysDrift) {
+  Rig r;
+  r.use_baro = true;
+  r.stand(3);
+  r.climb(20.0, 100.0, /*stepped=*/false);
+  r.walk(10);
+  r.stand(4);
+  EXPECT_EQ(r.mgr.num_floors(), 1u);
+  EXPECT_EQ(r.mgr.floor(), 0);
+  EXPECT_NEAR(r.mgr.altitude(), 0.0, 0.5);
+
+  Rig q;
+  q.use_baro = true;
+  q.stand(3);
+  q.walk(2);
+  const double z0 = q.pos.z();
+  const int n = static_cast<int>((4.05 * 2 + 1.0) / kDt);
+  for (int i = 1; i <= n; ++i) {  // the barometer reads 0.4 m short, the odometry the true rise
+    q.baro = 2.6 * i / n;
+    q.step({q.pos.x() + kDt, q.pos.y(), z0 + 3.0 * i / n}, q.baro);
+  }
+  q.stand(4);
+  const FloorEvent* e = q.ended();
+  ASSERT_NE(e, nullptr);
+  EXPECT_EQ(e->to, 1);
+  EXPECT_NEAR(e->delta_z, 3.0, 0.1);  // the odometry's height: within what the barometer agrees
+}
+
 TEST(FloorManager, ElevatorWithoutHeightSensorsIsInvisibleToTheManager) {
   Rig r;
   r.stand(3);

@@ -21,6 +21,9 @@
 - The live view's camera froze now and then: `strataslam/camera_view` took 537 KB with its depth in 32-bit metres,
   more than a Fast DDS shared-memory segment (512 KB), and as a best-effort message split over UDP it was lost whole
   whenever a piece was. Its depth is now in millimetres (`16UC1`), 384 KB.
+- With a barometer, the odometry's height drift is no longer taken for stairs: a walked transition whose odometry
+  height exceeds the barometer's by more than its noise and the odometry's own drift explain takes the barometer's
+  (ADR-0090). A Summit XL's 3D LiDAR without its IMU opened 8 and 5 levels for 2 on the campaign's elevator recordings.
 
 ## [0.4.0] - 2026-12-02
 
