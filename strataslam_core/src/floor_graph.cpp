@@ -27,7 +27,7 @@ gtsam::SharedNoiseModel diag_model(double sr, double st) {
 }
 
 EdgeRecord make_edge(const std::string& type, KeyframeId a, KeyframeId b, const gtsam::Pose3& m,
-                     double sr, double st) {
+                     const gtsam::Vector6& sigmas) {
   EdgeRecord e;
   e.type = type;
   e.from = a;
@@ -36,11 +36,15 @@ EdgeRecord make_edge(const std::string& type, KeyframeId a, KeyframeId b, const 
   e.measurement = {m.x(), m.y(), m.z(), q.x(), q.y(), q.z(), q.w()};
   e.info_dim = 6;
   // Upper triangle of the diagonal information matrix (rot, rot, rot, trans, trans, trans).
-  const double ir = 1.0 / (sr * sr), it = 1.0 / (st * st);
-  const double diag[6] = {ir, ir, ir, it, it, it};
   for (int i = 0; i < 6; ++i)
-    for (int j = i; j < 6; ++j) e.information.push_back(i == j ? diag[i] : 0.0);
+    for (int j = i; j < 6; ++j)
+      e.information.push_back(i == j ? 1.0 / (sigmas(i) * sigmas(i)) : 0.0);
   return e;
+}
+
+EdgeRecord make_edge(const std::string& type, KeyframeId a, KeyframeId b, const gtsam::Pose3& m,
+                     double sr, double st) {
+  return make_edge(type, a, b, m, (gtsam::Vector6() << sr, sr, sr, st, st, st).finished());
 }
 }  // namespace
 
@@ -61,7 +65,8 @@ void FloorGraph::add_keyframe(KeyframeId id, Timestamp stamp, SessionId session,
                               const gtsam::Pose3& T_floor_base, std::optional<KeyframeId> odom_from,
                               const gtsam::Pose3& odom_rel, double noise_scale,
                               std::optional<KeyframeId> bridge_from, std::optional<double> baro_dz,
-                              std::optional<double> bridge_blind_s) {
+                              std::optional<double> bridge_blind_s,
+                              std::optional<double> bridge_travel_m) {
   nodes_[id] = {id, stamp, session, T_floor_base};
   order_.push_back(id);
   gtsam::NonlinearFactorGraph fg;
@@ -84,9 +89,17 @@ void FloorGraph::add_keyframe(KeyframeId id, Timestamp stamp, SessionId session,
             : nodes_.at(*bridge_from).initial.between(T_floor_base);
     const auto [sigma_rot, sigma_trans] =
         bridge_sigmas(*bridge_from, stamp, session, bridge_blind_s);
+    // Across the floor the odometry drifted with the distance it went (ADR-0093): a robot back on
+    // its first floor after 450 m of 100 m corridors on two others arrived 27 m from the elevator
+    // it rode, held there by a 1 m bridge that the loop closures at the arrival could not pass.
+    const double sigma_xy =
+        std::max(sigma_trans, cfg_.bridge_drift * bridge_travel_m.value_or(0.0));
+    const gtsam::Vector6 sigmas =
+        (gtsam::Vector6() << sigma_rot, sigma_rot, sigma_rot, sigma_xy, sigma_xy, sigma_trans)
+            .finished();
     fg.add(gtsam::BetweenFactor<gtsam::Pose3>(key(*bridge_from), key(id), rel,
-                                              diag_model(sigma_rot, sigma_trans)));
-    edges_.push_back(make_edge("bridge", *bridge_from, id, rel, sigma_rot, sigma_trans));
+                                              gtsam::noiseModel::Diagonal::Sigmas(sigmas)));
+    edges_.push_back(make_edge("bridge", *bridge_from, id, rel, sigmas));
   }
   if (order_.size() > 1 && fg.size() == 0) {
     // Nothing links this keyframe to the graph (its predecessor is on another floor or was never

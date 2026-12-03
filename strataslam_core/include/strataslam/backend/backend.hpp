@@ -127,6 +127,10 @@ class Backend {
   gtsam::Pose3 corrected(SessionId session, const gtsam::Pose3& T_odom_base) const;
   std::map<SessionId, double> session_blind_s_;                  ///< see start_session
   std::map<std::pair<FloorId, SessionId>, double> level_shift_;  ///< see level_floor_session
+  /// How far the odometry carried the base horizontally between keyframes `a` and `b`, in the
+  /// order they were added: the steps between consecutive keyframes of one session (a restart's
+  /// jump is a new frame, not motion).
+  double travel_between(KeyframeId a, KeyframeId b) const;
   /// The blind time between a keyframe of `from` and one of `to` (later), when every session
   /// started in between was declared.
   std::optional<double> blind_between(SessionId from, SessionId to) const;

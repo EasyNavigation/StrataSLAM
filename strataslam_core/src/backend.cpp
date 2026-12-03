@@ -1,5 +1,6 @@
 #include "strataslam/backend/backend.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 
@@ -70,11 +71,13 @@ void Backend::insert_into_graph(const KeyframeInput& kf, std::optional<KeyframeI
                         (unsigned long)kf.id, kf.floor, g, kf.session, odom_from ? "yes" : "no",
                         odom_from ? (long)*odom_from : -1L, from.has_value(), bridge.has_value(),
                         fg.size()));
-  std::optional<double> blind;
-  if (bridge && registry_.count(*bridge))
+  std::optional<double> blind, travel;
+  if (bridge && registry_.count(*bridge)) {
     blind = blind_between(registry_.at(*bridge).session, kf.session);
+    travel = travel_between(*bridge, kf.id);
+  }
   fg.add_keyframe(kf.id, kf.stamp, kf.session, T_floor_base, from, odom_rel, scale, bridge, baro_dz,
-                  blind);
+                  blind, travel);
   if (kf.plane_up)
     fg.add_plane(kf.id, *kf.plane_up);
   else if (kf.up_body)
@@ -83,6 +86,20 @@ void Backend::insert_into_graph(const KeyframeInput& kf, std::optional<KeyframeI
 
 void Backend::start_session(SessionId session, double blind_s) {
   session_blind_s_[session] = std::max(0.0, blind_s);
+}
+
+double Backend::travel_between(KeyframeId a, KeyframeId b) const {
+  auto ia = std::find(order_.begin(), order_.end(), a);
+  auto ib = std::find(order_.begin(), order_.end(), b);
+  if (ia == order_.end() || ib == order_.end()) return 0.0;
+  if (ib < ia) std::swap(ia, ib);
+  double travel = 0.0;
+  for (auto it = ia; it != ib; ++it) {
+    const KeyframeInput &p = registry_.at(*it), &q = registry_.at(*std::next(it));
+    if (p.session != q.session) continue;
+    travel += (q.T_odom_base.translation() - p.T_odom_base.translation()).head<2>().norm();
+  }
+  return travel;
 }
 
 std::optional<double> Backend::blind_between(SessionId from, SessionId to) const {

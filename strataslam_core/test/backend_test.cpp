@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <memory>
 #include <random>
 
 using namespace strataslam;
@@ -247,6 +249,47 @@ TEST(Backend, OnlyTheBlindTimeOfTheSessionsInBetweenLoosensTheBridge) {
   const auto unknown = sigmas({{2, 0.0}});  // session 1 not declared: the whole time
   EXPECT_NEAR(unknown.first, M_PI, 1e-6);
   EXPECT_NEAR(unknown.second, 1.4 * 527.0, 1e-6);
+}
+
+// A floor reached again after the odometry went a long way on another one (ADR-0093): a robot
+// rode up from the elevator of floor 0, drove 390 m on floor 1 and rode down, and its odometry put
+// it 20 m from that elevator. The bridge back loosens across the floor with the distance, so a
+// loop at the elevator passes the gate and places the arrival; its heading and height keep their
+// sigmas, and a loop 100 deg off is refused as before (ADR-0086).
+TEST(Backend, AFloorReachedAgainAfterALongWayLoosensTheBridgeAcrossTheFloorOnly) {
+  const auto build = [](double drift) {
+    BackendConfig cfg;
+    cfg.bridge_drift = drift;
+    auto be = std::make_unique<Backend>(cfg);
+    be->start_session(1, 0.0);  // the rides: restarts the odometry followed
+    be->start_session(2, 0.0);
+    EXPECT_TRUE(be->add_keyframe(kf(0, 0, gtsam::Pose3(), 0), std::nullopt, {}, std::nullopt).ok());
+    for (KeyframeId i = 1; i <= 40; ++i) {  // floor 1: 39 steps of 10 m
+      const gtsam::Pose3 p(gtsam::Rot3(), Vector3d(10.0 * (i - 1), 0, 3.0));
+      const gtsam::Pose3 prev(gtsam::Rot3(), Vector3d(10.0 * (i - 2), 0, 3.0));
+      std::optional<KeyframeId> from;
+      if (i > 1) from = i - 1;
+      EXPECT_TRUE(be->add_keyframe(kf(i, 1, p, 1), from, prev.between(p), std::nullopt).ok());
+    }
+    const gtsam::Pose3 drifted(gtsam::Rot3(), Vector3d(20.0, 5.0, 0.0));
+    EXPECT_TRUE(be->add_keyframe(kf(41, 0, drifted, 2), std::nullopt, {}, 0).ok());
+    return be;
+  };
+  auto be = build(BackendConfig{}.bridge_drift);
+  const std::vector<double> info = be->floor(0).edge_records().back().information;
+  ASSERT_EQ(be->floor(0).edge_records().back().type, "bridge");
+  const double xy = BackendConfig{}.bridge_drift * 390.0;
+  EXPECT_NEAR(1.0 / std::sqrt(info[15]), xy, 1e-6);   // x
+  EXPECT_NEAR(1.0 / std::sqrt(info[18]), xy, 1e-6);   // y
+  EXPECT_NEAR(1.0 / std::sqrt(info[20]), 1.0, 1e-6);  // height: the base sigma
+  EXPECT_NEAR(1.0 / std::sqrt(info[11]), 0.2, 1e-6);  // heading: the base sigma
+  const gtsam::Pose3 off(gtsam::Rot3::Yaw(100.0 * M_PI / 180.0), Vector3d(0, 0, 0));
+  EXPECT_FALSE(be->add_loop(0, 41, off).ok());
+  ASSERT_TRUE(be->add_loop(0, 41, gtsam::Pose3()).ok());
+  be->optimize_all();
+  EXPECT_LT(be->pose_odom(41).translation().norm(), 0.5);
+  // A bridge that ignores the distance holds the arrival 20 m away: the right loop is refused.
+  EXPECT_FALSE(build(0.0)->add_loop(0, 41, gtsam::Pose3()).ok());
 }
 
 // The barometer and the gravity prior are wired into the floor graph with the right sign: with an

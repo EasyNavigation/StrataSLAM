@@ -29,8 +29,12 @@ struct BackendConfig {
   /// A link across a frontend restart spans the time the body moved unseen: its uncertainty grows
   /// with that time, at the speed before the loss and at least at bridge_speed (walking pace), and
   /// turning up to bridge_turn_rate.
-  double bridge_speed = 1.4;           ///< m/s
-  double bridge_turn_rate = 0.3;       ///< rad/s
+  double bridge_speed = 1.4;      ///< m/s
+  double bridge_turn_rate = 0.3;  ///< rad/s
+  /// The odometry drifts with the distance it travels: a bridge spanning that much of it (the body
+  /// went round other floors before coming back) is no tighter across the floor than this per
+  /// metre. Its heading and height keep their sigmas (ADR-0093).
+  double bridge_drift = 0.05;          ///< m of horizontal uncertainty per m travelled
   double baro_sigma = 0.10;            ///< m, per consecutive-keyframe barometric height difference
   double gravity_sigma = 0.02;         ///< rad, attitude prior from a quasi-static IMU window
   double plane_sigma = 0.01;           ///< m, planar mode: height of the base in the floor frame
@@ -57,13 +61,15 @@ class FloorGraph {
 
   /// `bridge_from` = previous keyframe of an earlier session to link with a weak factor.
   /// `bridge_blind_s`: how long the odometry was blind between the two (seconds); unknown, the
-  /// time between the keyframes.
+  /// time between the keyframes. `bridge_travel_m`: how far the odometry carried the body between
+  /// them, horizontally (none: not known, nothing added).
   void add_keyframe(KeyframeId id, Timestamp stamp, SessionId session,
                     const gtsam::Pose3& T_floor_base, std::optional<KeyframeId> odom_from,
                     const gtsam::Pose3& odom_rel, double noise_scale,
                     std::optional<KeyframeId> bridge_from,
                     std::optional<double> baro_dz = std::nullopt,
-                    std::optional<double> bridge_blind_s = std::nullopt);
+                    std::optional<double> bridge_blind_s = std::nullopt,
+                    std::optional<double> bridge_travel_m = std::nullopt);
   /// Gravity-attitude prior on one keyframe: `up_body` is the measured unit up direction.
   void add_gravity(KeyframeId id, const Eigen::Vector3d& up_body, double sigma_rad);
   /// Planar mode: the keyframe's base stays on the floor's plane (height 0 in the floor frame) with

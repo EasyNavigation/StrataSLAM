@@ -35,6 +35,10 @@
   only by a soft bridge: on a ramp round trip through a mezzanine the mezzanine came back 2.5 m over itself and the
   floors' fusion rejected the ramps. Arriving on a floor's level (its place seen, or the transition's height within
   the level tolerance) now puts the keyframes on that level (ADR-0092).
+- A floor reached again after a long way on other floors was held by a bridge as tight as after a short one: the
+  odometry put a robot 27 m from the elevator it rode down after 450 m of corridors on two other floors, the loop
+  closures at the arrival were refused and the fusion turned the floor 15 deg. A bridge now loosens across the floor
+  with the distance the odometry went, 0.05 m per metre (`bridge_drift`); its heading and height do not (ADR-0093).
 
 ## [0.4.0] - 2026-12-02
 

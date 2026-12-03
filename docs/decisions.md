@@ -1959,3 +1959,32 @@ recordings prueba_00 and prueba_03 (one floor): the same maps.
 **Tests.** `elevator_ride_test.cpp`: a floor reached again after the odometry drifted 1 m upstairs takes the height of
 its first keyframe; a level matched outside its tolerance (an IMU reading 10 % short on the way down a 10 m shaft) keeps
 the odometry's height.
+
+## ADR-0093 · A bridge loosens across the floor with the distance the odometry went
+
+A floor reached again joins its graph through a bridge from its last keyframe there (ADR-0086). Only the time the
+odometry was blind loosened it: an elevator ride the odometry followed kept the base sigmas (1 m, 0.2 rad), however
+far the robot went on the other floors before coming back. On a Summit XL recording through three floors of 100 m
+corridors (450 m between leaving the first floor and coming back to it) the odometry put the robot 27 m from the
+elevator it rode down. The bridge held it there: the loop closures at the arrival, which measured the real place,
+were refused by the Mahalanobis gate, the floor's second visit lay bent across the first, and the floors' fusion,
+taking that arrival for the truth, turned the first floor 15 deg against the two others.
+
+**Decision.** A bridge's horizontal sigma is at least 0.05 m per metre the odometry carried the base between its two
+keyframes (`bridge_drift`), summed over the steps between consecutive keyframes of one session (a restart is a new
+frame, not motion). Its heading and height keep their sigmas: a loop 100 deg off still cannot turn a return
+(ADR-0086), and the height of a floor reached again is its level (ADR-0092).
+
+**Evidence** (offline, one thread). *Summit XL, three floors by elevator (2026-12-03)*: the elevator's marks on the
+three floors of the fused map 1.33 m apart instead of 12.97, 161 loop closures instead of 138, fused height error
+0.09 m RMSE instead of 0.06; the floor's second visit lies on the first. *Summit XL campaign*: the other recordings
+within 0.02 m in height and 0.2 m at the marks. *Ramp round trip*: unfused the same; fused 1.10 m RMSE instead of 0.40,
+the fusion picking the other of two ramps between the same floors that disagree by 0.7 m in height with the same
+residual (the ramps' heights are the odometry's, not the barometer's: left open). *Elevator-VIGS* real: error sum 6.22 m
+over 16 instead of 6.43 (Campus6 0.24 instead of 0.66, Office3 1.19 instead of 1.01); sim ATE sum 3.73 m, as before.
+*VBR diag_train0*: ATE 0.97 m RMSE as before. *Scenarios* over seeds 1001-1020: 306/320 as before, the same failures,
+and 67/80 with 1 px of pixel noise. The recordings prueba_00 and prueba_03 (one floor): the same maps.
+
+**Tests.** `backend_test.cpp`: a floor reached again after 390 m on another one, the odometry 20 m from the elevator,
+has a bridge 19.5 m wide across the floor and 1 m and 0.2 rad otherwise; the loop at the elevator passes the gate and
+places the arrival, a loop 100 deg off is refused, and with no allowance for the distance the right loop is refused.
