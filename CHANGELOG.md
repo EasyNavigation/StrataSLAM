@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+## [0.5.1] - 2026-12-04
+
+### Fixed
+
+- The floor stacking search of 0.5.0 failed the C++ lint (clang-tidy: two vectors filled in a loop without reserving
+  them, and a narrowing of the slice count). Same behaviour: the maps are identical.
+
 ## [0.5.0] - 2026-12-04
 
 ### Added

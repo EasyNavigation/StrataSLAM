@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>strataslam_ros</name>
-  <version>0.5.0</version>
+  <version>0.5.1</version>
   <description>ROS 2 node, launch files, example profiles and tools of strataslam.</description>
   <maintainer email="josemiguel.guerrero@urjc.es">José Miguel Guerrero</maintainer>
   <license>Apache-2.0</license>
