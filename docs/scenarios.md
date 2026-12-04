@@ -68,8 +68,8 @@ Profile options away from the defaults: `sensors.camera.enabled: true`.
 | --- | --- |
 | floor_accuracy | 1 |
 | floor_accuracy_all | 1 |
-| ate_rmse_m | 0.0439455 |
-| ate_worst_floor_m | 0.0569615 |
+| ate_rmse_m | 0.0443611 |
+| ate_worst_floor_m | 0.0576686 |
 | map_coverage | 1 |
 | keyframes | 667 |
 | loops_accepted | 18 |
@@ -119,15 +119,15 @@ Profile options away from the defaults: `sensors.camera.enabled: true`, `sensors
 | floors | 2 |
 | transitions | 1 |
 | cross_floor_candidates | 0 |
-| fused_floor0_trans_m | 1.81075e-22 |
-| fused_floor0_rot_deg | 1.77252e-14 |
-| fused_floor1_trans_m | 0.037148 |
-| fused_floor1_rot_deg | 0.125869 |
-| fused_trans_err_m | 0.037148 |
-| fused_rot_err_deg | 0.125869 |
+| fused_floor0_trans_m | 1.82183e-22 |
+| fused_floor0_rot_deg | 2.14908e-14 |
+| fused_floor1_trans_m | 0.0369043 |
+| fused_floor1_rot_deg | 0.122393 |
+| fused_trans_err_m | 0.0369043 |
+| fused_rot_err_deg | 0.122393 |
 | fused_height_err_m | 0.0172826 |
-| elevator_anchors_only_trans_err_m | 0.0269776 |
-| elevator_anchors_only_rot_err_deg | 0.52612 |
+| elevator_anchors_only_trans_err_m | 0.0269848 |
+| elevator_anchors_only_rot_err_deg | 0.173266 |
 
 Profile options away from the defaults: `sensors.camera.enabled: true`, `multifloor.tracking_loss_timeout: 1.5`.
 
@@ -210,17 +210,17 @@ Profile options away from the defaults: `sensors.camera.enabled: true`, `sensors
 | floors | 3 |
 | transitions | 2 |
 | cross_floor_candidates | 0 |
-| fused_floor0_trans_m | 7.3195e-26 |
-| fused_floor0_rot_deg | 6.21325e-15 |
-| fused_floor1_trans_m | 0.0856896 |
-| fused_floor1_rot_deg | 0.0363443 |
-| fused_floor2_trans_m | 0.0578048 |
-| fused_floor2_rot_deg | 0.0584812 |
-| fused_trans_err_m | 0.0856896 |
-| fused_rot_err_deg | 0.0584812 |
-| fused_height_err_m | 0.0802977 |
-| without_anchors_trans_err_m | 0.23126 |
-| without_anchors_rot_err_deg | 1.17786 |
+| fused_floor0_trans_m | 8.33178e-26 |
+| fused_floor0_rot_deg | 4.02245e-15 |
+| fused_floor1_trans_m | 0.0857279 |
+| fused_floor1_rot_deg | 0.038051 |
+| fused_floor2_trans_m | 0.0567939 |
+| fused_floor2_rot_deg | 0.0528955 |
+| fused_trans_err_m | 0.0857279 |
+| fused_rot_err_deg | 0.0528955 |
+| fused_height_err_m | 0.0802979 |
+| without_anchors_trans_err_m | 0.132719 |
+| without_anchors_rot_err_deg | 0.132655 |
 
 Profile options away from the defaults: `sensors.camera.enabled: true`, `sensors.lidar.enabled: true`, `sensors.imu.enabled: true`.
 
@@ -290,7 +290,7 @@ Profile options away from the defaults: `sensors.camera.enabled: true`, `sensors
 | --- | --- |
 | floor_accuracy | 1 |
 | floor_accuracy_all | 1 |
-| ate_rmse_m | 0.0491111 |
+| ate_rmse_m | 0.0491122 |
 | ate_worst_floor_m | 0.130985 |
 | map_coverage | 1 |
 | keyframes | 814 |
