@@ -101,6 +101,61 @@ def test_eval_on_a_tiny_map(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     assert '"ate_rmse_m"' in out and '"keyframes": 3.0' in out
 
 
+def two_floor_map(root: Path, placement_1: str | None) -> Path:
+    """Floor 0 at the origin and floor 1, 4 m up and turned 90 degrees, each keyframe in its floor's frame."""
+    make_map(root)
+    (root / "manifest.yaml").write_text(
+        "strataslam_version: 0.5.0\nformat_version: 1\nprofile: profile.yaml\ntransitions: transitions.yaml\n"
+        "floors:\n  - {id: 0, dir: floor_000, keyframes: 4}\n  - {id: 1, dir: floor_001, keyframes: 4}\n"
+    )
+    (root / "floor_001").mkdir()
+    head = "id,stamp_ns,session,x,y,z,qx,qy,qz,qw\n"
+    (root / "floor_000" / "keyframes.csv").write_text(
+        head + "".join(f"{i},{i + 1}000000000,0,{i},{i % 2},0,0,0,0,1\n" for i in range(4)))
+    (root / "floor_001" / "keyframes.csv").write_text(
+        head + "".join(f"{i + 4},{i + 5}000000000,0,{i},{i % 2},0,0,0,0,1\n" for i in range(4)))
+    (root / "floor_001" / "edges.csv").write_text("type,from,to,measurement,info_dim,information\n")
+    (root / "floor_000" / "metadata.yaml").write_text("floor_id: 0\nplacement:\n  theta: 0\n  t: [0, 0, 0]\n")
+    (root / "floor_001" / "metadata.yaml").write_text(
+        "floor_id: 1\n" + (f"placement: {placement_1}\n" if placement_1 is not None else ""))
+    return root
+
+
+def two_floor_truth(gt: Path) -> Path:
+    gt.mkdir()
+    rows = [[i + 1.0, i, i % 2, 0.0, 0, 0, 0, 1] for i in range(4)]
+    rows += [[i + 5.0, -(i % 2), i, 4.0, 0, 0, 0, 1] for i in range(4)]  # floor 1: R(90 deg) p + (0, 0, 4)
+    np.savetxt(gt / "trajectory.tum", np.asarray(rows))
+    return gt
+
+
+def test_eval_places_the_floors_of_an_unfused_map_where_the_odometry_left_them(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = two_floor_map(tmp_path / "map", "{theta: 1.5707963267948966, t: [0, 0, 4]}")
+    th, t = mapio.read_placements(root)[1]
+    assert th == pytest.approx(np.pi / 2) and t.tolist() == [0.0, 0.0, 4.0]
+    gt = two_floor_truth(tmp_path / "gt")
+    assert cli.main(["eval", str(root), "--gt", str(gt), "--json"]) == 0
+    out = capsys.readouterr().out
+    rmse = float(out.split('"ate_rmse_m": ')[1].split(",")[0])
+    assert rmse < 1e-6 and '"fused": 0.0' in out
+
+
+def test_eval_refuses_an_unfused_floor_without_placement(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    for placement in (None, "null"):  # a map from before the field, and a floor that was not placed
+        root = two_floor_map(tmp_path / f"map_{placement}", placement)
+        assert 1 not in mapio.read_placements(root)
+        gt = tmp_path / f"gt_{placement}"
+        assert cli.main(["eval", str(root), "--gt", str(two_floor_truth(gt))]) == 1
+        assert "floors [1] have no fused transform and no placement" in capsys.readouterr().err
+        # Fused, the same map is evaluated: the fused transform places floor 1.
+        (root / "fused").mkdir()
+        (root / "fused" / "floor_transforms.yaml").write_text(
+            "floors:\n  - {floor: 0, theta: 0, t: [0, 0, 0]}\n  - {floor: 1, theta: 1.5707963267948966, t: [0, 0, 4]}\n")
+        assert cli.main(["eval", str(root), "--gt", str(gt), "--json"]) == 0
+        assert '"fused": 1.0' in capsys.readouterr().out
+
+
 def test_parser_covers_every_command() -> None:
     p = cli.build_parser()
     for argv in (["doctor", "p.yaml", "--bag", "b", "--json"], ["map", "p.yaml"], ["fuse", "m", "--anchors", "a.yaml"],

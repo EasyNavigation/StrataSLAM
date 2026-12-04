@@ -149,18 +149,28 @@ def cmd_eval(args: argparse.Namespace) -> int:
     gt = evaluation.read_tum(Path(args.gt) / "trajectory.tum")
     manifest = mapio.read_manifest(root)
     fused = mapio.read_fused(root)
+    # Each floor's keyframes are in its own frame: place them as `strataslam fuse` left them, or else where the
+    # odometry left them (`placement`). One floor alone needs neither; several without either would be evaluated on
+    # top of each other.
+    multi = len(manifest["floors"]) > 1
+    placed = {**mapio.read_placements(root), **fused} if multi else fused
+    unplaced = [f["id"] for f in manifest["floors"] if f["id"] not in placed] if multi else []
+    if unplaced:
+        print(f"floors {unplaced} have no fused transform and no placement: run `strataslam fuse` first",
+              file=sys.stderr)
+        return 1
     metrics: dict[str, float] = {}
     est_rows, est_floor = [], []
     for f in manifest["floors"]:
         kf = mapio.read_keyframes(root / f["dir"])
         pts = kf[:, 3:6]
-        if f["id"] in fused:
-            pts = mapio.apply_pose4(fused[f["id"]][0], fused[f["id"]][1], pts)
+        if f["id"] in placed:
+            pts = mapio.apply_pose4(placed[f["id"]][0], placed[f["id"]][1], pts)
         for row, p in zip(kf, pts):
             est_rows.append([row[1] * 1e-9, *p, *row[6:10]])
             est_floor.append((int(row[0]), f["id"]))
     est = np.asarray(sorted(est_rows, key=lambda r: r[0]))
-    mode = "4dof" if fused else "se3"
+    mode = "4dof" if fused or multi else "se3"
     a = evaluation.ate(est, gt, mode)  # type: ignore[arg-type]
     if a.n < 3:
         print(f"only {a.n} of {len(est)} keyframes fall inside the ground truth's time span "

@@ -58,9 +58,11 @@ Wide features (shaft corners 2-3 m apart) constrain the rotation far better than
 ## Evaluation
 
 `eval` expects `trajectory.tum` (building-frame ground truth) and optionally `floors.csv`
-(`stamp_ns,floor`, the true floor at each instant, -1 in transit). It reports ATE (4-DoF aligned when the map
-is fused) and, with `floors.csv`, the collapse rate (accepted loops between keyframes of different true floors
-/ all accepted loops).
+(`stamp_ns,floor`, the true floor at each instant, -1 in transit). It places each floor's keyframes by the fused
+transforms, or, in a map with several floors that was not fused, where the odometry left the floor (`placement`, with
+its drift); a floor with neither is an error. It reports ATE (4-DoF aligned when the map has several floors or is
+fused, SE(3) for one floor alone) and, with `floors.csv`, the collapse rate (accepted loops between keyframes of
+different true floors / all accepted loops).
 
 ## Floors that are really one level
 

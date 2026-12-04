@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `strataslam eval` on a map with several floors that was not fused evaluated every floor's keyframes in its own
+  frame, on top of each other. It now places each floor where the odometry left it (`placement`, ADR-0064), and
+  refuses a floor with neither a fused transform nor a placement.
+
 ## [0.5.1] - 2026-12-04
 
 ### Fixed

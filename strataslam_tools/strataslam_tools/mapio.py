@@ -74,6 +74,20 @@ def read_fused(map_dir: str | Path) -> dict[int, tuple[float, Array]]:
     return {int(f["floor"]): (float(f["theta"]), np.asarray(f["t"], dtype=np.float64)) for f in doc["floors"]}
 
 
+def read_placements(map_dir: str | Path) -> dict[int, tuple[float, Array]]:
+    """T_map_floor per floor as (theta, t) where the odometry left it (`placement` in each floor's metadata.yaml).
+
+    Floors without the field (maps written before it) or with `placement: null` (not placed) are left out.
+    """
+    out: dict[int, tuple[float, Array]] = {}
+    for f in read_manifest(map_dir)["floors"]:
+        path = Path(map_dir) / f["dir"] / "metadata.yaml"
+        p = (yaml.safe_load(path.read_text()) or {}).get("placement") if path.exists() else None
+        if p:
+            out[int(f["id"])] = (float(p["theta"]), np.asarray(p["t"], dtype=np.float64))
+    return out
+
+
 def apply_pose4(theta: float, t: Array, pts: Array) -> Array:
     c, s = np.cos(theta), np.sin(theta)
     R = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
