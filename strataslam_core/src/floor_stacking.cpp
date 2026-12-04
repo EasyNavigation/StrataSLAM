@@ -166,6 +166,7 @@ bool same_hill(const Search& s, const Peak& x, const Peak& y) {
   const Peak& to = x.score <= y.score ? y : x;
   const float level = static_cast<float>(from.score);
   std::vector<cv::Mat> seen;
+  seen.reserve(s.slices.size());
   for (const auto& sl : s.slices) seen.push_back(cv::Mat::zeros(sl.resp.size(), CV_8U));
   std::vector<std::array<int, 3>> todo{{from.slice, from.u, from.v}};
   seen[from.slice].at<uchar>(from.v, from.u) = 1;
@@ -177,7 +178,8 @@ bool same_hill(const Search& s, const Peak& x, const Peak& y) {
     const Eigen::Vector2d t = s.a_origin +
                               Eigen::Vector2d((here.x0 + u) * s.cell, (here.y0 + v) * s.cell) -
                               here.b_origin;
-    for (int j = std::max(0, i - 1); j <= std::min<int>(s.slices.size() - 1, i + 1); ++j) {
+    for (int j = std::max(0, i - 1); j <= std::min(static_cast<int>(s.slices.size()) - 1, i + 1);
+         ++j) {
       const Slice& sl = s.slices[j];
       const Eigen::Vector2d tj = t + rotated(here.yaw, s.b_centre) - rotated(sl.yaw, s.b_centre);
       const Eigen::Vector2d l = (tj + sl.b_origin - s.a_origin) / s.cell;
@@ -261,6 +263,7 @@ std::optional<StackingMatch> match_floor_structure(const PointCloud& a_cloud,
     return (x.t - y.t).norm() <= o.exclusion_m && dyaw <= o.exclusion_deg;
   };
   std::vector<const Peak*> order;
+  order.reserve(coarse.candidates.size());
   for (const auto& c : coarse.candidates) order.push_back(&c);
   std::sort(order.begin(), order.end(),
             [](const Peak* x, const Peak* y) { return x->score > y->score; });
