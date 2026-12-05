@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use StrataSLAM, please cite it using these metadata."
 title: "StrataSLAM: open multi-floor 3D SLAM for ROS 2"
-version: 0.5.1
+version: 0.6.0
 license: Apache-2.0
 authors:
   - family-names: Guerrero Hernández
@@ -19,7 +19,7 @@ keywords:
   - multi-floor mapping
   - ROS 2
   - mobile robots
-date-released: 2026-12-04
+date-released: 2026-12-05
 # The concept DOI: every version of StrataSLAM, resolving to the latest.
 doi: 10.5281/zenodo.24682464
 repository-code: "https://github.com/EasyNavigation/StrataSLAM"

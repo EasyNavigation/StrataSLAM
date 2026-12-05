@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "strataslam_tools"
-version = "0.5.1"
+version = "0.6.0"
 description = "Command-line tools, evaluation and export for StrataSLAM"
 license = { text = "Apache-2.0" }
 dependencies = ["numpy>=1.26", "pyyaml>=6.0"]

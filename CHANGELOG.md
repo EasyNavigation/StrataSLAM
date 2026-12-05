@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-05
+
 ### Changed
 
 - A ride the barometer measured and the odometry did not see closed as stairs when the odometry drifted during it:
