@@ -155,6 +155,9 @@ case of every criterion, each failure with its seed), a camera-noise study, TUM 
 written by `scripts/make_results.sh` (ADR-0035). [docs/benchmarks.md](docs/benchmarks.md) keeps the history of the
 real-data and performance figures, one row per measurement, taken from the same script's output.
 
+The evaluation on public multi-floor datasets and on our own recordings, with the scripts that reproduce it, is in
+[StrataSLAM_experiments](https://github.com/jmguerreroh/StrataSLAM_experiments).
+
 ## Citing
 
 Archived on Zenodo: [10.5281/zenodo.24682464](https://doi.org/10.5281/zenodo.24682464) (every version; each release
