@@ -302,8 +302,16 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
   const double dz_odom = altitude_ - acc_.alt0;
   const bool have_baro = acc_.had_baro && s.baro_height.has_value() && baro_ref_.has_value();
   const double dz_baro = have_baro ? (*s.baro_height - acc_.baro0) : 0.0;
-  const bool elevator_baro = have_baro && std::abs(dz_baro) >= cfg_.elevator_baro_min &&
-                             std::abs(dz_odom) < cfg_.elevator_static_ratio * std::abs(dz_baro);
+  // Opened by the barometer while the odometry stayed put, then the odometry's height disagreed
+  // with it and was taken out as drift (decide_transition): the odometry measured nothing of this
+  // change, a ride it did not move in. Taken out, its height equals the barometer's and no longer
+  // tells a ride: a LiDAR without an IMU's gravity drifted 25-83 m over the 121 s its rides stayed
+  // open, the rides closed as stairs with the odometry tracking on, and their floors were mapped at
+  // the odometry's height.
+  const bool odom_drifted = acc_.unobserved && acc_.odom_drift != 0.0;
+  const bool elevator_baro =
+      have_baro && std::abs(dz_baro) >= cfg_.elevator_baro_min &&
+      (odom_drifted || std::abs(dz_odom) < cfg_.elevator_static_ratio * std::abs(dz_baro));
   // Without a barometer: the IMU's double-integrated vertical motion, with the odometry static.
   const double dz_imu = acc_.unobserved && !have_baro
                             ? imu_delta_z(acc_.imu_onset, acc_.imu_end ? acc_.imu_end : s.stamp)
@@ -327,7 +335,9 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
     altitude_offset_ += dz - dz_odom;
     altitude_ += dz - dz_odom;
     ev.needs_frontend_reset = true;
-    ev.reset_dz = dz - dz_odom;
+    // The frontend's z moved by the odometry's height, its drift included: it is raised (or
+    // lowered) to the height measured.
+    ev.reset_dz = dz - dz_odom - acc_.odom_drift;
     ev.continuous_tracking = true;  // x, y and yaw stay continuous inside the cabin
     settle_until_ = s.stamp + static_cast<Timestamp>(30.0e9);
   } else if (cfg_.aerial_platform ||
@@ -948,6 +958,7 @@ FloorEvent FloorManager::decide_transition(const FloorSample& s, bool forced) {
                           dz_odom, dz_baro));
     shift_altitude(drift);
     altitude_ -= drift;
+    acc_.odom_drift += drift;
     dz = dz_baro;
   }
   if (debug_channel("FLOORS"))

@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Changed
+
+- A ride the barometer measured and the odometry did not see closed as stairs when the odometry drifted during it:
+  the drift taken out (ADR-0090) left the odometry's height equal to the barometer's, which no longer told a ride, and
+  the frontend kept the drifted height. Such a ride is now an elevator and restarts the frontend at the barometer's
+  height (ADR-0095). A Summit XL's 3D LiDAR without its IMU mapped the floors of an elevator recording tens of metres
+  off; now within a few.
+
 ### Fixed
 
 - `strataslam eval` on a map with several floors that was not fused evaluated every floor's keyframes in its own

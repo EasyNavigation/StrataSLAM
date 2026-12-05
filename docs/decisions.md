@@ -2028,3 +2028,34 @@ hand-held elevator sequences gave the same results; a public LiDAR walk over sev
 off is matched and placed within 0.3 m and 0.02 rad for every heading of the guess from 0 to 4.6 deg off (refused as
 ambiguous before, the best score 1.01 against 1.00 at another pose); the corridor of identical columns is still
 ambiguous, and still decided by the transitions.
+
+## ADR-0095 · A ride the odometry drifted through is still a ride
+
+A ride that the barometer (or the IMU) opens while the odometry stays put is an unobserved transition: the
+odometry measures nothing of it and the barometer gives its height. When the odometry's height then exceeds the
+barometer's, ADR-0090 takes the difference out as drift and the transition keeps the barometer's height. That also
+erased what tells a ride: closing it, the elevator test compares the odometry's height with the barometer's, and
+after the drift was taken out they were the same, so the ride closed as stairs. Without the frontend restart of a
+ride, the odometry kept its drifted height, and the new floor's keyframes lay where the drift had put them. A Summit
+XL's 3D LiDAR with the wheels and the barometer but no IMU (no gravity to bound its pitch) drifted 25-83 m while a
+ride stayed open (two minutes, until the forced close); on the campaign's three-floor elevator recording the floors'
+marks came out tens of metres from their measured heights.
+
+**Decision.** The transition remembers the drift taken out of it (`odom_drift`). An unobserved transition from which
+drift was taken is a ride whatever the odometry's height: the odometry did not move with the cabin. Its frontend
+restart moves the odometry's z by the measured height minus the odometry's, the drift included, so the new floor
+starts at the barometer's height.
+
+**What it does not change.** A transition opened by the odometry (stairs, a ramp), or an unobserved one without drift
+taken out, closes as before; so does every transition without a barometer. The odometry's drift within a floor is
+still held only by the barometer's differences (ADR-0090).
+
+**Evidence** (offline, one thread). *Summit XL recordings, sensor ablation*: the LiDAR-wheels-barometer configuration
+of the three-floor elevator recording now maps its floors within a few metres of their marks, against tens before;
+the other 29 maps of the ablation (five recordings, three configurations, fused and not) are identical to before.
+*Public hand-held elevator sequences*: identical results on all 32. *Scenarios* over seeds 1001-1020: every value
+as before (306 of 320 pass, the same failures).
+
+**Tests.** `floor_manager_test.cpp`: a 3.9 m barometer ride through which the odometry drifts down at 0.2 m/s closes
+as an elevator at the barometer's height, restarts the frontend, and the odometry's height plus the restart's equals
+the ride's.

@@ -134,6 +134,33 @@ TEST(FloorManager, ElevatorIsDetectedFromTheBarometerWhileOdometryIsStatic) {
   EXPECT_NEAR(r.mgr.altitude(), 3.0, 0.1);
 }
 
+// The barometer measures a 3.9 m ride the odometry does not see; the robot drives out as the cabin
+// stops, its odometry drifting down 0.2 m/s (a LiDAR without an IMU's gravity), so the ride stays
+// open until max_transition_s. The odometry's 24 m are drift: still an elevator, at the barometer's
+// height, and the frontend is moved to that height, its drift taken out.
+TEST(FloorManager, ARideTheOdometryDriftedThroughIsStillAnElevatorAtTheBarometersHeight) {
+  Rig r;
+  r.use_baro = true;
+  r.stand(3);
+  const double z0 = r.pos.z();
+  for (int i = 0; i < 100; ++i) {  // 10 s ride, the odometry still
+    r.baro = 3.9 * (0.5 - 0.5 * std::cos(M_PI * i / 99.0));
+    r.step(r.pos, r.baro);
+  }
+  r.baro = 3.9;
+  for (int i = 0; i < 1600 && !r.ended(); ++i)  // out of the cabin and along the floor
+    r.step(r.pos + Vector3d(1.0 * kDt, 0, -0.2 * kDt), r.baro);
+  const FloorEvent* e = r.ended();
+  ASSERT_NE(e, nullptr);
+  EXPECT_EQ(e->type, TransitionType::Elevator);
+  EXPECT_EQ(e->to, 1);
+  EXPECT_NEAR(e->delta_z, 3.9, 0.15);
+  EXPECT_TRUE(e->needs_frontend_reset);
+  const double odom_dz = r.pos.z() - z0;  // what the frontend's z moved by, its drift included
+  EXPECT_LT(odom_dz, -15.0);
+  EXPECT_NEAR(odom_dz + e->reset_dz, e->delta_z, 0.3);  // the frontend at the ride's height
+}
+
 // The odometry "climbs" 20 m over 100 m driven on one floor (a 3D LiDAR whose tilt drifted without
 // an IMU) while the barometer stays on the floor: drift, not stairs; the robot stays on its floor
 // and its altitude follows the barometer. Real stairs, the barometer a little off, still climb.

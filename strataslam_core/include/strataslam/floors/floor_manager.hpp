@@ -182,6 +182,7 @@ class FloorManager {
     double plateau_alt = 0;         ///< altitude at that moment
     std::optional<double> ground0;  ///< the floor seen under a hand-held rig before it opened
     bool unobserved = false;        ///< opened by baro/IMU while the odometry stayed put
+    double odom_drift = 0;          ///< m, the odometry's height taken out for the barometer's
     Timestamp imu_onset = 0;        ///< start of the vertical-acceleration window that triggered it
     Timestamp az_over_since = 0;    ///< opened by the odometry: since when the IMU accelerates
     int ride_sign = 0;              ///< an IMU-measured ride: +1 up, -1 down, 0 not known yet
