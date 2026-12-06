@@ -83,13 +83,13 @@ jobs:
   coverage:
     # >= 85 % in geometry, backend/factors, floors and config; >= 65 % overall (spec 12.9).
     runs-on: ubuntu-24.04
-    timeout-minutes: 90  # 49 to 60 min on the runner: at 60 one run in two was cancelled
+    timeout-minutes: 150  # 50 to 87 min on the runner, the slowest test up to 25 min: room for a slow runner
     steps:
       - uses: actions/checkout@v5
       - run: scripts/install_deps.sh core && sudo apt-get install -y --no-install-recommends gcovr
       - run: cmake -S strataslam_core -B build -DCMAKE_BUILD_TYPE=Debug -DSTRATASLAM_ENABLE_COVERAGE=ON
       - run: cmake --build build -j 2  # two jobs: a GTSAM translation unit takes over 1 GB; -j alone ran the 16 GB runner out of memory
-      - run: ctest --test-dir build --output-on-failure -j4  # one test per core: 37 min two at a time, of 45
+      - run: ctest --test-dir build --output-on-failure -j4 --timeout 3600  # one test per core; the default 1500 s per test cut a slow runner
       - run: python3 scripts/check_coverage.py build strataslam_core
       # The same lines for Codecov (the README badge), with paths relative to the repository. The gate is the step
       # above; an upload that fails (no CODECOV_TOKEN secret yet, Codecov down) does not fail the job.
