@@ -83,7 +83,7 @@ jobs:
   coverage:
     # >= 85 % in geometry, backend/factors, floors and config; >= 65 % overall (spec 12.9).
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90  # 49 to 60 min on the runner: at 60 one run in two was cancelled
     steps:
       - uses: actions/checkout@v5
       - run: scripts/install_deps.sh core && sudo apt-get install -y --no-install-recommends gcovr
