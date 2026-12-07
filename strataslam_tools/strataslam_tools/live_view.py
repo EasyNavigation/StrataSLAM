@@ -5,8 +5,8 @@ log of the run below them. With a camera, its image with the keypoints and the d
 next to the log.
 
 ROS-free: `strataslam_ros/viewer.py` feeds it from the node's topics; anything that has poses, floor
-states and floor clouds can. Needs the optional extra `viewer` (`pip install rerun-sdk`); with ROS 2
-Jazzy, `rerun-sdk==0.22.1` with `pyarrow==16.0.0`, the releases that work with its numpy 1.x.
+states and floor clouds can. Needs the optional extra `viewer` (`pip install "rerun-sdk[numpy1]==0.45.0"`): the
+extra `numpy1` brings a pyarrow that loads with the numpy 1.x of ROS 2 Jazzy.
 """
 
 from __future__ import annotations
@@ -180,8 +180,7 @@ def _rerun() -> Any:
     try:
         import rerun as rr
     except ImportError as e:
-        raise SystemExit(f"the live view needs Rerun ({e}): pip install rerun-sdk "
-                         "(with ROS 2 Jazzy: pip install rerun-sdk==0.22.1 pyarrow==16.0.0)") from e
+        raise SystemExit(f"the live view needs Rerun ({e}): pip install \"rerun-sdk[numpy1]==0.45.0\"") from e
     return rr
 
 
@@ -279,8 +278,8 @@ class LiveView:
         # coloured by height (`height`) and with the camera's colours (`colour`, when the map has them), the last two
         # hidden; the eye of each in the panel shows or hides it.
         live: Any = rrb.Spatial3DView(origin="/world", name="3D (layers in the panel: floors, height, colour)",
-                                      overrides={"world/height": [rrb.components.Visible(False)],
-                                                 "world/colour": [rrb.components.Visible(False)]})
+                                      overrides={"world/height": rrb.EntityBehavior(visible=False),
+                                                 "world/colour": rrb.EntityBehavior(visible=False)})
         if self._fused is not None:
             # Once the map is saved and fused: its building in a tab of its own, in front; the live map, as the
             # odometry left it, one tab behind to compare (Rerun 0.22 cannot hide the floors under `world` for it).
@@ -307,28 +306,19 @@ class LiveView:
             rrb.TimePanel(state="expanded"),  # the streams show when each floor, transition and log line happened
         ))
 
-    # ---- time and version differences (rerun 0.22 for numpy 1.x, 0.23+ otherwise) ----
+    # ---- time and plots ----
 
     def _time(self, t: float) -> None:
-        rr = self.rr
         if self._t0 is None:
             self._t0 = t
         t -= self._t0  # seconds since the start of the run, not a date
-        if hasattr(rr, "set_time"):
-            rr.set_time("time", duration=t)
-        else:
-            rr.set_time_seconds("time", t)
+        self.rr.set_time("time", duration=t)
 
     def _scalar(self, path: str, value: float) -> None:
-        rr = self.rr
-        self.rr.log(path, rr.Scalars(value) if hasattr(rr, "Scalars") else rr.Scalar(value))
+        self.rr.log(path, self.rr.Scalars(value))
 
     def _series_style(self, path: str, colour: tuple[int, int, int], name: str) -> None:
-        rr = self.rr
-        if hasattr(rr, "SeriesLines"):
-            rr.log(path, rr.SeriesLines(colors=[colour], names=[name]), static=True)
-        else:
-            rr.log(path, rr.SeriesLine(color=colour, name=name), static=True)
+        self.rr.log(path, self.rr.SeriesLines(colors=[colour], names=[name]), static=True)
 
     @staticmethod
     def _series_path(floor: int) -> str:

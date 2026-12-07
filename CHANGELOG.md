@@ -35,6 +35,9 @@
 
 ### Changed
 
+- The live view uses Rerun 0.45 (`rerun-sdk[numpy1]==0.45.0`, the optional extra `viewer`), which works with the numpy
+  1.x of ROS 2 Jazzy. Rerun's pin moves from 0.22.1 to 0.45.0; the pin on `pyarrow==16.0.0` is gone (the extra
+  `numpy1` brings a pyarrow that loads with numpy 1.x), and so is the code for Rerun 0.22.
 - The loop gate takes the two poses' covariance from iSAM2's Bayes tree instead of building the whole floor's
   marginals for every candidate (ADR-0129): 6 ms instead of 83 ms per candidate at 8000 keyframes. A loop candidate's
   clouds are prepared once for its starts and the search for a rival (ADR-0130), with the same results.
