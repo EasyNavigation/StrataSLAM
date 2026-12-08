@@ -56,7 +56,11 @@ and nothing starts.
   `save_map` reports how many loops closed and repeats the warning.
 - **Topics.** `/strataslam/odometry`, `/strataslam/path`, `/strataslam/floor_state` (floor, state, transition
   type), `/strataslam/floor_cloud` (current floor), `/strataslam/map_saved` (where the last map was saved, latched:
-  the live view shows its fused building from there).
+  the live view shows its fused building from there). The whole building, latched, for any viewer
+  ([other viewers](#other-viewers-rviz2-foxglove-plotjuggler)): `/strataslam/map_cloud` (every floor's cloud in
+  `map`, with the floor of each point), `/strataslam/transitions` (one `strataslam_msgs/Transition` per transition
+  the map records) and `/strataslam/markers` (every floor's path and the transitions, as markers). Every message
+  carries the time of the data it was made from, also offline.
 - **TF.** The node owns the frames above the robot's odometry, as a SLAM does in REP-105:
   `map -> floor_<k> -> odom -> base_frame`. `map` (`robot.map_frame`) is the first floor; every other floor hangs from
   it where the robot entered it, as the floor it came from had it on its corrected map, its height included
@@ -75,7 +79,9 @@ and nothing starts.
   other localizer and keep `publish_tf: true`.
 - **Viewers.** Best effort and latest
   message only: `/strataslam/scan` (the current LiDAR scan), `/strataslam/depth_cloud` (the current depth image as
-  points) and `/strataslam/camera_view` (the image with its keypoints coloured by use).
+  points) and `/strataslam/camera_view` (the image with its keypoints coloured by use). The camera view also goes
+  out as two plain images: `/strataslam/camera/keypoints_image` (`rgb8`, the keypoints painted on it) and
+  `/strataslam/camera/depth_used` (`16UC1`, millimetres).
 - **Several instances in one ROS domain.** Each needs its own namespace: `namespace:=robot1` puts the node, its
   topics and its services under `/robot1` (`/robot1/strataslam/odometry`, `/robot1/strataslam_node/save_map`). A
   second node with the same name is refused: it prints "another /strataslam_node is running in ROS_DOMAIN_ID ..."
@@ -157,7 +163,8 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=tr
   (grey where no image saw it), as `/strataslam/floor_cloud` carries them (an `rgb` field, as RViz and PCL read).
   `height` and `colour` start hidden: show one and hide `floors` to see it alone.
 - **Top view**: the map from above, each floor in its colour.
-- **Level line**: the height of the robot over time, coloured by floor (cyan while in a transition, grey while the tracking is lost). With a
+- **Level line**: the height of the robot over time, coloured by floor (cyan while in a transition, grey while the tracking is lost), in
+  one line: each stretch reaches the first pose of the next, so a ride's cyan climbs to the floor it ends on. With a
   barometer, its filtered height is a magenta line, aligned with the robot's height at its first reading: in each
   transition it shows whether the barometer agrees with the odometry, and how much it drifts on a floor.
 - **Log**: the node's log (transitions with their type and height change, loop closures, relocalizations, losses),
@@ -201,3 +208,56 @@ with it (installing a later one would replace the numpy that ROS's compiled pack
 Rerun imports: pip would otherwise bring the latest pyarrow, which refuses to load with numpy 1.x ("pyarrow requires
 NumPy 2.0 or newer"), and Rerun with it. `pip install -e "strataslam_tools[viewer]"` installs these
 two. Outside ROS, with numpy 2, any recent `rerun-sdk` works.
+
+## Other viewers: RViz2, Foxglove, PlotJuggler
+
+The node publishes the building in standard message types, so that a viewer draws it with no code of ours. All of
+it is in the node's TF tree (`map -> floor_<k> -> odom -> base`) and carries the time of the data.
+
+| Topic | Type | What it carries |
+| --- | --- | --- |
+| `/strataslam/map_cloud` | `sensor_msgs/PointCloud2`, latched | Every floor's cloud as one, in `map`. Fields `x y z`, `floor` (the floor's number, as a float32) and `rgb`: each floor's colour, the live view's, or the camera's colours with `fusion.colorize_cloud`. A view's cloud, at most 1.5 million points, built only while someone listens |
+| `/strataslam/markers` | `visualization_msgs/MarkerArray`, latched | In `map`: every floor's path as a white line (namespace `path`, one marker per floor) and as a white band with black borders (`path_band`), for a viewer to draw the one that suits it, and for each transition an arrow from where it left to where it arrived (`transition`) with its label, `elevator 0->1 +3.71 m` (`transition_label`) |
+| `/strataslam/transitions` | `strataslam_msgs/Transition`, latched (the last 100) | One message per transition the map records, when its first keyframe on the floor reached joins the map: type, the two floors, the height measured, and its two ends, each in its floor's frame |
+| `/strataslam/floor_cloud`, `/strataslam/path` | `PointCloud2` (latched), `nav_msgs/Path` | The current floor alone, in `floor_<k>` |
+| `/strataslam/floor_state` | `strataslam_msgs/FloorState` | For a plot: `altitude` and, with a barometer, `baro_height` |
+| `/strataslam/scan`, `/strataslam/depth_cloud` | `PointCloud2`, best effort | What the sensors see right now, in the odometry frame |
+| `/strataslam/camera/keypoints_image`, `/strataslam/camera/depth_used` | `sensor_msgs/Image` | The camera view: the image with its keypoints painted by their use (the colours of the live view), and the depth the tracking uses (`16UC1`, millimetres, 0 where it is not used) |
+| `/rosout` | `rcl_interfaces/Log` | The node's log: loop closures, transitions, losses |
+
+**RViz2.** A configuration comes with the package:
+
+```bash
+rviz2 -d $(ros2 pkg prefix --share strataslam_ros)/config/strataslam.rviz
+```
+
+It shows the building with each floor in its colour, the path in white and the transitions in cyan, as the live view
+draws them, the current scan in magenta and the robot as an arrow, with `map` as the fixed frame. The building is
+drawn see-through (the display's `Alpha`), so that the path shows under the ceilings from above. The path's band with
+black borders is hidden (the display's `Namespaces`, `path_band`): tick it for a light background. With a camera, tick the two **Camera** displays. To colour the
+building by floor number or by height instead, set the display's colour transformer to `Intensity` with the channel
+`floor`, or to `AxisColor`. The latched topics need the display's durability set to `Transient Local`, as the
+configuration has it; a display added by hand with RViz's defaults shows nothing until the next message.
+
+**PlotJuggler** (version 4) draws the same topics: a 3D view with `/strataslam/map_cloud` (colour mode `rgb`, or by
+the field `floor`), `/strataslam/markers` and `/tf`; a plot with `/strataslam/floor_state/altitude` and
+`baro_height`; its log panel with `/rosout`; a 2D view with each image. Its background is white and it draws lines
+one pixel wide: there the path is the band of `path_band`, white with black borders. Its clouds are opaque, so from
+above a ceiling covers the path under it. **Foxglove** reads the same types; no layout for it is shipped.
+
+**Offline** (`bag:=`) the node processes the recording faster than the sensors made it and exits at the end. Record
+what it publishes and play that into the viewer:
+
+```bash
+ros2 bag record -o run_view /strataslam/map_cloud /strataslam/markers /strataslam/transitions /strataslam/floor_cloud \
+  /strataslam/path /strataslam/odometry /strataslam/floor_state /tf /tf_static /rosout    # in another terminal, first
+ros2 bag play run_view
+```
+
+What these viewers do not show, and `viewer:=true` does: a floor hidden or shown on its own, the fused building
+once the map is saved, and the class of a keypoint under the mouse. The floors are placed as the live estimate has
+them (where the odometry entered each one); the fused building is the output of `strataslam fuse`.
+
+With `output.publish_tf: false` the `map` frame is another node's, so `/strataslam/map_cloud` and
+`/strataslam/markers` are not published; the current floor's cloud and path and the transitions still are, in
+`floor_<k>`.

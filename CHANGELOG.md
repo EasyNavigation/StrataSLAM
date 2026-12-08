@@ -2,6 +2,34 @@
 
 ## [Unreleased]
 
+### Added
+
+- The whole building for any ROS viewer (ADR-0096). `/strataslam/map_cloud` (`PointCloud2`, latched) is every
+  floor's cloud as one, in `map`, with the floor of each point (`floor`) and a colour (`rgb`: the floor's, or the
+  camera's with `fusion.colorize_cloud`). `/strataslam/transitions` (`strataslam_msgs/Transition`, latched) is one
+  message per transition the map records, and `/strataslam/markers` (`MarkerArray`, latched) draws every floor's path
+  and the transitions. `/strataslam/camera/keypoints_image` and `/strataslam/camera/depth_used` are the camera view as
+  plain images. An RViz2 configuration comes with the package (`config/strataslam.rviz`), and the user guide has a
+  section on [other viewers](docs/user/mapping.md#other-viewers-rviz2-foxglove-plotjuggler). Until now RViz2, Foxglove
+  or PlotJuggler showed the current floor and its path only.
+
+### Changed
+
+- `/strataslam/floor_cloud` carries the time of the data, as the path and the transforms do. It carried the wall
+  clock: a recording processed offline had its cloud days or years after its transforms, and a viewer that places a
+  cloud with the transform of its instant could not.
+- The live view's level line has no gap where the floor changes: each stretch reaches the first pose of the next
+  one, so a ride's line climbs to the floor it ends on.
+- The live view (`viewer:=true`) marks the transitions from `/strataslam/transitions`. It read them from the node's
+  log with a regular expression, which made the text of a log line an interface.
+
+### Fixed
+
+- The live view drew the end of a ride on the floor it had not reached yet when it ran behind the node (a recording
+  processed faster than it is drawn): the floor state is published less often than the odometry, each topic is read
+  at its own pace, and the states were read ahead of the poses they belong to. In the level line the floor reached
+  drew the climb, from the height the ride left. Each state is now applied once the odometry has reached its time.
+
 ## [0.6.0] - 2026-12-05
 
 ### Changed

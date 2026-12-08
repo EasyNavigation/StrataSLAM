@@ -2059,3 +2059,72 @@ as before (306 of 320 pass, the same failures).
 **Tests.** `floor_manager_test.cpp`: a 3.9 m barometer ride through which the odometry drifts down at 0.2 m/s closes
 as an elevator at the barometer's height, restarts the frontend, and the odometry's height plus the restart's equals
 the ride's.
+
+## ADR-0096 · The building is published for any ROS viewer
+
+The live view (`viewer:=true`, Rerun) drew the whole building from what only it could read. The node published the
+cloud and the path of the current floor alone; the viewer kept every floor it had seen. The transitions were read
+from the node's log with a regular expression (`floor transition ended: elevator 0->1 dz=...`), so the text of a log
+line was an interface. The camera's image and keypoints went in a message of our own (`CameraView`). RViz2, Foxglove
+or PlotJuggler, which a robot's operator already has open, showed one floor and its path. And the floor's cloud
+carried the wall clock while the path, the odometry and the transforms carried the data's time: on a recording
+processed offline the cloud was days after its transforms.
+
+**Decision.** The node publishes the building in standard types, in its own TF tree:
+
+- **`/strataslam/transitions`** (`strataslam_msgs/Transition`, latched, the last 100). One message per transition
+  the map records (`SlamSystem::transitions`, what `transitions.yaml` will hold), sent when its first keyframe on the
+  floor reached is in that floor's graph: type, floors, the measured height when there is one, and the keyframes
+  before and after it as points in their floors' frames. The live view marks the transitions from it.
+- **`/strataslam/markers`** (`visualization_msgs/MarkerArray`, latched), in `map`: every floor's optimized path
+  twice, each in its namespace, for a viewer to draw the one that suits it: `path`, a white line, the live view's
+  colour for it (in the floor's colour it did not show on the floor's cloud), and `path_band`, a flat white band with
+  black borders in the path's plane (triangles). The line alone did not show in PlotJuggler: its background is white
+  and it draws every line one pixel wide, whatever the marker's width. The shipped RViz2 configuration hides the
+  band. Per transition, an arrow from its departure to its arrival with a label in the arrow's colour. The array starts
+  with a `DELETEALL`, so each one replaces the one before. Rebuilt at most once a second, while someone listens.
+- **`/strataslam/map_cloud`** (`PointCloud2`, latched), in `map`: every floor's view cloud placed with
+  `map -> floor_<k>`, with a `floor` field and an `rgb` field. `rgb` is the camera's colour when the profile colours
+  the cloud, and otherwise the floor's colour: a viewer that draws `rgb` shows each floor in its colour with nothing
+  to set, and `floor` is there to colour or filter by. The current floor's cloud is the one already built for
+  `/strataslam/floor_cloud`; another floor's is rebuilt only when its keyframes changed since its last cloud, and all
+  of them after the final optimization. Built while someone listens, within the time share the floor cloud already
+  had, and thinned evenly to 1.5 million points.
+- **`/strataslam/camera/keypoints_image`** and **`/strataslam/camera/depth_used`** (`sensor_msgs/Image`): the camera
+  view's image with each keypoint painted in the colour of its use, and its depth. `CameraView` stays for the live
+  view, which shows a keypoint's class under the mouse.
+- **`/strataslam/floor_cloud` carries the data's time**, that of the latest state published.
+- **`config/strataslam.rviz`** is installed with the package.
+
+**Where an arrow ends.** The map records the first keyframe on the floor reached. In a ride the odometry did not
+see, with the tracking lost in the cabin, that keyframe can be one taken in the cabin, still at the height it left
+(a simulated ride: the first two keyframes of the floor reached lay 2.9 m under it). The arrow then ends at the first
+keyframe after it on that floor that is at least half the measured height from the departure. The message keeps the
+keyframe the map records.
+
+**Without the map frame.** With `output.publish_tf: false` the `map` frame is another node's (ADR-0075), so the
+markers and the map's cloud, which are in it, are not published. The transitions are: their ends are in `floor_<k>`.
+
+**What it does not change.** The pipeline: the node only publishes more. The map of a recorded elevator run of the
+Summit XL (two floors, 2781 keyframes) is identical, file by file, to the one of the release before. The floors'
+placement is still the live estimate (ADR-0075); the fused building is `strataslam fuse`'s.
+
+**Left out.** A topic per floor, to hide one floor in a viewer: `floor` filters a cloud in Foxglove and
+PlotJuggler, and the live view has its layers. Layouts for Foxglove and PlotJuggler: a PlotJuggler layout names the
+recording it was made on, and none was tried in Foxglove.
+
+**Evidence.** The recorded run above, its viewer topics recorded and played back: RViz2 with the shipped
+configuration draws both floors in their colours, the paths in white (from above too, through the building drawn
+see-through), the two rides as arrows with their labels and the robot; PlotJuggler 4 draws the same cloud by `rgb`
+and by `floor`, and the paths as white bands with black borders, on its white background and on the cloud; the live
+view marks both rides from the topic, as it did from the log.
+
+**Tests.** `test_standard_views.cpp` (the message builders): the map's cloud with its fields, placement, colours
+with and without a camera, thinning and a floor not placed yet; the markers with a second visit of a floor not
+joined to the first; the arrow's end in a cabin; the keypoints' image in colour, in grey, without an image and at
+the image's edge. `test_standard_topics.py` runs the node on a simulated bag of two identical floors and an elevator:
+the transition as a message, the markers, the map's cloud with both floors, the floor's cloud at the data's time and
+the two images. `test_tf_tree.py`: the map's cloud and the markers in `map`, and neither with `publish_tf: false`.
+`test_color_encodings.py`: the plain image has the camera's colours in every encoding, and greys from a mono camera.
+`test_viewer.py` and `test_live_view.py`: the live view marks a transition from the message, with or without a
+measured height, and no longer from the log.
