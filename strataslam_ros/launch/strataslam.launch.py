@@ -1,5 +1,6 @@
 """ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml [mode:=map] [features_topic:=...] [vocabulary:=...]
-                                                   [bag:=...] [viewer:=true] [namespace:=robot1] [use_sim_time:=true]
+                                                   [bag:=...] [viewer:=true] [rviz:=true] [wait_for_viewer:=true]
+                                                   [namespace:=robot1] [use_sim_time:=true]
 
 The profile is validated with the core's own code (pybind11) before any node starts: every error is
 printed as `config error: <path>: <message>` and the launch is aborted.
@@ -7,7 +8,9 @@ printed as `config error: <path>: <message>` and the launch is aborted.
 
 import os
 import sys
+from pathlib import Path
 
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
@@ -39,6 +42,26 @@ def ends_on_viewer_exit(returncode: int | None) -> bool:
     return returncode != VIEWER_ONLY
 
 
+def ends_on_rviz_exit(slam_running: bool, viewer_running: bool) -> bool:
+    """When RViz2 is closed, the launch ends only if the SLAM has ended and the live view is not open: closing RViz2
+    while the SLAM runs leaves the SLAM running (Ctrl+C stops it and saves the map)."""
+    return not slam_running and not viewer_running
+
+
+def rviz_exit_handler(running: dict):
+    """What the launch does when RViz2 exits (ends_on_rviz_exit); nothing when the launch is already ending."""
+
+    def on_exit(event, context):  # type: ignore[no-untyped-def]
+        running["rviz"] = False
+        if context.is_shutdown:
+            return None
+        if ends_on_rviz_exit(running["slam"], running["value"]):
+            return [EmitEvent(event=Shutdown(reason="RViz2 closed"))]
+        return [LogInfo(msg="RViz2 was closed; the SLAM goes on (Ctrl+C stops it and saves the map)")]
+
+    return on_exit
+
+
 def container_exit_handler(viewer_running: dict):
     """What the launch does when the SLAM container exits: end with it, or wait for the viewer (ends_on_slam_exit).
     Nothing when the launch is already ending (Ctrl+C, or a parent launch that includes this one emitted Shutdown):
@@ -46,9 +69,10 @@ def container_exit_handler(viewer_running: dict):
     "Cannot shutdown a ROS adapter that is not running" and exit code 1."""
 
     def on_exit(event, context):  # type: ignore[no-untyped-def]
+        viewer_running["slam"] = False
         if context.is_shutdown:
             return None
-        if ends_on_slam_exit(viewer_running["value"]):
+        if ends_on_slam_exit(viewer_running["value"] or viewer_running.get("rviz", False)):
             return [EmitEvent(event=Shutdown(reason="strataslam container exited"))]
         return [LogInfo(msg="the SLAM has ended: close the viewer window, or press Ctrl+C, to end")]
 
@@ -117,6 +141,18 @@ def _launch_setup(context, *args, **kwargs):
         actions.append(viewer)
     else:
         viewer = None
+    rviz = None
+    if LaunchConfiguration("rviz").perform(context).lower() in ("true", "1", "yes"):
+        # RViz2 with the package's configuration: the building, the paths and transitions, the robot. A bag starts
+        # once it listens, as with the live view.
+        config = Path(get_package_share_directory("strataslam_ros")) / "config" / "strataslam.rviz"
+        params.update({"wait_for_viewer_s": 30.0, "cloud_period_s": 1.0})
+        rviz = Node(package="rviz2", executable="rviz2", namespace=namespace, output="log",
+                    arguments=["-d", str(config)], parameters=[{"use_sim_time": use_sim_time}])
+        actions.append(rviz)
+    if LaunchConfiguration("wait_for_viewer").perform(context).lower() in ("true", "1", "yes"):
+        # A viewer started apart (PlotJuggler with the package's layout, Foxglove): a bag starts once it listens.
+        params.update({"wait_for_viewer_s": 60.0, "cloud_period_s": 1.0})
     container = ComposableNodeContainer(
         # The node is loaded into the container through a service named after the container: a name of
         # its own per launch, so that two launches never load their nodes into each other's container.
@@ -138,12 +174,15 @@ def _launch_setup(context, *args, **kwargs):
     # The launch ends with its container, whatever ended it (a bag processed, a node that could not start or
     # refused to run as a duplicate). Without this, a container that exits before its answer to the node load
     # reaches the launch (a race in the ROS 2 service layer) leaves `ros2 launch` waiting for that answer.
-    viewer_running = {"value": viewer is not None}
+    viewer_running = {"value": viewer is not None, "rviz": rviz is not None, "slam": True}
     handlers = [RegisterEventHandler(OnProcessExit(target_action=container,
                                                    on_exit=container_exit_handler(viewer_running)))]
     if viewer is not None:
         handlers.append(RegisterEventHandler(OnProcessExit(target_action=viewer,
                                                            on_exit=viewer_exit_handler(viewer_running))))
+    if rviz is not None:
+        handlers.append(RegisterEventHandler(OnProcessExit(target_action=rviz,
+                                                           on_exit=rviz_exit_handler(viewer_running))))
     return actions + [container] + handlers
 
 
@@ -156,6 +195,12 @@ def generate_launch_description():
             DeclareLaunchArgument("bag", default_value="", description="Process this rosbag2 offline (every message, in order, no drops), save the map and exit"),
             DeclareLaunchArgument("features_topic", default_value=""),
             DeclareLaunchArgument("viewer", default_value="false", description="Live view in Rerun: 3D, top view and level line"),
+            DeclareLaunchArgument("rviz", default_value="false",
+                                  description="RViz2 with the package's configuration: the building, paths, transitions "
+                                              "and the robot; a bag starts once it listens"),
+            DeclareLaunchArgument("wait_for_viewer", default_value="false",
+                                  description="A bag starts once a viewer started apart listens (up to 60 s): "
+                                              "PlotJuggler with the package's layout, Foxglove"),
             DeclareLaunchArgument("namespace", default_value="",
                                   description="Namespace of the node, its topics and services (to run several in one ROS domain)"),
             DeclareLaunchArgument("use_sim_time", default_value="false",

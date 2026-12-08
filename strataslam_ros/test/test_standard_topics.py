@@ -1,6 +1,7 @@
 """What the node publishes for any ROS viewer (RViz2, Foxglove, PlotJuggler), on a simulated bag of two identical
 floors joined by an elevator: the transition as a message and as markers, the whole building as one cloud with the
-floor of every point, the camera view as plain images, and the floor's cloud stamped with the data's time."""
+floor of every point, the camera view as plain images, the floor's cloud stamped with the data's time, the robot, the
+paths lifted for a top view, and, at the end of the bag, the building as the fusion places it."""
 
 import os
 import signal
@@ -14,13 +15,13 @@ import rclpy
 from ament_index_python.packages import get_package_prefix
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from ros_helpers import export_bag, profile_with_map_dir
-from sensor_msgs.msg import Image, PointCloud2
+from sensor_msgs.msg import Image, Imu, PointCloud2
 from sensor_msgs_py import point_cloud2
 from visualization_msgs.msg import Marker, MarkerArray
 
-from strataslam_msgs.msg import Transition
+from strataslam_msgs.msg import LevelLine, Transition
 
 FLOOR_HEIGHT_M = 3.0  # the simulator's building
 # How far from it the live placement of a floor may be (map -> floor_<k>, from the odometry across the ride: ADR-0075);
@@ -42,9 +43,17 @@ class Probe(Node):
         self.floor_clouds: list[PointCloud2] = []
         self.keypoint_images: list[Image] = []
         self.depths: list[Image] = []
+        self.robots: list[MarkerArray] = []
+        self.top_views: list[MarkerArray] = []
+        self.levels: list[LevelLine] = []
+        self.imus: list[Imu] = []
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         history = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self.create_subscription(Odometry, "/strataslam/odometry", lambda m: None, 10)  # what the node waits for
+        self.create_subscription(Odometry, "/strataslam/odometry", lambda m: None, 10)
+        self.create_subscription(MarkerArray, "/strataslam/robot", self.robots.append, latched)
+        self.create_subscription(MarkerArray, "/strataslam/top_view", self.top_views.append, latched)
+        self.create_subscription(LevelLine, "/strataslam/level", self.levels.append, 100)
+        self.create_subscription(Imu, "/strataslam/imu", self.imus.append, qos_profile_sensor_data)
         self.create_subscription(Transition, "/strataslam/transitions", self.transitions.append, history)
         self.create_subscription(MarkerArray, "/strataslam/markers", self.markers.append, latched)
         self.create_subscription(PointCloud2, "/strataslam/map_cloud", self.map_clouds.append, latched)
@@ -125,9 +134,14 @@ def test_the_markers_draw_both_floors_paths_and_the_transition(run) -> None:  # 
         assert min(line_z) - 1e-6 <= min(p.z for p in m.points) and max(p.z for p in m.points) <= max(line_z) + 1e-6
     z = {k: float(np.mean([p.z for p in m.points])) for k, m in paths.items()}
     assert abs(z[1] - z[0] - FLOOR_HEIGHT_M) < PLACEMENT_TOL_M, z  # placed in the building, one over the other
+    # The ride: an arrow straight up from where it left to the height it reached, a ball at each end.
     (arrow,) = [m for m in markers if m.ns == "transition"]
     assert arrow.type == Marker.ARROW and len(arrow.points) == 2
-    assert abs(arrow.points[1].z - arrow.points[0].z - FLOOR_HEIGHT_M) < PLACEMENT_TOL_M
+    a, b = arrow.points
+    assert (a.x, a.y) == (b.x, b.y) and abs(b.z - a.z - FLOOR_HEIGHT_M) < PLACEMENT_TOL_M
+    (ends,) = [m for m in markers if m.ns == "transition_ends"]
+    assert ends.type == Marker.SPHERE_LIST and len(ends.points) == 2
+    assert (ends.points[0].z, ends.points[1].z) == (a.z, b.z)
     (label,) = [m for m in markers if m.ns == "transition_label"]
     assert label.type == Marker.TEXT_VIEW_FACING and label.text.startswith("elevator 0->1 +"), label.text
     assert label.text.endswith(" m")
@@ -179,3 +193,73 @@ def test_the_camera_view_is_published_as_plain_images(run) -> None:  # type: ign
     assert (40, 220, 40) in colours  # keypoints the tracking used
     mm = np.frombuffer(bytes(depth.data), dtype="<u2")
     assert mm.max() > 300  # millimetres
+
+
+def test_at_the_end_of_the_bag_the_building_is_shown_as_the_fusion_places_it(run) -> None:  # type: ignore[no-untyped-def]
+    node, log = run
+    # A viewer listened: the floors were fused for it (the profile does not write the fusion), and the last cloud and
+    # markers place them so; the TF tree is left as it was.
+    assert "the building is shown with its 2 floors placed by the fusion" in log, log[-3000:]
+    assert log.index("save_map:") < log.index("the building is shown with")  # fused once the map was saved
+    cloud = node.map_clouds[-1]
+    p = point_cloud2.read_points_numpy(cloud, field_names=("x", "y", "z", "floor"))
+    z0, z1 = np.median(p[p[:, 3] == 0, 2]), np.median(p[p[:, 3] == 1, 2])
+    assert abs(z1 - z0 - FLOOR_HEIGHT_M) < PLACEMENT_TOL_M, (z0, z1)
+
+
+def test_the_robot_is_drawn_where_it_is_with_its_pole_above_the_building(run) -> None:  # type: ignore[no-untyped-def]
+    node, _ = run
+    assert node.robots, "no robot"
+    markers = {m.ns: m for m in node.robots[-1].markers}
+    assert set(markers) == {"robot_base", "robot_pole", "robot_mark", "robot_outline"}
+    assert all(m.header.frame_id == "map" for m in markers.values())
+    assert BAG_START_S < stamp_s(markers["robot_base"].header.stamp) < BAG_END_S
+    # It ended on the floor it rode to: the ball about a floor up, the pole from it to above every point of the
+    # building, the arrowhead on top.
+    base = markers["robot_base"].pose.position
+    assert abs(base.z - FLOOR_HEIGHT_M) < PLACEMENT_TOL_M + 0.5, base
+    top = markers["robot_pole"].points[1].z
+    z = point_cloud2.read_points_numpy(node.map_clouds[-1], field_names=("z",)).reshape(-1)
+    assert top > np.quantile(z, 0.99), (top, np.quantile(z, 0.99))
+    assert all(abs(p.z - top) < 1e-9 for p in markers["robot_mark"].points)
+
+
+def test_the_top_view_has_every_path_and_transition_above_the_building(run) -> None:  # type: ignore[no-untyped-def]
+    node, _ = run
+    assert node.top_views, "no top view"
+    markers = node.top_views[-1].markers
+    assert markers[0].action == Marker.DELETEALL
+    drawn = [m for m in markers if m.points]
+    assert {m.ns for m in drawn} >= {"path", "path_band", "transition", "transition_ends"}
+    heights = {round(p.z, 6) for m in drawn for p in m.points}
+    assert len(heights) == 1, heights  # all at one height
+    z = point_cloud2.read_points_numpy(node.map_clouds[-1], field_names=("z",)).reshape(-1)
+    assert heights.pop() >= np.quantile(z, 0.99)  # above (nearly) every point of the building
+    assert sorted(m.id for m in markers if m.ns == "path") == [0, 1]
+
+
+def test_the_level_line_draws_each_floor_in_its_series_and_the_ride_in_the_transitions(run) -> None:  # type: ignore[no-untyped-def]
+    node, _ = run
+    assert node.levels, "no level line"
+
+    def drawn(m: LevelLine) -> set[int]:
+        return {k for k, v in enumerate(m.floors) if not np.isnan(v)} | ({-1} if not np.isnan(m.transition) else set())
+
+    # Every sample in the series of its floor (and the one it just left), at its height; nothing else drawn.
+    for m in node.levels:
+        own = max(m.floor, -1)
+        assert own in drawn(m) and len(drawn(m)) <= 2, (m.floor, drawn(m))
+        assert (m.transition if own < 0 else m.floors[own]) == m.height
+        assert m.header.frame_id == "map" and BAG_START_S <= stamp_s(m.header.stamp) < BAG_END_S
+    # One series per floor found: one before the ride, two after it.
+    assert len(node.levels[0].floors) == 1 and len(node.levels[-1].floors) == 2
+    on = {k: [m.height for m in node.levels if m.floor == k] for k in (0, 1)}
+    assert on[0] and on[1] and any(m.floor < 0 for m in node.levels)  # both floors and the ride
+    assert abs(np.median(on[1]) - np.median(on[0]) - FLOOR_HEIGHT_M) < PLACEMENT_TOL_M
+    # The floor reached joins the ride: the sample where it leaves the transition is in both.
+    assert any(drawn(m) == {-1, 1} for m in node.levels)
+
+
+def test_no_imu_is_published_when_the_profile_uses_none(run) -> None:  # type: ignore[no-untyped-def]
+    node, _ = run
+    assert not node.imus  # this profile has no IMU (test_node_with_profiles checks one that has)

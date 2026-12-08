@@ -1,5 +1,8 @@
 # RViz2 view of a StrataSLAM run (see docs/user/mapping.md, "Other viewers"):
 #   rviz2 -d $(ros2 pkg prefix --share strataslam_ros)/config/strataslam.rviz
+# or with the SLAM: ros2 launch strataslam_ros strataslam.launch.py profile:=... rviz:=true
+# The panel Views has a saved view "Top" (from above); "Top view" in Displays draws the paths and transitions above
+# the building, for that view.
 Panels:
   - Class: rviz_common/Displays
     Help Height: 0
@@ -45,6 +48,25 @@ Visualization Manager:
         Value: /strataslam/map_cloud
       Use Fixed Frame: true
       Value: true
+    # The same building with the camera's colours (with fusion.colorize_cloud): tick it, and untick the one above.
+    - Alpha: 0.25
+      Class: rviz_default_plugins/PointCloud2
+      Color Transformer: RGB8
+      Decay Time: 0
+      Enabled: false
+      Name: Building (camera colours)
+      Position Transformer: XYZ
+      Selectable: true
+      Size (Pixels): 2
+      Style: Points
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /strataslam/map_cloud_camera
+      Use Fixed Frame: true
+      Value: false
     - Alpha: 1
       Axis: Z
       Class: rviz_default_plugins/PointCloud2
@@ -103,7 +125,7 @@ Visualization Manager:
         Value: /strataslam/depth_cloud
       Use Fixed Frame: true
       Value: true
-    # Every floor's path, in white, and the transitions (arrow and label).
+    # Every floor's path, in white, and the transitions (up or down, then across, and the label).
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
       Name: Paths and transitions
@@ -111,6 +133,8 @@ Visualization Manager:
         path: true
         path_band: false
         transition: true
+        transition_across: true
+        transition_ends: true
         transition_label: true
       Topic:
         Depth: 1
@@ -119,38 +143,43 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /strataslam/markers
       Value: true
-    - Angle Tolerance: 0.1
-      Class: rviz_default_plugins/Odometry
-      Covariance:
-        Orientation:
-          Value: false
-        Position:
-          Value: false
-        Value: false
+    # The robot: a ball where it is, a pole to above the building and an arrowhead on top, pointing where it faces.
+    - Class: rviz_default_plugins/MarkerArray
       Enabled: true
-      Keep: 1
       Name: Robot
-      Position Tolerance: 0.1
-      Shape:
-        Alpha: 1
-        Axes Length: 1
-        Axes Radius: 0.1
-        Color: 255; 215; 0
-        Head Length: 0.5
-        Head Radius: 0.4
-        Shaft Length: 1
-        Shaft Radius: 0.15
-        Value: Arrow
+      Namespaces:
+        robot_base: true
+        robot_mark: true
+        robot_outline: true
+        robot_pole: true
       Topic:
-        Depth: 10
-        Durability Policy: Volatile
+        Depth: 1
+        Durability Policy: Transient Local
         History Policy: Keep Last
         Reliability Policy: Reliable
-        Value: /strataslam/odometry
+        Value: /strataslam/robot
       Value: true
-    # With a camera: tick these two (each opens a panel).
-    - Class: rviz_default_plugins/Image
+    # The paths and transitions lifted above the building: for the saved view "Top", where no floor covers them.
+    - Class: rviz_default_plugins/MarkerArray
       Enabled: false
+      Name: Top view (paths above the building)
+      Namespaces:
+        path: false
+        path_band: true
+        transition: true
+        transition_across: true
+        transition_ends: true
+        transition_label: true
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /strataslam/top_view
+      Value: false
+    # The camera's two images, each in a panel of the window (empty without a camera).
+    - Class: rviz_default_plugins/Image
+      Enabled: true
       Max Value: 1
       Median window: 5
       Min Value: 0
@@ -162,9 +191,9 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /strataslam/camera/keypoints_image
-      Value: false
+      Value: true
     - Class: rviz_default_plugins/Image
-      Enabled: false
+      Enabled: true
       Max Value: 1
       Median window: 5
       Min Value: 0
@@ -176,7 +205,7 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /strataslam/camera/depth_used
-      Value: false
+      Value: true
   Enabled: true
   Global Options:
     Background Color: 30; 30; 30
@@ -215,11 +244,46 @@ Visualization Manager:
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz_default_plugins)
       Yaw: 0.8
-    Saved: ~
+    Saved:
+      - Class: rviz_default_plugins/Orbit
+        Distance: 70
+        Enable Stereo Rendering:
+          Stereo Eye Separation: 0.06
+          Stereo Focal Distance: 1
+          Swap Stereo Eyes: false
+          Value: false
+        Focal Point:
+          X: 0
+          Y: 0
+          Z: 0
+        Focal Shape Fixed Size: true
+        Focal Shape Size: 0.05
+        Invert Z Axis: false
+        Name: 3D
+        Near Clip Distance: 0.01
+        Pitch: 0.6
+        Target Frame: <Fixed Frame>
+        Value: Orbit (rviz_default_plugins)
+        Yaw: 0.8
+      - Angle: 0
+        Class: rviz_default_plugins/TopDownOrtho
+        Enable Stereo Rendering:
+          Stereo Eye Separation: 0.06
+          Stereo Focal Distance: 1
+          Swap Stereo Eyes: false
+          Value: false
+        Invert Z Axis: false
+        Name: Top
+        Near Clip Distance: 0.01
+        Scale: 10
+        Target Frame: <Fixed Frame>
+        Value: TopDownOrtho (rviz_default_plugins)
+        X: 0
+        Y: 0
 Window Geometry:
   Displays:
     collapsed: false
   Height: 900
   Views:
-    collapsed: true
+    collapsed: false
   Width: 1600

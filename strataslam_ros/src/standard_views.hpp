@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <geometry_msgs/msg/point.hpp>
+#include <limits>
 #include <map>
 #include <optional>
 #include <rclcpp/time.hpp>
@@ -28,6 +29,7 @@
 #include "strataslam/common/types.hpp"
 #include "strataslam/io/point_cloud.hpp"
 #include "strataslam_msgs/msg/camera_view.hpp"
+#include "strataslam_msgs/msg/level_line.hpp"
 
 namespace strataslam_ros::views {
 
@@ -54,6 +56,25 @@ inline constexpr double kPathBandHalfM = 0.08;
 inline constexpr double kPathBorderM = 0.08;
 inline constexpr double kPathBandStepM = 0.25;
 inline constexpr Colour kUncolouredPoint{128, 128, 128};
+/// The robot, as the live view draws it: a ball where it is, a pole from it to above the building
+/// and, on top of the pole, a flat arrowhead pointing where it faces, outlined in near-black. Seen
+/// from above the arrowhead covers whatever is under it, so a top view always shows the robot.
+inline constexpr Colour kRobotColour{255, 215, 0};
+inline constexpr Colour kOutlineColour{40, 40, 40};
+inline constexpr double kRobotBaseM = 0.3;  ///< radius of the ball
+inline constexpr double kRobotMarkM = 1.5;  ///< least length of the arrowhead
+/// The arrowhead's length as a share of the building's side (its larger horizontal extent), as in
+/// the live view: it stays visible with the whole building in view.
+inline constexpr double kRobotMarkShare = 0.04;
+
+/// The arrowhead's length for a building `extent_m` across: kRobotMarkShare of it, and at least
+/// kRobotMarkM.
+inline double robot_mark_m(double extent_m) {
+  return std::max(kRobotMarkM, kRobotMarkShare * extent_m);
+}
+inline constexpr double kPoleAboveM = 0.5;  ///< the arrowhead this far above the building's top
+/// A transition whose two ends are closer in height than this is drawn as one arrow between them.
+inline constexpr double kFlatTransitionM = 0.05;
 /// Indexed by strataslam_msgs/CameraView `use`.
 inline constexpr std::array<Colour, 4> kKeypointColours{
     {{230, 40, 40}, {255, 140, 0}, {40, 220, 40}, {0, 200, 255}}};
@@ -71,22 +92,17 @@ struct FloorView {
 
 /// Every floor's cloud as one, in the frame the floors are placed in: x y z, `floor` (FLOAT32
 /// holding the floor's number: one type for the fields a reader takes together) and `rgb` (PCL's
-/// packing). `rgb` is the camera's colour when any floor has colours (grey on a floor without
-/// them), and otherwise the floor's colour, the live view's: a viewer that draws `rgb` shows each
-/// floor in its colour with nothing to set. At most `max_points`: beyond it every floor is thinned
-/// evenly. A floor without a placement is left out.
+/// packing): the floor's colour, the live view's, so that a viewer that draws `rgb` shows each
+/// floor in its colour with nothing to set; with `camera`, the camera's colours instead (grey where
+/// no image coloured a point), the live view's layer "colour". At most `max_points`: beyond it
+/// every floor is thinned evenly. A floor without a placement is left out.
 inline sensor_msgs::msg::PointCloud2 map_cloud(const std::map<int, FloorView>& floors,
                                                const std::map<int, gtsam::Pose3>& map_from_floor,
                                                size_t max_points, const std::string& frame,
-                                               const rclcpp::Time& stamp) {
+                                               const rclcpp::Time& stamp, bool camera = false) {
   size_t total = 0;
-  bool camera_colours = false;
-  for (const auto& [k, view] : floors) {
-    if (!map_from_floor.count(k)) continue;
-    total += view.cloud.points.size();
-    camera_colours |=
-        !view.cloud.points.empty() && view.cloud.colors.size() == view.cloud.points.size();
-  }
+  for (const auto& [k, view] : floors)
+    if (map_from_floor.count(k)) total += view.cloud.points.size();
   const size_t step = max_points ? std::max<size_t>(1, (total + max_points - 1) / max_points) : 1;
   sensor_msgs::msg::PointCloud2 c;
   c.header.stamp = stamp;
@@ -114,10 +130,10 @@ inline sensor_msgs::msg::PointCloud2 map_cloud(const std::map<int, FloorView>& f
     const Eigen::Vector3f t = placed->second.translation().cast<float>();
     const bool own_colours = view.cloud.colors.size() == view.cloud.points.size();
     const float floor = static_cast<float>(k);
-    const uint32_t flat = packed(camera_colours ? kUncolouredPoint : floor_colour(k));
+    const uint32_t flat = packed(camera ? kUncolouredPoint : floor_colour(k));
     for (size_t i = 0; i < view.cloud.points.size(); i += step) {
       const Eigen::Vector3f p = R * view.cloud.points[i] + t;
-      const uint32_t rgb = camera_colours && own_colours ? packed(view.cloud.colors[i]) : flat;
+      const uint32_t rgb = camera && own_colours ? packed(view.cloud.colors[i]) : flat;
       const size_t at = c.data.size();
       c.data.resize(at + c.point_step);
       std::memcpy(&c.data[at], p.data(), 12);
@@ -174,12 +190,15 @@ inline Eigen::Vector3d drawn_arrival(const Eigen::Vector3d& departure,
 /// as a white line, the live view's colour for it, which shows on the floor's cloud (namespace
 /// `path`), and as a flat white band between two black borders (`path_band`), for a viewer with a
 /// light background or one that draws every line one pixel wide, as PlotJuggler does. Every
-/// transition as an arrow from its departure to its arrival (`transition`) with its label
-/// (`transition_label`). The first marker deletes the ones sent before, so that the array always
+/// transition as a vertical arrow from its departure to the height it arrived at (`transition`),
+/// a line from there to its arrival (`transition_across`), a ball at each end (`transition_ends`)
+/// and its label (`transition_label`); a transition between two ends at one height, as one arrow
+/// from end to end. The first marker deletes the ones sent before, so that the array always
 /// replaces the previous one.
 inline visualization_msgs::msg::MarkerArray building_markers(
     const std::vector<TransitionMark>& transitions, const std::map<int, PathPoints>& paths,
-    const std::string& frame, const rclcpp::Time& stamp, double path_gap_s = 5.0) {
+    const std::string& frame, const rclcpp::Time& stamp, double path_gap_s = 5.0,
+    double transition_scale = 1.0) {
   using visualization_msgs::msg::Marker;
   const auto base = [&](const std::string& ns, int id, int type, const Colour& colour) {
     Marker m;
@@ -277,21 +296,188 @@ inline visualization_msgs::msg::MarkerArray building_markers(
   }
   for (size_t i = 0; i < transitions.size(); ++i) {
     const TransitionMark& t = transitions[i];
-    Marker arrow = base("transition", static_cast<int>(i), Marker::ARROW, kTransitColour);
-    arrow.scale.x = 0.12;  // shaft and head diameters, head length (m)
-    arrow.scale.y = 0.3;
-    arrow.scale.z = 0.4;
-    arrow.points = {point(t.departure), point(t.arrival)};
+    const int id = static_cast<int>(i);
+    // Up or down first, then across: a vertical arrow above (or below) where it left, to the height
+    // it arrived at, then a line on to where it arrived. One arrow from end to end across a ride
+    // looks, from above, like a move on the floor. Given by its two points, whose thickness every
+    // viewer keeps (given by a pose and a length, PlotJuggler widens it with its length).
+    const double rise = t.arrival.z() - t.departure.z();
+    const Eigen::Vector3d turn(t.departure.x(), t.departure.y(), t.arrival.z());
+    Marker arrow = base("transition", id, Marker::ARROW, kTransitColour);
+    arrow.scale.x = 0.08 * transition_scale;  // shaft and head diameters, head length (m)
+    arrow.scale.y = 0.24 * transition_scale;
+    arrow.scale.z = 0.4 * transition_scale;
+    arrow.points = {point(t.departure),
+                    point(std::abs(rise) >= kFlatTransitionM ? turn : t.arrival)};
     out.markers.push_back(arrow);
+    if (std::abs(rise) >= kFlatTransitionM &&
+        std::hypot(t.arrival.x() - turn.x(), t.arrival.y() - turn.y()) >= kFlatTransitionM) {
+      Marker across = base("transition_across", id, Marker::LINE_LIST, kTransitColour);
+      across.scale.x = 0.06;
+      across.points = {point(turn), point(t.arrival)};
+      out.markers.push_back(across);
+    }
+    Marker ends = base("transition_ends", id, Marker::SPHERE_LIST, kTransitColour);
+    ends.scale.x = ends.scale.y = ends.scale.z = 0.3 * transition_scale;
+    ends.points = {point(t.departure), point(t.arrival)};
+    out.markers.push_back(ends);
     // In the arrow's colour: white would not show on a viewer with a light background.
-    Marker label =
-        base("transition_label", static_cast<int>(i), Marker::TEXT_VIEW_FACING, kTransitColour);
-    label.pose.position = point(0.5 * (t.departure + t.arrival) + Eigen::Vector3d(0, 0, 0.5));
-    label.scale.z = 0.4;
+    Marker label = base("transition_label", id, Marker::TEXT_VIEW_FACING, kTransitColour);
+    label.pose.position = point(Eigen::Vector3d(t.departure.x(), t.departure.y(),
+                                                std::max(t.departure.z(), t.arrival.z()) + 0.5));
+    label.scale.z = 0.4 * transition_scale;
     label.text = transition_label(t);
     out.markers.push_back(label);
   }
   return out;
+}
+
+/// The building's markers for a top view: the same paths and transitions, every point lifted to
+/// `top_z` (above the building), so that no floor's cloud covers them when seen from above. The
+/// transitions are flat there: an arrow from where each left to where it arrived, its ends and its
+/// label, `transition_scale` times their size in the building's markers (a top view shows the
+/// whole building at once).
+inline visualization_msgs::msg::MarkerArray top_view_markers(
+    std::vector<TransitionMark> transitions, std::map<int, PathPoints> paths, double top_z,
+    const std::string& frame, const rclcpp::Time& stamp, double transition_scale = 1.0) {
+  for (auto& t : transitions) t.departure.z() = t.arrival.z() = top_z;
+  for (auto& [floor, path] : paths)
+    for (auto& point : path) point.second.z() = top_z;
+  return building_markers(transitions, paths, frame, stamp, 5.0, transition_scale);
+}
+
+/// A sample of the level line (strataslam_msgs/LevelLine): `height` in the series of `floor` (a
+/// transition, or no floor: `transition`) and, when the robot has just left another series
+/// (`previous_floor`, -1 for a transition), in that one too, so that its line reaches this sample;
+/// NaN in every other series. One series per floor found so far (`floors_found`, and at least up to
+/// the floors named). `barometer`: the barometric height in the robot's height reference.
+inline strataslam_msgs::msg::LevelLine level_line(
+    int floor, double height, std::optional<int> previous_floor, size_t floors_found,
+    std::optional<double> barometer, const std::string& frame, const rclcpp::Time& stamp) {
+  constexpr double kNone = std::numeric_limits<double>::quiet_NaN();
+  strataslam_msgs::msg::LevelLine m;
+  m.header.stamp = stamp;
+  m.header.frame_id = frame;
+  m.floor = floor;
+  m.height = height;
+  size_t n = floors_found;
+  for (const int f : {floor, previous_floor.value_or(-1)})
+    if (f >= 0) n = std::max(n, static_cast<size_t>(f) + 1);
+  m.floors.assign(n, kNone);
+  m.transition = kNone;
+  const auto set = [&](int f) {
+    if (f < 0)
+      m.transition = height;
+    else
+      m.floors[static_cast<size_t>(f)] = height;
+  };
+  set(floor < 0 ? -1 : floor);
+  if (previous_floor && std::max(*previous_floor, -1) != std::max(floor, -1))
+    set(std::max(*previous_floor, -1));
+  m.barometer = barometer.value_or(kNone);
+  return m;
+}
+
+/// The robot at `position` (the frame the floors are placed in), facing `heading` (a horizontal
+/// direction; none or zero, an octagon instead of the arrowhead): its ball (`robot_base`), its pole
+/// (`robot_pole`) up to `kPoleAboveM` above `top_z` (the building's top) and there the arrowhead
+/// (`robot_mark`) and its outline (`robot_outline`), `mark_m` long (see robot_mark_m).
+inline visualization_msgs::msg::MarkerArray robot_markers(const Eigen::Vector3d& position,
+                                                          std::optional<Eigen::Vector2d> heading,
+                                                          double top_z, const std::string& frame,
+                                                          const rclcpp::Time& stamp,
+                                                          double mark_m = kRobotMarkM) {
+  using visualization_msgs::msg::Marker;
+  const auto base = [&](const std::string& ns, int type, const Colour& colour) {
+    Marker m;
+    m.header.stamp = stamp;
+    m.header.frame_id = frame;
+    m.ns = ns;
+    m.id = 0;
+    m.type = type;
+    m.action = Marker::ADD;
+    m.pose.orientation.w = 1.0;
+    m.color.r = colour[0] / 255.f;
+    m.color.g = colour[1] / 255.f;
+    m.color.b = colour[2] / 255.f;
+    m.color.a = 1.f;
+    return m;
+  };
+  const auto point = [](double x, double y, double z) {
+    geometry_msgs::msg::Point q;
+    q.x = x;
+    q.y = y;
+    q.z = z;
+    return q;
+  };
+  const double top = std::max(top_z, position.z()) + kPoleAboveM;
+  visualization_msgs::msg::MarkerArray out;
+  Marker ball = base("robot_base", Marker::SPHERE, kRobotColour);
+  ball.pose.position = point(position.x(), position.y(), position.z());
+  ball.scale.x = ball.scale.y = ball.scale.z = 2 * kRobotBaseM;
+  out.markers.push_back(ball);
+  Marker pole = base("robot_pole", Marker::LINE_LIST, kRobotColour);
+  pole.scale.x = 0.08;
+  pole.points = {point(position.x(), position.y(), position.z()),
+                 point(position.x(), position.y(), top)};
+  out.markers.push_back(pole);
+  // The outline, in the robot's frame (x forward, y left) and in lengths of the mark: the
+  // arrowhead (tip, back left, notch, back right), the live view's, or an octagon without a
+  // heading.
+  std::vector<Eigen::Vector2d> shape;
+  Eigen::Vector2d forward(1, 0);
+  const bool faces = heading && heading->norm() > 1e-6;
+  if (faces) {
+    forward = heading->normalized();
+    shape = {{0.55, 0.0}, {-0.45, 0.375}, {-0.15, 0.0}, {-0.45, -0.375}};
+  } else {
+    for (int i = 0; i < 8; ++i)
+      shape.emplace_back(0.4 * std::cos(i * M_PI / 4), 0.4 * std::sin(i * M_PI / 4));
+  }
+  const Eigen::Vector2d left(-forward.y(), forward.x());
+  std::vector<geometry_msgs::msg::Point> corners;
+  for (const auto& c : shape) {
+    const Eigen::Vector2d p = position.head<2>() + mark_m * (c.x() * forward + c.y() * left);
+    corners.push_back(point(p.x(), p.y(), top));
+  }
+  Marker mark = base("robot_mark", Marker::TRIANGLE_LIST, kRobotColour);
+  mark.scale.x = mark.scale.y = mark.scale.z = 1.0;
+  if (faces) {  // two triangles that meet along the axis, tip to notch
+    mark.points = {corners[0], corners[1], corners[2], corners[0], corners[2], corners[3]};
+  } else {  // a fan around the centre
+    for (size_t i = 0; i < corners.size(); ++i)
+      mark.points.insert(mark.points.end(), {point(position.x(), position.y(), top), corners[i],
+                                             corners[(i + 1) % corners.size()]});
+  }
+  out.markers.push_back(mark);
+  Marker outline = base("robot_outline", Marker::LINE_STRIP, kOutlineColour);
+  outline.scale.x = 0.06;
+  outline.points = corners;
+  outline.points.push_back(corners.front());
+  for (auto& p : outline.points) p.z += 0.01;  // over the arrowhead, not in it
+  out.markers.push_back(outline);
+  return out;
+}
+
+/// The height under which `share` of a cloud's points lie (its field `z`, FLOAT32): its top
+/// without the few stray points above the roof (a reflection, a lamp post seen through a window).
+/// None for an empty cloud or one without a FLOAT32 `z`.
+inline std::optional<double> high_z(const sensor_msgs::msg::PointCloud2& cloud,
+                                    double share = 0.99) {
+  const auto field = std::find_if(cloud.fields.begin(), cloud.fields.end(), [](const auto& f) {
+    return f.name == "z" && f.datatype == sensor_msgs::msg::PointField::FLOAT32;
+  });
+  const size_t n = static_cast<size_t>(cloud.width) * cloud.height;
+  if (field == cloud.fields.end() || n == 0 || cloud.point_step < field->offset + 4 ||
+      cloud.data.size() < n * cloud.point_step)
+    return std::nullopt;
+  std::vector<float> z(n);
+  for (size_t i = 0; i < n; ++i)
+    std::memcpy(&z[i], &cloud.data[i * cloud.point_step + field->offset], 4);
+  const auto at = z.begin() + static_cast<std::ptrdiff_t>(std::min(
+                                  n - 1, static_cast<size_t>(share * static_cast<double>(n))));
+  std::nth_element(z.begin(), at, z.end());
+  return *at;
 }
 
 /// The camera view's image with its keypoints painted by their use (3 x 3 pixels each), as rgb8:

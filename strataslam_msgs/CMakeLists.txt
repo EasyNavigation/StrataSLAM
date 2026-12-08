@@ -14,6 +14,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/CameraView.msg"
   "msg/Instance.msg"
   "msg/Transition.msg"
+  "msg/LevelLine.msg"
   "srv/MarkFloorChange.srv"
   DEPENDENCIES builtin_interfaces std_msgs sensor_msgs geometry_msgs)
 

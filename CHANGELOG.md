@@ -5,13 +5,21 @@
 ### Added
 
 - The whole building for any ROS viewer (ADR-0096). `/strataslam/map_cloud` (`PointCloud2`, latched) is every
-  floor's cloud as one, in `map`, with the floor of each point (`floor`) and a colour (`rgb`: the floor's, or the
-  camera's with `fusion.colorize_cloud`). `/strataslam/transitions` (`strataslam_msgs/Transition`, latched) is one
+  floor's cloud as one, in `map`, with the floor of each point (`floor`) and its floor's colour (`rgb`);
+  `/strataslam/map_cloud_camera`, the same with the camera's colours (`fusion.colorize_cloud`). `/strataslam/transitions` (`strataslam_msgs/Transition`, latched) is one
   message per transition the map records, and `/strataslam/markers` (`MarkerArray`, latched) draws every floor's path
   and the transitions. `/strataslam/camera/keypoints_image` and `/strataslam/camera/depth_used` are the camera view as
   plain images. An RViz2 configuration comes with the package (`config/strataslam.rviz`), and the user guide has a
   section on [other viewers](docs/user/mapping.md#other-viewers-rviz2-foxglove-plotjuggler). Until now RViz2, Foxglove
   or PlotJuggler showed the current floor and its path only.
+- RViz2 and PlotJuggler show what the live view shows (ADR-0097). `rviz:=true` opens RViz2 with the package's
+  configuration; `config/strataslam.pj4.xml` is a PlotJuggler 4 layout that starts its ROS 2 subscriber when opened,
+  and `wait_for_viewer:=true` starts a bag once a viewer started apart listens. New topics for them:
+  `/strataslam/robot` (the robot, its pole and arrowhead above the building), `/strataslam/top_view` (the paths and
+  transitions above the building), `/strataslam/level` (`strataslam_msgs/LevelLine`, the level line by floor and the
+  barometer) and `/strataslam/imu` (the IMU the SLAM uses). At the end of a bag with a viewer, the building is shown
+  as the fusion places the floors; the TF tree keeps the live placement. A transition is drawn going up or down,
+  then across.
 
 ### Changed
 

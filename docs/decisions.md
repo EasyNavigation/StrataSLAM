@@ -2129,6 +2129,88 @@ the two images. `test_tf_tree.py`: the map's cloud and the markers in `map`, and
 `test_viewer.py` and `test_live_view.py`: the live view marks a transition from the message, with or without a
 measured height, and no longer from the log.
 
+## ADR-0097 · RViz2 and PlotJuggler show what the live view shows
+
+ADR-0096 published the building in standard types, but RViz2 and PlotJuggler still fell short of the live view. A
+PlotJuggler layout had to be composed by hand and named the recording it was made on. The paths under a floor's
+ceiling did not show from above, and nothing marked the robot. A transition was one arrow from end to end: seen from
+above, a ride looked like a move along the floor. The floors were placed as the odometry entered them until the end,
+while the live view opened the fused building once the map was saved. A bag read with `bag:=` ran before a viewer
+started apart could listen. And the level line coloured by floor, the barometer and the IMU were the live view's alone.
+
+**Decision.** The node publishes what a view needs, and the package ships the views:
+
+- **`/strataslam/robot`** (`MarkerArray`, latched): the live view's robot, a ball where it is, a pole to above the
+  building's top (99 % of the building cloud's points under it, or a storey above the highest keyframe), and there an
+  arrowhead pointing where it faces with a dark outline. Seen from above it covers everything under it. Its length is
+  4 % of the building's side, and at least 1.5 m (the live view's share), so it shows with the whole building in view.
+  At most ten times a second, while someone listens.
+- **`/strataslam/top_view`** (`MarkerArray`, latched): the paths and transitions of `/strataslam/markers` lifted to
+  that top, for a view from above. Its transitions are flat there, and drawn at the robot's scale.
+- **A transition goes up or down, then across**: an arrow from where it left straight to the height it reached, a
+  line from there to where it arrived, a ball at each end and the label above. The arrow is given by two points: given
+  by a pose and a length, PlotJuggler 4.2 widened its shaft with its length.
+- **`/strataslam/level`** (`strataslam_msgs/LevelLine`): the live view's level line. The robot's height in the series
+  of the floor it is on (`floors[k]`, one per floor found), in `transition` while it changes floor, NaN in the others.
+  The sample where it changes series is in both, so the line goes on. The barometer's height is offset to the robot's
+  at its first reading. Plotted as they are, the series draw each floor in its colour. A plot cannot derive them
+  itself: PlotJuggler does not restore a series a script derives, when a layout opens before the stream sends data.
+  It then drops the layout's whole plot tab. With one series per floor found, the legend lists the floors found.
+- **`/strataslam/imu`** (`sensor_msgs/Imu`): the IMU the SLAM uses, as it came, while someone listens. With `bag:=`
+  the node reads the bag itself and no topic carries it otherwise.
+- **`/strataslam/map_cloud`'s `rgb` is always the floor's colour**, the live view's default. The camera's colours
+  (`fusion.colorize_cloud`) go to **`/strataslam/map_cloud_camera`**, built only while someone listens. PlotJuggler
+  colours a cloud by RGB only from the field `rgb`, and RViz2 likewise. With the camera's colours in it the building
+  was grey wherever no image saw it, and the floors could not be told apart.
+- **At the end of a bag, the building is shown fused.** With a viewer on the building, the node fuses the floors once
+  the map is saved, in memory (`fuse`; written only with `output.fuse_on_save`). It then publishes the cloud, the
+  markers, the top view and the robot once more as the fusion places the floors (`view_placement`). The TF tree keeps
+  the live placement: a localizer or a navigation stack on `map` sees no jump, and the map's files keep the odometry's
+  (ADR-0064). Only at the end of a bag: a map saved in the middle of a live run leaves the views live.
+- **The node waits for any viewer.** With `wait_for_viewer_s` the bag starts once anyone listens to the odometry, the
+  floor state, a cloud or the building, then a second more (a viewer subscribes to its topics one by one). It waited
+  for the live view's odometry only.
+- **Launch.** `rviz:=true` opens RViz2 with the package's configuration and waits for it. When the SLAM ends the
+  window stays; closing it ends the launch, and closing it while the SLAM runs leaves the SLAM running.
+  `wait_for_viewer:=true` waits up to 60 s for a viewer started apart.
+- **`config/strataslam.pj4.xml`**, PlotJuggler 4's layout, written by `scripts/make_pj4_layout.py`. It is bound to the
+  ROS 2 Topic Subscriber with the node's topics, so opening it starts the stream with no dialog: PlotJuggler
+  subscribes to a topic only once a view shows it. One tab, as the live view: the 3D building with its paths,
+  transitions, the scan, the camera's depth and the robot; a top view; the level line; the IMU; the log; the camera's
+  two images. The RViz2 configuration gains the robot, the top view (off, for its saved view **Top**), the camera's
+  colours (off) and the camera's images in panels.
+
+**Left out.** RViz2 draws no plot nor log: the level line and the IMU are in PlotJuggler's layout. PlotJuggler 4.2
+keeps no name of its own for a curve (a layout's `name` is dropped), so its legend shows each curve's path. A
+namespace is not in the shipped configurations, which name `/strataslam/...`.
+
+**Evidence.** The Summit XL's elevator run, public (LiDAR, IMU, barometer) and with its camera, read with `bag:=`:
+- PlotJuggler opened with the layout before the launch subscribed to every topic, and the bag started then. It drew
+  the building by floor, the path from above, the robot, the scan, the level line by floor with both rides in cyan
+  and the barometer, the IMU, the log and the two images. It ended on the two floors aligned by the fusion.
+- RViz2 with `rviz:=true` drew the same 3D, the two rides as vertical arrows with their labels, the camera's images
+  in panels, and the fused building at the end.
+- The fusion rejected one ride's constraint as an outlier and said so in the log, as `strataslam fuse` does.
+
+**Tests.** `test_standard_views.cpp`:
+- a transition up, down, flat and arriving aside;
+- the top view lifted and scaled;
+- the robot with and without a heading, and above or under the top;
+- the mark's size, and the cloud's top without stray points;
+- the level line's series, its joins, a floor not counted yet and a lost state;
+- the map's cloud by floor and with the camera's colours.
+
+`test_standard_topics.py` on the simulated two-floor building checks:
+- the transition's vertical arrow;
+- the building fused at the end, with the log line;
+- the robot's pole above the cloud;
+- the top view at one height above it;
+- the level line by floor, joined at the ride;
+- the IMU as it came, with gravity in it.
+
+`test_viewer_configs.py`: the layout is its generator's; it subscribes to every topic it draws; every topic of both
+configurations is one the node publishes. `test_viewer.py`: closing RViz2 ends the launch only after the SLAM.
+
 ## ADR-0098 · A ride the odometry did not see is closed on the keyframe after it
 
 In a ride the odometry did not see, the tracking is lost in the cabin. An elevator's camera faces closed doors and the

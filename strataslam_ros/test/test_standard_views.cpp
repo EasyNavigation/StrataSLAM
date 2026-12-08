@@ -2,6 +2,7 @@
 // the markers of paths and transitions, the camera view as a plain image.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -66,7 +67,7 @@ TEST(MapCloud, EveryPlacedFloorInTheMapFrameWithItsNumberAndColour) {
     EXPECT_FLOAT_EQ(p[i].x, static_cast<float>(i));
     EXPECT_FLOAT_EQ(p[i].z, 0.f);
     EXPECT_FLOAT_EQ(p[i].floor, 0.f);
-    EXPECT_EQ(p[i].rgb, packed(views::kFloorColours[0]));  // no camera colours: the floor's
+    EXPECT_EQ(p[i].rgb, packed(views::kFloorColours[0]));  // the floor's colour
   }
   EXPECT_NEAR(p[3].x, 0.f, 1e-5);  // (10, 0, 0) turned a quarter and raised
   EXPECT_NEAR(p[3].y, 10.f, 1e-5);
@@ -75,16 +76,21 @@ TEST(MapCloud, EveryPlacedFloorInTheMapFrameWithItsNumberAndColour) {
   EXPECT_EQ(p[4].rgb, packed(views::kFloorColours[1]));
 }
 
-TEST(MapCloud, TheCamerasColoursWhenAFloorHasThemAndGreyWhereItHasNot) {
+TEST(MapCloud, EachFloorInItsColourOrWithTheCamerasColoursAndGreyWhereItHasNone) {
   std::map<int, views::FloorView> floors{{0, floor_view(2, 0)}, {1, floor_view(2, 0)}};
   floors[0].cloud.colors = {{10, 20, 30}, {200, 100, 50}};
   const std::map<int, gtsam::Pose3> placed{{0, gtsam::Pose3()}, {1, raised(3)}};
-  const auto p = points_of(views::map_cloud(floors, placed, 0, "map", kStamp));
+  // By default, the floors' colours, whatever colours the clouds carry.
+  const auto by_floor = points_of(views::map_cloud(floors, placed, 0, "map", kStamp));
+  ASSERT_EQ(by_floor.size(), 4u);
+  EXPECT_EQ(by_floor[0].rgb, packed(views::kFloorColours[0]));
+  EXPECT_EQ(by_floor[3].rgb, packed(views::kFloorColours[1]));
+  // With the camera's: those of the points that have them, grey where a floor has none.
+  const auto p = points_of(views::map_cloud(floors, placed, 0, "map", kStamp, true));
   ASSERT_EQ(p.size(), 4u);
   EXPECT_EQ(p[0].rgb, packed({10, 20, 30}));
   EXPECT_EQ(p[1].rgb, packed({200, 100, 50}));
-  EXPECT_EQ(p[2].rgb,
-            packed(views::kUncolouredPoint));  // not its floor's colour among camera colours
+  EXPECT_EQ(p[2].rgb, packed(views::kUncolouredPoint));
   EXPECT_EQ(p[3].rgb, packed(views::kUncolouredPoint));
 }
 
@@ -135,7 +141,7 @@ TEST(DrawnArrival, TheRecordedKeyframeUnlessItIsStillAtTheHeightItLeft) {
   EXPECT_EQ(views::drawn_arrival(departure, in_cabin, 100, 3.0, {{100, in_cabin}}), in_cabin);
 }
 
-TEST(BuildingMarkers, PathsByFloorAndAnArrowWithItsLabelPerTransition) {
+TEST(BuildingMarkers, PathsByFloorAndAVerticalArrowWithItsEndsAndLabelPerTransition) {
   const double s = 1e9;
   std::map<int, views::PathPoints> paths;
   // Floor 0: four keyframes (one of them 0.1 m after another), then another visit 60 s later (not
@@ -149,7 +155,7 @@ TEST(BuildingMarkers, PathsByFloorAndAnArrowWithItsLabelPerTransition) {
   const std::vector<views::TransitionMark> transitions{
       {"elevator", 0, 1, 3.0, {2, 0, 0}, {2, 0, 3}}};
   const auto m = views::building_markers(transitions, paths, "map", kStamp).markers;
-  ASSERT_EQ(m.size(), 7u);  // clear; a line and a band per floor with a path; arrow and label
+  ASSERT_EQ(m.size(), 8u);  // clear; a line and a band per floor with a path; arrow, ends, label
   EXPECT_EQ(m[0].action, Marker::DELETEALL);
   for (const auto& marker : m) {
     EXPECT_EQ(marker.header.frame_id, "map");
@@ -201,17 +207,27 @@ TEST(BuildingMarkers, PathsByFloorAndAnArrowWithItsLabelPerTransition) {
   EXPECT_EQ(m[4].id, 1);
   ASSERT_EQ(m[4].points.size(), 18u);
   EXPECT_DOUBLE_EQ(m[4].points[0].z, 3.0);
-  EXPECT_FLOAT_EQ(m[5].color.r, 0.f);  // the transition, in its own colour
-  EXPECT_EQ(m[5].ns, "transition");
-  EXPECT_EQ(m[5].type, Marker::ARROW);
-  ASSERT_EQ(m[5].points.size(), 2u);
-  EXPECT_DOUBLE_EQ(m[5].points[0].z, 0.0);
-  EXPECT_DOUBLE_EQ(m[5].points[1].z, 3.0);
-  EXPECT_EQ(m[6].ns, "transition_label");
-  EXPECT_EQ(m[6].type, Marker::TEXT_VIEW_FACING);
-  EXPECT_EQ(m[6].text, "elevator 0->1 +3.00 m");
-  EXPECT_EQ(m[6].color, m[5].color);            // in the arrow's colour: it shows on any background
-  EXPECT_DOUBLE_EQ(m[6].pose.position.z, 2.0);  // above the middle of the arrow
+  // The transition, in its own colour: an arrow straight up from where it left to the height it
+  // reached, by its two points; it arrived right above, so no line across.
+  const Marker& arrow = m[5];
+  EXPECT_FLOAT_EQ(arrow.color.r, 0.f);
+  EXPECT_EQ(arrow.ns, "transition");
+  EXPECT_EQ(arrow.type, Marker::ARROW);
+  ASSERT_EQ(arrow.points.size(), 2u);
+  EXPECT_DOUBLE_EQ(arrow.points[0].z, 0.0);
+  EXPECT_DOUBLE_EQ(arrow.points[1].x, 2.0);
+  EXPECT_DOUBLE_EQ(arrow.points[1].z, 3.0);
+  EXPECT_DOUBLE_EQ(arrow.scale.x, 0.08);  // a thin shaft, however long the ride
+  EXPECT_EQ(m[6].ns, "transition_ends");
+  EXPECT_EQ(m[6].type, Marker::SPHERE_LIST);
+  ASSERT_EQ(m[6].points.size(), 2u);
+  EXPECT_DOUBLE_EQ(m[6].points[1].z, 3.0);
+  EXPECT_EQ(m[7].ns, "transition_label");
+  EXPECT_EQ(m[7].type, Marker::TEXT_VIEW_FACING);
+  EXPECT_EQ(m[7].text, "elevator 0->1 +3.00 m");
+  EXPECT_EQ(m[7].color, arrow.color);           // in the arrow's colour: it shows on any background
+  EXPECT_DOUBLE_EQ(m[7].pose.position.z, 3.5);  // above the arrow's top
+  EXPECT_DOUBLE_EQ(m[7].pose.position.x, 2.0);
   // Nothing mapped: the array still clears what was drawn.
   const auto empty = views::building_markers({}, {}, "map", kStamp).markers;
   ASSERT_EQ(empty.size(), 1u);
@@ -235,6 +251,160 @@ TEST(BuildingMarkers, ThePathBandKeepsItsSideWhereThePathOnlyClimbs) {
       EXPECT_NEAR(p.x, std::round(p.x), 1e-9);
     }
   }
+}
+
+Marker only(const std::vector<Marker>& m, const std::string& ns) {
+  const auto it = std::find_if(m.begin(), m.end(), [&](const Marker& k) { return k.ns == ns; });
+  EXPECT_NE(it, m.end()) << ns;
+  EXPECT_EQ(std::count_if(m.begin(), m.end(), [&](const Marker& k) { return k.ns == ns; }), 1)
+      << ns;
+  return *it;
+}
+
+TEST(BuildingMarkers, ARideThatArrivesAsideGoesDownThenAcrossAndAFlatOneIsOneArrow) {
+  // Down 3.5 m, arriving 4 m along x: the arrow points down, then a line across at the height
+  // reached.
+  const auto down =
+      views::building_markers({{"stairs", 2, 1, -3.5, {0, 0, 7}, {4, 0, 3.5}}}, {}, "map", kStamp)
+          .markers;
+  const Marker arrow = only(down, "transition");
+  ASSERT_EQ(arrow.points.size(), 2u);
+  EXPECT_DOUBLE_EQ(arrow.points[0].z, 7.0);
+  EXPECT_DOUBLE_EQ(arrow.points[1].x, 0.0);  // straight down, above where it left
+  EXPECT_DOUBLE_EQ(arrow.points[1].z, 3.5);
+  const Marker across = only(down, "transition_across");
+  EXPECT_EQ(across.type, Marker::LINE_LIST);
+  ASSERT_EQ(across.points.size(), 2u);
+  EXPECT_DOUBLE_EQ(across.points[0].x, 0.0);
+  EXPECT_DOUBLE_EQ(across.points[0].z, 3.5);  // above where it left, at the height it reached
+  EXPECT_DOUBLE_EQ(across.points[1].x, 4.0);
+  EXPECT_DOUBLE_EQ(only(down, "transition_label").pose.position.z, 7.5);
+  // Ends at one height: one arrow between them, by its two points, and nothing across.
+  const auto flat =
+      views::building_markers({{"unknown", 0, 0, std::nullopt, {0, 0, 1}, {3, 4, 1.02}}}, {}, "map",
+                              kStamp)
+          .markers;
+  const Marker one = only(flat, "transition");
+  ASSERT_EQ(one.points.size(), 2u);
+  EXPECT_DOUBLE_EQ(one.points[1].y, 4.0);
+  EXPECT_DOUBLE_EQ(one.scale.x, 0.08);
+  EXPECT_EQ(std::count_if(flat.begin(), flat.end(),
+                          [](const Marker& k) { return k.ns == "transition_across"; }),
+            0);
+}
+
+TEST(TopViewMarkers, EveryPathAndTransitionLiftedAboveTheBuildingAndScaled) {
+  std::map<int, views::PathPoints> paths;
+  paths[0] = {{0, {0, 0, 0}}, {1, {1, 0, 0}}};
+  paths[1] = {{2, {1, 0, 3}}, {3, {2, 0, 3}}};
+  const auto m = views::top_view_markers({{"elevator", 0, 1, 3.0, {1, 0, 0}, {1.5, 0, 3}}}, paths,
+                                         9.0, "map", kStamp, 4.0)
+                     .markers;
+  for (const auto& marker : m) {
+    if (marker.action == Marker::DELETEALL) continue;
+    for (const auto& p : marker.points) EXPECT_DOUBLE_EQ(p.z, 9.0) << marker.ns;
+  }
+  // Flat there: one arrow from where it left to where it arrived, four times its building size.
+  const Marker arrow = only(m, "transition");
+  ASSERT_EQ(arrow.points.size(), 2u);
+  EXPECT_DOUBLE_EQ(arrow.points[1].x, 1.5);
+  EXPECT_DOUBLE_EQ(arrow.scale.x, 0.32);
+  EXPECT_DOUBLE_EQ(only(m, "transition_ends").scale.x, 1.2);
+  EXPECT_DOUBLE_EQ(only(m, "transition_label").scale.z, 1.6);
+  EXPECT_DOUBLE_EQ(only(m, "transition_label").pose.position.z, 9.5);
+}
+
+TEST(RobotMarkers, ABallAPoleAboveTheBuildingAndAnArrowheadWhereItFaces) {
+  const Eigen::Vector3d at(2, 3, 1);
+  const auto m = views::robot_markers(at, Eigen::Vector2d(0, 2), 6.0, "map", kStamp, 2.0).markers;
+  ASSERT_EQ(m.size(), 4u);
+  for (const auto& marker : m) {
+    EXPECT_EQ(marker.header.frame_id, "map");
+    EXPECT_EQ(rclcpp::Time(marker.header.stamp, RCL_ROS_TIME), kStamp);
+  }
+  const Marker ball = only(m, "robot_base");
+  EXPECT_EQ(ball.type, Marker::SPHERE);
+  EXPECT_DOUBLE_EQ(ball.pose.position.y, 3.0);
+  EXPECT_DOUBLE_EQ(ball.scale.x, 0.6);
+  EXPECT_FLOAT_EQ(ball.color.r, 1.f);  // the live view's yellow
+  EXPECT_FLOAT_EQ(ball.color.g, 215 / 255.f);
+  const Marker pole = only(m, "robot_pole");
+  ASSERT_EQ(pole.points.size(), 2u);
+  EXPECT_DOUBLE_EQ(pole.points[0].z, 1.0);
+  EXPECT_DOUBLE_EQ(pole.points[1].z, 6.5);  // half a metre above the building's top
+  // The arrowhead: two triangles, its tip 0.55 of its length ahead, along +y (where it faces).
+  const Marker mark = only(m, "robot_mark");
+  EXPECT_EQ(mark.type, Marker::TRIANGLE_LIST);
+  ASSERT_EQ(mark.points.size(), 6u);
+  EXPECT_NEAR(mark.points[0].x, 2.0, 1e-12);
+  EXPECT_NEAR(mark.points[0].y, 3.0 + 0.55 * 2.0, 1e-12);
+  for (const auto& p : mark.points) EXPECT_DOUBLE_EQ(p.z, 6.5);
+  const Marker outline = only(m, "robot_outline");
+  EXPECT_EQ(outline.type, Marker::LINE_STRIP);
+  ASSERT_EQ(outline.points.size(), 5u);  // closed
+  EXPECT_EQ(outline.points.front(), outline.points.back());
+  EXPECT_GT(outline.points[0].z, 6.5);  // over the arrowhead
+  // Without a heading: an octagon (a fan of eight triangles); the robot above the top: its pole
+  // still goes up.
+  const auto round = views::robot_markers({0, 0, 8}, std::nullopt, 6.0, "map", kStamp).markers;
+  EXPECT_EQ(only(round, "robot_mark").points.size(), 24u);
+  EXPECT_DOUBLE_EQ(only(round, "robot_pole").points[1].z, 8.5);
+}
+
+TEST(LevelLine, TheHeightInTheSeriesOfItsFloorAndOfTheOneItJustLeft) {
+  // The series drawn (not NaN): a floor's number, -1 for the transition.
+  const auto in = [](const strataslam_msgs::msg::LevelLine& m) {
+    std::vector<int> drawn;
+    for (size_t i = 0; i < m.floors.size(); ++i)
+      if (!std::isnan(m.floors[i])) drawn.push_back(static_cast<int>(i));
+    if (!std::isnan(m.transition)) drawn.push_back(-1);
+    return drawn;
+  };
+  const auto on1 = views::level_line(1, 3.2, 1, 2, 3.1, "map", kStamp);
+  EXPECT_EQ(on1.floors.size(), 2u);  // one series per floor found
+  EXPECT_EQ(in(on1), std::vector<int>{1});
+  EXPECT_DOUBLE_EQ(on1.floors[1], 3.2);
+  EXPECT_DOUBLE_EQ(on1.height, 3.2);
+  EXPECT_DOUBLE_EQ(on1.barometer, 3.1);
+  EXPECT_EQ(on1.floor, 1);
+  EXPECT_EQ(on1.header.frame_id, "map");
+  // Leaving floor 1 into a transition: this sample in both, the line goes on; no barometer: NaN.
+  const auto leaving = views::level_line(-1, 3.3, 1, 2, std::nullopt, "map", kStamp);
+  EXPECT_EQ(in(leaving), (std::vector<int>{1, -1}));
+  EXPECT_DOUBLE_EQ(leaving.transition, 3.3);
+  EXPECT_TRUE(std::isnan(leaving.barometer));
+  // Arriving on a floor not counted yet: its series is there; the first sample, alone.
+  const auto arriving = views::level_line(2, 6.0, -1, 2, std::nullopt, "map", kStamp);
+  EXPECT_EQ(arriving.floors.size(), 3u);
+  EXPECT_EQ(in(arriving), (std::vector<int>{2, -1}));
+  EXPECT_EQ(in(views::level_line(0, 0.0, std::nullopt, 1, std::nullopt, "map", kStamp)),
+            std::vector<int>{0});
+  // Lost (-2) counts as no floor: drawn in the transition, as a transition is.
+  EXPECT_EQ(in(views::level_line(-2, 1.0, -1, 1, std::nullopt, "map", kStamp)),
+            std::vector<int>{-1});
+}
+
+TEST(RobotMarkM, AShareOfTheBuildingAndNeverLessThanTheLeast) {
+  EXPECT_DOUBLE_EQ(views::robot_mark_m(0.0), views::kRobotMarkM);
+  EXPECT_DOUBLE_EQ(views::robot_mark_m(20.0), views::kRobotMarkM);
+  EXPECT_DOUBLE_EQ(views::robot_mark_m(100.0), 4.0);
+}
+
+TEST(HighZ, TheTopWithoutTheFewStrayPointsAboveIt) {
+  std::map<int, views::FloorView> floors;
+  floors[0] = floor_view(1000, 0.f);
+  for (size_t i = 0; i < 1000; ++i) floors[0].cloud.points[i].z() = static_cast<float>(i) * 0.003f;
+  floors[0].cloud.points[999].z() = 40.f;  // a stray point far above
+  const auto cloud = views::map_cloud(floors, {{0, gtsam::Pose3()}}, 0, "map", kStamp);
+  const auto top = views::high_z(cloud);
+  ASSERT_TRUE(top);
+  EXPECT_NEAR(*top, 2.97, 0.01);
+  EXPECT_NEAR(*views::high_z(cloud, 1.0), 40.0, 1e-6);
+  // Nothing to take it from: an empty cloud, or one without z.
+  EXPECT_FALSE(views::high_z(views::map_cloud({}, {}, 0, "map", kStamp)));
+  auto no_z = cloud;
+  no_z.fields[2].name = "w";
+  EXPECT_FALSE(views::high_z(no_z));
 }
 
 strataslam_msgs::msg::CameraView camera_view(const std::string& encoding, uint32_t w, uint32_t h) {

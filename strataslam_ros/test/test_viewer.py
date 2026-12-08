@@ -467,6 +467,34 @@ def test_the_launch_waits_for_the_viewer_and_ends_with_it() -> None:
     assert not launch.ends_on_viewer_exit(viewer_mod.VIEWER_ONLY)  # only the viewer was closed: the SLAM goes on
 
 
+def test_closing_rviz_ends_the_launch_only_after_the_slam() -> None:
+    """rviz:=true: RViz2 closed while the SLAM runs leaves it running; closed after it (and with no live view open),
+    the launch ends; the SLAM ending with RViz2 open waits for it, as for the live view."""
+    from launch import LaunchContext
+    from launch.actions import EmitEvent, LogInfo
+    from launch.events import Shutdown
+
+    launch = _launch_module()
+    assert not launch.ends_on_rviz_exit(slam_running=True, viewer_running=False)
+    assert launch.ends_on_rviz_exit(slam_running=False, viewer_running=False)
+    assert not launch.ends_on_rviz_exit(slam_running=False, viewer_running=True)  # the live view is still open
+
+    def emits_shutdown(actions) -> bool:
+        return any(isinstance(a, EmitEvent) and isinstance(a.event, Shutdown) for a in actions or [])
+
+    context = LaunchContext()
+    closed = types.SimpleNamespace(returncode=0)
+    running = {"value": False, "rviz": True, "slam": True}
+    goes_on = launch.rviz_exit_handler(running)(closed, context)
+    assert not emits_shutdown(goes_on) and isinstance(goes_on[0], LogInfo) and not running["rviz"]
+    running = {"value": False, "rviz": True, "slam": True}
+    waits = launch.container_exit_handler(running)(None, context)  # the SLAM ends: RViz2 stays open
+    assert not emits_shutdown(waits) and not running["slam"]
+    assert emits_shutdown(launch.rviz_exit_handler(running)(closed, context))
+    context._set_is_shutdown(True)
+    assert launch.rviz_exit_handler({"value": False, "rviz": True, "slam": False})(closed, context) is None
+
+
 def _launch_module():
     import importlib.util
 

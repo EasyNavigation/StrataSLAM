@@ -98,9 +98,10 @@ another localizer owns `map -> odom` (AMCL), set `output.publish_tf: false` in t
 
 What the node publishes: `/strataslam/odometry`, `/strataslam/path`, `/strataslam/floor_state` (current floor and
 transitions), `/strataslam/floor_cloud` (the current floor's cloud), `/strataslam/map_cloud`,
-`/strataslam/transitions` and `/strataslam/markers` (the whole building, for RViz2, Foxglove or PlotJuggler:
-[other viewers](docs/user/mapping.md#other-viewers-rviz2-foxglove-plotjuggler)) and `/strataslam/map_saved` (where
-the last map was saved); services `~/save_map`,
+`/strataslam/transitions`, `/strataslam/markers`, `/strataslam/robot` and `/strataslam/level` (the whole building,
+for RViz2, Foxglove or PlotJuggler: `rviz:=true` opens RViz2 with the package's configuration, and a PlotJuggler 4
+layout comes with it: [other viewers](docs/user/mapping.md#other-viewers-rviz2-foxglove-plotjuggler)) and
+`/strataslam/map_saved` (where the last map was saved); services `~/save_map`,
 `~/new_session` and `~/mark_floor_change`. `viewer:=true` needs `rerun-sdk`
 ([live view](docs/user/mapping.md)). Each run is saved under `~/strataslam_maps/<date>_<time>/`; afterwards:
 
