@@ -25,6 +25,12 @@
 
 ### Fixed
 
+- The floors' fusion (`strataslam fuse`, `output.fuse_on_save`) placed the floor reached by a ride the odometry did
+  not see a whole ride over its level, with no warning (ADR-0098). The tracking is lost in the cabin, and the
+  keyframes taken there before the climb became the floor's first ones. The transition was closed on the first of
+  them, at the height measured for the whole ride, and the floor's frame counted the climb again. On a simulated
+  elevator between floors 3 m apart, the upper floor was fused at 5.9 m. The transition now closes on the first
+  keyframe after the ride. The live placement and the TF tree were right.
 - The live view drew the end of a ride on the floor it had not reached yet when it ran behind the node (a recording
   processed faster than it is drawn): the floor state is published less often than the odometry, each topic is read
   at its own pace, and the states were read ahead of the poses they belong to. In the level line the floor reached

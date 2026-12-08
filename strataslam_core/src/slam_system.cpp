@@ -1944,10 +1944,23 @@ struct SlamSystem::Impl {
         pending = Pending{};
       } else {
         const KeyframeId first = pending.kfs.front();
+        const bool had_level = level_kf.count(ev.to) > 0;
         commit_pending(ev.to, last_kf_on_floor.count(ev.to)
                                   ? std::optional<KeyframeId>(last_kf_on_floor[ev.to])
                                   : std::nullopt);
-        finish_open_transition(backend.keyframe(first));
+        if (open_tr.dz_from_sensor) {
+          // A ride the odometry did not see: the restart above raised it by the height measured,
+          // and only the keyframes after it carry the climb. The pending ones were taken in the
+          // cabin, before the ride or during it, as high as the odometry left them: the floor's
+          // own frame has them where they were, under its level. The transition (whose height is
+          // the whole ride, from the keyframe before it) and the floor's level wait for the first
+          // keyframe after the restart. Closed on the first pending one, the climb was counted
+          // twice: once by the transition, once by the floor's frame (a simulated ride: the
+          // floors' fusion put the floor reached 2.95 m over its level, ADR-0098).
+          if (!had_level) level_kf.erase(ev.to);
+        } else {
+          finish_open_transition(backend.keyframe(first));
+        }
       }
     }
     return ev;

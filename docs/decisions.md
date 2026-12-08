@@ -2128,3 +2128,40 @@ the two images. `test_tf_tree.py`: the map's cloud and the markers in `map`, and
 `test_color_encodings.py`: the plain image has the camera's colours in every encoding, and greys from a mono camera.
 `test_viewer.py` and `test_live_view.py`: the live view marks a transition from the message, with or without a
 measured height, and no longer from the log.
+
+## ADR-0098 · A ride the odometry did not see is closed on the keyframe after it
+
+In a ride the odometry did not see, the tracking is lost in the cabin. An elevator's camera faces closed doors and the
+LiDAR a box, and a session opens with its floor pending. Its keyframes are taken in the cabin, before the ride or
+during it, as high as the odometry left them. When the ride ends, the frontend restarts raised by the height the
+barometer or the IMU measured (ADR-0086). The pending keyframes go to the floor reached, and the transition was closed
+on the first of them. Its relative pose (`transition_relative`) takes the measured height in place of the
+odometry's, because the odometry did not see it. So it put that keyframe a whole ride over the keyframe before the
+ride, although it was taken at the bottom. The floor's own frame, which starts at that keyframe, put the keyframes
+after the restart a ride higher still. The climb was counted twice:
+- `strataslam fuse` placed the floor reached a ride over its level, with no warning. On the simulated S05 (two floors
+  3 m apart, a barometer) the upper floor stood at 5.9 m; on the node's run of it, at 5.7 m.
+- Each keyframe of the floor in its own frame was right; the live placement (`map -> floor_<k>`, ADR-0075) and the
+  scenarios' metrics, which read it, were right too.
+- The live view drew the arrow of such a ride ending in the cabin (ADR-0096: "the first two keyframes of the floor
+  reached lay 2.9 m under it").
+
+**Decision.** When the arrival's restart raised the odometry by a measured height, the pending keyframes still join
+the floor reached, where their own frame has them. The transition, and the floor's level (the keyframe a later visit
+is levelled on, `level_kf`), wait for the first keyframe after the restart: the arrival, at the height the ride
+measured. A ride the odometry tracked, and a ride without a session pending, are closed as before.
+
+**Evidence.** S05 and S06, before and after:
+- the keyframe after the ride stands 0.02 m over the one before (a 2.95 m ride), then as high as the ride measured;
+- the fused upper floor stands 2.95 m over its level, then where the map's own placement has it.
+
+S15 (an elevator up three floors, then stairs down) is the same before and after: it has no session pending at the
+ride's end. Its fusion and its map's placement differ by up to 0.9 m on the upper floors for another reason: each
+flight of its stairs is measured 0.2 m short of its 3 m, and the fusion follows those measurements. That is left for
+its own decision.
+
+**Tests.** `scenario_test.cpp`, `ARideTheOdometryDidNotSeeIsCountedOnce`, on S05, S06 and S15:
+- every elevator's keyframe after the ride stands, in the saved building, `delta_z` over the one before;
+- with one ride between two floors, the fusion places the upper floor where the map does.
+
+It fails on the code before: in S05 the arrival keyframe stood 0.02 m over the departure, against 2.95 m.

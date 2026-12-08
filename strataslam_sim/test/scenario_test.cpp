@@ -168,6 +168,63 @@ TEST(Scenario, TheSavedBuildingIsContinuousAcrossTheStairs) {
   EXPECT_GE(checked, 1u);
 }
 
+TEST(Scenario, ARideTheOdometryDidNotSeeIsCountedOnce) {
+  // An elevator whose height a sensor measured (barometer, IMU), the tracking lost in the cabin:
+  // the transition's keyframe after the ride stands, in the saved building, as high over the one
+  // before as the ride measured. With that ride the only link between two floors, the floors'
+  // fusion places the upper one where the map's own placement has it. Closed on a keyframe taken
+  // in the cabin before the climb (ADR-0098), the transition counted the climb twice: S05's upper
+  // floor was fused 2.95 m over its level. (S15 adds three flights of stairs, each measured 0.2 m
+  // short of its 3 m: there the fusion and the map's placement differ by those, not by the ride.)
+  using strataslam::Pose4;
+  for (const char* id : {"S05", "S06", "S15"}) {
+    const ScenarioResult r = run_scenario(make_scenario(id));
+    std::map<strataslam::FloorId, const strataslam::FloorData*> floor;
+    for (const auto& f : r.map.floors) {
+      ASSERT_TRUE(f.metadata.placement) << id << " " << f.metadata.id;
+      floor[f.metadata.id] = &f;
+    }
+    const auto pose4 = [](const Eigen::Vector4d& v) { return Pose4(v(0), v.tail<3>()); };
+    const auto height = [&](strataslam::FloorId f,
+                            strataslam::KeyframeId k) -> std::optional<double> {
+      for (const auto& kf : floor.at(f)->keyframes)
+        if (kf.id == k)
+          return (pose4(*floor.at(f)->metadata.placement) * strataslam::keyframe_pose4(kf))
+              .translation()
+              .z();
+      return std::nullopt;
+    };
+    size_t rides = 0;
+    for (const auto& t : r.map.transitions) {
+      if (t.type != strataslam::TransitionType::Elevator || !t.delta_z || t.from == t.to ||
+          !floor.count(t.from) || !floor.count(t.to))
+        continue;
+      const auto before = height(t.from, t.kf_before), after = height(t.to, t.kf_after);
+      ASSERT_TRUE(before && after) << id;
+      EXPECT_NEAR(*after - *before, *t.delta_z, 0.3) << id << " " << t.from << "->" << t.to;
+      ++rides;
+    }
+    EXPECT_GE(rides, 1u) << id;
+    if (r.map.floors.size() != 2) continue;
+    const auto fused = strataslam::fuse(r.map, strataslam::FusionOptions());
+    ASSERT_TRUE(fused) << id;
+    for (const auto& [f, T] : fused.value().floor_to_map) {
+      // The median keyframe's height, as the fusion and as the map place the floor.
+      std::vector<double> by_fusion, by_map;
+      for (const auto& kf : floor.at(f)->keyframes) {
+        const Pose4 k = strataslam::keyframe_pose4(kf);
+        by_fusion.push_back((T * k).translation().z());
+        by_map.push_back((pose4(*floor.at(f)->metadata.placement) * k).translation().z());
+      }
+      std::nth_element(by_fusion.begin(), by_fusion.begin() + by_fusion.size() / 2,
+                       by_fusion.end());
+      std::nth_element(by_map.begin(), by_map.begin() + by_map.size() / 2, by_map.end());
+      EXPECT_NEAR(by_fusion[by_fusion.size() / 2], by_map[by_map.size() / 2], 0.5)
+          << id << " floor " << f;
+    }
+  }
+}
+
 TEST(Scenario, DeterministicSingleThread) {
   const ScenarioResult a = run_with_threads(1), b = run_with_threads(1);
   EXPECT_EQ(max_translation_diff(a, b), 0.0);
