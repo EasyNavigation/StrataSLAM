@@ -148,6 +148,11 @@ Sanitizers: `-DSTRATASLAM_ENABLE_SANITIZERS=ON`. Coverage: `-DSTRATASLAM_ENABLE_
 `scripts/check_coverage.py`. Lint: `run-clang-tidy -p build` (`.clang-tidy`). Benchmarks:
 `build/strataslam_sim/strataslam_benchmarks`.
 
+## Contributing
+
+Pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says what one needs before it is merged: every commit
+signed off (DCO) and every CI check green.
+
 ## Results
 
 [docs/results.md](docs/results.md): the sixteen synthetic scenarios on 20 seeds (pass rate, mean, deviation and worst
