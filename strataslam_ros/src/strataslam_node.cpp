@@ -17,6 +17,7 @@
 #include <fstream>
 #include <functional>
 #include <future>
+#include <geometry_msgs/msg/point_stamped.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <initializer_list>
 #include <iomanip>
@@ -52,7 +53,9 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
+#include <visualization_msgs/msg/marker_array.hpp>
 
+#include "standard_views.hpp"
 #include "strataslam/config/config_loader.hpp"
 #include "strataslam/frontend/depth_utils.hpp"
 #include "strataslam/frontend/feature_extractor.hpp"
@@ -63,6 +66,7 @@
 #include "strataslam_msgs/msg/feature_frame.hpp"
 #include "strataslam_msgs/msg/floor_state.hpp"
 #include "strataslam_msgs/msg/instance.hpp"
+#include "strataslam_msgs/msg/transition.hpp"
 #include "strataslam_msgs/srv/mark_floor_change.hpp"
 
 namespace strataslam_ros {
@@ -318,6 +322,36 @@ class StrataslamNode : public rclcpp::Node {
                                                          rclcpp::SensorDataQoS().keep_last(1));
     camera_view_pub_ = create_publisher<strataslam_msgs::msg::CameraView>(
         "strataslam/camera_view", rclcpp::SensorDataQoS().keep_last(1));
+    // The same camera view as two plain images, for any image viewer: the keypoints painted by
+    // their use, and the depth used (16UC1, millimetres). Reliable, so that a viewer's default
+    // subscription matches.
+    keypoints_image_pub_ =
+        create_publisher<sm::Image>("strataslam/camera/keypoints_image", rclcpp::QoS(1));
+    depth_used_pub_ = create_publisher<sm::Image>("strataslam/camera/depth_used", rclcpp::QoS(1));
+    // The building for any viewer (latched): the transitions as the map records them, one message
+    // each; every floor's path and the transitions as markers; and every floor's cloud as one, with
+    // the floor of each point.
+    transition_pub_ = create_publisher<strataslam_msgs::msg::Transition>(
+        "strataslam/transitions", rclcpp::QoS(100).transient_local().reliable());
+    markers_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(
+        "strataslam/markers", rclcpp::QoS(1).transient_local().reliable());
+    map_cloud_pub_ = create_publisher<sm::PointCloud2>("strataslam/map_cloud",
+                                                       rclcpp::QoS(1).transient_local().reliable());
+    // The same building with the camera's colours (fusion.colorize_cloud), only while one listens.
+    map_cloud_camera_pub_ = create_publisher<sm::PointCloud2>(
+        "strataslam/map_cloud_camera", rclcpp::QoS(1).transient_local().reliable());
+    // The robot (ball, pole and arrowhead, in map) and the building's paths and transitions lifted
+    // above it for a top view (latched): what a viewer needs to show where the robot is, seen from
+    // above or not.
+    // The level line for a plot (strataslam_msgs/LevelLine) and the IMU the SLAM uses, as it came
+    // (also from a bag read offline, which no topic carries): for a viewer, only while one listens.
+    level_pub_ = create_publisher<strataslam_msgs::msg::LevelLine>("strataslam/level",
+                                                                   rclcpp::QoS(10).reliable());
+    imu_pub_ = create_publisher<sm::Imu>("strataslam/imu", rclcpp::SensorDataQoS());
+    robot_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(
+        "strataslam/robot", rclcpp::QoS(1).transient_local().reliable());
+    top_view_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(
+        "strataslam/top_view", rclcpp::QoS(1).transient_local().reliable());
     // Where the last map was saved (latched): the live view shows its fused building from there.
     map_saved_pub_ = create_publisher<std_msgs::msg::String>(
         "strataslam/map_saved", rclcpp::QoS(1).transient_local().reliable());
@@ -865,14 +899,17 @@ class StrataslamNode : public rclcpp::Node {
     // With a viewer (launch argument viewer:=true) the bag starts once it listens, so it sees every
     // pose.
     if (wait_for_viewer_s_ > 0.0) {
-      RCLCPP_INFO(get_logger(), "waiting up to %.0f s for a viewer on /strataslam/odometry",
+      RCLCPP_INFO(get_logger(),
+                  "waiting up to %.0f s for a viewer (the live view, RViz2, PlotJuggler...) on the "
+                  "node's topics",
                   wait_for_viewer_s_);
       const auto deadline =
           std::chrono::steady_clock::now() + std::chrono::duration<double>(wait_for_viewer_s_);
-      while (rclcpp::ok() && odom_pub_->get_subscription_count() == 0 &&
-             std::chrono::steady_clock::now() < deadline) {
+      while (rclcpp::ok() && !viewer_listens() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
       }
+      // A viewer subscribes to its topics one after the other: the rest of them, before the bag.
+      if (viewer_listens()) std::this_thread::sleep_for(std::chrono::seconds(1));
     }
     rosbag2_cpp::Reader reader;
     reader.open(bag_path_);
@@ -1032,13 +1069,25 @@ class StrataslamNode : public rclcpp::Node {
         path.empty() ? static_cast<Timestamp>(now().nanoseconds()) : path.back().first;
     publish_state(t);
     publish_path(rclcpp::Time(t, RCL_ROS_TIME));
-    publish_cloud(true);
+    publish_transitions(/*final=*/true);
+    publish_cloud(
+        true);  // first: the building's top, that the markers and the robot are drawn above
+    publish_markers(/*force=*/true);
+    publish_robot(/*force=*/true);
     const auto timeout = std::chrono::seconds(10);  // a cloud of 100 MB to a viewer on this machine
     if (path_pub_->get_subscription_count() > 0) path_pub_->wait_for_all_acked(timeout);
     if (cloud_pub_->get_subscription_count() > 0) cloud_pub_->wait_for_all_acked(timeout);
+    if (transition_pub_->get_subscription_count() > 0) transition_pub_->wait_for_all_acked(timeout);
+    if (markers_pub_->get_subscription_count() > 0) markers_pub_->wait_for_all_acked(timeout);
+    if (map_cloud_pub_->get_subscription_count() > 0) map_cloud_pub_->wait_for_all_acked(timeout);
+    if (map_cloud_camera_pub_->get_subscription_count() > 0)
+      map_cloud_camera_pub_->wait_for_all_acked(timeout);
+    if (top_view_pub_->get_subscription_count() > 0) top_view_pub_->wait_for_all_acked(timeout);
+    if (robot_pub_->get_subscription_count() > 0) robot_pub_->wait_for_all_acked(timeout);
   }
 
   void on_imu(const sm::Imu& m) {
+    if (imu_pub_->get_subscription_count() > 0) imu_pub_->publish(m);
     imu_frame_pending_ = m.header.frame_id;
     strataslam::ImuSample s;
     s.stamp = stamp_ns(m.header.stamp);
@@ -1213,7 +1262,10 @@ class StrataslamNode : public rclcpp::Node {
     constexpr auto kViewPeriod = std::chrono::milliseconds(200);
     constexpr int kViewWidth = 320;
     const auto now = std::chrono::steady_clock::now();
-    if (camera_view_pub_->get_subscription_count() == 0 || now < next_camera_view_) return;
+    const bool want_view = camera_view_pub_->get_subscription_count() > 0;
+    const bool want_keypoints = keypoints_image_pub_->get_subscription_count() > 0;
+    const bool want_depth = depth_used_pub_->get_subscription_count() > 0;
+    if ((!want_view && !want_keypoints && !want_depth) || now < next_camera_view_) return;
     next_camera_view_ = now + kViewPeriod;
     const int step = std::max(1, (f.depth.width + kViewWidth - 1) / kViewWidth);
     CameraView v;
@@ -1268,7 +1320,12 @@ class StrataslamNode : public rclcpp::Node {
       }
       v.use.push_back(kind);
     }
-    camera_view_pub_->publish(v);
+    if (want_keypoints) keypoints_image_pub_->publish(views::keypoints_image(v));
+    if (want_depth) {
+      v.depth.header = v.header;
+      depth_used_pub_->publish(v.depth);
+    }
+    if (want_view) camera_view_pub_->publish(v);
   }
 
   /// The points a sensor sees now, moved to the odometry frame with the pose just estimated: at
@@ -1419,6 +1476,7 @@ class StrataslamNode : public rclcpp::Node {
 
   void publish_state(Timestamp stamp_ns_value) {
     const rclcpp::Time stamp(stamp_ns_value, RCL_ROS_TIME);
+    last_stamp_ = stamp_ns_value;
     const auto pose = slam_->current_pose_odom();
     const auto st = slam_->floor_status();
     // output.publish_tf: false leaves map and odom to another node (a localizer that owns map ->
@@ -1475,6 +1533,13 @@ class StrataslamNode : public rclcpp::Node {
       }
       if (map_from_floor_.count(cur)) placed_floor_ = cur;
       corrected_floor_odom_[cur] = *fo;
+      if (pose) {
+        last_robot_ = std::make_pair(cur, (*fo) * (*pose));
+        publish_robot(/*force=*/false);
+        if (map_from_floor_.count(cur))
+          publish_level(st.floor, st.num_floors,
+                        (map_from_floor_.at(cur) * last_robot_->second).z(), stamp);
+      }
       if (tf_tree) {
         for (const auto& [k, T_map_floor] : map_from_floor_) {
           geometry_msgs::msg::TransformStamped tm;
@@ -1552,8 +1617,124 @@ class StrataslamNode : public rclcpp::Node {
     if (kfs != last_kf_count_) {
       last_kf_count_ = kfs;
       publish_path(stamp);
+      publish_transitions(/*final=*/false);
+      publish_markers(/*force=*/false);
       check_same_level(false);
     }
+  }
+
+  /// The frame every floor is placed in (`map`), when this node owns it: with output.publish_tf
+  /// false it is another node's, and the building's outputs (markers, the whole map's cloud) have
+  /// no frame to go in.
+  bool owns_map_frame() const { return cfg_.output.publish_tf; }
+
+  /// A keyframe's floor, stamp and optimized position in that floor's frame.
+  struct KeyframePoint {
+    int floor = 0;
+    Timestamp stamp = 0;
+    gtsam::Point3 position;
+  };
+  /// None while the keyframe is in no floor's graph.
+  std::optional<KeyframePoint> keyframe_point(strataslam::KeyframeId id) const {
+    const auto& backend = slam_->backend();
+    if (!backend.has_keyframe(id)) return std::nullopt;
+    const auto floor = backend.floor_of(id);
+    const auto floors = backend.floors();
+    if (std::find(floors.begin(), floors.end(), floor) == floors.end() ||
+        !backend.floor(floor).has(id))
+      return std::nullopt;
+    const auto& graph = backend.floor(floor);
+    return KeyframePoint{floor, graph.node(id).stamp, graph.pose(id).translation()};
+  }
+
+  static geometry_msgs::msg::PointStamped point_stamped(const KeyframePoint& k) {
+    geometry_msgs::msg::PointStamped out;
+    out.header.stamp = rclcpp::Time(k.stamp, RCL_ROS_TIME);
+    out.header.frame_id = "floor_" + std::to_string(k.floor);
+    out.point.x = k.position.x();
+    out.point.y = k.position.y();
+    out.point.z = k.position.z();
+    return out;
+  }
+
+  /// The transitions the map recorded since the last call, one message each (strataslam_msgs/
+  /// Transition): a viewer draws them without reading the log. A transition whose arrival keyframe
+  /// is not in its floor's graph yet waits for it, except at the end of the run (`final`).
+  void publish_transitions(bool final) {
+    const auto& all = slam_->transitions();
+    for (; transitions_published_ < all.size(); ++transitions_published_) {
+      const auto& t = all[transitions_published_];
+      const auto arrival = keyframe_point(t.kf_after);
+      if (!arrival && !final) return;
+      strataslam_msgs::msg::Transition m;
+      m.header.stamp = rclcpp::Time(arrival ? arrival->stamp : last_stamp_, RCL_ROS_TIME);
+      if (owns_map_frame()) m.header.frame_id = cfg_.robot.map_frame;
+      m.index = static_cast<uint32_t>(transitions_published_);
+      m.type = strataslam::to_string(t.type);
+      m.from_floor = t.from;
+      m.to_floor = t.to;
+      m.has_delta_z = t.delta_z.has_value();
+      m.delta_z = t.delta_z.value_or(0.0);
+      m.continuous_tracking = t.continuous_tracking;
+      if (arrival) {
+        m.arrival = point_stamped(*arrival);
+      } else {
+        m.arrival.header.stamp = m.header.stamp;
+        m.arrival.header.frame_id = "floor_" + std::to_string(t.to);
+      }
+      const auto departure = keyframe_point(t.kf_before);
+      m.departure = departure ? point_stamped(*departure) : m.arrival;
+      transition_pub_->publish(m);
+    }
+  }
+
+  /// Every floor's path and the transitions as markers, in the map frame (visualization_msgs/
+  /// MarkerArray, latched): what RViz2 or Foxglove draw of the building. Rebuilt from the optimized
+  /// keyframes, so at most once a second (wall clock) and only when someone listens.
+  void publish_markers(bool force) {
+    constexpr auto kMarkersPeriod = std::chrono::seconds(1);
+    const auto now = std::chrono::steady_clock::now();
+    const bool want_markers = markers_pub_->get_subscription_count() > 0;
+    const bool want_top = top_view_pub_->get_subscription_count() > 0;
+    if (!owns_map_frame() || (!want_markers && !want_top) || (!force && now < next_markers_))
+      return;
+    next_markers_ = now + kMarkersPeriod;
+    const auto& placement = view_placement();
+    const auto in_map =
+        [&](const std::optional<KeyframePoint>& k) -> std::optional<Eigen::Vector3d> {
+      const auto placed = k ? placement.find(k->floor) : placement.end();
+      if (placed == placement.end()) return std::nullopt;
+      return placed->second.transformFrom(k->position);
+    };
+    std::map<int, views::PathPoints> paths;
+    for (const auto& [floor, T_map_floor] : placement)
+      for (const auto& [t, pose] : slam_->floor_path(floor)) {
+        const Eigen::Vector3d p = T_map_floor.transformFrom(pose.translation());
+        paths[floor].push_back({t, p});
+        paths_top_z_ = std::max(paths_top_z_.value_or(p.z()), p.z());
+        paths_min_ = paths_min_ ? paths_min_->cwiseMin(p.head<2>()) : Eigen::Vector2d(p.head<2>());
+        paths_max_ = paths_max_ ? paths_max_->cwiseMax(p.head<2>()) : Eigen::Vector2d(p.head<2>());
+      }
+    std::vector<views::TransitionMark> marks;
+    for (const auto& t : slam_->transitions()) {
+      const auto after = keyframe_point(t.kf_after);
+      const auto arrival = in_map(after);
+      if (!arrival) continue;  // its floor is not placed yet
+      const auto departure = in_map(keyframe_point(t.kf_before));
+      views::TransitionMark mark{strataslam::to_string(t.type), t.from,  t.to, t.delta_z,
+                                 departure.value_or(*arrival),  *arrival};
+      if (departure)
+        mark.arrival =
+            views::drawn_arrival(*departure, *arrival, after->stamp, t.delta_z, paths[t.to]);
+      marks.push_back(mark);
+    }
+    const rclcpp::Time stamp(last_stamp_, RCL_ROS_TIME);
+    if (want_markers)
+      markers_pub_->publish(views::building_markers(marks, paths, cfg_.robot.map_frame, stamp));
+    if (want_top)
+      top_view_pub_->publish(views::top_view_markers(marks, paths, view_top_z(),
+                                                     cfg_.robot.map_frame, stamp,
+                                                     view_mark_m() / views::kRobotMarkM));
   }
 
   void publish_path(const rclcpp::Time& stamp) {
@@ -1582,35 +1763,73 @@ class StrataslamNode : public rclcpp::Node {
     // and the viewer's machine froze under the messages.
     constexpr double kCloudShare = 0.1;
     const auto start = std::chrono::steady_clock::now();
-    if (!slam_ || slam_->keyframes().empty() || cloud_pub_->get_subscription_count() == 0 ||
+    const bool want_floor = cloud_pub_->get_subscription_count() > 0;
+    const bool want_camera =
+        owns_map_frame() && map_cloud_camera_pub_->get_subscription_count() > 0;
+    const bool want_map =
+        (owns_map_frame() && map_cloud_pub_->get_subscription_count() > 0) || want_camera;
+    if (!want_map)
+      map_views_.clear();  // nobody draws the building: its floors' clouds are not kept
+    if (!slam_ || slam_->keyframes().empty() || (!want_floor && !want_map) ||
         (!force && start < cloud_not_before_))
       return;
+    // The time of the data, as the path and the transforms carry it: a viewer places the cloud with
+    // the transform of that instant (with the wall clock, a bag processed offline had its cloud
+    // years after its transforms).
+    const rclcpp::Time stamp(last_stamp_, RCL_ROS_TIME);
     // With colorize_cloud, the cloud carries the colours each keyframe's own image gave it (an
     // `rgb` field, PCL's packing): the viewer's tab "3D: colour" (ADR-0069).
     const std::string frame = "floor_" + std::to_string(last_floor_);
-    // A view's cloud, not the map's: no more points than a viewer draws of a floor (the live
-    // view keeps 1.5 million), built from no more than it needs. Every point of a 1 km drive (KITTI
-    // 06: 9 million at the map's 0.1 m, 2.3 s to build) refreshed the cloud every 25 s under the
-    // budget above, so a loop closure showed in the path long before in the cloud. The voxel
-    // grows with the floor; the saved map keeps the profile's.
-    constexpr size_t kViewPoints = 1'500'000, kViewInput = 3'000'000;
-    double& voxel = view_voxel_[last_floor_];
-    voxel = std::max(voxel, cfg_.output.voxel_size);
-    size_t n = 0;
-    if (cfg_.fusion.colorize_cloud) {
-      const auto pc = slam_->floor_cloud_colored(last_floor_, voxel, kViewInput);
-      n = pc.points.size();
-      if (n) cloud_pub_->publish(xyzrgb_cloud(pc, frame, now()));
-    } else {
-      const auto pts = slam_->floor_cloud(last_floor_, voxel, kViewInput);
-      n = pts.size();
-      if (n) cloud_pub_->publish(xyz_cloud(pts, frame, now()));
+    auto current = view_cloud(last_floor_);
+    if (want_floor && !current.cloud.points.empty())
+      cloud_pub_->publish(xyzrgb_cloud(current.cloud, frame, stamp));
+    if (want_map) {
+      // The other floors change only while the robot is on them (and when the map is optimized as a
+      // whole, at the end: `force`): each is rebuilt when its keyframes changed since its cloud.
+      map_views_[last_floor_] = std::move(current);
+      for (const auto floor : slam_->backend().floors()) {
+        if (floor == last_floor_) continue;
+        const auto cached = map_views_.find(floor);
+        if (force || cached == map_views_.end() ||
+            cached->second.keyframes != slam_->backend().floor(floor).size())
+          map_views_[floor] = view_cloud(floor);
+      }
+      constexpr size_t kMapPoints = 1'500'000;  // as a floor's view: what a viewer draws
+      auto building =
+          views::map_cloud(map_views_, view_placement(), kMapPoints, cfg_.robot.map_frame, stamp);
+      if (const auto top = views::high_z(building)) cloud_top_z_ = *top;
+      map_cloud_pub_->publish(std::move(building));
+      if (want_camera)
+        map_cloud_camera_pub_->publish(views::map_cloud(map_views_, view_placement(), kMapPoints,
+                                                        cfg_.robot.map_frame, stamp, true));
     }
-    // A surface's points go with the square of the voxel: the next cloud within the bound.
-    if (n > kViewPoints) voxel *= 1.05 * std::sqrt(static_cast<double>(n) / kViewPoints);
     const auto spent = std::chrono::steady_clock::now() - start;
     cloud_not_before_ = start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                     spent * (1.0 / kCloudShare));
+  }
+
+  /// A floor's cloud for a viewer, in the floor's frame, with the keyframes it was built from.
+  /// A view's cloud, not the map's: no more points than a viewer draws of a floor (the live
+  /// view keeps 1.5 million), built from no more than it needs. Every point of a 1 km drive (KITTI
+  /// 06: 9 million at the map's 0.1 m, 2.3 s to build) refreshed the cloud every 25 s under the
+  /// budget of publish_cloud, so a loop closure showed in the path long before in the cloud. The
+  /// voxel grows with the floor; the saved map keeps the profile's.
+  views::FloorView view_cloud(int floor) {
+    constexpr size_t kViewPoints = 1'500'000, kViewInput = 3'000'000;
+    double& voxel = view_voxel_[floor];
+    voxel = std::max(voxel, cfg_.output.voxel_size);
+    views::FloorView view;
+    const auto floors = slam_->backend().floors();
+    if (std::find(floors.begin(), floors.end(), floor) != floors.end())
+      view.keyframes = slam_->backend().floor(floor).size();
+    if (cfg_.fusion.colorize_cloud)
+      view.cloud = slam_->floor_cloud_colored(floor, voxel, kViewInput);
+    else
+      view.cloud.points = slam_->floor_cloud(floor, voxel, kViewInput);
+    // A surface's points go with the square of the voxel: the next cloud within the bound.
+    const size_t n = view.cloud.points.size();
+    if (n > kViewPoints) voxel *= 1.05 * std::sqrt(static_cast<double>(n) / kViewPoints);
+    return view;
   }
 
   // ---------------- same-level candidates ----------------
@@ -1770,7 +1989,12 @@ class StrataslamNode : public rclcpp::Node {
         get_logger(),
         "save_map: %s (%zu keyframes, %zu loop closures accepted, lidar scans received: %zu)",
         res->message.c_str(), slam_->keyframes().size(), slam_->loops().size(), lidar_received_);
-    if (w && cfg_.output.fuse_on_save) fuse_saved_map(dir, map);
+    // At the end of a bag, with a viewer drawing the building: its floors as the fusion places
+    // them, so that the viewer ends on the building aligned (the map's files keep the odometry's
+    // placement, ADR-0064; output.fuse_on_save also writes the fusion).
+    const bool fused_view = !bag_path_.empty() && building_view_listens() && map.floors.size() > 1;
+    if ((w && cfg_.output.fuse_on_save) || fused_view)
+      fuse_saved_map(dir, map, /*write=*/w && cfg_.output.fuse_on_save, fused_view);
     if (w) {
       std_msgs::msg::String saved;
       saved.data = dir;
@@ -1789,16 +2013,105 @@ class StrataslamNode : public rclcpp::Node {
   /// output.fuse_on_save: the floors fused into one building in `<dir>/fused/`, as `strataslam
   /// fuse` would (ADR-0087). What the fusion could not use is said: a rejected transition or an
   /// ambiguous stacking is where the building it shows may be wrong.
-  void fuse_saved_map(const std::string& dir, const strataslam::MapData& map) {
-    const auto fused = strataslam::fuse_and_write(dir, map);
+  /// With `write`, the fusion also goes to `<dir>/fused/`; with `view`, the building's views
+  /// (markers, top view, cloud, robot) place the floors as it does from then on (view_placement).
+  void fuse_saved_map(const std::string& dir, const strataslam::MapData& map, bool write,
+                      bool view) {
+    const auto fused = write ? strataslam::fuse_and_write(dir, map)
+                             : strataslam::fuse(map, strataslam::FusionOptions());
     if (!fused) {
       RCLCPP_WARN(get_logger(), "save_map: the floors were not fused: %s",
                   fused.error().message.c_str());
       return;
     }
-    RCLCPP_INFO(get_logger(), "save_map: %zu floor(s) fused into %s/fused", map.floors.size(),
-                dir.c_str());
+    if (write)
+      RCLCPP_INFO(get_logger(), "save_map: %zu floor(s) fused into %s/fused", map.floors.size(),
+                  dir.c_str());
     for (const auto& w : fused.value().warnings) RCLCPP_WARN(get_logger(), "fusion: %s", w.c_str());
+    if (!view) return;
+    if (!fused.value().finite()) {
+      RCLCPP_WARN(get_logger(), "the fusion is not finite: the building is shown as placed live");
+      return;
+    }
+    for (const auto& [floor, T] : fused.value().floor_to_map)
+      fused_from_floor_[static_cast<int>(floor)] =
+          gtsam::Pose3(gtsam::Rot3(T.rotation()), T.translation());
+    RCLCPP_INFO(get_logger(),
+                "the building is shown with its %zu floors placed by the fusion (strataslam fuse); "
+                "the TF tree keeps the live placement",
+                fused_from_floor_.size());
+  }
+
+  /// Where the building's views place each floor: as the fusion did at the end of a bag (with a
+  /// viewer), and otherwise live, as the TF tree does (map_from_floor_).
+  const std::map<int, gtsam::Pose3>& view_placement() const {
+    return fused_from_floor_.empty() ? map_from_floor_ : fused_from_floor_;
+  }
+
+  /// A viewer listens to the building (its cloud, markers, top view or the robot).
+  bool building_view_listens() const {
+    return owns_map_frame() && (map_cloud_pub_->get_subscription_count() > 0 ||
+                                markers_pub_->get_subscription_count() > 0 ||
+                                top_view_pub_->get_subscription_count() > 0 ||
+                                robot_pub_->get_subscription_count() > 0);
+  }
+
+  /// A viewer listens to any of the node's outputs: the live view (odometry), RViz2 or
+  /// PlotJuggler (the building, the floor state).
+  bool viewer_listens() const {
+    return odom_pub_->get_subscription_count() > 0 || state_pub_->get_subscription_count() > 0 ||
+           cloud_pub_->get_subscription_count() > 0 || building_view_listens();
+  }
+
+  /// The building's top for the views: above every floor's cloud (most of its points, see
+  /// views::high_z) and at least above the highest keyframe; without a cloud, a storey above it.
+  double view_top_z() const {
+    constexpr double kStoreyM = 2.5;
+    if (!paths_top_z_) return cloud_top_z_.value_or(0.0);
+    return std::max(cloud_top_z_.value_or(*paths_top_z_ + kStoreyM), *paths_top_z_ + 0.5);
+  }
+
+  /// A sample of the level line (views::level_line): the robot's height in the map frame, placed
+  /// live; at most twenty times a second (wall clock), and whenever it changes floor.
+  void publish_level(int floor, size_t floors_found, double height, const rclcpp::Time& stamp) {
+    constexpr auto kLevelPeriod = std::chrono::milliseconds(50);
+    if (!owns_map_frame() || level_pub_->get_subscription_count() == 0) return;
+    const auto now = std::chrono::steady_clock::now();
+    floor = std::max(floor, -1);
+    if (level_floor_ && *level_floor_ == floor && now < next_level_) return;
+    next_level_ = now + kLevelPeriod;
+    std::optional<double> baro;
+    if (const auto h = slam_->baro_height()) {
+      if (!baro_offset_) baro_offset_ = height - *h;
+      baro = *h + *baro_offset_;
+    }
+    level_pub_->publish(views::level_line(floor, height, level_floor_, floors_found, baro,
+                                          cfg_.robot.map_frame, stamp));
+    level_floor_ = floor;
+  }
+
+  /// The robot's arrowhead's length for the building travelled so far (views::robot_mark_m).
+  double view_mark_m() const {
+    if (!paths_min_ || !paths_max_) return views::kRobotMarkM;
+    return views::robot_mark_m((*paths_max_ - *paths_min_).maxCoeff());
+  }
+
+  /// The robot's marker (views::robot_markers) where the SLAM last put it: at most ten times a
+  /// second (wall clock), only when someone listens.
+  void publish_robot(bool force) {
+    constexpr auto kRobotPeriod = std::chrono::milliseconds(100);
+    const auto now = std::chrono::steady_clock::now();
+    if (!owns_map_frame() || !last_robot_ || robot_pub_->get_subscription_count() == 0 ||
+        (!force && now < next_robot_))
+      return;
+    const auto placed = view_placement().find(last_robot_->first);
+    if (placed == view_placement().end()) return;
+    next_robot_ = now + kRobotPeriod;
+    const gtsam::Pose3 in_map = placed->second * last_robot_->second;
+    const Eigen::Vector3d forward = in_map.rotation().matrix().col(0);
+    robot_pub_->publish(views::robot_markers(
+        in_map.translation(), Eigen::Vector2d(forward.x(), forward.y()), view_top_z(),
+        cfg_.robot.map_frame, rclcpp::Time(last_stamp_, RCL_ROS_TIME), view_mark_m()));
   }
 
   void on_mark_floor_change(const strataslam_msgs::srv::MarkFloorChange::Request& req,
@@ -1886,6 +2199,31 @@ class StrataslamNode : public rclcpp::Node {
   rclcpp::Publisher<strataslam_msgs::msg::FloorState>::SharedPtr state_pub_;
   rclcpp::Publisher<sm::PointCloud2>::SharedPtr cloud_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr map_saved_pub_;
+  rclcpp::Publisher<sm::Image>::SharedPtr keypoints_image_pub_, depth_used_pub_;
+  rclcpp::Publisher<strataslam_msgs::msg::Transition>::SharedPtr transition_pub_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr markers_pub_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr robot_pub_;
+  rclcpp::Publisher<sm::PointCloud2>::SharedPtr map_cloud_camera_pub_;
+  rclcpp::Publisher<strataslam_msgs::msg::LevelLine>::SharedPtr level_pub_;
+  rclcpp::Publisher<sm::Imu>::SharedPtr imu_pub_;
+  std::optional<int> level_floor_;  ///< the floor of the last sample of the level line (-1: none)
+  std::optional<double>
+      baro_offset_;  ///< robot height minus barometric height, at its first reading
+  std::chrono::steady_clock::time_point next_level_{};  ///< see publish_level
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr top_view_pub_;
+  /// The floors as the fusion placed them, for the views at the end of a bag (view_placement).
+  std::map<int, gtsam::Pose3> fused_from_floor_;
+  /// Where the robot last was: its floor and its pose in that floor's frame.
+  std::optional<std::pair<int, gtsam::Pose3>> last_robot_;
+  std::chrono::steady_clock::time_point next_robot_{};  ///< see publish_robot
+  std::optional<double> cloud_top_z_;  ///< the building's top in its last cloud (views::high_z)
+  std::optional<double> paths_top_z_;  ///< the highest keyframe, in the map frame
+  std::optional<Eigen::Vector2d> paths_min_, paths_max_;  ///< the keyframes' horizontal extent
+  rclcpp::Publisher<sm::PointCloud2>::SharedPtr map_cloud_pub_;
+  Timestamp last_stamp_ = 0;          ///< data time of the latest state published
+  size_t transitions_published_ = 0;  ///< transitions of the map already sent (publish_transitions)
+  std::chrono::steady_clock::time_point next_markers_{};  ///< see publish_markers
+  std::map<int, views::FloorView> map_views_;  ///< every floor's view cloud (see publish_cloud)
   DepthSub depth_sub_, rgb_sub_;
   InfoSub info_sub_;
   FeatSub feat_sub_;

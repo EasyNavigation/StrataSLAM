@@ -75,6 +75,7 @@ DRAW_SENSOR, DRAW_PATH, DRAW_TRANSITION, DRAW_ROBOT = 35.0, 40.0, 45.0, 50.0
 ARRIVAL_RADIUS, DEPARTURE_RADIUS = 8.0, 5.0
 RIDE_SHARE = 0.5  # a join that climbs this share of the transition's height is a ride the odometry did not see
 KEYPOINT_RADIUS = 3.0  # UI points
+LEVEL_JOIN_S = 1e-3  # s after a change of floor at which the level line of the series just left stops
 PATH_PERIOD_S = 0.25  # the paths are re-sent at most this often (wall clock): they grow with the run
 JOIN_WINDOW_S = 10.0  # s: a join meets a floor's path or a transition's trail only at a point this near its time (a floor
 # reached gets its first keyframe once the transition settles, 3 s after on a Summit XL elevator recording)
@@ -228,7 +229,7 @@ class LiveView:
         # The stamps of each floor's optimized path, piece by piece as in _strips: where a join meets it.
         self._path_times: dict[int, list[list[float]]] = {}
         # The transitions that changed floor, as the node closed them: (time, type, from, to, height).
-        self._transitions: list[tuple[float, str, int, int, float]] = []
+        self._transitions: list[tuple[float, str, int, int, float | None]] = []
         self._t0: float | None = None
         self._series: set[int] = set()
         self._last_path_wall = 0.0
@@ -368,8 +369,15 @@ class LiveView:
         rr.log("topdown/robot/mark", rr.LineStrips2D(outline, colors=[ROBOT_COLOUR],
                                                      radii=self._radius(TOPDOWN_MARK_RADIUS), draw_order=DRAW_ROBOT))
         if floor != self._last_floor:  # a new piece of path, joined to the last one as a transition
-            if self._last_floor is not None:  # and a gap in the level line of the floor just left
-                rr.log(self._series_path(self._last_floor), rr.Clear(recursive=False))
+            if self._last_floor is not None:
+                # The level line goes on without a gap: the line of the series just left reaches this pose (a
+                # transition's line climbs to the floor it ends on) and stops right after it, so that it is not drawn
+                # across the time until that floor is reached again.
+                left = self._series_path(self._last_floor)
+                self._scalar(left, z)
+                self._time(t + LEVEL_JOIN_S)
+                rr.log(left, rr.Clear(recursive=False))
+                self._time(t)
                 if self._last_xyz is not None:
                     self._joins.append((t, self._last_floor, floor, self._last_xyz, (x, y, z)))
             self._strips.setdefault(floor, []).append([])
@@ -431,9 +439,10 @@ class LiveView:
         self._last_path_wall = time.monotonic()
         self._dirty = False
 
-    def transition(self, t: float, kind: str, from_floor: int, to_floor: int, dz: float) -> None:
-        """A transition the node closed from one floor to another (`floor transition ended: ...`): its departure and
-        arrival are marked, the arrival labelled, where the path joins the two floors."""
+    def transition(self, t: float, kind: str, from_floor: int, to_floor: int, dz: float | None) -> None:
+        """A transition the map recorded from one floor to another (/strataslam/transitions), `dz` its height when
+        it was measured: its departure and arrival are marked, the arrival labelled, where the path joins the two
+        floors."""
         if from_floor != to_floor:
             self._transitions.append((t, kind, from_floor, to_floor, dz))
             self._dirty = True
@@ -453,12 +462,12 @@ class LiveView:
             tj, ja, jb, p0, q0 = min(cands, key=lambda j: abs(j[0] - t))
             p, q = self._path_point(ja, tj, p0), self._path_point(jb, tj, q0)
             arrivals.append(q)
-            labels.append(f"{kind} {a}\u2192{b} {dz:+.2f} m")
+            labels.append(f"{kind} {a}\u2192{b}" + ("" if dz is None else f" {dz:+.2f} m"))
             # A ride the odometry did not see climbs in the join (most of the height the node measured): it left from
             # the join's foot, in the cabin. Stairs or a ramp climb along the trail: they left where the robot left
             # the floor it came from, the latest join from that floor into the transition.
             left = [j for j in self._joins if j[1] == a and j[2] < 0 and j[0] <= tj]
-            if abs(q[2] - p[2]) >= RIDE_SHARE * abs(dz) or not left:
+            if dz is None or abs(q[2] - p[2]) >= RIDE_SHARE * abs(dz) or not left:
                 departures.append(p)
             else:
                 lt, _, lb, _, lq = max(left, key=lambda j: j[0])

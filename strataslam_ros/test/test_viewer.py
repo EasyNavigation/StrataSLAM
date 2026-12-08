@@ -29,7 +29,7 @@ from strataslam_ros.viewer import (
     matrix,
 )
 
-from strataslam_msgs.msg import CameraView, FloorState
+from strataslam_msgs.msg import CameraView, FloorState, Transition
 
 
 class FakeView:
@@ -60,7 +60,7 @@ class FakeView:
         pass
 
     def transition(self, t, kind, from_floor, to_floor, dz) -> None:
-        self.transitions.append((kind, from_floor, to_floor, dz))
+        self.transitions.append((t, kind, from_floor, to_floor, dz))
 
     def camera(self, t, image, depth, uv, use) -> None:
         self.frames.append((t, image, depth, uv, use))
@@ -88,8 +88,9 @@ def odometry(t: float, z: float) -> Odometry:
     return m
 
 
-def state(floor: int, s: str = "on_floor", num_floors: int = 1) -> FloorState:
+def state(floor: int, s: str = "on_floor", num_floors: int = 1, t: float = 0.0) -> FloorState:
     m = FloorState()
+    m.header.stamp.sec = int(t)
     m.floor, m.state, m.num_floors = floor, s, num_floors
     return m
 
@@ -221,6 +222,23 @@ def test_direction_new_floor_and_known_floor_are_reported(viewer) -> None:
                      "on floor 0 again: recognised as an already mapped floor (same level)"]
 
 
+def test_a_floor_state_ahead_of_the_odometry_waits_for_it(viewer) -> None:
+    """A view behind the node reads the states (published less often) ahead of the poses: the end of a ride is still
+    drawn as the transition, and the floor reached begins at the pose of the state's time."""
+    v = viewer
+    v.on_floor_state(state(0, t=1))
+    v.on_odometry(odometry(1, 0.0))
+    v.on_floor_state(state(-1, "in_transition", t=2))
+    v.on_floor_state(state(1, num_floors=2, t=5))  # both read before the poses of their times
+    assert v.floor == 0 and not any("new floor" in e for e, _ in v.view.events)
+    for t, z in ((2, 0.0), (3, 0.1), (4, 0.1), (5, 3.0), (6, 3.0)):
+        v.on_odometry(odometry(t, z))
+    assert [(t, floor) for t, _, floor in v.view.poses] == [(1, 0), (2, -1), (3, -1), (4, -1), (5, 1), (6, 1)]
+    assert any("new floor 1" in e for e, _ in v.view.events)
+    v.on_floor_state(state(1, num_floors=2, t=6))  # at the odometry's time: applied at once
+    assert not v.early_states
+
+
 def test_lost_tracking_is_told_apart_from_a_transition(viewer) -> None:
     from strataslam_tools.live_view import LOST
 
@@ -248,15 +266,27 @@ def test_the_node_log_is_shown_with_its_level(viewer) -> None:
     assert all(text != "not ours" for text, _ in v.view.events)
 
 
-def test_the_transitions_the_node_closes_are_passed_to_the_view(viewer) -> None:
+def transition(t: float, kind: str, a: int, b: int, dz: float | None) -> Transition:
+    m = Transition(type=kind, from_floor=a, to_floor=b, has_delta_z=dz is not None, delta_z=dz or 0.0)
+    m.header.stamp.sec = int(t)
+    return m
+
+
+def test_the_transitions_the_map_records_are_passed_to_the_view(viewer) -> None:
+    # From /strataslam/transitions, at the time of each one's first keyframe on the floor reached. Until 0.6.0 the
+    # viewer read them from the node's log with a regular expression.
     v = viewer
     v.on_floor_state(state(0))
     v.on_odometry(odometry(1, 0.0))
-    for text in ("floor transition ended: elevator 0->1 dz=14.770732",
-                 "floor transition ended: unknown 0->0 dz=0.000000",
-                 "floor transition ended: stairs 1->0 dz=-15.663437", "loop closure accepted"):
-        v.on_log(Log(name="strataslam_node", msg=text, level=Log.INFO))
-    assert v.view.transitions == [("elevator", 0, 1, 14.770732), ("unknown", 0, 0, 0.0), ("stairs", 1, 0, -15.663437)]
+    v.on_transition(transition(40.0, "elevator", 0, 1, 14.770732))
+    v.on_transition(transition(90.0, "stairs", 1, 0, -15.663437))
+    v.on_transition(transition(120.0, "unknown", 0, 2, None))  # a floor opened with no height measured
+    assert v.view.transitions == [(40.0, "elevator", 0, 1, 14.770732), (90.0, "stairs", 1, 0, -15.663437),
+                                  (120.0, "unknown", 0, 2, None)]
+    # The log's own line about a transition is shown in the log panel, and no longer marks anything.
+    v.on_log(Log(name="strataslam_node", msg="floor transition ended: ramp 2->0 dz=-3.100000", level=Log.INFO))
+    assert len(v.view.transitions) == 3
+    assert ("floor transition ended: ramp 2->0 dz=-3.100000", "INFO") in v.view.events
 
 
 def test_images_are_read_with_their_row_padding() -> None:
@@ -435,6 +465,34 @@ def test_the_launch_waits_for_the_viewer_and_ends_with_it() -> None:
     assert not launch.ends_on_slam_exit(viewer_running=True)  # the window stays, to look at the result
     assert launch.ends_on_viewer_exit(0)  # closed after the SLAM, or "stop the SLAM": everything ends
     assert not launch.ends_on_viewer_exit(viewer_mod.VIEWER_ONLY)  # only the viewer was closed: the SLAM goes on
+
+
+def test_closing_rviz_ends_the_launch_only_after_the_slam() -> None:
+    """rviz:=true: RViz2 closed while the SLAM runs leaves it running; closed after it (and with no live view open),
+    the launch ends; the SLAM ending with RViz2 open waits for it, as for the live view."""
+    from launch import LaunchContext
+    from launch.actions import EmitEvent, LogInfo
+    from launch.events import Shutdown
+
+    launch = _launch_module()
+    assert not launch.ends_on_rviz_exit(slam_running=True, viewer_running=False)
+    assert launch.ends_on_rviz_exit(slam_running=False, viewer_running=False)
+    assert not launch.ends_on_rviz_exit(slam_running=False, viewer_running=True)  # the live view is still open
+
+    def emits_shutdown(actions) -> bool:
+        return any(isinstance(a, EmitEvent) and isinstance(a.event, Shutdown) for a in actions or [])
+
+    context = LaunchContext()
+    closed = types.SimpleNamespace(returncode=0)
+    running = {"value": False, "rviz": True, "slam": True}
+    goes_on = launch.rviz_exit_handler(running)(closed, context)
+    assert not emits_shutdown(goes_on) and isinstance(goes_on[0], LogInfo) and not running["rviz"]
+    running = {"value": False, "rviz": True, "slam": True}
+    waits = launch.container_exit_handler(running)(None, context)  # the SLAM ends: RViz2 stays open
+    assert not emits_shutdown(waits) and not running["slam"]
+    assert emits_shutdown(launch.rviz_exit_handler(running)(closed, context))
+    context._set_is_shutdown(True)
+    assert launch.rviz_exit_handler({"value": False, "rviz": True, "slam": False})(closed, context) is None
 
 
 def _launch_module():

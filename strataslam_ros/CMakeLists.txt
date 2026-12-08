@@ -16,6 +16,7 @@ find_package(rclcpp_components REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(visualization_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(tf2_msgs REQUIRED)
 find_package(message_filters REQUIRED)
@@ -35,7 +36,7 @@ add_library(strataslam_node SHARED src/strataslam_node.cpp)
 target_link_libraries(strataslam_node PUBLIC strataslam::core)
 # The packages' exported targets, not ament_target_dependencies (gone in ROS 2 Lyrical).
 target_link_libraries(strataslam_node PUBLIC rclcpp::rclcpp rclcpp_components::component ${sensor_msgs_TARGETS}
-  ${nav_msgs_TARGETS} ${geometry_msgs_TARGETS} tf2_ros::tf2_ros ${tf2_msgs_TARGETS} message_filters::message_filters
+  ${nav_msgs_TARGETS} ${geometry_msgs_TARGETS} ${visualization_msgs_TARGETS} tf2_ros::tf2_ros ${tf2_msgs_TARGETS} message_filters::message_filters
   ${std_srvs_TARGETS} ${std_msgs_TARGETS} ${strataslam_msgs_TARGETS} rosbag2_cpp::rosbag2_cpp ament_index_cpp::ament_index_cpp)
 target_compile_options(strataslam_node PRIVATE ${STRATASLAM_WARNINGS})
 rclcpp_components_register_node(strataslam_node PLUGIN "strataslam_ros::StrataslamNode" EXECUTABLE strataslam_node_exe)
@@ -69,16 +70,23 @@ target_link_libraries(_strataslam_py PRIVATE strataslam::core)
 target_compile_options(_strataslam_py PRIVATE ${STRATASLAM_WARNINGS})
 install(TARGETS _strataslam_py DESTINATION ${PYTHON_INSTALL_DIR}/${PROJECT_NAME})
 
-install(DIRECTORY launch profiles vocabularies DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY launch profiles vocabularies config DESTINATION share/${PROJECT_NAME})
 # Live view in Rerun (viewer:=true); Rerun itself is a pip package (see docs/user/mapping.md).
 install(PROGRAMS scripts/strataslam_viewer DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
   find_package(launch_testing_ament_cmake REQUIRED)
+  find_package(ament_cmake_gtest REQUIRED)
+  # The message builders for standard viewers (header only): no node, no ROS graph.
+  ament_add_gtest(test_standard_views test/test_standard_views.cpp)
+  target_link_libraries(test_standard_views strataslam::core rclcpp::rclcpp ${sensor_msgs_TARGETS}
+    ${geometry_msgs_TARGETS} ${visualization_msgs_TARGETS} ${strataslam_msgs_TARGETS})
+  target_compile_options(test_standard_views PRIVATE ${STRATASLAM_WARNINGS})
   ament_add_pytest_test(test_profiles test/test_profiles.py TIMEOUT 120)
   ament_add_pytest_test(test_launch_validation test/test_launch_validation.py TIMEOUT 120)
   ament_add_pytest_test(test_viewer test/test_viewer.py TIMEOUT 120)
+  ament_add_pytest_test(test_viewer_configs test/test_viewer_configs.py TIMEOUT 60)
   ament_add_pytest_test(test_malformed_clouds test/test_malformed_clouds.py TIMEOUT 180)
   ament_add_pytest_test(test_color_encodings test/test_color_encodings.py TIMEOUT 180)
   ament_add_pytest_test(test_launch_instances test/test_launch_instances.py TIMEOUT 400)
@@ -88,6 +96,7 @@ if(BUILD_TESTING)
     ament_add_pytest_test(test_node_with_profiles test/test_node_with_profiles.py TIMEOUT 900)
     ament_add_pytest_test(test_doctor_bags test/test_doctor_bags.py TIMEOUT 900)
     ament_add_pytest_test(test_sim_export test/test_sim_export.py TIMEOUT 600)
+    ament_add_pytest_test(test_standard_topics test/test_standard_topics.py TIMEOUT 900)
   endif()
 endif()
 

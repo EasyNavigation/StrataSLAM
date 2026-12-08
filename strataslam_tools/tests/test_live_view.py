@@ -322,6 +322,53 @@ def test_where_floors_join_is_marked_and_labelled(tmp_path: Path) -> None:
     view.flush_paths()
 
 
+def test_the_level_line_is_joined_where_the_floor_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An elevator the odometry did not see: the height stays at the floor left while the transition lasts and jumps
+    when it ends. Each series' line reaches the first pose of the next one (the transition's climbs to the floor
+    reached) and stops right after it; before, the level line had a gap at every change of floor."""
+    require_module("rerun", "pip install rerun-sdk, the optional extra `viewer`")
+    view = live_view.LiveView(save=tmp_path / "run.rrd")
+    now: list[float] = [0.0]
+    series: dict[str, list[tuple[float, float]]] = {}
+    cleared: list[tuple[str, float]] = []
+    real_time, real_log = view._time, view.rr.log
+
+    def log(path: str, *a: Any, **kw: Any) -> None:
+        if path.startswith("levels/") and a and type(a[0]).__name__ == "Clear":
+            cleared.append((path, now[0]))
+        real_log(path, *a, **kw)
+
+    monkeypatch.setattr(view, "_time", lambda t: (now.__setitem__(0, t), real_time(t))[1])
+    monkeypatch.setattr(view, "_scalar", lambda path, z: series.setdefault(path, []).append((now[0], z)))
+    monkeypatch.setattr(view.rr, "log", log)
+    view.pose(0.0, (0.0, 0.0, 0.0), 0)
+    view.pose(1.0, (1.0, 0.0, 0.1), -1)  # the cabin
+    view.pose(2.0, (1.0, 0.0, 0.1), -1)
+    view.pose(3.0, (1.0, 0.0, 3.0), 1)  # the ride's height, with the floor reached
+    view.pose(4.0, (2.0, 0.0, 3.0), 1)
+    assert series["levels/floor_0"] == [(0.0, 0.0), (1.0, 0.1)]
+    assert series["levels/transition"] == [(1.0, 0.1), (2.0, 0.1), (3.0, 3.0)]  # up to the floor reached
+    assert series["levels/floor_1"] == [(3.0, 3.0), (4.0, 3.0)]
+    join = live_view.LEVEL_JOIN_S
+    assert cleared == [("levels/floor_0", 1.0 + join), ("levels/transition", 3.0 + join)]
+    assert now[0] == 4.0  # the time of the pose again, for what is logged after
+
+
+def test_a_transition_without_a_measured_height_is_labelled_without_it(tmp_path: Path) -> None:
+    """A floor opened with no height measured (a session that never relocalized, no height sensor, no prior): it is
+    marked at the join into the floor reached, as a ride is, and its label gives the type and the floors alone."""
+    require_module("rerun", "pip install rerun-sdk, the optional extra `viewer`")
+    view = live_view.LiveView(save=tmp_path / "run.rrd")
+    view.pose(0.0, (0.0, 0.0, 0.0), 0)
+    view.pose(1.0, (1.0, 0.0, 0.0), -1)
+    view.pose(2.0, (1.0, 0.0, 3.0), 1)
+    view.transition(2.0, "unknown", 0, 1, None)
+    arrivals, labels, departures = view._transition_marks()
+    assert labels == ["unknown 0\u21921"]
+    assert arrivals == [(1.0, 0.0, 3.0)] and departures == [(1.0, 0.0, 0.0)]
+    view.flush_paths()
+
+
 def test_a_trail_cut_by_a_floors_path_takes_its_correction(tmp_path: Path) -> None:
     """Stairs down on a recorded walk: the lower half joined floor 0, whose loop closures moved it 2 m aside; the upper
     half stays the trail the odometry left. The trail takes the 2 m at the cut, shared out along it, and is joined to

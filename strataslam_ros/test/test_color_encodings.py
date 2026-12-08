@@ -5,6 +5,9 @@ same two colours whatever the encoding. Until 2026-11-16 the node took mono8, rg
 packed: a ZED's frames were dropped with "unsupported color encoding". The view's depth is in millimetres (16UC1):
 with 32-bit metres the view took 537 KB, more than a Fast DDS shared-memory segment, and as a best-effort message
 split over UDP it was lost whole now and then (this test failed 4 runs in 10).
+
+The same view goes out as a plain image for any viewer (strataslam/camera/keypoints_image, rgb8): the same colours,
+and a mono8 camera's greys.
 """
 
 import os
@@ -50,10 +53,16 @@ runtime:
 
 W, H, PAD = 320, 240, 8  # PAD bytes at the end of every row
 LEFT, RIGHT = (200, 30, 10), (10, 60, 220)  # r, g, b
+GREY_LEFT, GREY_RIGHT = 60, 200  # a mono8 image's two sides
 ORDER = {"rgb8": "rgb", "bgr8": "bgr", "rgba8": "rgba", "bgra8": "bgra"}
 
 
 def color_image(stamp, encoding: str) -> Image:  # type: ignore[no-untyped-def]
+    if encoding == "mono8":
+        row = bytes([GREY_LEFT]) * (W // 2) + bytes([GREY_RIGHT]) * (W // 2) + b"\x00" * PAD
+        m = Image(height=H, width=W, encoding=encoding, step=W + PAD, data=row * H)
+        m.header.stamp, m.header.frame_id = stamp, "camera"
+        return m
     order = ORDER[encoding]
     px = {
         side: bytes({"r": c[0], "g": c[1], "b": c[2], "a": 255}[k] for k in order)
@@ -118,6 +127,8 @@ def test_every_colour_encoding_shows_its_colours_in_the_camera_view(
     node.create_subscription(
         CameraView, "/strataslam/camera_view", views.append, qos_profile_sensor_data
     )
+    plain: list[Image] = []
+    node.create_subscription(Image, "/strataslam/camera/keypoints_image", plain.append, 1)
     static = node.create_publisher(
         TFMessage, "/tf_static", QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     )
@@ -140,6 +151,7 @@ def test_every_colour_encoding_shows_its_colours_in_the_camera_view(
     def send(encoding: str) -> CameraView | None:
         """One frame in `encoding`; the view the node publishes for it (it publishes one every 200 ms at most)."""
         views.clear()
+        plain.clear()
         end = time.monotonic() + 10.0
         while time.monotonic() < end:
             t[0] += 0.1
@@ -151,7 +163,7 @@ def test_every_colour_encoding_shows_its_colours_in_the_camera_view(
             stop = time.monotonic() + 0.3
             while time.monotonic() < stop:
                 rclpy.spin_once(node, timeout_sec=0.02)
-            if views and views[-1].image.data:
+            if views and views[-1].image.data and plain:
                 return views[-1]
         return None
 
@@ -173,6 +185,17 @@ def test_every_colour_encoding_shows_its_colours_in_the_camera_view(
             assert d.encoding == "16UC1" and len(d.data) == d.step * d.height < 200_000
             mid = (d.height // 2) * d.step + (d.width // 2) * 2
             assert struct.unpack_from("<H", bytes(d.data), mid)[0] == 2000  # 2.0 m
+            # The plain image: the same colours (a flat image has no keypoint to paint on it).
+            k = plain[-1]
+            assert k.encoding == "rgb8" and (k.width, k.height, k.step) == (img.width, img.height, img.width * 3)
+            assert pixel(k, k.height // 2, 5) == LEFT, encoding
+            assert pixel(k, k.height // 2, k.width - 5) == RIGHT, encoding
+        v = send("mono8")
+        assert v is not None and v.image.encoding == "mono8"
+        k = plain[-1]
+        assert k.encoding == "rgb8" and len(k.data) == k.width * k.height * 3
+        assert pixel(k, k.height // 2, 5) == (GREY_LEFT,) * 3
+        assert pixel(k, k.height // 2, k.width - 5) == (GREY_RIGHT,) * 3
         assert "unsupported color" not in log_path.read_text()
     finally:
         proc.send_signal(2)

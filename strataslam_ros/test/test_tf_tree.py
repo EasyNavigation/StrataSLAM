@@ -14,11 +14,13 @@ import rclpy
 from ament_index_python.packages import get_package_prefix
 from geometry_msgs.msg import TransformStamped
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2
+from sensor_msgs_py import point_cloud2
 from std_srvs.srv import Trigger
 from test_malformed_clouds import PROFILE, ROOM, ROOM_N, cloud
 from tf2_msgs.msg import TFMessage
+from visualization_msgs.msg import MarkerArray
 
 
 @pytest.fixture()
@@ -30,9 +32,10 @@ def ros_domain(monkeypatch):  # type: ignore[no-untyped-def]
 
 
 def run_node(tmp_path: Path, wheel_odometry: bool, localizer: bool = False, publish_tf: bool = True,
-             discard: bool = False) -> set[tuple[str, str]]:
+             discard: bool = False, building: dict[str, list] | None = None) -> set[tuple[str, str]]:
     """Runs the node on 30 identical scans; returns the (parent, child) pairs the node published on /tf. `localizer`:
-    another node also publishes map -> odom, as AMCL does."""
+    another node also publishes map -> odom, as AMCL does. `building`: filled with what came on /strataslam/map_cloud
+    and /strataslam/markers (the outputs in the map frame)."""
     profile = tmp_path / "profile.yaml"
     text = PROFILE.format(map_dir=tmp_path / "map")
     if not publish_tf:
@@ -44,8 +47,14 @@ def run_node(tmp_path: Path, wheel_odometry: bool, localizer: bool = False, publ
     tf_pub = node.create_publisher(TFMessage, "/tf", 100)
     seen: set[tuple[str, str]] = set()
     node.create_subscription(TFMessage, "/tf", lambda m: seen.update((t.header.frame_id, t.child_frame_id) for t in m.transforms), 100)
+    if building is not None:
+        latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        building.update(map_cloud=[], markers=[])
+        node.create_subscription(PointCloud2, "/strataslam/map_cloud", building["map_cloud"].append, latched)
+        node.create_subscription(MarkerArray, "/strataslam/markers", building["markers"].append, latched)
     with open(tmp_path / "node.log", "w") as log:  # the child keeps its own descriptor
-        proc = subprocess.Popen([str(exe), "--ros-args", "-p", f"profile:={profile}"], stdout=log, stderr=subprocess.STDOUT,
+        proc = subprocess.Popen([str(exe), "--ros-args", "-p", f"profile:={profile}", "-p", "cloud_period_s:=0.5"],
+                                stdout=log, stderr=subprocess.STDOUT,
                                 env=dict(os.environ, RCUTILS_COLORIZED_OUTPUT="0"))
     try:
         end = time.monotonic() + 30.0
@@ -97,8 +106,16 @@ def run_node(tmp_path: Path, wheel_odometry: bool, localizer: bool = False, publ
 
 
 def test_without_a_robot_odometry_the_node_completes_the_tree(ros_domain, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
-    seen = run_node(tmp_path, wheel_odometry=False)
+    building: dict[str, list] = {}
+    seen = run_node(tmp_path, wheel_odometry=False, building=building)
     assert ("floor_0", "odom") in seen, seen
+    # The building's outputs go in the map frame the node publishes: the one floor's cloud, and its path.
+    cloud = building["map_cloud"][-1]
+    assert cloud.header.frame_id == "map" and [f.name for f in cloud.fields] == ["x", "y", "z", "floor", "rgb"]
+    floors = point_cloud2.read_points_numpy(cloud, field_names=("floor",))
+    assert len(floors) > 100 and set(floors.reshape(-1).tolist()) == {0.0}
+    assert all(m.header.frame_id == "map" for m in building["markers"][-1].markers)
+    assert not [m for m in building["markers"][-1].markers if m.ns.startswith("transition")]
     assert ("odom", "base_link") in seen, seen
     assert ("map", "floor_0") in seen, seen  # map -> floor_<k> -> odom -> base (REP-105)
     text = (tmp_path / "node.log").read_text()
@@ -137,9 +154,12 @@ def test_a_localizer_that_also_publishes_map_to_odom_is_reported(ros_domain, tmp
 
 
 def test_without_publish_tf_the_node_leaves_map_and_odom_alone(ros_domain, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
-    seen = run_node(tmp_path, wheel_odometry=True, localizer=True, publish_tf=False)
+    building: dict[str, list] = {}
+    seen = run_node(tmp_path, wheel_odometry=True, localizer=True, publish_tf=False, building=building)
     text = (tmp_path / "node.log").read_text()
     assert "output.publish_tf is false" in text, text[-2000:]
+    # The map frame is the other node's: nothing is published in it.
+    assert building == {"map_cloud": [], "markers": []}
     assert ("floor_0", "strataslam_odom") in seen, seen
     assert not {p for p in seen if p[1] in ("odom", "base_link", "floor_0")}, seen  # nothing on the robot's frames or below map
     assert "also has the parent" not in text

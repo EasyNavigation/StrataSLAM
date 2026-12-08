@@ -2,6 +2,48 @@
 
 ## [Unreleased]
 
+### Added
+
+- The whole building for any ROS viewer (ADR-0096). `/strataslam/map_cloud` (`PointCloud2`, latched) is every
+  floor's cloud as one, in `map`, with the floor of each point (`floor`) and its floor's colour (`rgb`);
+  `/strataslam/map_cloud_camera`, the same with the camera's colours (`fusion.colorize_cloud`). `/strataslam/transitions` (`strataslam_msgs/Transition`, latched) is one
+  message per transition the map records, and `/strataslam/markers` (`MarkerArray`, latched) draws every floor's path
+  and the transitions. `/strataslam/camera/keypoints_image` and `/strataslam/camera/depth_used` are the camera view as
+  plain images. An RViz2 configuration comes with the package (`config/strataslam.rviz`), and the user guide has a
+  section on [other viewers](docs/user/mapping.md#other-viewers-rviz2-foxglove-plotjuggler). Until now RViz2, Foxglove
+  or PlotJuggler showed the current floor and its path only.
+- RViz2 and PlotJuggler show what the live view shows (ADR-0097). `rviz:=true` opens RViz2 with the package's
+  configuration; `config/strataslam.pj4.xml` is a PlotJuggler 4 layout that starts its ROS 2 subscriber when opened,
+  and `wait_for_viewer:=true` starts a bag once a viewer started apart listens. New topics for them:
+  `/strataslam/robot` (the robot, its pole and arrowhead above the building), `/strataslam/top_view` (the paths and
+  transitions above the building), `/strataslam/level` (`strataslam_msgs/LevelLine`, the level line by floor and the
+  barometer) and `/strataslam/imu` (the IMU the SLAM uses). At the end of a bag with a viewer, the building is shown
+  as the fusion places the floors; the TF tree keeps the live placement. A transition is drawn going up or down,
+  then across.
+
+### Changed
+
+- `/strataslam/floor_cloud` carries the time of the data, as the path and the transforms do. It carried the wall
+  clock: a recording processed offline had its cloud days or years after its transforms, and a viewer that places a
+  cloud with the transform of its instant could not.
+- The live view's level line has no gap where the floor changes: each stretch reaches the first pose of the next
+  one, so a ride's line climbs to the floor it ends on.
+- The live view (`viewer:=true`) marks the transitions from `/strataslam/transitions`. It read them from the node's
+  log with a regular expression, which made the text of a log line an interface.
+
+### Fixed
+
+- The floors' fusion (`strataslam fuse`, `output.fuse_on_save`) placed the floor reached by a ride the odometry did
+  not see a whole ride over its level, with no warning (ADR-0098). The tracking is lost in the cabin, and the
+  keyframes taken there before the climb became the floor's first ones. The transition was closed on the first of
+  them, at the height measured for the whole ride, and the floor's frame counted the climb again. On a simulated
+  elevator between floors 3 m apart, the upper floor was fused at 5.9 m. The transition now closes on the first
+  keyframe after the ride. The live placement and the TF tree were right.
+- The live view drew the end of a ride on the floor it had not reached yet when it ran behind the node (a recording
+  processed faster than it is drawn): the floor state is published less often than the odometry, each topic is read
+  at its own pace, and the states were read ahead of the poses they belong to. In the level line the floor reached
+  drew the climb, from the height the ride left. Each state is now applied once the odometry has reached its time.
+
 ## [0.6.0] - 2026-12-05
 
 ### Changed

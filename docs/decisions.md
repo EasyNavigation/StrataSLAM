@@ -2059,3 +2059,191 @@ as before (306 of 320 pass, the same failures).
 **Tests.** `floor_manager_test.cpp`: a 3.9 m barometer ride through which the odometry drifts down at 0.2 m/s closes
 as an elevator at the barometer's height, restarts the frontend, and the odometry's height plus the restart's equals
 the ride's.
+
+## ADR-0096 · The building is published for any ROS viewer
+
+The live view (`viewer:=true`, Rerun) drew the whole building from what only it could read. The node published the
+cloud and the path of the current floor alone; the viewer kept every floor it had seen. The transitions were read
+from the node's log with a regular expression (`floor transition ended: elevator 0->1 dz=...`), so the text of a log
+line was an interface. The camera's image and keypoints went in a message of our own (`CameraView`). RViz2, Foxglove
+or PlotJuggler, which a robot's operator already has open, showed one floor and its path. And the floor's cloud
+carried the wall clock while the path, the odometry and the transforms carried the data's time: on a recording
+processed offline the cloud was days after its transforms.
+
+**Decision.** The node publishes the building in standard types, in its own TF tree:
+
+- **`/strataslam/transitions`** (`strataslam_msgs/Transition`, latched, the last 100). One message per transition
+  the map records (`SlamSystem::transitions`, what `transitions.yaml` will hold), sent when its first keyframe on the
+  floor reached is in that floor's graph: type, floors, the measured height when there is one, and the keyframes
+  before and after it as points in their floors' frames. The live view marks the transitions from it.
+- **`/strataslam/markers`** (`visualization_msgs/MarkerArray`, latched), in `map`: every floor's optimized path
+  twice, each in its namespace, for a viewer to draw the one that suits it: `path`, a white line, the live view's
+  colour for it (in the floor's colour it did not show on the floor's cloud), and `path_band`, a flat white band with
+  black borders in the path's plane (triangles). The line alone did not show in PlotJuggler: its background is white
+  and it draws every line one pixel wide, whatever the marker's width. The shipped RViz2 configuration hides the
+  band. Per transition, an arrow from its departure to its arrival with a label in the arrow's colour. The array starts
+  with a `DELETEALL`, so each one replaces the one before. Rebuilt at most once a second, while someone listens.
+- **`/strataslam/map_cloud`** (`PointCloud2`, latched), in `map`: every floor's view cloud placed with
+  `map -> floor_<k>`, with a `floor` field and an `rgb` field. `rgb` is the camera's colour when the profile colours
+  the cloud, and otherwise the floor's colour: a viewer that draws `rgb` shows each floor in its colour with nothing
+  to set, and `floor` is there to colour or filter by. The current floor's cloud is the one already built for
+  `/strataslam/floor_cloud`; another floor's is rebuilt only when its keyframes changed since its last cloud, and all
+  of them after the final optimization. Built while someone listens, within the time share the floor cloud already
+  had, and thinned evenly to 1.5 million points.
+- **`/strataslam/camera/keypoints_image`** and **`/strataslam/camera/depth_used`** (`sensor_msgs/Image`): the camera
+  view's image with each keypoint painted in the colour of its use, and its depth. `CameraView` stays for the live
+  view, which shows a keypoint's class under the mouse.
+- **`/strataslam/floor_cloud` carries the data's time**, that of the latest state published.
+- **`config/strataslam.rviz`** is installed with the package.
+
+**Where an arrow ends.** The map records the first keyframe on the floor reached. In a ride the odometry did not
+see, with the tracking lost in the cabin, that keyframe can be one taken in the cabin, still at the height it left
+(a simulated ride: the first two keyframes of the floor reached lay 2.9 m under it). The arrow then ends at the first
+keyframe after it on that floor that is at least half the measured height from the departure. The message keeps the
+keyframe the map records.
+
+**Without the map frame.** With `output.publish_tf: false` the `map` frame is another node's (ADR-0075), so the
+markers and the map's cloud, which are in it, are not published. The transitions are: their ends are in `floor_<k>`.
+
+**What it does not change.** The pipeline: the node only publishes more. The map of a recorded elevator run of the
+Summit XL (two floors, 2781 keyframes) is identical, file by file, to the one of the release before. The floors'
+placement is still the live estimate (ADR-0075); the fused building is `strataslam fuse`'s.
+
+**Left out.** A topic per floor, to hide one floor in a viewer: `floor` filters a cloud in Foxglove and
+PlotJuggler, and the live view has its layers. Layouts for Foxglove and PlotJuggler: a PlotJuggler layout names the
+recording it was made on, and none was tried in Foxglove.
+
+**Evidence.** The recorded run above, its viewer topics recorded and played back: RViz2 with the shipped
+configuration draws both floors in their colours, the paths in white (from above too, through the building drawn
+see-through), the two rides as arrows with their labels and the robot; PlotJuggler 4 draws the same cloud by `rgb`
+and by `floor`, and the paths as white bands with black borders, on its white background and on the cloud; the live
+view marks both rides from the topic, as it did from the log.
+
+**Tests.** `test_standard_views.cpp` (the message builders): the map's cloud with its fields, placement, colours
+with and without a camera, thinning and a floor not placed yet; the markers with a second visit of a floor not
+joined to the first; the arrow's end in a cabin; the keypoints' image in colour, in grey, without an image and at
+the image's edge. `test_standard_topics.py` runs the node on a simulated bag of two identical floors and an elevator:
+the transition as a message, the markers, the map's cloud with both floors, the floor's cloud at the data's time and
+the two images. `test_tf_tree.py`: the map's cloud and the markers in `map`, and neither with `publish_tf: false`.
+`test_color_encodings.py`: the plain image has the camera's colours in every encoding, and greys from a mono camera.
+`test_viewer.py` and `test_live_view.py`: the live view marks a transition from the message, with or without a
+measured height, and no longer from the log.
+
+## ADR-0097 · RViz2 and PlotJuggler show what the live view shows
+
+ADR-0096 published the building in standard types, but RViz2 and PlotJuggler still fell short of the live view. A
+PlotJuggler layout had to be composed by hand and named the recording it was made on. The paths under a floor's
+ceiling did not show from above, and nothing marked the robot. A transition was one arrow from end to end: seen from
+above, a ride looked like a move along the floor. The floors were placed as the odometry entered them until the end,
+while the live view opened the fused building once the map was saved. A bag read with `bag:=` ran before a viewer
+started apart could listen. And the level line coloured by floor, the barometer and the IMU were the live view's alone.
+
+**Decision.** The node publishes what a view needs, and the package ships the views:
+
+- **`/strataslam/robot`** (`MarkerArray`, latched): the live view's robot, a ball where it is, a pole to above the
+  building's top (99 % of the building cloud's points under it, or a storey above the highest keyframe), and there an
+  arrowhead pointing where it faces with a dark outline. Seen from above it covers everything under it. Its length is
+  4 % of the building's side, and at least 1.5 m (the live view's share), so it shows with the whole building in view.
+  At most ten times a second, while someone listens.
+- **`/strataslam/top_view`** (`MarkerArray`, latched): the paths and transitions of `/strataslam/markers` lifted to
+  that top, for a view from above. Its transitions are flat there, and drawn at the robot's scale.
+- **A transition goes up or down, then across**: an arrow from where it left straight to the height it reached, a
+  line from there to where it arrived, a ball at each end and the label above. The arrow is given by two points: given
+  by a pose and a length, PlotJuggler 4.2 widened its shaft with its length.
+- **`/strataslam/level`** (`strataslam_msgs/LevelLine`): the live view's level line. The robot's height in the series
+  of the floor it is on (`floors[k]`, one per floor found), in `transition` while it changes floor, NaN in the others.
+  The sample where it changes series is in both, so the line goes on. The barometer's height is offset to the robot's
+  at its first reading. Plotted as they are, the series draw each floor in its colour. A plot cannot derive them
+  itself: PlotJuggler does not restore a series a script derives, when a layout opens before the stream sends data.
+  It then drops the layout's whole plot tab. With one series per floor found, the legend lists the floors found.
+- **`/strataslam/imu`** (`sensor_msgs/Imu`): the IMU the SLAM uses, as it came, while someone listens. With `bag:=`
+  the node reads the bag itself and no topic carries it otherwise.
+- **`/strataslam/map_cloud`'s `rgb` is always the floor's colour**, the live view's default. The camera's colours
+  (`fusion.colorize_cloud`) go to **`/strataslam/map_cloud_camera`**, built only while someone listens. PlotJuggler
+  colours a cloud by RGB only from the field `rgb`, and RViz2 likewise. With the camera's colours in it the building
+  was grey wherever no image saw it, and the floors could not be told apart.
+- **At the end of a bag, the building is shown fused.** With a viewer on the building, the node fuses the floors once
+  the map is saved, in memory (`fuse`; written only with `output.fuse_on_save`). It then publishes the cloud, the
+  markers, the top view and the robot once more as the fusion places the floors (`view_placement`). The TF tree keeps
+  the live placement: a localizer or a navigation stack on `map` sees no jump, and the map's files keep the odometry's
+  (ADR-0064). Only at the end of a bag: a map saved in the middle of a live run leaves the views live.
+- **The node waits for any viewer.** With `wait_for_viewer_s` the bag starts once anyone listens to the odometry, the
+  floor state, a cloud or the building, then a second more (a viewer subscribes to its topics one by one). It waited
+  for the live view's odometry only.
+- **Launch.** `rviz:=true` opens RViz2 with the package's configuration and waits for it. When the SLAM ends the
+  window stays; closing it ends the launch, and closing it while the SLAM runs leaves the SLAM running.
+  `wait_for_viewer:=true` waits up to 60 s for a viewer started apart.
+- **`config/strataslam.pj4.xml`**, PlotJuggler 4's layout, written by `scripts/make_pj4_layout.py`. It is bound to the
+  ROS 2 Topic Subscriber with the node's topics, so opening it starts the stream with no dialog: PlotJuggler
+  subscribes to a topic only once a view shows it. One tab, as the live view: the 3D building with its paths,
+  transitions, the scan, the camera's depth and the robot; a top view; the level line; the IMU; the log; the camera's
+  two images. The RViz2 configuration gains the robot, the top view (off, for its saved view **Top**), the camera's
+  colours (off) and the camera's images in panels.
+
+**Left out.** RViz2 draws no plot nor log: the level line and the IMU are in PlotJuggler's layout. PlotJuggler 4.2
+keeps no name of its own for a curve (a layout's `name` is dropped), so its legend shows each curve's path. A
+namespace is not in the shipped configurations, which name `/strataslam/...`.
+
+**Evidence.** The Summit XL's elevator run, public (LiDAR, IMU, barometer) and with its camera, read with `bag:=`:
+- PlotJuggler opened with the layout before the launch subscribed to every topic, and the bag started then. It drew
+  the building by floor, the path from above, the robot, the scan, the level line by floor with both rides in cyan
+  and the barometer, the IMU, the log and the two images. It ended on the two floors aligned by the fusion.
+- RViz2 with `rviz:=true` drew the same 3D, the two rides as vertical arrows with their labels, the camera's images
+  in panels, and the fused building at the end.
+- The fusion rejected one ride's constraint as an outlier and said so in the log, as `strataslam fuse` does.
+
+**Tests.** `test_standard_views.cpp`:
+- a transition up, down, flat and arriving aside;
+- the top view lifted and scaled;
+- the robot with and without a heading, and above or under the top;
+- the mark's size, and the cloud's top without stray points;
+- the level line's series, its joins, a floor not counted yet and a lost state;
+- the map's cloud by floor and with the camera's colours.
+
+`test_standard_topics.py` on the simulated two-floor building checks:
+- the transition's vertical arrow;
+- the building fused at the end, with the log line;
+- the robot's pole above the cloud;
+- the top view at one height above it;
+- the level line by floor, joined at the ride;
+- the IMU as it came, with gravity in it.
+
+`test_viewer_configs.py`: the layout is its generator's; it subscribes to every topic it draws; every topic of both
+configurations is one the node publishes. `test_viewer.py`: closing RViz2 ends the launch only after the SLAM.
+
+## ADR-0098 · A ride the odometry did not see is closed on the keyframe after it
+
+In a ride the odometry did not see, the tracking is lost in the cabin. An elevator's camera faces closed doors and the
+LiDAR a box, and a session opens with its floor pending. Its keyframes are taken in the cabin, before the ride or
+during it, as high as the odometry left them. When the ride ends, the frontend restarts raised by the height the
+barometer or the IMU measured (ADR-0086). The pending keyframes go to the floor reached, and the transition was closed
+on the first of them. Its relative pose (`transition_relative`) takes the measured height in place of the
+odometry's, because the odometry did not see it. So it put that keyframe a whole ride over the keyframe before the
+ride, although it was taken at the bottom. The floor's own frame, which starts at that keyframe, put the keyframes
+after the restart a ride higher still. The climb was counted twice:
+- `strataslam fuse` placed the floor reached a ride over its level, with no warning. On the simulated S05 (two floors
+  3 m apart, a barometer) the upper floor stood at 5.9 m; on the node's run of it, at 5.7 m.
+- Each keyframe of the floor in its own frame was right; the live placement (`map -> floor_<k>`, ADR-0075) and the
+  scenarios' metrics, which read it, were right too.
+- The live view drew the arrow of such a ride ending in the cabin (ADR-0096: "the first two keyframes of the floor
+  reached lay 2.9 m under it").
+
+**Decision.** When the arrival's restart raised the odometry by a measured height, the pending keyframes still join
+the floor reached, where their own frame has them. The transition, and the floor's level (the keyframe a later visit
+is levelled on, `level_kf`), wait for the first keyframe after the restart: the arrival, at the height the ride
+measured. A ride the odometry tracked, and a ride without a session pending, are closed as before.
+
+**Evidence.** S05 and S06, before and after:
+- the keyframe after the ride stands 0.02 m over the one before (a 2.95 m ride), then as high as the ride measured;
+- the fused upper floor stands 2.95 m over its level, then where the map's own placement has it.
+
+S15 (an elevator up three floors, then stairs down) is the same before and after: it has no session pending at the
+ride's end. Its fusion and its map's placement differ by up to 0.9 m on the upper floors for another reason: each
+flight of its stairs is measured 0.2 m short of its 3 m, and the fusion follows those measurements. That is left for
+its own decision.
+
+**Tests.** `scenario_test.cpp`, `ARideTheOdometryDidNotSeeIsCountedOnce`, on S05, S06 and S15:
+- every elevator's keyframe after the ride stands, in the saved building, `delta_z` over the one before;
+- with one ride between two floors, the fusion places the upper floor where the map does.
+
+It fails on the code before: in S05 the arrival keyframe stood 0.02 m over the departure, against 2.95 m.
