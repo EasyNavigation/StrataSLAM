@@ -156,6 +156,26 @@ def test_eval_refuses_an_unfused_floor_without_placement(tmp_path: Path, capsys:
         assert '"fused": 1.0' in capsys.readouterr().out
 
 
+def test_eval_counts_a_loop_between_the_wrong_places_of_one_floor(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Both ends on floor 0 (the floor labels see nothing wrong), but the loop measured the place 3 m away.
+    root = two_floor_map(tmp_path / "map", "{theta: 1.5707963267948966, t: [0, 0, 4]}")
+    gt = two_floor_truth(tmp_path / "gt")
+    head = "type,from,to,measurement,info_dim,information\n"
+    info = ";".join(["1"] * 21)
+    right = "loop,0,2,2;0;0;0;0;0;1,6," + info + "\n"  # keyframe 2 is 2 m ahead of keyframe 0, same heading
+    (root / "floor_000" / "edges.csv").write_text(head + right)
+    assert cli.main(["eval", str(root), "--gt", str(gt), "--json"]) == 0
+    out = capsys.readouterr().out
+    assert '"false_loops": 0.0' in out and '"loops_checked": 1.0' in out
+    (root / "floor_000" / "edges.csv").write_text(head + right + "loop,0,3,0;1;0;0;0;0;1,6," + info + "\n")
+    assert cli.main(["eval", str(root), "--gt", str(gt), "--json"]) == 0
+    out = capsys.readouterr().out
+    assert '"false_loops": 1.0' in out
+    worst = float(out.split('"loop_err_worst_m": ')[1].split(",")[0].split("}")[0])
+    assert worst == pytest.approx(3.0)
+
+
 def test_parser_covers_every_command() -> None:
     p = cli.build_parser()
     for argv in (["doctor", "p.yaml", "--bag", "b", "--json"], ["map", "p.yaml"], ["fuse", "m", "--anchors", "a.yaml"],

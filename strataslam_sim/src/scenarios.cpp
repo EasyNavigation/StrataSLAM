@@ -498,12 +498,12 @@ constexpr double kMinMapCoverage = 0.90;
 /// ends carry.
 constexpr double kFalseLoopM = 1.0;
 constexpr double kFalseLoopDeg = 10.0;
-/// Bounds on where the live map places each floor against the building (ADR-0099). The worst right
-/// placement over 10 seeds of every scenario was 0.6 m, 1.7 deg and 0.38 m in height (S13's long
-/// gentle ramp); the misplacements the audit showed passing were metres, tens of degrees or a whole
-/// level. Half a metre is a sixth of a storey: no level is mistaken within it.
+/// Bounds on where the live map places each floor against the building (ADR-0099). Over 20 seeds of
+/// every multi-floor scenario the right placements turned by 0.6 +- 0.5 deg (worst 3.0 deg, S06) and
+/// the wrong ones by 89 deg or more; the misplacements the audit showed passing were metres, tens of
+/// degrees or a whole level. Half a metre is a sixth of a storey: no level is mistaken within it.
 constexpr double kPlacementM = 1.0;
-constexpr double kPlacementDeg = 3.0;
+constexpr double kPlacementDeg = 5.0;
 constexpr double kPlacementHeightM = 0.5;
 
 /// A named value of a scenario report; throws if the name is missing (never read values by

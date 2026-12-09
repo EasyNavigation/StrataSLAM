@@ -178,6 +178,17 @@ def cmd_eval(args: argparse.Namespace) -> int:
               "are both in the same time base?", file=sys.stderr)
         return 1
     metrics.update({"ate_rmse_m": a.rmse, "ate_max_m": a.max, "keyframes": float(len(est)), "fused": float(bool(fused))})
+    # Each loop against the true relative pose of its ends: a loop between the right floors can still join the wrong
+    # places (an alias, a symmetric corridor), which the floor labels below cannot see (audit TEST-02).
+    stamp_of = {int(row[0]): row[1] * 1e-9 for f in manifest["floors"] for row in mapio.read_keyframes(root / f["dir"])}
+    measured = [(stamp_of[e["from"]], stamp_of[e["to"]], np.asarray(e["measurement"]))
+                for f in manifest["floors"] for e in mapio.read_edges(root / f["dir"])
+                if e["type"] == "loop" and e["from"] in stamp_of and e["to"] in stamp_of and len(e["measurement"]) == 7]
+    errors = evaluation.loop_errors(measured, gt)
+    if errors:
+        metrics.update({"loops_checked": float(len(errors)), "false_loops": float(evaluation.false_loops(errors)),
+                        "loop_err_worst_m": max(e[0] for e in errors),
+                        "loop_err_worst_deg": max(e[1] for e in errors)})
     floors_csv = Path(args.gt) / "floors.csv"
     if floors_csv.exists():
         truth = np.loadtxt(floors_csv, delimiter=",", skiprows=1, ndmin=2)

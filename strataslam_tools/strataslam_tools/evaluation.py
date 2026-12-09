@@ -173,6 +173,34 @@ def collapse_rate(loops: list[tuple[int, int]]) -> float:
     return bad / len(loops)
 
 
+# A loop is false when its measurement is a metre or ten degrees away from the true relative pose of its ends: the
+# same bounds as the scenarios' (ADR-0099, `kFalseLoopM`, `kFalseLoopDeg` in strataslam_sim/src/scenarios.cpp).
+FALSE_LOOP_M = 1.0
+FALSE_LOOP_DEG = 10.0
+
+
+def loop_errors(loops: list[tuple[float, float, Array]], gt: Array) -> list[tuple[float, float]]:
+    """Per loop ``(t_from, t_to, measurement)`` with the measurement ``[x, y, z, qx, qy, qz, qw]`` of the pose of
+    ``to`` in ``from``: (translation m, rotation deg) from the ground truth's relative pose. Loops with an end outside
+    the ground truth are left out. The ground truth must be of the base frame the keyframes are of."""
+    out = []
+    for ta, tb, meas in loops:
+        a, b = interpolate(gt, ta), interpolate(gt, tb)
+        if a is None or b is None:
+            continue
+        R_rel = a[1].T @ b[1]
+        t_rel = a[1].T @ (b[0] - a[0])
+        R_m = quat_to_rot(np.asarray(meas[3:7], dtype=np.float64))
+        dt = float(np.linalg.norm(np.asarray(meas[:3], dtype=np.float64) - t_rel))
+        dr = float(np.linalg.norm(rot_to_vec(R_rel.T @ R_m))) * 180 / math.pi
+        out.append((dt, dr))
+    return out
+
+
+def false_loops(errors: list[tuple[float, float]]) -> int:
+    return sum(1 for dt, dr in errors if not (dt <= FALSE_LOOP_M and dr <= FALSE_LOOP_DEG))
+
+
 def floor_height_errors(est_z: dict[int, list[float]], true_z: dict[int, float]) -> dict[int, float]:
     return {f: abs(float(np.mean(z)) - true_z[f]) for f, z in est_z.items() if f in true_z and z}
 

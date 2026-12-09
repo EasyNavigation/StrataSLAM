@@ -321,7 +321,7 @@ TEST(Scenario, AFloorPlacedWrongFailsTheCriteria) {
                                      {"one level up", 0, 0, 0, 3.0},
                                      {"x +3, y +5, z +1.2, yaw 90", M_PI / 2, 3, 5, 1.2},
                                      {"x +1.5 m", 0, 1.5, 0, 0},
-                                     {"yaw 5 deg", 5 * M_PI / 180, 0, 0, 0},
+                                     {"yaw 8 deg", 8 * M_PI / 180, 0, 0, 0},
                                      {"z +0.7 m", 0, 0, 0, 0.7}};
   for (const Shift& s : shifts) {
     ScenarioResult bad = r;

@@ -2267,9 +2267,10 @@ deskew could each be removed without any test failing (mutants M12, M13, M14, M1
 - **the levels**: how many the trajectory stands on (`true_levels`).
 
 And every scenario requires: one floor per level, no false loop, and, with more than one floor, the live placement
-within 1 m, 3 degrees and 0.5 m in height. Those bounds stand over the worst right run of 10 seeds of every
-scenario (0.6 m, 1.7 degrees and 0.38 m, all on S13's long gentle ramp; the worst right loop 0.54 m and 4.3
-degrees, a camera's loop in S06) and under the misplacements the audit showed passing. A map that declares a ride
+within 1 m, 5 degrees and 0.5 m in height. Over 20 seeds of every multi-floor scenario the right placements turned
+by 0.6 +- 0.5 degrees (worst 3.0, S06) and stood 0.2 +- 0.2 m off (worst 0.7 m and 0.7 m in height, S15's
+stairs), the wrong ones 89 degrees round and 12 m away or more; the worst right loop was 0.54 m and 4.3 degrees (a
+camera's loop, S06). The bounds sit between, under the misplacements the audit showed passing. A map that declares a ride
 Unknown (S07: no sensor saw it) is not judged on its live placement: the fusion places those floors, and S07 judges
 the fusion. S15 keeps 0.75 m in height, its own floor-height bound, while its stairs are measured 0.2 m short a
 flight (audit ORQ-02).
@@ -2283,10 +2284,32 @@ Unit tests cover the five mutants:
 - the fusion corrects by the structure a transition's heading that is 0.1 rad off and loose, to half a degree;
 - a spinning LiDAR moving at 2 m/s and turning at 0.6 rad/s is deskewed: 0.003 m of error, 0.084 m without.
 
-**Consequences.** The new criteria fail runs that passed before, as they should. Over seeds 1001-1020 they fail
-RESULTS_PLACEHOLDER
+`strataslam eval` checks the loops of a real map the same way when its ground truth is of the base frame: each
+loop's measurement (`edges.csv`) against the true relative pose of its ends, reported as `false_loops`,
+`loops_checked` and the worst loop's error, with the same bounds. Its ATE already placed every floor where the map
+put it and aligned the building once.
+
+**Consequences.** The new criteria fail runs that passed before, as they should. Over seeds 1001-1020 (320 runs)
+292 pass. No run has a false loop, and every one has one floor per level. Of the 28 failures:
+- 16 are a floor first opened in a new session, after the tracking was lost on a ramp, that the live map places
+  about 90 degrees round and 12 to 46 m away (S08 1001, 1009, 1010, 1018, 1020; S13 1005, 1006, 1011, 1013; S16 1001,
+  1010; S17 1003, 1005, 1006, 1011, 1013), and one floor placed 1.5 m low after an elevator (S11 1005). The ATE and
+  the old criteria passed them: it is a defect of the live placement (audit ORQ-03), for C-04 and C-07;
+- 11 failed the old criteria already: S07's fused translation over its 0.10 m (7 seeds), S17's floor height
+  (1010, 1012, 1015) and S15 1010, a level 3 m off.
+
+The audit asked that S07, S13, S15 and S17 pass or fail with a margin of 2 sigma over 20 seeds. The new metrics do:
+the right and the wrong placements of S13 and S17 stand 4 sigma or more from their bounds. Four checks do not, and
+they measure the SLAM, not the metric: S15's placement height (0.46 +- 0.17 m against 0.75 m, the stairs measured
+short), S07's fused translation (0.06 +- 0.02 m passing and 0.13 +- 0.03 m failing against 0.10 m), S17's floor
+height (failing from 0.26 to 1.16 m) and S13's (one seed at 0.251 against 0.25 m). They are judged again after C-04
+and C-07; the bounds are not loosened to hide them. The nightly baseline (`docs/seeds_baseline.json`) records the
+pass rates of this run, so that a fix can only raise them: S08 0.75, S13 0.80, S16 0.90 and S17 0.60 hold the
+misplaced floors above.
 
 **Tests.** `scenario_test.cpp`, `AFloorPlacedWrongFailsTheCriteria`: S05 passes; its upper floor moved by each of
-the audit's perturbations (3 m, 5 m, 1.2 m up, 90 degrees, a level up, all of them) and by 1.5 m, 5 degrees and
+the audit's perturbations (3 m, 5 m, 1.2 m up, 90 degrees, a level up, all of them) and by 1.5 m, 8 degrees and
 0.7 m in height fails, and the same result untouched still passes. The five mutants were each checked against the
-unit tests: each is killed by its own test, and the code without a mutant passes them all.
+unit tests: each is killed by its own test, and the code without a mutant passes them all. `test_evaluation.py`
+and `test_cli_tools.py` check the loop test of `strataslam eval`: a loop 3 m off or turned the other way is false, a
+right one is not, and a loop between the wrong places of one floor is counted.

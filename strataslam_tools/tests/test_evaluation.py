@@ -107,3 +107,23 @@ def test_ate_without_matched_poses_is_undefined_not_zero() -> None:
     est[:, 0] += 1000.0
     a = ev.ate(est, gt, "se3")
     assert a.n == 0 and math.isnan(a.rmse)
+
+
+def test_a_loop_is_judged_by_the_true_relative_pose_of_its_ends() -> None:
+    # The robot drives 10 m along x turning 90 degrees on the way: a loop from t=0 to t=10 measures (10, 0, 0) and a
+    # quarter turn.
+    gt = np.asarray([[t, t, 0.0, 0.0, 0, 0, math.sin(t / 10 * math.pi / 4), math.cos(t / 10 * math.pi / 4)]
+                     for t in np.linspace(0, 10, 11)])
+    right = np.asarray([10.0, 0, 0, 0, 0, math.sin(math.pi / 4), math.cos(math.pi / 4)])
+    errors = ev.loop_errors([(0.0, 10.0, right)], gt)
+    assert errors[0][0] < 1e-9 and errors[0][1] < 1e-6
+    assert ev.false_loops(errors) == 0
+    # The same place three metres off (a corridor's alias), or turned the other way (a symmetric solution).
+    slid = right.copy()
+    slid[0] -= 3.0
+    turned = np.asarray([10.0, 0, 0, 0, 0, -math.sin(math.pi / 4), math.cos(math.pi / 4)])
+    errors = ev.loop_errors([(0.0, 10.0, slid), (0.0, 10.0, turned), (0.0, 10.0, right)], gt)
+    assert errors[0][0] == pytest.approx(3.0) and errors[1][1] == pytest.approx(180.0)
+    assert ev.false_loops(errors) == 2
+    # A loop with an end outside the ground truth is not judged.
+    assert ev.loop_errors([(0.0, 12.0, right)], gt) == []
