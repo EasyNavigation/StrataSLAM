@@ -63,18 +63,24 @@ class FloorGraph {
   /// `bridge_blind_s`: how long the odometry was blind between the two (seconds); unknown, the
   /// time between the keyframes. `bridge_travel_m`: how far the odometry carried the body between
   /// them, horizontally (none: not known, nothing added).
-  void add_keyframe(KeyframeId id, Timestamp stamp, SessionId session,
-                    const gtsam::Pose3& T_floor_base, std::optional<KeyframeId> odom_from,
-                    const gtsam::Pose3& odom_rel, double noise_scale,
-                    std::optional<KeyframeId> bridge_from,
-                    std::optional<double> baro_dz = std::nullopt,
-                    std::optional<double> bridge_blind_s = std::nullopt,
-                    std::optional<double> bridge_travel_m = std::nullopt);
-  /// Gravity-attitude prior on one keyframe: `up_body` is the measured unit up direction.
-  void add_gravity(KeyframeId id, const Eigen::Vector3d& up_body, double sigma_rad);
+  ///
+  /// Every change to the graph is one step (ADR-0100): a measurement that is not finite is refused
+  /// before anything changes (a non-finite `baro_dz` drops only its own factor), and an update the
+  /// solver throws on, or one that leaves a pose non-finite, is undone. On an error the keyframe is
+  /// not in the graph and the graph is as it was.
+  Result<void> add_keyframe(KeyframeId id, Timestamp stamp, SessionId session,
+                            const gtsam::Pose3& T_floor_base, std::optional<KeyframeId> odom_from,
+                            const gtsam::Pose3& odom_rel, double noise_scale,
+                            std::optional<KeyframeId> bridge_from,
+                            std::optional<double> baro_dz = std::nullopt,
+                            std::optional<double> bridge_blind_s = std::nullopt,
+                            std::optional<double> bridge_travel_m = std::nullopt);
+  /// Gravity-attitude prior on one keyframe: `up_body` is the measured up direction (any length
+  /// but zero; refused when zero or not finite).
+  Result<void> add_gravity(KeyframeId id, const Eigen::Vector3d& up_body, double sigma_rad);
   /// Planar mode: the keyframe's base stays on the floor's plane (height 0 in the floor frame) with
   /// `up_body` up.
-  void add_plane(KeyframeId id, const Eigen::Vector3d& up_body);
+  Result<void> add_plane(KeyframeId id, const Eigen::Vector3d& up_body);
   /// Loop closure measurement T_from_to between two keyframes of this floor.
   Result<void> add_loop(KeyframeId from, KeyframeId to, const gtsam::Pose3& T_from_to,
                         bool check_consistency);
@@ -88,13 +94,21 @@ class FloorGraph {
   void sort_by_stamp();                          ///< after keyframes were inserted out of order
   const Node& node(KeyframeId id) const { return nodes_.at(id); }
 
-  /// Full Levenberg-Marquardt optimization of the stored graph; refreshes the estimates.
-  void optimize_batch();
+  /// Full Levenberg-Marquardt optimization of the stored graph; refreshes the estimates. On a
+  /// failure (the solver throws or returns a non-finite pose) the estimates stay as they were.
+  Result<void> optimize_batch();
 
   std::vector<EdgeRecord> edge_records() const { return edges_; }
 
  private:
-  void rebuild_isam();
+  /// A new ISAM2 over the whole graph, linearized at the current estimate; `refresh_estimate`
+  /// takes its solution as the estimate.
+  void rebuild_isam(bool refresh_estimate = true);
+  /// Adds `factors` (and the new `values`) to the graph and to ISAM2 as one step: if ISAM2 throws,
+  /// or the estimate it returns is not finite, the graph and the estimate are put back and ISAM2
+  /// is rebuilt from them. `relinearize` extra ISAM2 iterations after the update.
+  Result<void> commit(const gtsam::NonlinearFactorGraph& factors, const gtsam::Values& values,
+                      int relinearize = 0);
   /// Rotation and translation sigmas of a bridge from `from` to a keyframe at `stamp` of `session`,
   /// the odometry blind for `blind_s` between them (unknown: the whole time between them).
   std::pair<double, double> bridge_sigmas(KeyframeId from, Timestamp stamp, SessionId session,

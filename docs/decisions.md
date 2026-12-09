@@ -2313,3 +2313,59 @@ the audit's perturbations (3 m, 5 m, 1.2 m up, 90 degrees, a level up, all of th
 unit tests: each is killed by its own test, and the code without a mutant passes them all. `test_evaluation.py`
 and `test_cli_tools.py` check the loop test of `strataslam eval`: a loop 3 m off or turned the other way is false, a
 right one is not, and a loop between the wrong places of one floor is counted.
+
+## ADR-0100 · A bad sample costs that sample, not the session
+
+An audit (2026-12-08: FUS-13, ROB-03, ROB-05, ROB-17, FUS-07) fed the pipeline one bad input in the middle of a
+clean drive. One NaN IMU sample left the learned mounting and the pose NaN for good, the keyframes stopped and the
+floor state still said "on_floor". One barometer reading of 0 Pa, NaN or a negative pressure left the filtered
+height NaN; every keyframe after it threw inside ISAM2 and so did `finalize`: no map of the whole session. An
+update ISAM2 threw on left the floor graph half changed (the node, its edge and its factor recorded, ISAM2 without
+them), and every later update of that floor threw as well. A NaN loop passed the Mahalanobis gate (`m2 > chi2` is
+false for NaN). A camera frame whose depth or colour was shorter than its width and height said was read past its
+end. And an IMU or a barometer that stopped left its last gravity and height in use for the rest of the session.
+
+**Decision.**
+- **Inputs are checked where they enter `SlamSystem`**, and a refused one is dropped and counted by cause
+  (`SlamSystem::input_rejections()`, a warning at the first, tenth, hundredth... of each):
+  - IMU: finite, |accel| < 1000 m/s^2 (100 g) and |gyro| < 100 rad/s, far beyond any sensor's range;
+  - barometer (rover and base station): finite and within 30-120 kPa (9 km up to beyond any sea-level record; a
+    pressure in hPa falls outside);
+  - odometry: a finite pose;
+  - camera: depth and colour of the size they say, intrinsics and keypoints finite;
+  - LiDAR: the points that are not finite are taken out of the scan, with their time offsets;
+  - every stream: a stamp after the previous one received (repeated or backward stamps are dropped; the previous
+    is the last received, kept or not, so a single stamp that jumps costs one more sample, not the stream). The
+    odometry keeps its rule: after the last pose kept, which its interpolation needs.
+- **A frontend pose that is not finite is a tracking loss**, not a pose.
+- **`BaroFilter` ignores a pressure that is not plausible** itself, so that no caller can poison it.
+- **Every change to a floor graph is one step.** `FloorGraph` checks a keyframe's pose, its odometry step and its
+  noise before changing anything; a non-finite barometric height difference drops its own factor only; a gravity or
+  plane direction that is zero or not finite is refused; a loop that is not finite is refused, and the gate is
+  written `!(m2 <= chi2)`. The update itself goes through `commit`: if ISAM2 throws, or returns a pose that is not
+  finite, the graph and the estimate are put back and ISAM2 is rebuilt from them. `add_keyframe`, `add_gravity`,
+  `add_plane` and `optimize_batch` return a `Result`; a batch optimization that fails keeps the incremental
+  estimate. The backend removes a refused keyframe from its registry (and a floor graph made for it), and
+  `SlamSystem` does not make it: its id goes to the next one. A refused gravity prior is logged, its keyframe kept.
+- **Gravity and height are used while fresh.** At each frame the pipeline notes whether the IMU and the barometer
+  sent since the previous one, on the frame's clock (a sensor's own clock may be another). The IMU's gravity bounds
+  the frontend's attitude and becomes a keyframe's attitude prior only within 1 s of its last sample; the
+  barometer's height goes to a keyframe and to the floor manager only within 2 s. Before, a barometer that stopped
+  before an elevator left the manager reading no change of height through the ride.
+- **The node publishes no pose that is not finite** (the odometry and the floor's correction), with an error
+  message; after the checks above it cannot happen, so the message asks for a report. The counters reach
+  `/diagnostics` with C-14.
+
+**Consequences.** The audit's hostile inputs (`robustness_test.cpp`, its harness ported) now cost only themselves:
+the pose stays finite, the keyframes and the final pose are those of the clean drive (within 2 cm), and the map is
+written. Clean data is unchanged: the 20 seeds of every scenario
+(320 runs, one thread) give the same values as before this change, to the last bit, and the same 292 pass.
+
+**Tests.** `robustness_test.cpp`, 21 tests: the floor graph (a NaN odometry step, barometric step, loop, keyframe; a
+zero gravity vector; an update the solver refuses, rolled back), the barometer filter (an impossible pressure), the
+system (NaN and impossible IMU samples, impossible pressures, a camera frame whose sizes do not match, stamps that do
+not advance, non-finite LiDAR points, a barometer that stops, the counters by cause), the backend (a keyframe the
+graph refuses leaves no trace; one refused on its way from a transition to a floor stays on no floor
+and the others go on) and the checks themselves (`InputChecks.*`). On the code before this change, without
+the counters and the new API, 10 of them fail; the camera, stamp and LiDAR-point cases fail only on their counters:
+the old code read past the buffer or kept the point without a sign that tests can see (only a sanitizer would).

@@ -1339,7 +1339,7 @@ class StrataslamNode : public rclcpp::Node {
     const auto now = std::chrono::steady_clock::now();
     if (pts.empty() || pub.get_subscription_count() == 0 || now < next) return;
     const auto pose = slam_->current_pose_odom();
-    if (!pose) return;
+    if (!pose || !pose->matrix().allFinite()) return;
     next = now + kLivePeriod;
     const gtsam::Pose3 T_odom_sensor = *pose * T_base_sensor;
     const Eigen::Matrix3f R = T_odom_sensor.rotation().matrix().cast<float>();
@@ -1477,7 +1477,17 @@ class StrataslamNode : public rclcpp::Node {
   void publish_state(Timestamp stamp_ns_value) {
     const rclcpp::Time stamp(stamp_ns_value, RCL_ROS_TIME);
     last_stamp_ = stamp_ns_value;
-    const auto pose = slam_->current_pose_odom();
+    // A pose that is not finite is never published (ADR-0100): the core refuses the inputs that
+    // made one, so this is the last guard, and it says so.
+    const auto finite_or_none = [&](std::optional<gtsam::Pose3> p, const char* what) {
+      if (p && !p->matrix().allFinite()) {
+        RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000,
+                              "%s is not finite: not published (a bug: please report it)", what);
+        p.reset();
+      }
+      return p;
+    };
+    const auto pose = finite_or_none(slam_->current_pose_odom(), "the odometry pose");
     const auto st = slam_->floor_status();
     // output.publish_tf: false leaves map and odom to another node (a localizer that owns map ->
     // odom): the SLAM keeps only its own branch floor_<k> -> strataslam_odom.
@@ -1505,7 +1515,7 @@ class StrataslamNode : public rclcpp::Node {
       o.pose.pose.orientation = t.rotation;
       odom_pub_->publish(o);
     }
-    if (const auto fo = slam_->floor_from_odom()) {
+    if (const auto fo = finite_or_none(slam_->floor_from_odom(), "the floor's correction")) {
       const int cur = std::max<int>(
           0, static_cast<int>(slam_->floor_status().floor < 0 ? last_floor_
                                                               : slam_->floor_status().floor));

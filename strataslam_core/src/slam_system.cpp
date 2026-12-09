@@ -15,6 +15,7 @@
 #include "strataslam/mapping/voxel_grid.hpp"
 #include "strataslam/sensors/barometer.hpp"
 #include "strataslam/sensors/imu_mount.hpp"
+#include "strataslam/sensors/input_checks.hpp"
 
 namespace strataslam {
 
@@ -60,6 +61,14 @@ struct SlamSystem::Impl {
   bool imu_silent = false, baro_silent = false;
   double imu_sign = 1.0, imu_scale = 1.0;
   Timestamp imu_frame = 0, baro_frame = 0, watch_start = 0;
+  // Refused inputs (ADR-0100), and the stamp of the previous sample or frame of each stream.
+  InputRejections rejected;
+  std::optional<Timestamp> prev_imu, prev_baro, prev_rgbd, prev_lidar;
+  // The frame time (the frontend's clock) at which the IMU and the barometer last sent: their
+  // gravity and height are used only while fresh (ADR-0100; before, a sensor that stopped left its
+  // last value in use for the rest of the session, audit FUS-07).
+  bool imu_arrived = false, baro_arrived = false;
+  std::optional<Timestamp> imu_fresh_at, baro_fresh_at;
   Timestamp last_fe_stamp =
       0;  // stamp of the last valid frontend pose (rotations for the IMU mounting)
   Timestamp turn_start =
@@ -325,6 +334,47 @@ struct SlamSystem::Impl {
                          gtsam::Point3(r.T_odom_base.x(), r.T_odom_base.y(), 0.0));
     if (last_pose) r.delta = last_pose->between(p);
     r.T_odom_base = p;
+  }
+
+  // ---------------- Input checks (ADR-0100) ----------------
+
+  /// Counts a refused input; warns at the first, the tenth, the hundredth... of each cause.
+  void refuse(size_t& counter, const char* what, size_t n = 1) {
+    const size_t before = counter;
+    counter += n;
+    for (size_t p = 1; p <= counter; p *= 10)
+      if (p > before) {
+        log->log(LogLevel::Warn, strprintf("%s (%zu so far)", what, counter));
+        break;
+      }
+  }
+  /// A stream's stamp after its previous one; the previous is the last received, kept or not, so a
+  /// single stamp that jumps (a clock glitch) costs one more sample, not the stream.
+  static bool advances(std::optional<Timestamp>& prev, Timestamp stamp) {
+    const bool ok = !prev || stamp > *prev;
+    prev = stamp;
+    return ok;
+  }
+  /// At each frame: which of the IMU and the barometer sent since the previous one.
+  void note_fresh(Timestamp stamp) {
+    if (imu_arrived) imu_fresh_at = stamp;
+    if (baro_arrived) baro_fresh_at = stamp;
+    imu_arrived = baro_arrived = false;
+  }
+  static constexpr Timestamp kImuFresh = 1'000'000'000, kBaroFresh = 2'000'000'000;  // ns
+  bool imu_fresh(Timestamp stamp) const {
+    return imu_fresh_at && stamp - *imu_fresh_at <= kImuFresh;
+  }
+  std::optional<double> fresh_baro(Timestamp stamp) const {
+    if (!baro_fresh_at || stamp - *baro_fresh_at > kBaroFresh) return std::nullopt;
+    return baro_h;
+  }
+  /// A frontend pose that is not finite is a tracking loss, not a pose (ADR-0100).
+  void check_frontend(FrontendResult& r) {
+    if (r.valid && !valid_pose(r.T_odom_base)) {
+      r.valid = false;
+      refuse(rejected.frontend_pose, "frontend: pose not finite, taken as a tracking loss");
+    }
   }
 
   // ---------------- IMU, gravity, barometer ----------------
@@ -896,7 +946,9 @@ struct SlamSystem::Impl {
                                        in.floor, dz));
   }
 
-  void insert_keyframe(const FrontendResult& r, std::vector<Eigen::Vector3f> cloud,
+  /// False when the graph refused the keyframe (ADR-0100): it is not made, and its id goes to the
+  /// next one.
+  bool insert_keyframe(const FrontendResult& r, std::vector<Eigen::Vector3f> cloud,
                        const gtsam::Pose3& T_base_sensor, Timestamp stamp,
                        std::optional<VisualKf> vis) {
     KeyframeInput in;
@@ -913,11 +965,13 @@ struct SlamSystem::Impl {
     in.tracking = r.quality.state;
     in.cloud = std::move(cloud);
     in.T_base_sensor = T_base_sensor;
-    in.baro_height = baro_h;
+    in.baro_height = fresh_baro(stamp);
+    const bool imu_now = imu_fresh(stamp);
     // Not on a ground robot whose IMU heading is not learned yet: a TF that has it turned half
     // around reads every tilt backwards, and these priors tilted the floor its keyframes were on
     // (0.6 deg, a 2.5 m drop over 120 m that the odometry did not have).
-    if (cfg.robot.platform != Platform::Ground || imu_learned) in.up_body = quasi_static_up();
+    if (imu_now && (cfg.robot.platform != Platform::Ground || imu_learned))
+      in.up_body = quasi_static_up();
     // In motion, with a calibrated accelerometer, its mean over the last 2 s, looser (ADR-0073).
     // Uncalibrated, its offset (0.5-1.5 deg on recorded hand-held rides) would tilt every floor by
     // that much, where the frontend's 1 deg bound leaves the LiDAR room to find the level (two
@@ -929,7 +983,7 @@ struct SlamSystem::Impl {
     // back over its time constant, a heading-dependent tilt that bent recorded floors by 0.2-0.3 m.
     // The mean has the offset the start was levelled with. Not in a ride the IMU measures (the
     // cabin accelerates), nor on a ground robot whose IMU heading is not learned yet.
-    if (!in.up_body && imu_trusted && accel_bias && !mgr.in_unobserved_transition() &&
+    if (!in.up_body && imu_now && imu_trusted && accel_bias && !mgr.in_unobserved_transition() &&
         (cfg.robot.platform != Platform::Ground || imu_learned))
       if (const auto up = mean_up(2'000'000'000)) {
         in.up_body = (up->normalized() - moving_tilt.offset()).normalized();  // learn_moving_offset
@@ -951,8 +1005,16 @@ struct SlamSystem::Impl {
         open_tr.from != open_tr.to)
       level_arrival(in);
     auto added = backend.add_keyframe(in, odom_from, rel, link);
+    if (!added) {
+      // Before, the keyframe was kept with half of the graph's update in it, and every update of
+      // that floor threw from then on.
+      ++rejected.keyframes;
+      log->log(LogLevel::Error, added.error().message);
+      keyframe_colors.erase(in.id);
+      next_kf = in.id;
+      return false;
+    }
     if (in.floor >= 0 && !level_kf.count(in.floor)) level_kf[in.floor] = in.id;
-    if (!added) log->log(LogLevel::Error, added.error().message);
     kfs.push_back({in.id, stamp, session, in.floor, T_odom_base});
     last_kf = in.id;
     last_kf_pose = T_odom_base;
@@ -984,6 +1046,7 @@ struct SlamSystem::Impl {
     } else {
       transit_kfs.push_back(in.id);
     }
+    return true;
   }
 
   /// A transition that closed on the floor it started on, with continuous tracking, was not a floor
@@ -1328,12 +1391,11 @@ struct SlamSystem::Impl {
     }
     // Fitness, geometry and residual (ADR-0057); the reference residual is kept for the log.
     double ref = -1.0;
-    const bool accepted =
-        have && lidar_loop_accepted(best.quality, best.mean_error, tuning, [&] {
-          const auto r = reference_error(cur, fg);
-          if (r) ref = *r;
-          return r;
-        });
+    const bool accepted = have && lidar_loop_accepted(best.quality, best.mean_error, tuning, [&] {
+                            const auto r = reference_error(cur, fg);
+                            if (r) ref = *r;
+                            return r;
+                          });
     if (debug_channel("LOOPS"))
       log->log(LogLevel::Debug,
                strprintf("loop verify kf %lu -> %lu: fitness=%.3f (min %.3f) mean_error=%.3f (max "
@@ -2099,7 +2161,7 @@ struct SlamSystem::Impl {
       fs.position = r.T_odom_base.translation();
       fs.up_axis = Eigen::Vector3d(r.T_odom_base.rotation().matrix().col(2));
     }
-    fs.baro_height = baro_h;
+    fs.baro_height = fresh_baro(stamp);
     fs.imu_vertical_accel = take_vertical_accel();
     // The floor the last scan saw under a hand-held rig (detect_lift): it tells the device's height
     // from the floor's.
@@ -2118,6 +2180,12 @@ SlamSystem::~SlamSystem() = default;
 void SlamSystem::add_imu(const ImuSample& raw) {
   auto& s = *impl_;
   if (!s.cfg.sensors.imu.enabled) return;
+  // One NaN sample used to leave the mounting and the pose NaN for good (ADR-0100).
+  if (!Impl::advances(s.prev_imu, raw.stamp))
+    return s.refuse(s.rejected.imu_stamp, "IMU: sample not after the previous one, dropped");
+  if (!valid_imu(raw))
+    return s.refuse(s.rejected.imu_invalid, "IMU: sample not finite or out of range, dropped");
+  s.imu_arrived = true;
   // The accelerometer's calibration, in its own frame, before anything reads it (the mounting,
   // the gravity, the vertical acceleration): ADR-0072.
   s.imu_since_frame = true;
@@ -2133,19 +2201,34 @@ void SlamSystem::add_imu(const ImuSample& raw) {
 void SlamSystem::add_baro(const BaroSample& b) {
   auto& s = *impl_;
   if (!s.baro_filter) return;
+  // One reading of 0 Pa used to leave the height NaN and the session without a map (ADR-0100).
+  if (!Impl::advances(s.prev_baro, b.stamp))
+    return s.refuse(s.rejected.baro_stamp, "barometer: sample not after the previous one, dropped");
+  if (!plausible_pressure(b.pressure_pa))
+    return s.refuse(s.rejected.baro_invalid,
+                    "barometer: pressure not finite or outside 30-120 kPa, dropped");
   s.baro_since_frame = true;
+  s.baro_arrived = true;
   s.baro_h = s.baro_filter->update(b.stamp, b.pressure_pa);
 }
 void SlamSystem::add_baro_reference(const BaroSample& b) {
   auto& s = *impl_;
-  if (s.baro_filter) s.baro_filter->set_base_station(b.pressure_pa);
+  if (!s.baro_filter) return;
+  if (!plausible_pressure(b.pressure_pa))
+    return s.refuse(s.rejected.baro_invalid,
+                    "barometer base station: pressure not finite or outside 30-120 kPa, dropped");
+  s.baro_filter->set_base_station(b.pressure_pa);
 }
 
 void SlamSystem::add_odom(const OdomMeasurement& m) {
   auto& s = *impl_;
   if (!s.cfg.sensors.external_odometry.enabled) return;
   if (!s.ext_odom.empty() && m.stamp <= s.ext_odom.back().stamp)
-    return;  // out of order or repeated
+    return s.refuse(
+        s.rejected.odom_stamp,
+        "odometry: pose not after the last one kept (out of order or repeated), dropped");
+  if (!valid_pose(m.pose))
+    return s.refuse(s.rejected.odom_invalid, "odometry: pose not finite, dropped");
   s.ext_odom.push_back(m);
   constexpr Timestamp kKeep = 10'000'000'000;  // ns
   while (s.ext_odom.front().stamp < m.stamp - kKeep) s.ext_odom.pop_front();
@@ -2153,7 +2236,15 @@ void SlamSystem::add_odom(const OdomMeasurement& m) {
 
 void SlamSystem::add_rgbd(const RgbdFrame& f) {
   auto& s = *impl_;
-  if (s.visual_fe && s.modes.odometry != OdometrySource::Camera) {
+  if (!s.visual_fe) return;
+  if (!Impl::advances(s.prev_rgbd, f.stamp))
+    return s.refuse(s.rejected.rgbd_stamp, "camera: frame not after the previous one, dropped");
+  // An image shorter than its size made the depth lookups read past it (ADR-0100).
+  if (!valid_rgbd(f))
+    return s.refuse(s.rejected.rgbd_invalid,
+                    "camera: image sizes that do not match, or intrinsics or keypoints not "
+                    "finite: frame dropped");
+  if (s.modes.odometry != OdometrySource::Camera) {
     // For the LiDAR's keyframes: their keypoints (loop closure candidates), colours and, with a
     // planar scanner, depth. Half a second of them (a bound on memory: colour and depth each).
     constexpr Timestamp kKeepCams = 500'000'000;  // ns
@@ -2161,7 +2252,7 @@ void SlamSystem::add_rgbd(const RgbdFrame& f) {
     while (s.recent_cams.front()->stamp < f.stamp - kKeepCams) s.recent_cams.pop_front();
     return;
   }
-  if (!s.visual_fe || s.modes.odometry != OdometrySource::Camera) return;
+  s.note_fresh(f.stamp);
   if (!s.gravity_done &&
       !s.init_gravity(depth_to_cloud(f.depth, f.K, 4, s.tuning.visual.tracker.depth),
                       s.ext.T_base_camera, f.stamp))
@@ -2179,9 +2270,10 @@ void SlamSystem::add_rgbd(const RgbdFrame& f) {
   if (odom) sf.odom = &*odom;
   if (s.planar())
     sf.up_base = s.plane_up();  // also bounds the tracking's own tilt
-  else if (s.imu_trusted)
+  else if (s.imu_trusted && s.imu_fresh(f.stamp))
     sf.up_base = s.gravity.up();
   FrontendResult r = s.visual_fe->process(sf);
+  s.check_frontend(r);
   s.to_plane(r);
   if (debug_channel("TRACK"))
     s.log->log(
@@ -2215,9 +2307,21 @@ void SlamSystem::add_rgbd(const RgbdFrame& f) {
   }
 }
 
-void SlamSystem::add_lidar(const LidarScan& scan) {
+void SlamSystem::add_lidar(const LidarScan& in_scan) {
   auto& s = *impl_;
   if (!s.lidar_fe || s.modes.odometry != OdometrySource::Lidar) return;
+  if (!Impl::advances(s.prev_lidar, in_scan.stamp))
+    return s.refuse(s.rejected.lidar_stamp, "LiDAR: scan not after the previous one, dropped");
+  // Points that are not finite are taken out (a copy only when there is one).
+  std::optional<LidarScan> cleaned;
+  if (!std::all_of(in_scan.points.begin(), in_scan.points.end(),
+                   [](const Eigen::Vector3f& p) { return p.allFinite(); })) {
+    cleaned = in_scan;
+    s.refuse(s.rejected.lidar_points, "LiDAR: points not finite, taken out of their scans",
+             drop_nonfinite_points(*cleaned));
+  }
+  const LidarScan& scan = cleaned ? *cleaned : in_scan;
+  s.note_fresh(scan.stamp);
   if (!s.gravity_done && !s.init_gravity(scan.points, s.ext.T_base_lidar, scan.stamp))
     return;  // waiting for the IMU to level the start
   s.frame_stamp = scan.stamp;
@@ -2238,7 +2342,7 @@ void SlamSystem::add_lidar(const LidarScan& scan) {
   // around reads every slope backwards, but not steeper: the size of the tilt bounds it until then
   // (out of an elevator cabin the Summit XL's odometry took 7 deg of pitch on the level, a 2.7 m
   // ramp in 55 s, on a bag too short to show the heading).
-  if (!s.planar() && s.imu_trusted) {
+  if (!s.planar() && s.imu_trusted && s.imu_fresh(scan.stamp)) {
     f.up_base = s.gravity.up();
     f.up_tilt_only = s.cfg.robot.platform == Platform::Ground && !s.imu_learned;
   }
@@ -2259,6 +2363,7 @@ void SlamSystem::add_lidar(const LidarScan& scan) {
         (R.inverse() * gtsam::Rot3::Yaw(-s.heading_drift() * turn_s) * R * *raw_turn).matrix());
   }
   FrontendResult r = s.lidar_fe->process(f);
+  s.check_frontend(r);
   if (r.confined) s.last_confined = scan.stamp;
   if (r.valid && !r.confined) {
     s.observe_heading(scan.stamp, r.T_odom_base.rotation());
@@ -2314,8 +2419,10 @@ void SlamSystem::add_lidar(const LidarScan& scan) {
       vis = Impl::VisualKf{obs.keypoints, obs.p_cam, image->first->K, image->second};
     }
     const KeyframeId id = s.next_kf;
-    s.insert_keyframe(r, s.lidar_fe->last_keyframe_cloud(), s.ext.T_base_lidar, scan.stamp, vis);
-    if (!image) return;
+    if (!s.insert_keyframe(r, s.lidar_fe->last_keyframe_cloud(), s.ext.T_base_lidar, scan.stamp,
+                           vis) ||
+        !image)
+      return;
     const RgbdFrame& img = *image->first;
     const gtsam::Pose3& T_base_cam = image->second;
     if (s.cfg.fusion.colorize_cloud && !img.rgb.empty()) {
@@ -2520,6 +2627,7 @@ std::optional<std::vector<KeypointUse>> SlamSystem::keypoint_use() const {
   return s.visual_fe->last_keypoint_use();
 }
 std::optional<double> SlamSystem::baro_height() const { return impl_->baro_h; }
+const InputRejections& SlamSystem::input_rejections() const { return impl_->rejected; }
 std::optional<double> SlamSystem::floor_altitude(FloorId floor) const {
   const auto& s = *impl_;
   if (floor < 0 || static_cast<size_t>(floor) >= s.mgr.num_floors()) return std::nullopt;

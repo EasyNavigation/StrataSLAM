@@ -1,6 +1,7 @@
 #include "strataslam/sensors/barometer.hpp"
 
 #include <cmath>
+#include <limits>
 
 namespace strataslam {
 
@@ -9,6 +10,10 @@ namespace strataslam {
 // Press 2006, eq. 3.29.
 double hypsometric_height(double p_ref_pa, double p_pa, double temperature_k) {
   return kDryAirGasConstant * temperature_k / kStandardGravity * std::log(p_ref_pa / p_pa);
+}
+
+bool plausible_pressure(double pa) {
+  return std::isfinite(pa) && pa >= kMinPressurePa && pa <= kMaxPressurePa;
 }
 
 BaroFilter::BaroFilter(double temperature_k, double settle_time_s)
@@ -21,9 +26,13 @@ void BaroFilter::reset() {
   last_stamp_ = 0;
 }
 
-void BaroFilter::set_base_station(double base_pressure_pa) { base_station_pa_ = base_pressure_pa; }
+void BaroFilter::set_base_station(double base_pressure_pa) {
+  if (plausible_pressure(base_pressure_pa)) base_station_pa_ = base_pressure_pa;
+}
 
 double BaroFilter::update(Timestamp stamp, double pressure_pa) {
+  if (!plausible_pressure(pressure_pa))
+    return height_.value_or(std::numeric_limits<double>::quiet_NaN());
   if (!p_ref_) {
     p_ref_ = pressure_pa;
     base_station_ref_ = base_station_pa_;

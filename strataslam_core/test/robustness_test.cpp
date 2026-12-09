@@ -1,0 +1,564 @@
+// One bad sample must cost that sample, not the session (ADR-0100): non-finite or impossible sensor
+// values, repeated stamps, malformed frames and a factor graph update that fails.
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <limits>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "strataslam/backend/backend.hpp"
+#include "strataslam/backend/floor_graph.hpp"
+#include "strataslam/config/config_loader.hpp"
+#include "strataslam/pipeline/slam_system.hpp"
+#include "strataslam/sensors/barometer.hpp"
+#include "strataslam/sensors/input_checks.hpp"
+
+using namespace strataslam;
+using Eigen::Vector3d;
+
+namespace {
+
+constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+constexpr double kInf = std::numeric_limits<double>::infinity();
+constexpr Timestamp kT0 = 1'000'000'000'000LL;
+constexpr Timestamp kScanDt = 100'000'000, kImuDt = 5'000'000;  // ns
+
+bool finite(const gtsam::Pose3& p) { return p.matrix().allFinite(); }
+
+// ---------------- FloorGraph ----------------
+
+/// A chain of `n` keyframes 1 m apart on one floor graph; `tamper(i, rel, baro_dz)` may spoil the
+/// step into keyframe i. Exceptions are counted, not propagated.
+struct Chain {
+  BackendConfig cfg;
+  FloorGraph g{0, gtsam::Pose3(), cfg};
+  gtsam::Pose3 X;
+  int exceptions = 0;
+  void add(KeyframeId i, gtsam::Pose3 rel, std::optional<double> baro_dz = std::nullopt,
+           double noise_scale = 1.0) {
+    X = X * gtsam::Pose3(gtsam::Rot3(), Vector3d(1, 0, 0));
+    std::optional<KeyframeId> from;
+    if (i > 0) from = i - 1;
+    // The pose the odometry gives is the clean one; `rel` may be the spoiled measurement.
+    try {
+      g.add_keyframe(i, kT0 + static_cast<Timestamp>(i) * kScanDt, 0, i ? X : gtsam::Pose3(), from,
+                     rel, noise_scale, std::nullopt, baro_dz);
+    } catch (const std::exception&) {
+      ++exceptions;
+    }
+  }
+  /// Keyframes 0..n-1, each step clean.
+  void clean(KeyframeId first, KeyframeId last) {
+    for (KeyframeId i = first; i <= last; ++i)
+      add(i, gtsam::Pose3(gtsam::Rot3(), Vector3d(1, 0, 0)));
+  }
+  size_t nonfinite() const {
+    size_t n = 0;
+    for (KeyframeId id : g.keyframe_ids())
+      if (!finite(g.pose(id))) ++n;
+    return n;
+  }
+  /// The graph still takes keyframes and a batch optimization after the event.
+  void expect_usable(KeyframeId next) {
+    const size_t before = g.size();
+    clean(next, next + 4);
+    EXPECT_EQ(exceptions, 0);
+    EXPECT_EQ(g.size(), before + 5);
+    EXPECT_NO_THROW(g.optimize_batch());
+    EXPECT_EQ(nonfinite(), 0u);
+    // The clean keyframes stay where the odometry put them: 1 m apart along x.
+    EXPECT_NEAR(g.pose(next + 4).x() - g.pose(next).x(), 4.0, 1e-3);
+  }
+};
+
+}  // namespace
+
+// A NaN odometry step (a frontend that diverged) is refused: before, ISAM2 threw at that keyframe
+// and at every one after it, and the floor took no keyframe again.
+TEST(FloorGraphRobustness, ANanOdometryStepIsRefusedAndTheFloorGoesOn) {
+  Chain c;
+  c.clean(0, 4);
+  c.add(5, gtsam::Pose3(gtsam::Rot3(), Vector3d(kNaN, 0, 0)));
+  EXPECT_EQ(c.exceptions, 0);
+  EXPECT_FALSE(c.g.has(5));
+  c.clean(6, 9);
+  c.expect_usable(10);
+}
+
+// A NaN barometric height difference (a barometer that read 0 Pa) drops that factor only.
+TEST(FloorGraphRobustness, ANanBarometricStepDropsOnlyItsFactor) {
+  Chain c;
+  c.clean(0, 4);
+  c.add(5, gtsam::Pose3(gtsam::Rot3(), Vector3d(1, 0, 0)), kNaN);
+  EXPECT_EQ(c.exceptions, 0);
+  EXPECT_TRUE(c.g.has(5));
+  c.expect_usable(6);
+}
+
+// A NaN loop measurement is refused with or without the consistency check: before, a NaN
+// Mahalanobis distance passed `m2 > chi2` and the factor broke the graph.
+TEST(FloorGraphRobustness, ANanLoopIsRefused) {
+  Chain c;
+  c.clean(0, 10);
+  const gtsam::Pose3 bad(gtsam::Rot3(), Vector3d(kNaN, 0, 0));
+  for (bool check : {true, false}) {
+    try {
+      EXPECT_FALSE(c.g.add_loop(0, 10, bad, check).ok()) << "check " << check;
+    } catch (const std::exception&) {
+      ++c.exceptions;
+    }
+  }
+  c.expect_usable(11);
+}
+
+// A zero gravity vector (an accelerometer that read nothing) adds no attitude factor.
+TEST(FloorGraphRobustness, AZeroGravityVectorIsSkipped) {
+  Chain c;
+  c.clean(0, 5);
+  for (const Vector3d& up : {Vector3d(Vector3d::Zero()), Vector3d(kNaN, 0, 1)}) {
+    try {
+      c.g.add_gravity(5, up, 0.01);
+      c.g.add_plane(5, up);
+    } catch (const std::exception&) {
+      ++c.exceptions;
+    }
+  }
+  c.expect_usable(6);
+}
+
+// An update that ISAM2 cannot solve (a step whose weight underflows to zero leaves the new keyframe
+// undetermined) is undone: the graph is as it was and takes the next keyframes.
+TEST(FloorGraphRobustness, AnUpdateTheSolverRefusesIsRolledBack) {
+  Chain c;
+  c.clean(0, 4);
+  const auto edges = c.g.edge_records().size();
+  const double x4 = c.g.pose(4).x();
+  c.add(5, gtsam::Pose3(gtsam::Rot3(), Vector3d(1, 0, 0)), std::nullopt, 1e300);
+  EXPECT_EQ(c.exceptions, 0);
+  EXPECT_FALSE(c.g.has(5));
+  EXPECT_EQ(c.g.edge_records().size(), edges);
+  EXPECT_NEAR(c.g.pose(4).x(), x4, 1e-9);
+  // Keyframe 6 has no predecessor in the graph now: the weak prior holds it.
+  c.clean(6, 6);
+  c.expect_usable(7);
+}
+
+// ---------------- Barometer ----------------
+
+// A sample the barometer cannot have measured leaves the filter as it was: before, a single 0 Pa
+// made the height NaN for the rest of the session.
+TEST(BaroFilterRobustness, AnImpossiblePressureIsIgnored) {
+  for (double bad : {kNaN, 0.0, -5.0, kInf}) {
+    BaroFilter f(288.15, 1.0);
+    f.update(kT0, bad);
+    EXPECT_NEAR(f.update(kT0 + kScanDt, 101325.0), 0.0, 1e-9) << "first sample " << bad;
+    BaroFilter g(288.15, 1.0);
+    g.update(kT0, 101325.0);
+    g.update(kT0 + kScanDt, bad);
+    EXPECT_TRUE(std::isfinite(g.update(kT0 + 2 * kScanDt, 101325.0))) << "sample " << bad;
+    EXPECT_NEAR(g.update(kT0 + 3 * kScanDt, 101325.0), 0.0, 1e-9) << "sample " << bad;
+  }
+}
+
+// ---------------- SlamSystem ----------------
+
+namespace {
+
+/// A 20 x 10 x 3 m room with six pillars as a LiDAR at `pos` sees it (no rotation).
+std::vector<Eigen::Vector3f> room(const Vector3d& pos) {
+  std::vector<Eigen::Vector3f> out;
+  auto add = [&](double x, double y, double z) {
+    const Vector3d p(x - pos.x(), y - pos.y(), z - pos.z());
+    if (p.norm() < 30) out.emplace_back(p.cast<float>());
+  };
+  for (double x = 0; x <= 20; x += 0.3)
+    for (double z = 0; z <= 3; z += 0.3) add(x, 0, z), add(x, 10, z);
+  for (double y = 0; y <= 10; y += 0.3)
+    for (double z = 0; z <= 3; z += 0.3) add(0, y, z), add(20, y, z);
+  for (double x = 0; x <= 20; x += 0.3)
+    for (double y = 0; y <= 10; y += 0.3) add(x, y, 0), add(x, y, 3);
+  for (double px : {4.0, 9.0, 15.0})
+    for (double py : {3.0, 7.5})
+      for (double a = 0; a < 2 * M_PI; a += 0.2)
+        for (double z = 0; z <= 3; z += 0.15)
+          add(px + 0.3 * std::cos(a), py + 0.3 * std::sin(a), z);
+  return out;
+}
+
+/// A ground robot with LiDAR, IMU and barometer driving at 0.5 m/s along the room, the audit's
+/// hostile-input harness (audit 2026-12-08, ROB section 4.3).
+struct Drive {
+  std::unique_ptr<SlamSystem> s;
+  Timestamp t = kT0, last_imu = kT0;
+  double x = 2.0;
+  int exceptions = 0;
+  bool baro = true;
+  Drive() {
+    const auto r = load_profile_file(std::string(STRATASLAM_PROFILE_DIR) +
+                                     "/ground_lidar_camera_imu_baro.yaml");
+    EXPECT_TRUE(r.ok());
+    Extrinsics e;
+    e.T_base_camera = Extrinsics::ForwardCamera();
+    s = std::make_unique<SlamSystem>(*r.config, e, SystemTuning{});
+  }
+  void imu_until(Timestamp until) {
+    for (; last_imu + kImuDt <= until; last_imu += kImuDt) {
+      ImuSample m;
+      m.stamp = last_imu + kImuDt;
+      m.accel = Vector3d(0, 0, 9.80665);
+      s->add_imu(m);
+    }
+  }
+  void scans(int n) {
+    for (int i = 0; i < n; ++i) {
+      t += kScanDt;
+      imu_until(t);
+      if (baro) s->add_baro({t, 101325.0});
+      x += 0.5 * kScanDt * 1e-9;
+      LidarScan sc;
+      sc.stamp = t;
+      sc.points = room({x, 5.0, 1.0});
+      try {
+        s->add_lidar(sc);
+      } catch (const std::exception&) {
+        ++exceptions;
+      }
+    }
+  }
+  /// The pose, the keyframes and a map that can be finalized, as after a clean drive.
+  void expect_like_clean(const Drive& clean) {
+    EXPECT_EQ(exceptions, 0);
+    const auto p = s->current_pose_odom();
+    ASSERT_TRUE(p);
+    EXPECT_TRUE(finite(*p));
+    EXPECT_NEAR(p->x(), clean.s->current_pose_odom()->x(), 0.02);
+    EXPECT_EQ(s->keyframes().size(), clean.s->keyframes().size());
+    MapData m;
+    EXPECT_NO_THROW(m = s->finalize());
+    size_t kfs = 0;
+    for (const auto& f : m.floors)
+      for (const auto& k : f.keyframes) {
+        ++kfs;
+        EXPECT_TRUE(k.t.allFinite());
+      }
+    EXPECT_EQ(kfs, clean.s->keyframes().size());
+  }
+};
+
+/// The clean drive every hostile one is compared with: 20 scans, then 25 more.
+const Drive& clean_drive() {
+  static Drive d = [] {
+    Drive c;
+    c.scans(45);
+    return c;
+  }();
+  return d;
+}
+
+}  // namespace
+
+// One NaN IMU sample: before, the mounting was learned from it and the pose stayed NaN for good
+// (keyframes stopped at 4 of 8), with the floor state still "on_floor".
+TEST(SlamSystemRobustness, ANanImuSampleIsDropped) {
+  Drive d;
+  d.scans(20);
+  ImuSample m;
+  m.stamp = d.t + 1000;
+  m.accel = Vector3d(kNaN, 0, 9.8);
+  m.gyro = Vector3d(0, 0, kNaN);
+  d.s->add_imu(m);
+  d.scans(25);
+  d.expect_like_clean(clean_drive());
+}
+
+// An IMU sample far beyond any sensor's range is dropped as well (in a Debug build the audit saw it
+// turn the learned mounting upside down).
+TEST(SlamSystemRobustness, AnImpossibleImuSampleIsDropped) {
+  Drive d;
+  d.scans(20);
+  ImuSample m;
+  m.stamp = d.t + 1000;
+  m.accel = Vector3d(1e300, 0, 9.8);
+  m.gyro = Vector3d(0, 0, 1e300);
+  d.s->add_imu(m);
+  d.scans(25);
+  d.expect_like_clean(clean_drive());
+}
+
+// A barometer that reads NaN, 0 Pa or a negative pressure: before, the height was NaN for the rest
+// of the session, every keyframe after it threw and so did `finalize` (no map at all).
+TEST(SlamSystemRobustness, ImpossiblePressuresAreDropped) {
+  for (double bad : {kNaN, 0.0, -5.0}) {
+    for (int samples : {1, 20}) {
+      SCOPED_TRACE(std::to_string(bad) + " x" + std::to_string(samples));
+      Drive d;
+      d.scans(20);
+      for (int i = 0; i < samples; ++i) d.s->add_baro({d.t + 1000 + i, bad});
+      d.scans(25);
+      ASSERT_TRUE(d.s->baro_height());
+      EXPECT_TRUE(std::isfinite(*d.s->baro_height()));
+      d.expect_like_clean(clean_drive());
+    }
+  }
+}
+
+// The cause of each refusal is counted: a NaN IMU sample and a barometer reading of 0 Pa.
+TEST(SlamSystemRobustness, RefusedSamplesAreCountedByCause) {
+  Drive d;
+  d.scans(20);
+  ImuSample m;
+  m.stamp = d.t + 1000;
+  m.accel = Vector3d(kNaN, 0, 9.8);
+  d.s->add_imu(m);
+  d.s->add_baro({d.t + 1000, 0.0});
+  d.s->add_baro_reference({d.t + 1000, kNaN});
+  d.scans(5);
+  const InputRejections& r = d.s->input_rejections();
+  EXPECT_EQ(r.imu_invalid, 1u);
+  EXPECT_EQ(r.baro_invalid, 2u);
+  EXPECT_EQ(r.total(), 3u);
+}
+
+// An image shorter than the size it gives: before, the depth lookups read past it (heap overflow
+// under AddressSanitizer, audit ROB-17); now the frame is dropped.
+TEST(SlamSystemRobustness, ACameraFrameWhoseSizesDoNotMatchIsDropped) {
+  Drive d;
+  d.scans(20);
+  RgbdFrame fr;
+  fr.stamp = d.t + 1000;
+  fr.K = {300.0, 300.0, 160, 120, 320, 240};
+  fr.depth.width = 320;
+  fr.depth.height = 240;
+  fr.depth.meters.assign(100, 2.0f);
+  fr.rgb.width = 320;
+  fr.rgb.height = 240;
+  fr.rgb.data.assign(10, 128);
+  d.s->add_rgbd(fr);
+  d.scans(25);
+  EXPECT_EQ(d.s->input_rejections().rgbd_invalid, 1u);
+  d.expect_like_clean(clean_drive());
+}
+
+// Repeated and backward stamps: 50 IMU samples at the last sample's stamp and 50 from 50 ms
+// before it, a scan given twice.
+TEST(SlamSystemRobustness, StampsThatDoNotAdvanceAreDropped) {
+  Drive d;
+  d.scans(20);
+  for (Timestamp back : {Timestamp{0}, Timestamp{50'000'000}}) {
+    ImuSample m;
+    m.stamp = d.last_imu - back;
+    m.accel = Vector3d(0, 0, 9.8);
+    m.gyro = Vector3d(0, 0, 3.0);
+    for (int i = 0; i < 50; ++i) d.s->add_imu(m);
+  }
+  LidarScan sc;
+  sc.stamp = d.t;
+  sc.points = room({d.x, 5.0, 1.0});
+  d.s->add_lidar(sc);
+  d.scans(25);
+  EXPECT_EQ(d.s->input_rejections().imu_stamp, 100u);
+  EXPECT_EQ(d.s->input_rejections().lidar_stamp, 1u);
+  d.expect_like_clean(clean_drive());
+}
+
+// Points that are not finite are taken out of the scan, the rest of it is used.
+TEST(SlamSystemRobustness, NonFiniteLidarPointsAreTakenOut) {
+  Drive d;
+  d.scans(20);
+  LidarScan sc;
+  sc.stamp = d.t + kScanDt / 2;
+  sc.points = room({d.x, 5.0, 1.0});
+  size_t bad = 0;
+  for (size_t i = 0; i < sc.points.size(); i += 10, ++bad)
+    sc.points[i].x() = i % 20 ? std::numeric_limits<float>::infinity() : NAN;
+  d.s->add_lidar(sc);
+  d.scans(25);
+  EXPECT_EQ(d.s->input_rejections().lidar_points, bad);
+  d.expect_like_clean(clean_drive());
+}
+
+// A barometer that stops: its last height is not given to the keyframes made more than 2 s after
+// it (before, it was given to all of them, a floor change after it unseen and contradicted).
+TEST(SlamSystemRobustness, ABarometerThatStopsLeavesNoHeightOnLaterKeyframes) {
+  Drive d;
+  d.scans(20);
+  const Timestamp stopped = d.t;
+  d.baro = false;
+  d.scans(30);
+  const Backend& be = d.s->backend();
+  size_t with = 0, stale = 0;
+  for (const KeyframeInfo& k : d.s->keyframes()) {
+    const bool has = be.keyframe(k.id).baro_height.has_value();
+    if (k.stamp <= stopped) with += has;
+    if (k.stamp > stopped + 2'100'000'000) stale += has;
+  }
+  EXPECT_GT(with, 0u);
+  EXPECT_EQ(stale, 0u);
+}
+
+// A keyframe whose pose is not finite, and one the graph refuses, leave no trace in the backend:
+// not registered, no floor graph made for it, and the next keyframe goes in.
+TEST(BackendRobustness, AKeyframeTheGraphRefusesLeavesNoTrace) {
+  BackendConfig cfg;
+  cfg.degraded_scale = 1e300;  // a degraded step's weight underflows: the solver cannot place it
+  Backend be(cfg);
+  KeyframeInput k;
+  k.id = 0;
+  k.floor = 0;
+  k.T_odom_base = gtsam::Pose3(gtsam::Rot3(), Vector3d(kNaN, 0, 0));
+  EXPECT_FALSE(be.add_keyframe(k, std::nullopt, {}, std::nullopt).ok());
+  EXPECT_FALSE(be.has_keyframe(0));
+  EXPECT_TRUE(be.floors().empty());
+  k.T_odom_base = gtsam::Pose3();
+  ASSERT_TRUE(be.add_keyframe(k, std::nullopt, {}, std::nullopt).ok());
+  KeyframeInput n = k;
+  n.id = 1;
+  n.stamp = kScanDt;
+  n.T_odom_base = gtsam::Pose3(gtsam::Rot3(), Vector3d(1, 0, 0));
+  n.tracking = TrackingState::Degraded;
+  EXPECT_FALSE(be.add_keyframe(n, 0, k.T_odom_base.between(n.T_odom_base), std::nullopt).ok());
+  EXPECT_FALSE(be.has_keyframe(1));
+  EXPECT_EQ(be.keyframe_ids().size(), 1u);
+  n.tracking = TrackingState::Good;
+  EXPECT_TRUE(be.add_keyframe(n, 0, k.T_odom_base.between(n.T_odom_base), std::nullopt).ok());
+  be.optimize_all();
+  EXPECT_NEAR(be.pose_odom(1).x(), 1.0, 1e-6);
+}
+
+// Keyframes taken from a transition onto a floor, one at a time: one the graph refuses stays a
+// transit keyframe, on no floor, and the others go on, linked across it (by odometry within a
+// session, weakly across a restart). A gravity prior or a loop the graph cannot take is dropped,
+// and the floor goes on.
+TEST(BackendRobustness, ATransitKeyframeTheGraphRefusesStaysOnNoFloor) {
+  BackendConfig cfg;
+  cfg.degraded_scale = 1e300;  // a degraded step's weight underflows: the solver cannot place it
+  Backend be(cfg);
+  const auto kf = [](KeyframeId id, FloorId floor, SessionId session, double x, bool degraded) {
+    KeyframeInput k;
+    k.id = id;
+    k.stamp = static_cast<Timestamp>(id) * kScanDt;
+    k.floor = floor;
+    k.session = session;
+    k.T_odom_base = gtsam::Pose3(gtsam::Rot3(), Vector3d(x, 0, 0));
+    if (degraded) k.tracking = TrackingState::Degraded;
+    return k;
+  };
+  KeyframeInput first = kf(0, 0, 0, 0.0, false);
+  first.up_body =
+      Vector3d::Zero();  // an up that is no direction: the prior is dropped, not the keyframe
+  ASSERT_TRUE(be.add_keyframe(first, std::nullopt, {}, std::nullopt).ok());
+  // Forward from keyframe 0: 1 refused (degraded, by odometry), 2 after a restart, 3 a restart
+  // more.
+  for (const auto& k :
+       {kf(1, -1, 0, 1.0, true), kf(2, -1, 1, 2.0, false), kf(3, -1, 2, 3.0, false)})
+    ASSERT_TRUE(be.add_keyframe(k, std::nullopt, {}, std::nullopt).ok());
+  ASSERT_TRUE(be.promote_to_floor({1, 2, 3}, 0, KeyframeId{0}, /*bridge_is_odometry=*/true).ok());
+  EXPECT_EQ(be.floor_of(1), kUnassignedFloor);
+  EXPECT_EQ(be.floor_of(2), 0);
+  EXPECT_EQ(be.floor_of(3), 0);
+  // Backwards from keyframe 3: 5 refused (degraded, same session as 3), 4 from an earlier session.
+  for (const auto& k : {kf(4, -1, 1, 2.4, false), kf(5, -1, 2, 2.7, true)})
+    ASSERT_TRUE(be.add_keyframe(k, std::nullopt, {}, std::nullopt).ok());
+  EXPECT_FALSE(be.promote_transit_before({99}, 0, 3).ok());  // a keyframe the backend never had
+  ASSERT_TRUE(be.promote_transit_before({4, 5}, 0, 3).ok());
+  EXPECT_EQ(be.floor_of(5), kUnassignedFloor);
+  EXPECT_EQ(be.floor_of(4), 0);
+  // A gravity prior on a keyframe on no floor, or with no direction, and a loop to no keyframe.
+  be.add_gravity(1, Vector3d::UnitZ(), 0.01);
+  be.add_gravity(2, Vector3d::Zero(), 0.01);
+  EXPECT_FALSE(be.add_loop(0, 99, gtsam::Pose3()).ok());
+  be.optimize_all();
+  for (KeyframeId id : {0, 2, 3, 4}) EXPECT_TRUE(be.pose_odom(id).matrix().allFinite()) << id;
+  EXPECT_NEAR(be.pose_odom(3).x(), 3.0, 1e-6);
+}
+
+// ---------------- The checks themselves ----------------
+
+TEST(InputChecks, ImuSamplesWithinWhatASensorCanMeasure) {
+  ImuSample m;
+  m.accel = Vector3d(0, 0, 9.8);
+  m.gyro = Vector3d(0, 0, 1);
+  EXPECT_TRUE(valid_imu(m));
+  m.accel.x() = 999;  // a crash: 100 g
+  EXPECT_TRUE(valid_imu(m));
+  m.accel.x() = 1001;
+  EXPECT_FALSE(valid_imu(m));
+  m.accel.x() = 0;
+  m.gyro.z() = 101;
+  EXPECT_FALSE(valid_imu(m));
+  m.gyro.z() = kNaN;
+  EXPECT_FALSE(valid_imu(m));
+}
+
+TEST(InputChecks, PressuresWithinWhatABarometerCanRead) {
+  EXPECT_TRUE(plausible_pressure(101325.0));
+  EXPECT_TRUE(plausible_pressure(kMinPressurePa));
+  EXPECT_FALSE(plausible_pressure(1013.25));  // hPa
+  EXPECT_FALSE(plausible_pressure(0.0));
+  EXPECT_FALSE(plausible_pressure(-5.0));
+  EXPECT_FALSE(plausible_pressure(kInf));
+}
+
+TEST(InputChecks, CameraFramesOfTheSizeTheySay) {
+  RgbdFrame f;
+  EXPECT_TRUE(valid_rgbd(f));  // empty: keypoints only
+  f.depth.width = 4;
+  f.depth.height = 2;
+  f.depth.meters.assign(8, 1.0f);
+  f.rgb.width = 4;
+  f.rgb.height = 2;
+  f.rgb.data.assign(24, 0);
+  EXPECT_TRUE(valid_rgbd(f));
+  f.rgb.data.pop_back();
+  EXPECT_FALSE(valid_rgbd(f));
+  f.rgb.data.push_back(0);
+  f.depth.height = -2;
+  EXPECT_FALSE(valid_rgbd(f));
+  f.depth.height = 2;
+  f.K.fx = kNaN;
+  EXPECT_FALSE(valid_rgbd(f));
+  f.K.fx = 300;
+  f.keypoints.push_back({});
+  EXPECT_TRUE(valid_rgbd(f));
+  f.keypoints.back().v = NAN;
+  EXPECT_FALSE(valid_rgbd(f));
+}
+
+TEST(InputChecks, NonFinitePointsLeaveWithTheirTimeOffsets) {
+  LidarScan s;
+  s.points = {{1, 0, 0}, {NAN, 0, 0}, {2, 0, 0}, {0, INFINITY, 0}, {3, 0, 0}};
+  s.time_offsets_s = {0.0f, 0.1f, 0.2f, 0.3f, 0.4f};
+  EXPECT_EQ(drop_nonfinite_points(s), 2u);
+  ASSERT_EQ(s.points.size(), 3u);
+  ASSERT_EQ(s.time_offsets_s.size(), 3u);
+  EXPECT_FLOAT_EQ(s.points[2].x(), 3.0f);
+  EXPECT_FLOAT_EQ(s.time_offsets_s[1], 0.2f);
+  // Offsets that are not one per point are left as they are.
+  s.points.push_back({NAN, 0, 0});
+  s.time_offsets_s = {0.5f};
+  EXPECT_EQ(drop_nonfinite_points(s), 1u);
+  EXPECT_EQ(s.time_offsets_s.size(), 1u);
+}
+
+TEST(FloorGraphRobustness, ANanKeyframeOrStepIsAnError) {
+  Chain c;
+  c.clean(0, 2);
+  EXPECT_FALSE(c.g.add_keyframe(3, kT0, 0, gtsam::Pose3(gtsam::Rot3(), Vector3d(kNaN, 0, 0)), 2,
+                                gtsam::Pose3(), 1.0, std::nullopt)
+                   .ok());
+  EXPECT_FALSE(c.g.add_keyframe(3, kT0, 0, gtsam::Pose3(), 2,
+                                gtsam::Pose3(gtsam::Rot3(), Vector3d(kNaN, 0, 0)), 1.0,
+                                std::nullopt)
+                   .ok());
+  EXPECT_FALSE(
+      c.g.add_keyframe(3, kT0, 0, gtsam::Pose3(), 2, gtsam::Pose3(), kNaN, std::nullopt).ok());
+  EXPECT_FALSE(c.g.add_keyframe(2, kT0, 0, gtsam::Pose3(), 1, gtsam::Pose3(), 1.0, std::nullopt)
+                   .ok());  // already there
+  EXPECT_FALSE(c.g.add_gravity(2, Vector3d::Zero(), 0.01).ok());
+  EXPECT_FALSE(c.g.add_plane(2, Vector3d(kNaN, 0, 1)).ok());
+  EXPECT_TRUE(c.g.add_gravity(2, Vector3d(0, 0, 2), 0.01).ok());
+  EXPECT_TRUE(c.g.optimize_batch().ok());
+  EXPECT_EQ(c.nonfinite(), 0u);
+}

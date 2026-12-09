@@ -72,6 +72,28 @@ struct KeyframeInfo {
   gtsam::Pose3 T_odom_base;  ///< pose from the frontend when the keyframe was created
 };
 
+/// What the pipeline refused at its input or lost on the way, by cause (ADR-0100). A refused sample
+/// or frame costs only itself: before, one NaN IMU sample left the pose NaN for good and one
+/// barometer reading of 0 Pa left the session without a map.
+struct InputRejections {
+  size_t imu_invalid = 0;    ///< not finite, or beyond any IMU's range
+  size_t imu_stamp = 0;      ///< stamp not after the previous sample's
+  size_t baro_invalid = 0;   ///< pressure not finite or outside 30-120 kPa (rover and base)
+  size_t baro_stamp = 0;     ///< stamp not after the previous sample's
+  size_t odom_invalid = 0;   ///< pose not finite
+  size_t odom_stamp = 0;     ///< stamp not after the last one kept
+  size_t rgbd_invalid = 0;   ///< image sizes that do not match, intrinsics or keypoints not finite
+  size_t rgbd_stamp = 0;     ///< stamp not after the previous frame's
+  size_t lidar_stamp = 0;    ///< stamp not after the previous scan's
+  size_t lidar_points = 0;   ///< points that were not finite, taken out of their scans
+  size_t frontend_pose = 0;  ///< a frontend pose that was not finite, taken as a tracking loss
+  size_t keyframes = 0;      ///< keyframes the graph refused (its update undone)
+  size_t total() const {
+    return imu_invalid + imu_stamp + baro_invalid + baro_stamp + odom_invalid + odom_stamp +
+           rgbd_invalid + rgbd_stamp + lidar_stamp + lidar_points + frontend_pose + keyframes;
+  }
+};
+
 /// The online SLAM pipeline: sensor callbacks in, floors/keyframes/loops out. ROS-free.
 class SlamSystem {
  public:
@@ -105,6 +127,8 @@ class SlamSystem {
   std::optional<double> floor_altitude(FloorId floor) const;
   /// Filtered barometric height since start-up (m), once a barometer has reported.
   std::optional<double> baro_height() const;
+  /// Samples, frames and keyframes refused so far (see InputRejections).
+  const InputRejections& input_rejections() const;
   const Backend& backend() const;
 
   /// Candidates that place recognition returned from a floor other than the current one. The

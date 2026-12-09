@@ -54,6 +54,14 @@
   processed faster than it is drawn): the floor state is published less often than the odometry, each topic is read
   at its own pace, and the states were read ahead of the poses they belong to. In the level line the floor reached
   drew the climb, from the height the ride left. Each state is now applied once the odometry has reached its time.
+- One bad sample could ruin a whole session (ADR-0100). A NaN IMU sample left the pose NaN for good; a barometer
+  reading of 0 Pa or NaN made every later keyframe and `finalize` throw, so no map was written; an update the
+  optimizer threw on left the floor's graph half changed and every later update of that floor threw too; a NaN loop
+  passed the gate; a camera frame shorter than its size was read past its end; and an IMU or barometer that stopped
+  left its last gravity and height in use. Every input is now checked where it enters (finite, physically possible,
+  a stamp after the previous one) and a refused one is dropped and counted by cause
+  (`SlamSystem::input_rejections()`); a floor graph changes in one step or not at all; gravity and height are used
+  only while their sensor is sending; and the node publishes no pose that is not finite.
 
 ## [0.6.0] - 2026-12-05
 

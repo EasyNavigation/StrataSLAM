@@ -11,8 +11,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 #include "strataslam/backend/factors.hpp"
+#include "strataslam/common/logging.hpp"
 
 namespace strataslam {
 
@@ -20,6 +22,15 @@ using gtsam::Symbol;
 
 namespace {
 gtsam::Key key(KeyframeId id) { return gtsam::Symbol('k', id); }
+
+bool finite(const gtsam::Pose3& p) { return p.matrix().allFinite(); }
+
+/// Every pose of an estimate (the graphs hold poses only) is finite.
+bool finite(const gtsam::Values& values) {
+  for (const gtsam::Key k : values.keys())
+    if (!finite(values.at<gtsam::Pose3>(k))) return false;
+  return true;
+}
 
 gtsam::SharedNoiseModel diag_model(double sr, double st) {
   return gtsam::noiseModel::Diagonal::Sigmas(
@@ -61,27 +72,33 @@ Pose4 FloorGraph::origin() const {
   return Pose4(std::atan2(R(1, 0), R(0, 0)), T_odom_floor_.translation());
 }
 
-void FloorGraph::add_keyframe(KeyframeId id, Timestamp stamp, SessionId session,
-                              const gtsam::Pose3& T_floor_base, std::optional<KeyframeId> odom_from,
-                              const gtsam::Pose3& odom_rel, double noise_scale,
-                              std::optional<KeyframeId> bridge_from, std::optional<double> baro_dz,
-                              std::optional<double> bridge_blind_s,
-                              std::optional<double> bridge_travel_m) {
-  nodes_[id] = {id, stamp, session, T_floor_base};
-  order_.push_back(id);
+Result<void> FloorGraph::add_keyframe(
+    KeyframeId id, Timestamp stamp, SessionId session, const gtsam::Pose3& T_floor_base,
+    std::optional<KeyframeId> odom_from, const gtsam::Pose3& odom_rel, double noise_scale,
+    std::optional<KeyframeId> bridge_from, std::optional<double> baro_dz,
+    std::optional<double> bridge_blind_s, std::optional<double> bridge_travel_m) {
+  // Checked before anything changes (ADR-0100): a NaN odometry step made ISAM2 throw at this
+  // keyframe and at every one after it, the floor's graph lost for the rest of the session.
+  if (has(id)) return Error{"keyframe " + std::to_string(id) + " is already in the floor graph"};
+  if (!finite(T_floor_base)) return Error{"keyframe pose not finite"};
+  if (!std::isfinite(noise_scale) || noise_scale <= 0)
+    return Error{"odometry noise scale not finite and positive"};
+  const bool odometry = odom_from && has(*odom_from);
+  if (odometry && !finite(odom_rel)) return Error{"odometry step not finite"};
   gtsam::NonlinearFactorGraph fg;
   gtsam::Values vals;
+  std::vector<EdgeRecord> edges;
   vals.insert(key(id), T_floor_base);
-  if (order_.size() == 1) {
+  if (order_.empty()) {
     fg.add(gtsam::PriorFactor<gtsam::Pose3>(key(id), T_floor_base, diag_model(1e-4, 1e-4)));
   }
-  if (odom_from && has(*odom_from)) {
+  if (odometry) {
     fg.add(gtsam::BetweenFactor<gtsam::Pose3>(
         key(*odom_from), key(id), odom_rel,
         diag_model(cfg_.odom_sigma_rot * noise_scale, cfg_.odom_sigma_trans * noise_scale)));
-    edges_.push_back(make_edge("odometry", *odom_from, id, odom_rel,
-                               cfg_.odom_sigma_rot * noise_scale,
-                               cfg_.odom_sigma_trans * noise_scale));
+    edges.push_back(make_edge("odometry", *odom_from, id, odom_rel,
+                              cfg_.odom_sigma_rot * noise_scale,
+                              cfg_.odom_sigma_trans * noise_scale));
   } else if (bridge_from && has(*bridge_from)) {
     const gtsam::Pose3 rel =
         estimate_.exists(key(*bridge_from))
@@ -97,22 +114,26 @@ void FloorGraph::add_keyframe(KeyframeId id, Timestamp stamp, SessionId session,
     const gtsam::Vector6 sigmas =
         (gtsam::Vector6() << sigma_rot, sigma_rot, sigma_rot, sigma_xy, sigma_xy, sigma_trans)
             .finished();
+    if (!sigmas.allFinite()) return Error{"bridge sigmas not finite"};
     fg.add(gtsam::BetweenFactor<gtsam::Pose3>(key(*bridge_from), key(id), rel,
                                               gtsam::noiseModel::Diagonal::Sigmas(sigmas)));
-    edges_.push_back(make_edge("bridge", *bridge_from, id, rel, sigmas));
+    edges.push_back(make_edge("bridge", *bridge_from, id, rel, sigmas));
   }
-  if (order_.size() > 1 && fg.size() == 0) {
+  if (!order_.empty() && fg.size() == 0) {
     // Nothing links this keyframe to the graph (its predecessor is on another floor or was never
     // added): a weak prior keeps the linear system determined instead of aborting inside ISAM2.
     fg.add(gtsam::PriorFactor<gtsam::Pose3>(key(id), T_floor_base, diag_model(10.0, 100.0)));
   }
-  if (odom_from && has(*odom_from) && baro_dz) {
+  // A height difference that is not a number (a barometer that read 0 Pa) drops its factor only.
+  if (odometry && baro_dz && std::isfinite(*baro_dz)) {
     fg.add(BaroDeltaZFactor(key(*odom_from), key(id), *baro_dz,
                             gtsam::noiseModel::Isotropic::Sigma(1, cfg_.baro_sigma)));
   }
-  graph_.push_back(fg);
-  isam_->update(fg, vals);
-  estimate_ = isam_->calculateEstimate();
+  if (auto r = commit(fg, vals); !r) return r;
+  nodes_[id] = {id, stamp, session, T_floor_base};
+  order_.push_back(id);
+  edges_.insert(edges_.end(), edges.begin(), edges.end());
+  return {};
 }
 
 // The odometry of a new session starts where the last one ended, but the body went on moving while
@@ -143,19 +164,21 @@ std::pair<double, double> FloorGraph::bridge_sigmas(KeyframeId from, Timestamp s
           std::max(cfg_.bridge_sigma_trans, speed * blind)};
 }
 
-void FloorGraph::add_gravity(KeyframeId id, const Eigen::Vector3d& up_body, double sigma) {
-  if (!has(id)) return;
+Result<void> FloorGraph::add_gravity(KeyframeId id, const Eigen::Vector3d& up_body, double sigma) {
+  if (!has(id)) return {};
+  if (!up_body.allFinite() || up_body.norm() < 1e-9 || !std::isfinite(sigma) || sigma <= 0)
+    return Error{"gravity direction not usable (zero or not finite)"};
   gtsam::NonlinearFactorGraph fg;
   fg.add(gtsam::Pose3AttitudeFactor(key(id), gtsam::Unit3(0, 0, 1),
                                     gtsam::noiseModel::Isotropic::Sigma(2, sigma),
                                     gtsam::Unit3(up_body)));
-  graph_.push_back(fg);
-  isam_->update(fg, gtsam::Values());
-  estimate_ = isam_->calculateEstimate();
+  return commit(fg, gtsam::Values());
 }
 
-void FloorGraph::add_plane(KeyframeId id, const Eigen::Vector3d& up_body) {
-  if (!has(id)) return;
+Result<void> FloorGraph::add_plane(KeyframeId id, const Eigen::Vector3d& up_body) {
+  if (!has(id)) return {};
+  if (!up_body.allFinite() || up_body.norm() < 1e-9)
+    return Error{"plane normal not usable (zero or not finite)"};
   gtsam::NonlinearFactorGraph fg;
   // Height only: x and y stay free (a huge sigma), as the heading does in the attitude factor.
   fg.add(gtsam::PoseTranslationPrior<gtsam::Pose3>(
@@ -164,9 +187,7 @@ void FloorGraph::add_plane(KeyframeId id, const Eigen::Vector3d& up_body) {
   fg.add(gtsam::Pose3AttitudeFactor(
       key(id), gtsam::Unit3(0, 0, 1),
       gtsam::noiseModel::Isotropic::Sigma(2, cfg_.plane_attitude_sigma), gtsam::Unit3(up_body)));
-  graph_.push_back(fg);
-  isam_->update(fg, gtsam::Values());
-  estimate_ = isam_->calculateEstimate();
+  return commit(fg, gtsam::Values());
 }
 
 gtsam::Pose3 FloorGraph::pose(KeyframeId id) const {
@@ -216,9 +237,11 @@ Result<void> FloorGraph::add_loop(KeyframeId from, KeyframeId to, const gtsam::P
     return Error{
         "backend assertion: cross-floor loop closure factors are not allowed (keyframe not in this "
         "floor graph)"};
+  if (!finite(T_from_to)) return Error{"loop closure measurement not finite"};
   if (check_consistency) {
+    // Written so that a distance that is not a number fails it too (`m2 > chi2` let NaN through).
     const double m2 = loop_mahalanobis2(from, to, T_from_to);
-    if (m2 > cfg_.mahalanobis_chi2)
+    if (!(m2 <= cfg_.mahalanobis_chi2))
       return Error{"loop closure rejected by the Mahalanobis consistency check"};
   }
   const auto base = diag_model(cfg_.loop_sigma_rot, cfg_.loop_sigma_trans);
@@ -226,30 +249,73 @@ Result<void> FloorGraph::add_loop(KeyframeId from, KeyframeId to, const gtsam::P
       gtsam::noiseModel::mEstimator::Cauchy::Create(cfg_.loop_cauchy_k), base);
   gtsam::NonlinearFactorGraph fg;
   fg.add(gtsam::BetweenFactor<gtsam::Pose3>(key(from), key(to), T_from_to, robust));
-  graph_.push_back(fg);
-  isam_->update(fg, gtsam::Values());
-  for (int i = 0; i < 3; ++i) isam_->update();
-  estimate_ = isam_->calculateEstimate();
+  if (auto r = commit(fg, gtsam::Values(), 3); !r) return r;
   edges_.push_back(
       make_edge("loop", from, to, T_from_to, cfg_.loop_sigma_rot, cfg_.loop_sigma_trans));
   return {};
 }
 
-void FloorGraph::rebuild_isam() {
+void FloorGraph::rebuild_isam(bool refresh_estimate) {
   gtsam::ISAM2Params p;
   p.relinearizeThreshold = 0.05;
   p.relinearizeSkip = 1;
   isam_ = std::make_unique<gtsam::ISAM2>(p);
   isam_->update(graph_, estimate_);
-  estimate_ = isam_->calculateEstimate();
+  if (refresh_estimate) estimate_ = isam_->calculateEstimate();
 }
 
-void FloorGraph::optimize_batch() {
-  if (nodes_.empty()) return;
+Result<void> FloorGraph::commit(const gtsam::NonlinearFactorGraph& factors,
+                                const gtsam::Values& values, int relinearize) {
+  std::string what;
+  try {
+    isam_->update(factors, values);
+    for (int i = 0; i < relinearize; ++i) isam_->update();
+    gtsam::Values estimate = isam_->calculateEstimate();
+    if (finite(estimate)) {
+      graph_.push_back(factors);
+      estimate_ = std::move(estimate);
+      return {};
+    }
+    what = "the solver returned a pose that is not finite";
+  } catch (const std::exception& e) {
+    what = e.what();
+  }
+  // ISAM2 holds the refused factors, or is half way through them: it is rebuilt from the graph and
+  // the estimate as they were, which it solved before.
+  try {
+    rebuild_isam(/*refresh_estimate=*/false);
+  } catch (const std::exception& e) {
+    what += std::string("; rebuilding the solver failed too: ") + e.what();
+  }
+  return Error{strprintf("floor %d: graph update refused and undone (%s)", id_, what.c_str())};
+}
+
+Result<void> FloorGraph::optimize_batch() {
+  if (nodes_.empty()) return {};
   gtsam::LevenbergMarquardtParams lm;
   lm.maxIterations = 50;
-  estimate_ = gtsam::LevenbergMarquardtOptimizer(graph_, estimate_, lm).optimize();
-  rebuild_isam();
+  std::string what;
+  try {
+    gtsam::Values estimate = gtsam::LevenbergMarquardtOptimizer(graph_, estimate_, lm).optimize();
+    if (finite(estimate)) {
+      const gtsam::Values before = estimate_;
+      estimate_ = std::move(estimate);
+      try {
+        rebuild_isam();
+        return {};
+      } catch (const std::exception& e) {
+        estimate_ = before;
+        rebuild_isam(/*refresh_estimate=*/false);
+        what = e.what();
+      }
+    } else {
+      what = "the solver returned a pose that is not finite";
+    }
+  } catch (const std::exception& e) {
+    what = e.what();
+  }
+  return Error{strprintf("floor %d: batch optimization failed, incremental estimate kept (%s)", id_,
+                         what.c_str())};
 }
 
 }  // namespace strataslam

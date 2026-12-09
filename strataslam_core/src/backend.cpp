@@ -25,21 +25,30 @@ Result<void> Backend::add_keyframe(const KeyframeInput& kf, std::optional<Keyfra
                                    const gtsam::Pose3& odom_rel,
                                    std::optional<KeyframeId> bridge_from) {
   if (registry_.count(kf.id)) return Error{"duplicate keyframe id"};
+  if (!kf.T_odom_base.matrix().allFinite())
+    return Error{strprintf("keyframe %lu: pose not finite, dropped", (unsigned long)kf.id)};
   registry_[kf.id] = kf;
   order_.push_back(kf.id);
   // Transition keyframes are recorded but join no graph.
   if (kf.floor < 0) return {};
-  insert_into_graph(kf, odom_from, odom_rel, bridge_from);
+  if (auto r = insert_into_graph(kf, odom_from, odom_rel, bridge_from); !r) {
+    registry_.erase(kf.id);
+    order_.pop_back();
+    return Error{
+        strprintf("keyframe %lu dropped: %s", (unsigned long)kf.id, r.error().message.c_str())};
+  }
   return {};
 }
 
-void Backend::insert_into_graph(const KeyframeInput& kf, std::optional<KeyframeId> odom_from,
-                                const gtsam::Pose3& odom_rel,
-                                std::optional<KeyframeId> bridge_from) {
+Result<void> Backend::insert_into_graph(const KeyframeInput& kf,
+                                        std::optional<KeyframeId> odom_from,
+                                        const gtsam::Pose3& odom_rel,
+                                        std::optional<KeyframeId> bridge_from) {
   const FloorId g = kf.floor;
   const gtsam::Pose3 T_odom_base = corrected(kf.session, kf.T_odom_base);
   auto it = graphs_.find(g);
-  if (it == graphs_.end()) {
+  const bool created = it == graphs_.end();
+  if (created) {
     // Floor frame origin: yaw and translation of this keyframe, gravity-aligned (no roll/pitch).
     const auto R = T_odom_base.rotation().matrix();
     const gtsam::Pose3 T_odom_floor(gtsam::Rot3::Yaw(std::atan2(R(1, 0), R(0, 0))),
@@ -76,12 +85,21 @@ void Backend::insert_into_graph(const KeyframeInput& kf, std::optional<KeyframeI
     blind = blind_between(registry_.at(*bridge).session, kf.session);
     travel = travel_between(*bridge, kf.id);
   }
-  fg.add_keyframe(kf.id, kf.stamp, kf.session, T_floor_base, from, odom_rel, scale, bridge, baro_dz,
-                  blind, travel);
+  if (auto r = fg.add_keyframe(kf.id, kf.stamp, kf.session, T_floor_base, from, odom_rel, scale,
+                               bridge, baro_dz, blind, travel);
+      !r) {
+    if (created) graphs_.erase(it);
+    return r;
+  }
+  Result<void> prior;
   if (kf.plane_up)
-    fg.add_plane(kf.id, *kf.plane_up);
+    prior = fg.add_plane(kf.id, *kf.plane_up);
   else if (kf.up_body)
-    fg.add_gravity(kf.id, *kf.up_body, kf.up_sigma.value_or(cfg_.gravity_sigma));
+    prior = fg.add_gravity(kf.id, *kf.up_body, kf.up_sigma.value_or(cfg_.gravity_sigma));
+  if (!prior)
+    log_->log(LogLevel::Warn, strprintf("keyframe %lu: attitude prior dropped: %s",
+                                        (unsigned long)kf.id, prior.error().message.c_str()));
+  return {};
 }
 
 void Backend::start_session(SessionId session, double blind_s) {
@@ -141,7 +159,13 @@ Result<void> Backend::promote_to_floor(const std::vector<KeyframeId>& ids, Floor
         rel = registry_.at(*prev).T_odom_base.between(it->second.T_odom_base);
       }
     }
-    insert_into_graph(it->second, odom_from, rel, link);
+    if (auto r = insert_into_graph(it->second, odom_from, rel, link); !r) {
+      // It stays a transit keyframe; the next one links to the last that joined.
+      it->second.floor = kUnassignedFloor;
+      log_->log(LogLevel::Error, strprintf("keyframe %lu not placed on floor %d: %s",
+                                           (unsigned long)id, floor, r.error().message.c_str()));
+      continue;
+    }
     prev = id;
   }
   return {};
@@ -160,11 +184,17 @@ Result<void> Backend::promote_transit_before(const std::vector<KeyframeId>& ids,
     it->second.floor = floor;
     const KeyframeInput& n = registry_.at(nxt);
     const gtsam::Pose3 rel = n.T_odom_base.between(it->second.T_odom_base);
-    if (n.session == it->second.session)
-      insert_into_graph(it->second, nxt, rel, std::nullopt);
-    else
-      insert_into_graph(it->second, std::nullopt, rel,
-                        nxt);  // a frontend restart in between: weak link only
+    const auto r = n.session == it->second.session
+                       ? insert_into_graph(it->second, nxt, rel, std::nullopt)
+                       : insert_into_graph(it->second, std::nullopt, rel,
+                                           nxt);  // a frontend restart in between: weak link only
+    if (!r) {
+      it->second.floor = kUnassignedFloor;
+      log_->log(LogLevel::Error,
+                strprintf("keyframe %lu not placed on floor %d: %s", (unsigned long)*it_id, floor,
+                          r.error().message.c_str()));
+      continue;
+    }
     nxt = *it_id;
   }
   graphs_.at(floor)->sort_by_stamp();
@@ -174,7 +204,9 @@ Result<void> Backend::promote_transit_before(const std::vector<KeyframeId>& ids,
 void Backend::add_gravity(KeyframeId id, const Eigen::Vector3d& up_body, double sigma_rad) {
   const FloorId f = floor_of(id);
   if (f < 0) return;
-  graphs_.at(f)->add_gravity(id, up_body, sigma_rad);
+  if (auto r = graphs_.at(f)->add_gravity(id, up_body, sigma_rad); !r)
+    log_->log(LogLevel::Warn, strprintf("keyframe %lu: gravity prior dropped: %s",
+                                        (unsigned long)id, r.error().message.c_str()));
 }
 
 void Backend::correct_session(SessionId session, const gtsam::Pose3& T_odom_session) {
@@ -230,7 +262,8 @@ const std::vector<Eigen::Vector3f>* Backend::cloud(KeyframeId id) const {
 }
 
 void Backend::optimize_all() {
-  for (auto& kv : graphs_) kv.second->optimize_batch();
+  for (auto& kv : graphs_)
+    if (auto r = kv.second->optimize_batch(); !r) log_->log(LogLevel::Error, r.error().message);
 }
 
 }  // namespace strataslam

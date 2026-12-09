@@ -49,7 +49,8 @@ class Backend {
           std::shared_ptr<Logger> logger = std::make_shared<NullLogger>());
 
   /// Inserts a keyframe. Keyframes with floor -1 are registered (they belong to transitions) but
-  /// join no graph. Creates the floor graph on first use, with its origin at this keyframe.
+  /// join no graph. Creates the floor graph on first use, with its origin at this keyframe. On an
+  /// error (a pose that is not finite, a graph update refused) nothing of it is kept (ADR-0100).
   Result<void> add_keyframe(const KeyframeInput& kf, std::optional<KeyframeId> odom_from,
                             const gtsam::Pose3& odom_rel, std::optional<KeyframeId> bridge_from);
   void add_gravity(KeyframeId id, const Eigen::Vector3d& up_body, double sigma_rad);
@@ -111,11 +112,17 @@ class Backend {
   const KeyframeInput& keyframe(KeyframeId id) const { return registry_.at(id); }
   std::vector<KeyframeId> keyframe_ids() const { return order_; }
 
+  /// Batch optimization of every floor; a floor whose optimization fails keeps its incremental
+  /// estimate (logged).
   void optimize_all();
 
  private:
-  void insert_into_graph(const KeyframeInput& kf, std::optional<KeyframeId> odom_from,
-                         const gtsam::Pose3& odom_rel, std::optional<KeyframeId> bridge_from);
+  /// Puts a registered keyframe into its floor's graph. On an error the graph is as it was (a
+  /// graph this call created is removed again); a gravity or plane prior that is refused is only
+  /// logged, the keyframe stays.
+  Result<void> insert_into_graph(const KeyframeInput& kf, std::optional<KeyframeId> odom_from,
+                                 const gtsam::Pose3& odom_rel,
+                                 std::optional<KeyframeId> bridge_from);
 
   BackendConfig cfg_;
   std::shared_ptr<Logger> log_;
