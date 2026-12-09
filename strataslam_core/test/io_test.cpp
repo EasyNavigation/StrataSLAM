@@ -162,6 +162,26 @@ TEST(MapIo, MapsSavedBeforeTheRenameStillLoad) {
   EXPECT_TRUE(r.value() == original);
 }
 
+// The calibration the run used goes with the map (ADR-0102, audit FUS-12), and comes back; a map
+// without it, from before, reads with none; saved again without one, the old file goes.
+TEST(MapIo, TheCalibrationTheRunUsedIsSavedWithTheMap) {
+  TempDir dir;
+  MapData original = make_map(2);
+  original.calibration_yaml = "extrinsics:\n  base_imu: {xyz: [0, 0, 0.2], rpy_deg: [0, 0, 90]}\n";
+  ASSERT_TRUE(write_map(dir.str(), original).ok());
+  EXPECT_TRUE(fs::exists(dir.path() / "calibration.yaml"));
+  const auto r = read_map(dir.str());
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_EQ(r.value().calibration_yaml, original.calibration_yaml);
+  EXPECT_TRUE(r.value() == original);
+  original.calibration_yaml.clear();
+  ASSERT_TRUE(write_map(dir.str(), original).ok());
+  EXPECT_FALSE(fs::exists(dir.path() / "calibration.yaml"));
+  const auto old = read_map(dir.str());
+  ASSERT_TRUE(old.ok()) << old.error().message;
+  EXPECT_TRUE(old.value().calibration_yaml.empty());
+}
+
 TEST(MapIo, KeyframeCloudsWithoutAFrameAreThoseOfOlderMapsInTheSensorFrame) {
   TempDir dir;
   const MapData original = make_map(1);

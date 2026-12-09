@@ -604,6 +604,22 @@ class StrataslamNode : public rclcpp::Node {
     if (slam_) return true;
     if (cfg_.sensors.camera.enabled && camera_frame.empty()) return false;
     if (cfg_.sensors.lidar.enabled && lidar_frame.empty()) return false;
+    // An enabled IMU is waited for: its frame comes with its first message, and the extrinsics are
+    // fixed when the pipeline starts. Started before it, the pipeline took the IMU as mounted like
+    // the base, in silence, and kept that (audit FUS-04).
+    if (cfg_.sensors.imu.enabled && !imu_seen_) {
+      RCLCPP_WARN_THROTTLE(
+          get_logger(), *get_clock(), 5000,
+          "waiting for the IMU on %s (sensors.imu.enabled): the pipeline starts with "
+          "its first message; disable it in the profile to run without it",
+          cfg_.sensors.imu.topic.c_str());
+      return false;
+    }
+    if (cfg_.sensors.imu.enabled && imu_frame.empty())
+      RCLCPP_WARN(get_logger(),
+                  "the IMU's messages carry no frame_id: it is taken as mounted like %s. If it is "
+                  "not, set the driver's frame_id and publish its TF",
+                  cfg_.robot.base_frame.c_str());
     strataslam::Extrinsics ext;
     if (cfg_.sensors.camera.enabled && !lookup(camera_frame, &ext.T_base_camera)) return false;
     if (cfg_.sensors.lidar.enabled && !lookup(lidar_frame, &ext.T_base_lidar)) return false;
@@ -1089,6 +1105,7 @@ class StrataslamNode : public rclcpp::Node {
   void on_imu(const sm::Imu& m) {
     if (imu_pub_->get_subscription_count() > 0) imu_pub_->publish(m);
     imu_frame_pending_ = m.header.frame_id;
+    imu_seen_ = true;
     strataslam::ImuSample s;
     s.stamp = stamp_ns(m.header.stamp);
     s.accel =
@@ -2207,6 +2224,7 @@ class StrataslamNode : public rclcpp::Node {
   std::deque<strataslam::BaroSample> baro_backlog_;
   std::string camera_frame_, lidar_frame_, imu_frame_;
   std::string camera_frame_pending_, lidar_frame_pending_, imu_frame_pending_;
+  bool imu_seen_ = false;  ///< an IMU message arrived (its frame_id, maybe empty, is pending)
   int last_floor_ = 0, last_state_floor_ = -2;
   bool last_pending_ = false;
   size_t last_num_floors_ = 0, last_kf_count_ = 0, state_counter_ = 0;

@@ -7,7 +7,9 @@
 #include <functional>
 #include <limits>
 #include <optional>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include "strataslam/common/version.hpp"
 #include "strataslam/floors/transition_frame.hpp"
@@ -169,6 +171,12 @@ struct SlamSystem::Impl {
   std::vector<TiltSample> tilt_samples;
   Timestamp last_tilt_check = 0;
   bool tilt_reported = false;
+  /// The angle the turns put between the IMU and the odometry's sensor, by the last estimate of the
+  /// mounting: a tilt between gravity and the LiDAR's floors that the turns show too is a TF's,
+  /// not the accelerometer's (check_accel_bias).
+  std::optional<double> turns_off_deg;
+  VerticalNoise vertical_noise;  ///< the IMU's vertical noise (watch_vertical_noise)
+  bool vibration_reported = false;
   // The accelerometer's 2 s mean against the same floors, over the last minutes
   // (learn_moving_offset): what the keyframes' gravity in motion is corrected by.
   TiltOffset moving_tilt;
@@ -591,19 +599,68 @@ struct SlamSystem::Impl {
       moving_tilt.reset();  // measured against the accelerometer before the shift
       log->log(LogLevel::Warn,
                strprintf("IMU: its gravity is %.1f deg from the floors the LiDAR sees (median of "
-                         "%zu scans at all headings): its accelerometer's offset, applied from now "
-                         "on (accel_bias: auto). To have it from the start, set imu.accel_bias: "
+                         "%zu scans at all headings): levelled on them, applied from now on "
+                         "(accel_bias: auto). %s; to have it from the start, set imu.accel_bias: "
                          "[%.3f, %.3f, %.3f] (ADR-0074)",
-                         deg, tilt_samples.size(), b.x(), b.y(), b.z()));
+                         deg, tilt_samples.size(), cause(deg).c_str(), b.x(), b.y(), b.z()));
       return;
     }
     log->log(LogLevel::Warn,
              strprintf("IMU: its gravity is %.1f deg from the floors the LiDAR sees (median of %zu "
-                       "scans at all headings): every metre travelled climbs %.0f mm. An "
-                       "accelerometer offset does that; if the floors are level and the TF right, "
-                       "set imu.accel_bias: [%.3f, %.3f, %.3f] (ADR-0072)",
-                       deg, tilt_samples.size(), 1000.0 * std::tan(deg * M_PI / 180.0), b.x(),
-                       b.y(), b.z()));
+                       "scans at all headings): every metre travelled climbs %.0f mm. %s; if the "
+                       "floors are level and the TFs right, set imu.accel_bias: [%.3f, %.3f, %.3f] "
+                       "(ADR-0072)",
+                       deg, tilt_samples.size(), 1000.0 * std::tan(deg * M_PI / 180.0),
+                       cause(deg).c_str(), b.x(), b.y(), b.z()));
+  }
+
+  /// The calibration in use, as `calibration.yaml` of the map (audit FUS-12: the map kept neither
+  /// the extrinsics used nor what was learned of the IMU): each sensor's TF as the run used it
+  /// (x, y, z in m; roll, pitch, yaw in deg), and for the IMU where its mounting came from, the
+  /// accelerometer's sign, scale and offset applied, the gyroscope's bias and the turns' view.
+  std::string calibration_yaml() const {
+    const auto pose = [](const gtsam::Pose3& T) {
+      const gtsam::Vector3 rpy = T.rotation().rpy() * 180.0 / M_PI;
+      return strprintf("{xyz: [%.4f, %.4f, %.4f], rpy_deg: [%.3f, %.3f, %.3f]}", T.x(), T.y(),
+                       T.z(), rpy.x(), rpy.y(), rpy.z());
+    };
+    std::string y = "# The calibration this run used, as it ended (written by StrataSLAM).\n";
+    y += "extrinsics:\n";
+    if (cfg.sensors.camera.enabled) y += "  base_camera: " + pose(ext.T_base_camera) + "\n";
+    if (cfg.sensors.lidar.enabled) y += "  base_lidar: " + pose(ext.T_base_lidar) + "\n";
+    if (!cfg.sensors.imu.enabled) return y;
+    y += "  base_imu: " + pose(ext.T_base_imu) + "\n";
+    y += "imu:\n";
+    y += strprintf("  mounting: %s\n", imu_learned   ? "learned"
+                                       : imu_trusted ? "tf"
+                                                     : "not trusted");
+    y += strprintf("  accel_sign: %.0f\n  accel_scale: %.5f\n", imu_sign, imu_scale);
+    const Eigen::Vector3d b = accel_bias.value_or(Eigen::Vector3d::Zero());
+    y += strprintf("  accel_bias: [%.4f, %.4f, %.4f]\n", b.x(), b.y(), b.z());
+    const Eigen::Vector3d g = gravity.gyro_bias();
+    y += strprintf("  gyro_bias_base: [%.5f, %.5f, %.5f]\n", g.x(), g.y(), g.z());
+    if (turns_off_deg) y += strprintf("  turns_from_tf_deg: %.2f\n", *turns_off_deg);
+    if (const auto d = vertical_noise.density(); d)
+      y += strprintf("  vertical_noise_density: %.4f\n", *d);
+    return y;
+  }
+
+  /// What makes the IMU's gravity `deg` off the LiDAR's floors over headings all round: the turns
+  /// tell a TF's error, which turns the gyroscope against the LiDAR's odometry too, from the
+  /// accelerometer's offset, which does not. A LiDAR 2 deg off its TF was blamed on the
+  /// accelerometer, and the TF never checked (audit, VERIFY 1.5).
+  std::string cause(double deg) const {
+    if (turns_off_deg && *turns_off_deg >= std::max(1.0, 0.3 * deg))
+      return strprintf(
+          "The turns put the IMU %.1f deg from the LiDAR too: a TF is off (the "
+          "LiDAR's or the IMU's), not the accelerometer; check them",
+          *turns_off_deg);
+    if (turns_off_deg)
+      return strprintf(
+          "The turns put the IMU within %.1f deg of the LiDAR: an accelerometer "
+          "offset, more likely than a TF",
+          *turns_off_deg);
+    return "An accelerometer offset or a TF off (the LiDAR's or the IMU's) does that";
   }
 
   void observe_heading(Timestamp stamp, const gtsam::Rot3& R) {
@@ -715,26 +772,50 @@ struct SlamSystem::Impl {
     win_up.setZero();
     const auto e = imu_mount->estimate();
     if (!e) return;
+    turns_off_deg = e->turns_deg;
     if (debug_channel("IMU"))
       log->log(LogLevel::Debug,
-               strprintf("IMU mounting: %.0f deg turned, motion energy %.2f, explained %.2f, "
-                         "heading %.1f deg",
-                         e->turned_deg, e->motion_energy, e->explained, e->yaw_deg));
-    // Compared with the mounting in use (the TF's, or one learned before the heading was seen).
+               strprintf("IMU mounting: %.0f deg turned, %.1f deg from the TF by the turns "
+                         "(unexplained %.3f, by the TF %.3f), gyro bias %.4f rad/s, motion energy "
+                         "%.2f, explained %.2f, heading %.1f deg (unexplained %.3f, by the TF "
+                         "%.3f)",
+                         e->turned_deg, e->turns_deg, e->residual, e->residual_tf,
+                         e->gyro_bias.norm(), e->motion_energy, e->explained, e->yaw_deg,
+                         e->heading_residual, e->heading_residual_tf));
+    // Compared with the mounting in use (the TF's, or one learned before the heading was seen). A
+    // rotation the turns alone give replaces it only if the TF leaves clearly more of them
+    // unexplained (ADR-0102): on a recorded run an IMU whose factory TF was right learned 10 deg
+    // from the turns, then 48.5 deg with the heading, and the map got two false levels.
+    const bool heading_moved =
+        e->yaw_observed && std::abs(e->yaw_deg) >= 20.0 && !e->heading_tf_fits();
     const bool wrong =
-        gtsam::Rot3::Logmap(ext.T_base_imu.rotation().between(e->R_base_imu)).norm() * 180.0 /
-                M_PI >
-            10.0 ||
+        (gtsam::Rot3::Logmap(ext.T_base_imu.rotation().between(e->R_base_imu)).norm() * 180.0 /
+                 M_PI >
+             10.0 &&
+         (heading_moved || !e->tf_fits())) ||
         e->accel_sign != imu_sign || std::abs(e->accel_scale / imu_scale - 1.0) > 0.03;
     if (!e->yaw_observed && imu_trusted && !wrong)
       return;  // agrees so far: learning goes on until the accelerations show the heading
     imu_learned = e->yaw_observed;
     if (imu_trusted && !wrong) {
-      log->log(
-          LogLevel::Info,
-          strprintf(
-              "IMU: mounting confirmed by the motion (%.1f deg from the TF, %.0f deg of turning)",
-              e->tf_error_deg, e->turned_deg));
+      // Confirmed only when it is the TF within what the turns resolve; a few degrees off, which
+      // they do not rule out either, tilt the map (audit FUS-01: a TF 5 deg off read 2.5 deg off
+      // and was "confirmed", and S06 got a false floor; a TF 3 deg off read 1.5 deg, clean runs at
+      // most 0.5 deg), so they are said.
+      constexpr double kConfirmDeg = 1.0;
+      if (e->tf_error_deg <= kConfirmDeg)
+        log->log(LogLevel::Info,
+                 strprintf("IMU: mounting confirmed by the motion (%.1f deg from the TF, %.0f deg "
+                           "of turning)",
+                           e->tf_error_deg, e->turned_deg));
+      else
+        log->log(
+            LogLevel::Warn,
+            strprintf("IMU: the motion puts its mounting %.1f deg from the TF (%.0f deg of "
+                      "turning; unexplained by the TF %.0f%% of the turns, by the motion's "
+                      "%.0f%%): the TF is kept. The motion may see only part of a TF's error (half "
+                      "of it on some walks), and a TF off by a few degrees tilts the map: check it",
+                      e->tf_error_deg, e->turned_deg, 100.0 * e->residual_tf, 100.0 * e->residual));
       return;
     }
     log->log(LogLevel::Warn,
@@ -853,6 +934,26 @@ struct SlamSystem::Impl {
   /// does not depend on the odometry's attitude (a start that could not be levelled leaves the
   /// odometry frame tilted: 20 deg read as -0.6 m/s^2, a lift that never was). None until that
   /// gravity can be trusted (at once after a start at rest, else after the tracker has converged).
+  /// The IMU's vertical noise, vibration included, against what a ride it measures can stand:
+  /// said once, when a 10 s ride would be uncertain by more than a quarter of the smallest floor
+  /// change (audit FUS-14: floors 0.6 m off, or merged, with nothing said).
+  void watch_vertical_noise(const std::vector<double>& vertical, double dt_s) {
+    if (vibration_reported) return;
+    vertical_noise.add(vertical, dt_s);
+    const auto density = vertical_noise.density();
+    if (!density) return;
+    vibration_reported = true;  // judged once, on the first minute or so of data
+    constexpr double kRideS = 10.0;
+    const double sigma = VerticalNoise::ride_sigma(*density, kRideS);
+    if (sigma <= 0.25 * cfg.multifloor.min_vertical_change) return;
+    log->log(LogLevel::Warn,
+             strprintf("IMU: its vertical noise is %.3f m/s^2/sqrt(Hz), vibration included (the "
+                       "profile says %.4f): a %.0f s ride it measures alone is uncertain by %.2f "
+                       "m, so a floor's height from it can be that far off, or a ride missed. A "
+                       "barometer measures heights without it",
+                       *density, cfg.sensors.imu.noise.accel_noise_density, kRideS, sigma));
+  }
+
   std::optional<double> take_vertical_accel() {
     if (!cfg.sensors.imu.floor_changes)
       imu_since_update.clear();  // the IMU gives the attitude only
@@ -862,9 +963,17 @@ struct SlamSystem::Impl {
       return std::nullopt;
     }
     const Eigen::Matrix3d R_bi = ext.T_base_imu.rotation().matrix();
+    std::vector<double> vertical;
+    vertical.reserve(imu_since_update.size());
+    for (const auto& m : imu_since_update)
+      vertical.push_back((R_bi * m.accel).dot(*up) - kStandardGravity);
     double sum = 0;
-    for (const auto& m : imu_since_update) sum += (R_bi * m.accel).dot(*up) - kStandardGravity;
-    const double az = sum / imu_since_update.size();
+    for (double a : vertical) sum += a;
+    const double az = sum / static_cast<double>(vertical.size());
+    if (vertical.size() > 1)
+      watch_vertical_noise(vertical,
+                           (imu_since_update.back().stamp - imu_since_update.front().stamp) * 1e-9 /
+                               static_cast<double>(vertical.size() - 1));
     if (debug_channel("IMU") && std::abs(az) > 0.5) {
       const auto& m0 = imu_since_update.front();
       const Eigen::Vector3d f = R_bi * m0.accel;
@@ -2665,6 +2774,7 @@ MapData SlamSystem::Impl::build_map(const std::string& profile_yaml, bool batch)
   MapData m;
   m.strataslam_version = kVersion;
   m.profile_yaml = profile_yaml;
+  m.calibration_yaml = s.calibration_yaml();
   m.transitions = s.transitions;
   // Every floor where the odometry left it, in the frame of the lowest one: the building as the
   // live view draws it (ADR-0064).

@@ -2408,3 +2408,61 @@ transition, the cabin's keyframes left out and counted; the ride then ends on th
 `Scenario.SavingTheMapDuringTheRunChangesNothing` (S07, S11, S15, a save every 5 s, over 10 saves each: the
 same keyframe floors, transitions, keyframes and placements as without saves; with the old save, `finalize()`, it
 fails on S07 already: 298 keyframes on another floor, other transitions and another number of floors).
+
+## ADR-0102 · The IMU's calibration is checked before it is trusted, and said
+
+The IMU's mounting was learned from the motion (ADR-0058): the gyroscope's turns against the odometry's (Wahba), and
+the heading about the vertical from the accelerations. An audit (2026-12-08: FUS-01, FUS-02, FUS-04, FUS-12, FUS-14,
+ORQ-01) found it trusted too easily. A TF 5 deg off read 2.5 deg off and was "confirmed" (anything within 10 deg
+was), and S06 got a false floor. A gyroscope's bias of 0.01-0.02 rad/s, integrated over turns mostly one way, read
+as a tilt of the mounting, and a ground robot learned its IMU 26.8 deg off. On a recorded run (NUFR-M3F ISEC, the
+Ouster's IMU) a right factory TF was replaced by a mounting 10 deg off from the turns, then 48.5 deg off with the
+heading, and the map got 4 false transitions, 7 floors for 5 and a closure of -13.7 m. The node started without
+the IMU when its first message came after the first scan, and took an empty `frame_id` silently. A vibrating IMU
+measured rides with no warning. An IMU whose gravity disagreed with the LiDAR's floors was blamed on the
+accelerometer even when a TF was off. Nothing in the map said which calibration the run had used.
+
+**Decision.**
+- **The gyroscope's bias is estimated with the mounting.** Each turn's gyro integral is `R^T r + b dt`; the
+  least-squares `R` and `b` together are Wahba's problem on the sums less their bias part, `B - S Q^T / D`, and
+  `b = (Q - R^T S) / D` (closed form, as Procrustes with a translation). The TF is a prior weighted on all the
+  turning, so turns at one rate, where a bias and a tilt read the same, keep the TF's tilt.
+- **The TF is replaced only if it explains the motion clearly worse.** The residual of the turns with the learned
+  mounting and with the TF's, as a part of the turns: the TF is wrong only if it leaves more than twice the
+  residual plus 3% (`Estimate::tf_fits()`). The same holds for the heading: the residual of the IMU's specific
+  force, turned by a heading, against the base's (gravity along its up plus its acceleration), at the heading the
+  accelerations ask for and at the TF's (`heading_tf_fits()`, twice plus 5%). The whole specific force is turned, not
+  only the motion's part: a slope driven with the IMU half around leaves twice its gravity in the horizontal, which
+  shows the heading. A gyroscope's bias the odometry took in tilts its up by a couple of degrees, and the
+  accelerations then ask for a heading 20-30 deg off that explains them no better than the TF's.
+- **"Confirmed" only within 1 deg of the TF.** Clean simulated runs measure at most 0.5 deg; on a walk the turns see
+  only part of a TF's error (5 deg read 2.5, 3 deg read 1.5). Between 1 and 10 deg, or above 10 when the TF still
+  fits, a WARN gives what the turns see and both residuals, keeps the TF, and asks to check it.
+- **What makes the IMU's gravity disagree with the floors** (check_accel_bias) is named by the turns: if they put
+  the IMU at least 1 deg (and a third of the disagreement) off the LiDAR too, a TF is off, the LiDAR's or the IMU's;
+  if not, an accelerometer offset is more likely. The offset is applied as before (`accel_bias: auto`).
+- **A vibrating IMU is said.** The vertical acceleration's noise density is measured on runs of samples (median of
+  `var * dt`); if a 10 s ride's height error from it (`density * T^1.5 / sqrt(3)`) passes a quarter of the smallest
+  floor change, a WARN gives it next to the profile's. Report only: nothing changes in the run.
+- **The node waits for the IMU** when `sensors.imu.enabled` (a throttled WARN while it does), and warns once when its
+  messages carry no `frame_id` (taken as mounted like the base).
+- **The map keeps the calibration the run used**: `calibration.yaml` (manifest key `calibration`) with the
+  extrinsics as given, and the IMU's mounting (learned, the TF's, or not trusted), accelerometer sign, scale and
+  offset, the gyroscope's bias, the angle the turns put it from the TF, and its vertical noise density.
+
+**Consequences.** On the audit harness (29 cases: S02, S06, S11 with IMU rotations of 1-12 deg, gyroscope biases
+of 0.005-0.03 rad/s, a LiDAR 2 deg off, vibration) floors and ATE are the same in 27 cases. The two with a bias of
+0.02 rad/s keep the TF (confirmed 0.3 deg from it), where they learned 26.8 and 35.8 deg wrong; S11's worst floor
+height error goes from 2.75 to 2.18 m (its false floor stays: the bias tilts the odometry itself). TFs 2 deg off or
+more are said, not "confirmed"; 1 deg off is confirmed (read 0.6-1.0). On NUFR-M3F ISEC (6 elevator rides, 5 floors) the Ouster's IMU is confirmed 0.4 deg from its TF:
+6/6 rides, 0 false transitions (were 4), 5 floors (7), closure +0.12 m (-13.66), ends on the floor it started on.
+The VN-100 is unchanged; the ZED is unchanged but for a closure of 1.10 m (1.05). Their TFs read 1.2 and 1.5 deg
+off, with the accelerometer's gravity 1.4 and 1.3 deg off the floors: they are now said, not "confirmed".
+
+**Tests.** `ImuMount.AGyroBiasOnTurnsOneWayIsNotTakenForATilt` (fails without the bias: 1.2 and 2.4 deg),
+`TheTfIsWrongOnlyIfItLeavesClearlyMoreOfTheTurnsUnexplained`, `TurnsAtOneRateOnlyKeepTheTfsTilt`,
+`AnOdometryTiltedOffGravityIsNotTakenForAHeading` (fails without the heading residual: the heading is learned some 30 deg off),
+`TheMountingIsConfirmedOnlyWithinADegreeOfTheTf` (a TF 1.5 deg off: fails at 2 deg),
+`ALidarOffItsTfIsNotBlamedOnTheAccelerometer`, `VerticalNoise.MeasuresTheNoiseDensityOnRunsOfSamples`,
+`AVibratingImuIsSaidAndACleanOneIsNot`, `MapIo.TheCalibrationTheRunUsedIsSavedWithTheMap`, and the node's
+`test_imu_start.py` (it waits for a late IMU; an empty `frame_id` is said).

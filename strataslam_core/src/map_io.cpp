@@ -420,6 +420,10 @@ Result<void> write_map(const std::string& dir, const MapData& map) {
     const fs::path root(dir);
     fs::create_directories(root);
     write_text(root / "profile.yaml", map.profile_yaml);
+    if (!map.calibration_yaml.empty())
+      write_text(root / "calibration.yaml", map.calibration_yaml);
+    else
+      fs::remove(root / "calibration.yaml");
     write_text(root / "transitions.yaml", transitions_to_yaml(map.transitions));
     for (const auto& f : map.floors) write_floor(root / floor_dir_name(f.metadata.id), f);
     // The building as the live view shows it; a map saved again without placements drops a stale
@@ -435,6 +439,8 @@ Result<void> write_map(const std::string& dir, const MapData& map) {
     out << YAML::Key << "strataslam_version" << YAML::Value << map.strataslam_version;
     out << YAML::Key << "format_version" << YAML::Value << map.format_version;
     out << YAML::Key << "profile" << YAML::Value << "profile.yaml";
+    if (!map.calibration_yaml.empty())
+      out << YAML::Key << "calibration" << YAML::Value << "calibration.yaml";
     out << YAML::Key << "transitions" << YAML::Value << "transitions.yaml";
     out << YAML::Key << "floors" << YAML::Value << YAML::BeginSeq;
     for (const auto& f : map.floors) {
@@ -503,6 +509,9 @@ Result<MapData> read_map(const std::string& dir) {
                                   : manifest["easyslam_version"];
     map.strataslam_version = writer.as<std::string>();
     map.profile_yaml = read_text(root / "profile.yaml");
+    // Always the map's own file: a path from the manifest could point anywhere.
+    if (manifest["calibration"].IsDefined())
+      map.calibration_yaml = read_text(root / "calibration.yaml");
     map.transitions = transitions_from_yaml(read_text(root / "transitions.yaml"));
     // A manifest is checked before any floor is read: a hostile or corrupt one listing the same
     // floor 100 000 times made the reader load it that many times (11.9 GB, then bad_alloc; audit

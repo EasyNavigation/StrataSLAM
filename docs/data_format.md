@@ -5,8 +5,9 @@ marks a complete map. Readers reject any `format_version` other than 1.
 
 ```
 <map_dir>/
-├── manifest.yaml        strataslam_version (easyslam_version in maps from 0.2.x), format_version, profile, transitions, floors[{id,dir,keyframes}]
+├── manifest.yaml        strataslam_version (easyslam_version in maps from 0.2.x), format_version, profile, calibration, transitions, floors[{id,dir,keyframes}]
 ├── profile.yaml         verbatim copy of the profile used for capture
+├── calibration.yaml     the calibration the run used (optional, ADR-0102): extrinsics (xyz, rpy_deg) and what was learned of the IMU
 ├── transitions.yaml     list of transition records
 ├── global_cloud.pcd     every floor cloud placed by its `placement`: the building as the live view showed it (ADR-0064)
 ├── floor_000/

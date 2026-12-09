@@ -68,6 +68,15 @@
   A save during the run now writes a copy (`SlamSystem::snapshot()`): the run, and the map saved at its end, are the
   same with saves as without, to the last bit. A floor change still open is not in a map saved during it; the node
   says how many keyframes it leaves out.
+- The IMU's mounting was trusted too easily (ADR-0102). A TF 5 degrees off was "confirmed"; a gyroscope's bias over
+  turns mostly one way read as a tilt of the mounting, and a robot learned its IMU 27 degrees off; on a recorded run
+  a right TF was replaced by a mounting 48 degrees off, and the map got four false floor changes. The gyroscope's
+  bias is now estimated with the mounting; the TF is replaced only if it explains the turns, or the accelerations
+  for the heading, clearly worse; "confirmed" means within 1 degree, and a TF further off is said, kept, with what
+  the motion sees of it. When the IMU's gravity disagrees with the floors, the log says whether the turns point to
+  a TF or to the accelerometer. A vibrating IMU is said (its vertical noise against the profile's). The node waits
+  for the first IMU message when the IMU is enabled, and says when its messages carry no `frame_id`. The map keeps
+  the calibration the run used (`calibration.yaml`).
 
 ## [0.6.0] - 2026-12-05
 

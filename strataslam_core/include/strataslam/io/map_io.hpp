@@ -95,12 +95,16 @@ struct MapData {
   std::string strataslam_version;
   uint32_t format_version = kMapFormatVersion;
   std::string profile_yaml;  ///< verbatim copy of the profile used for capture
+  /// The calibration the run used, as it ended (`calibration.yaml`): the extrinsics, and what was
+  /// learned of the IMU (mounting, sign, scale, offsets). Empty in maps written before it.
+  std::string calibration_yaml;
   std::vector<TransitionRecord> transitions;
   std::vector<FloorData> floors;
 
   bool operator==(const MapData& o) const {
     return strataslam_version == o.strataslam_version && format_version == o.format_version &&
-           profile_yaml == o.profile_yaml && transitions == o.transitions && floors == o.floors;
+           profile_yaml == o.profile_yaml && calibration_yaml == o.calibration_yaml &&
+           transitions == o.transitions && floors == o.floors;
   }
 };
 

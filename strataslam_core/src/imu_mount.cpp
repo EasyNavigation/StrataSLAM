@@ -97,8 +97,13 @@ void ImuMount::pair(const Turn& turn) {
                     b = std::min(recent_[i + 1].stamp, turn.t1);
     if (b > a) rotvec_imu += recent_[i].gyro * ((b - a) * 1e-9);
   }
+  const double dt = (turn.t1 - turn.t0) * 1e-9;
   B_ += turn.rotvec_base * rotvec_imu.transpose();
   energy_ += turn.rotvec_base.squaredNorm();
+  S_ += turn.rotvec_base * dt;
+  Q_ += rotvec_imu * dt;
+  D_ += dt * dt;
+  imu_energy_ += rotvec_imu.squaredNorm();
   turned_ += turn.rotvec_base.norm();
   up_sum_ += turn.up_base;
 }
@@ -118,14 +123,39 @@ void ImuMount::pair_motion(const Turn& m) {
   f /= covered;
   A_ += f * m.accel_base.transpose();
   C_ += m.up_base * m.accel_base.transpose();
+  FF_ += f * f.transpose();
+  FU_ += f * m.up_base.transpose();
+  UU_ += m.up_base * m.up_base.transpose();
   motion_energy_ += m.accel_base.head<2>().squaredNorm();
 }
 
+bool ImuMount::Estimate::tf_fits() const {
+  // The TF leaves at most twice the learned mounting's residual, or a few percent of the turns
+  // (the odometry's and the gyroscope's own noise over a second).
+  constexpr double kRatio = 2.0, kFloor = 0.03;
+  return residual_tf <= kRatio * residual + kFloor;
+}
+
+bool ImuMount::Estimate::heading_tf_fits() const {
+  // As for the turns (tf_fits): at most twice the residual, or a few percent of the acceleration
+  // (the odometry's velocity, differentiated, is noisier than its turns).
+  constexpr double kRatio = 2.0, kFloor = 0.05;
+  return heading_residual_tf <= kRatio * heading_residual + kFloor;
+}
+
 std::optional<ImuMount::Estimate> ImuMount::estimate() const {
-  if (turned_ < min_turn_rad_ || n_accel_ == 0) return std::nullopt;
+  if (turned_ < min_turn_rad_ || n_accel_ == 0 || D_ <= 0) return std::nullopt;
+  // Every turn's gyro integral is R^T rotvec_base + b dt, with b the gyroscope's bias: the
+  // least-squares R and b together are Wahba's problem on the sums less their bias part,
+  // B - S Q^T / D (as the rotation of Procrustes with a translation), and b = (Q - R^T S) / D.
+  // Unmodelled, a bias integrated over turns mostly one way read as a tilt of the mounting.
+  const Eigen::Matrix3d Bc = B_ - S_ * Q_.transpose() / D_;
+  const double energy_c = energy_ - S_.squaredNorm() / D_;
+  const double imu_energy_c = imu_energy_ - Q_.squaredNorm() / D_;
   // Wahba: the rotation that best maps the gyro's rotations onto the odometry's, with the TF as a
-  // weak prior for the axes the motion leaves unobserved.
-  const Eigen::Matrix3d B = B_ + 0.02 * energy_ * R_tf_.matrix();
+  // weak prior for the axes the motion leaves unobserved. Its weight is a part of all the turning:
+  // turns at one rate only, where a bias and a tilt read the same, leave the TF's tilt.
+  const Eigen::Matrix3d B = Bc + 0.02 * energy_ * R_tf_.matrix();
   Eigen::JacobiSVD<Eigen::Matrix3d> svd(B, Eigen::ComputeFullU | Eigen::ComputeFullV);
   const Eigen::Matrix3d& U = svd.matrixU();  // references: no copies (clang-tidy
                                              // performance-unnecessary-copy-initialization)
@@ -134,9 +164,19 @@ std::optional<ImuMount::Estimate> ImuMount::estimate() const {
   const Eigen::Matrix3d R = U * Eigen::Vector3d(1, 1, d).asDiagonal() * V.transpose();
   // The gyroscope must follow the odometry: most of the base's rotation explained (else the data
   // are not usable).
-  if ((R.transpose() * B_).trace() < 0.75 * energy_) return std::nullopt;
+  if ((R.transpose() * Bc).trace() < 0.75 * energy_c) return std::nullopt;
   Estimate e;
   e.R_base_imu = gtsam::Rot3(R);
+  e.gyro_bias = (Q_ - R.transpose() * S_) / D_;
+  // The residual sum of squares, sum |rotvec_imu - R^T rotvec_base - b dt|^2 with the best b, is
+  // imu_energy_c + energy_c - 2 tr(R^T Bc): as a part of the turns, for this R and the TF's.
+  const auto residual = [&](const Eigen::Matrix3d& Rm) {
+    if (energy_c <= 1e-9 * energy_) return 0.0;  // nothing but one rate: nothing to explain
+    return std::max(0.0, imu_energy_c + energy_c - 2.0 * (Rm.transpose() * Bc).trace()) / energy_c;
+  };
+  e.residual = residual(R);
+  e.residual_tf = residual(R_tf_.matrix());
+  e.turns_deg = gtsam::Rot3::Logmap(R_tf_.between(e.R_base_imu)).norm() * 180.0 / M_PI;
   const Eigen::Vector3d g = mean_accel();
   e.accel_sign = (R * g).dot(up_sum_) >= 0 ? 1.0 : -1.0;
   const double ratio = gravity_magnitude() / kStandardGravity;
@@ -151,8 +191,29 @@ std::optional<ImuMount::Estimate> ImuMount::estimate() const {
     const double yaw = std::atan2(s, c);
     e.explained = std::hypot(c, s) / motion_energy_;
     e.yaw_deg = yaw * 180.0 / M_PI;
+    // What the accelerometer leaves unexplained at a heading psi: the residual of the whole
+    // specific force, turned by psi, against the base's (g up + its acceleration), horizontal parts
+    // (P keeps x and y). A heading turns the gravity a slope leaves in the horizontal with the
+    // rest, and a slope taken with a heading half around leaves 2 g sin(slope) there: the motion
+    // alone cannot say that. sum |P(Yaw(psi) x - y)|^2 = X + Y - 2 (c' cos psi + s' sin psi), with
+    // x = k R f, y = g up + a, H' = sum x y^T = k R (A + g FU): as a part of the motion energy.
+    const double k = e.accel_sign * e.accel_scale;
+    const Eigen::Matrix3d Hf = k * R * (A_ + kStandardGravity * FU_);
+    const Eigen::Matrix3d XX = k * k * R * FF_ * R.transpose();
+    const double X = XX(0, 0) + XX(1, 1);
+    const double Y = kStandardGravity * kStandardGravity * (UU_(0, 0) + UU_(1, 1)) +
+                     2.0 * kStandardGravity * (C_(0, 0) + C_(1, 1)) + motion_energy_;
+    const double cf = Hf(0, 0) + Hf(1, 1), sf = Hf(0, 1) - Hf(1, 0);
+    const auto unexplained = [&](double psi) {
+      return std::max(0.0, X + Y - 2.0 * (cf * std::cos(psi) + sf * std::sin(psi))) /
+             motion_energy_;
+    };
+    e.heading_residual = unexplained(yaw);
+    e.heading_residual_tf = unexplained(0.0);
     if (motion_energy_ >= kMinMotionEnergy && e.explained >= kMinExplained) {
-      if (std::abs(e.yaw_deg) >= kHeadingResolutionDeg)
+      // A heading the TF's explains about as well is not one the accelerations resolve: the TF's
+      // stays (it is then confirmed by them, within what they show).
+      if (std::abs(e.yaw_deg) >= kHeadingResolutionDeg && !e.heading_tf_fits())
         e.R_base_imu = gtsam::Rot3::Yaw(yaw) * e.R_base_imu;
       e.yaw_observed = true;
     }
@@ -252,6 +313,27 @@ bool TiltOffset::add(const Eigen::Vector3d& d, double yaw) {
   if (off.norm() > max_) return false;
   offset_ = off;
   return true;
+}
+
+void VerticalNoise::add(const std::vector<double>& az, double dt_s) {
+  if (az.size() < 5 || !(dt_s > 0)) return;
+  double mean = 0;
+  for (double a : az) mean += a;
+  mean /= static_cast<double>(az.size());
+  double var = 0;
+  for (double a : az) var += (a - mean) * (a - mean);
+  var /= static_cast<double>(az.size() - 1);
+  runs_.push_back(var * dt_s);  // white noise: variance = density^2 * rate
+  constexpr size_t kKeep = 3000;
+  while (runs_.size() > kKeep) runs_.pop_front();
+}
+
+std::optional<double> VerticalNoise::density(size_t min_runs) const {
+  if (runs_.size() < std::max<size_t>(min_runs, 1)) return std::nullopt;
+  std::vector<double> v(runs_.begin(), runs_.end());
+  const auto mid = v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2);
+  std::nth_element(v.begin(), mid, v.end());
+  return std::sqrt(*mid);
 }
 
 }  // namespace strataslam

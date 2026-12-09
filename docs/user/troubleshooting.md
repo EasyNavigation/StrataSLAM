@@ -7,6 +7,10 @@
 | `strataslam doctor needs ROS 2` | doctor reads topics and rosbags through rclpy and rosbag2_py: source ROS 2 and the workspace |
 | `config error: ...` at launch | the profile is wrong; the message names the key |
 | "waiting for TF base_link -> ..." | the sensor mounting transforms are not published; run the doctor |
+| "waiting for the IMU on ... (sensors.imu.enabled)" | the IMU's topic has no messages: check the remapping and that its driver runs, or set `sensors.imu.enabled: false` |
+| "IMU: the motion puts its mounting N deg from the TF ... the TF is kept" | the gyroscope's turns do not match the odometry's with the IMU's TF: check the TF `base -> imu` (and the LiDAR's or camera's). The motion may see only part of the error; the map is written with the TF |
+| "IMU: its gravity is N deg from the floors the LiDAR sees ... a TF is off" | the turns put the IMU off the LiDAR too: one of the two TFs is wrong, not the accelerometer. "an accelerometer offset, more likely": calibrate `sensors.imu.accel_bias` (or leave `auto`) |
+| "IMU: its vertical noise is ... vibration included" | the IMU shakes (a motor, a loose mount): the height of a ride measured by it is that uncertain. Damp the mount, or rely on a barometer or the LiDAR for floor changes |
 | RViz: "No transform from [floor_0]" / "TF: odom also has the parent 'map'" | another node (a localizer such as AMCL) publishes `map -> odom`: set `output.publish_tf: false` and use the fixed frame `floor_0`, or stop the other localizer |
 | Odometry stops, "tracking lost: new session" | featureless view (blank wall, door closing) or fast motion; the session reconnects by loop closure |
 | Two floors merged / a floor missing | identical floors with no IMU or barometer: add one, or fuse with anchors |
