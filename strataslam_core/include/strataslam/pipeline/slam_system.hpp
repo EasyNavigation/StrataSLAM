@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -53,6 +54,15 @@ struct SystemTuning {
   /// Neighbours merged on each side of the candidate.
   int loop_submap_radius = 2;
 };
+
+/// The geometric test a LiDAR loop's registration must pass to be accepted (ADR-0057): enough of
+/// the scan fits the candidate's submap, the geometry is not degenerate, and the residual is within
+/// the fixed bound or, above it, within `loop_max_error_ratio` times the residual of this scan
+/// against its own predecessors. `reference_error` gives that residual (none: not known); it is
+/// asked only when the fixed bound is exceeded, since it costs a registration.
+bool lidar_loop_accepted(const TrackingQuality& quality, double mean_error,
+                         const SystemTuning& tuning,
+                         const std::function<std::optional<double>()>& reference_error);
 
 struct KeyframeInfo {
   KeyframeId id = 0;

@@ -213,7 +213,7 @@ Result<void> Backend::add_loop(KeyframeId from, KeyframeId to, const gtsam::Pose
   FloorGraph& g = *graphs_.at(fa);
   auto r = g.add_loop(from, to, T_from_to, /*check_consistency=*/true);
   if (!r) return r;
-  loops_.push_back({from, to, fa, fb});
+  loops_.push_back({from, to, fa, fb, T_from_to});
   return {};
 }
 

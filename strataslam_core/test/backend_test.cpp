@@ -349,3 +349,44 @@ TEST(Backend, GravityPriorLevelsAKeyframeTheOdometryTilted) {
   t.optimize_all();
   EXPECT_NEAR(t.pose_odom(1).rotation().roll(), 0.1, 1e-3);
 }
+
+namespace {
+
+/// A straight chain of 25 keyframes 1 m apart with exact odometry, closed from the first to the
+/// last by a loop that reads the distance `error` m too long (no consistency check: the kernel
+/// alone is under test). Returns how far the last keyframe moved along the chain.
+double shift_from_a_loop(double error) {
+  const BackendConfig cfg;
+  FloorGraph g(0, gtsam::Pose3(), cfg);
+  const gtsam::Pose3 step(gtsam::Rot3(), Vector3d(1, 0, 0));
+  gtsam::Pose3 p;
+  g.add_keyframe(0, 0, 0, p, std::nullopt, {}, 1.0, std::nullopt);
+  constexpr int kLast = 24;
+  for (int i = 1; i <= kLast; ++i) {
+    p = p * step;
+    g.add_keyframe(i, i * 100'000'000LL, 0, p, i - 1, step, 1.0, std::nullopt);
+  }
+  const gtsam::Pose3 loop(gtsam::Rot3(), Vector3d(kLast + error, 0, 0));
+  EXPECT_TRUE(g.add_loop(0, kLast, loop, /*check_consistency=*/false).ok());
+  return g.pose(kLast).x() - g.pose(0).x() - kLast;
+}
+
+}  // namespace
+
+// A loop weighs against the odometry by their covariances: 24 steps of 0.02 m against one loop of
+// 0.05 m put a small error 24*0.02^2 / (24*0.02^2 + 0.05^2) = 0.79 of the way to the loop (a loop
+// ten times tighter would put it 0.997 of the way). Small: well inside the kernel's quadratic zone.
+TEST(Backend, ASmallLoopErrorIsSharedByTheCovariances) {
+  constexpr double e = 0.01;
+  const double expected = 24 * 0.02 * 0.02 / (24 * 0.02 * 0.02 + 0.05 * 0.05) * e;
+  EXPECT_NEAR(shift_from_a_loop(e), expected, 0.03 * expected);
+}
+
+// A gross loop error (a wrong registration the checks let through) is held back by the Cauchy
+// kernel: by least squares it would move the chain 0.79 of it.
+TEST(Backend, ARobustKernelHoldsBackAGrossLoopError) {
+  constexpr double e = 0.5;
+  const double moved = shift_from_a_loop(e);
+  EXPECT_GT(moved, 0.0);
+  EXPECT_LT(moved, 0.1 * e) << "least squares would move it " << 0.79 * e;
+}

@@ -301,3 +301,41 @@ TEST(Scenario, LidarLoopCandidatesNeverComeFromAnotherFloor) {
   EXPECT_GT(r.loops.size(), 0u);
   for (const auto& l : r.loops) EXPECT_EQ(l.from_floor, l.to_floor);
 }
+
+// A floor the live map placed wrong fails the criteria (audit TEST-01): the ATE aligns each floor
+// on its own and gave 0.034 m for a floor 3 m off, turned 90 degrees or one level up. The live
+// placement is measured in the frame of the lowest floor, against the building.
+TEST(Scenario, AFloorPlacedWrongFailsTheCriteria) {
+  const ScenarioSpec spec = make_scenario("S05");
+  const ScenarioResult r = run_scenario(spec);
+  ASSERT_TRUE(r.passed()) << r.failures.front();
+  ASSERT_EQ(r.map.floors.size(), 2u);
+  struct Shift {
+    const char* what;
+    double theta, x, y, z;
+  };
+  const std::vector<Shift> shifts = {{"x +3 m", 0, 3, 0, 0},
+                                     {"y +5 m", 0, 0, 5, 0},
+                                     {"z +1.2 m", 0, 0, 0, 1.2},
+                                     {"yaw 90 deg", M_PI / 2, 0, 0, 0},
+                                     {"one level up", 0, 0, 0, 3.0},
+                                     {"x +3, y +5, z +1.2, yaw 90", M_PI / 2, 3, 5, 1.2},
+                                     {"x +1.5 m", 0, 1.5, 0, 0},
+                                     {"yaw 5 deg", 5 * M_PI / 180, 0, 0, 0},
+                                     {"z +0.7 m", 0, 0, 0, 0.7}};
+  for (const Shift& s : shifts) {
+    ScenarioResult bad = r;
+    auto& upper = bad.map.floors[0].metadata.id == 0 ? bad.map.floors[1] : bad.map.floors[0];
+    ASSERT_TRUE(upper.metadata.placement.has_value());
+    *upper.metadata.placement += Eigen::Vector4d(s.theta, s.x, s.y, s.z);
+    assess_scenario(spec, bad);
+    EXPECT_FALSE(bad.passed()) << s.what;
+    bool named = false;
+    for (const auto& f : bad.failures) named = named || f.find("placement") != std::string::npos;
+    EXPECT_TRUE(named) << s.what;
+  }
+  // The same result, untouched, still passes when assessed again.
+  ScenarioResult same = r;
+  assess_scenario(spec, same);
+  EXPECT_TRUE(same.passed());
+}

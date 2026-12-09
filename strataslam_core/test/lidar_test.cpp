@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <iostream>
 #include <optional>
 #include <random>
 
@@ -868,4 +869,115 @@ TEST(LidarFrontend, TheWheelsVetoADegradedRegistrationNotAGoodOne) {
   ASSERT_TRUE(g.valid);
   EXPECT_EQ(g.quality.state, TrackingState::Good);
   EXPECT_NEAR(g.T_odom_base.translation().y(), 0.0, 0.02) << "good: the LiDAR's";
+}
+
+// ---------------- LiDAR loop acceptance (ADR-0057) ----------------
+
+TEST(LidarLoop, AcceptanceNeedsFitnessGeometryAndAResidualWithinItsBound) {
+  SystemTuning t;  // fitness 0.55, residual 0.12 m, or 4 x the scan's own reference residual
+  TrackingQuality good;
+  good.fitness = 0.8;
+  int asked = 0;
+  const auto ref = [&](std::optional<double> r) {
+    return [&asked, r]() -> std::optional<double> {
+      ++asked;
+      return r;
+    };
+  };
+  EXPECT_TRUE(lidar_loop_accepted(good, 0.05, t, ref(std::nullopt)));
+  EXPECT_EQ(asked, 0);  // within the fixed bound: no reference registration
+  TrackingQuality thin = good;
+  thin.fitness = 0.5;
+  EXPECT_FALSE(lidar_loop_accepted(thin, 0.05, t, ref(0.1)));
+  TrackingQuality degraded = good;
+  degraded.state = TrackingState::Degraded;  // a corridor slides along itself
+  EXPECT_FALSE(lidar_loop_accepted(degraded, 0.05, t, ref(0.1)));
+  // Above the fixed bound: the scan's own residual decides; without one, rejected.
+  EXPECT_FALSE(lidar_loop_accepted(good, 0.2, t, ref(std::nullopt)));
+  EXPECT_TRUE(lidar_loop_accepted(good, 0.2, t, ref(0.06)));   // 0.2 <= 4 x 0.06
+  EXPECT_FALSE(lidar_loop_accepted(good, 0.3, t, ref(0.06)));  // 0.3 > 0.24
+  EXPECT_FALSE(lidar_loop_accepted(good, 0.2, t, ref(0.02)));  // 4 x ref below the fixed bound
+  EXPECT_FALSE(lidar_loop_accepted(good, 0.2, t, {}));
+}
+
+// The registrations a loop candidate leads to: the same room seen again is accepted; a different
+// place, or a corridor (it fits slid along itself), is not.
+TEST(LidarLoop, ARevisitIsAcceptedADifferentPlaceOrACorridorIsNot) {
+  LidarFrontendConfig cfg;
+  cfg.scan_voxel = 0.15;
+  cfg.max_correspondence = 1.0;
+  const SystemTuning t;
+  const auto none = [] { return std::optional<double>(); };
+  const auto again = sample_room({-4, -3, 0}, {4, 3, 3}, 60, 5,
+                                 {{{1, 0.5, 0}, {2, 1.5, 1.2}},
+                                  {{-3, -2, 0}, {-2.2, -1.2, 2.0}},
+                                  {{-1, 1.8, 0}, {0.2, 2.6, 0.7}}});
+  const gtsam::Pose3 moved(gtsam::Rot3::Yaw(0.2), Vector3d(0.4, -0.3, 0));
+  const auto revisit = LidarFrontend::register_clouds(
+      room(), transform_points(again, moved.inverse().matrix()), gtsam::Pose3(), cfg);
+  EXPECT_TRUE(lidar_loop_accepted(revisit.quality, revisit.mean_error, t, none));
+  // Another room of the same size with its furniture elsewhere.
+  const auto other = sample_room({-4, -3, 0}, {4, 3, 3}, 60, 6,
+                                 {{{-2, 0.5, 0}, {-0.5, 2.5, 1.5}},
+                                  {{2, -2.5, 0}, {3.5, -0.5, 2.2}},
+                                  {{0.5, 1.0, 0}, {1.5, 2.8, 0.9}}});
+  const auto different = LidarFrontend::register_clouds(room(), other, gtsam::Pose3(), cfg);
+  EXPECT_FALSE(lidar_loop_accepted(different.quality, different.mean_error, t, none))
+      << "fitness " << different.quality.fitness << " residual " << different.mean_error;
+  const auto corridor = sample_room({-20, -1, 0}, {20, 1, 2.5}, 60, 3);
+  const auto slid = transform_points(sample_room({-20, -1, 0}, {20, 1, 2.5}, 60, 4),
+                                     gtsam::Pose3(gtsam::Rot3(), Vector3d(-3, 0, 0)).matrix());
+  const auto along = LidarFrontend::register_clouds(corridor, slid, gtsam::Pose3(), cfg);
+  EXPECT_FALSE(lidar_loop_accepted(along.quality, along.mean_error, t, none));
+}
+
+// ---------------- deskew ----------------
+
+namespace {
+
+/// Error (m) of the pose the frontend gives the last of `n` sweeps of a room, taken by a spinning
+/// LiDAR moving at 2 m/s and turning at 0.6 rad/s: each point is measured when the beam passes its
+/// azimuth during the 0.1 s sweep, the wheels' odometry reports the pose at each sweep's start. The
+/// first sweep is one instant (nothing to deskew it with yet).
+double error_after_moving_sweeps(bool deskew, int n = 8) {
+  LidarFrontendConfig cfg;
+  cfg.deskew = deskew;
+  LidarFrontend fe{cfg};
+  const auto world = room();
+  gtsam::Vector6 xi;
+  xi << 0, 0, 0.6, 2.0, 0, 0;  // body twist: rotation, then translation (rad/s, m/s)
+  const auto pose_at = [&](double t) { return gtsam::Pose3::Expmap(xi * t); };
+  constexpr double kSweep = 0.1;
+  FrontendResult r;
+  double t0 = 0;
+  for (int k = 0; k < n; ++k) {
+    t0 = k * kSweep;
+    LidarScan scan;
+    SensorFrame f;
+    f.lidar = &scan;
+    scan.stamp = f.stamp = 1'000'000'000LL + static_cast<Timestamp>(k) * 100'000'000LL;
+    for (const auto& pw : world) {
+      const Vector3d w = pw.cast<double>();
+      const Vector3d at_start = pose_at(t0).transformTo(w);
+      const double tau = k == 0 ? 0.0 : (std::atan2(at_start.y(), at_start.x()) + M_PI) /
+                                            (2 * M_PI) * kSweep;
+      scan.points.push_back(pose_at(t0 + tau).transformTo(w).cast<float>());
+      if (k > 0) scan.time_offsets_s.push_back(static_cast<float>(tau));
+    }
+    const OdomMeasurement o{f.stamp, pose_at(t0)};
+    f.odom = &o;
+    r = fe.process(f);
+    EXPECT_TRUE(r.valid) << k;
+  }
+  return (r.T_odom_base.translation() - pose_at(t0).translation()).norm();
+}
+
+}  // namespace
+
+TEST(LidarFrontend, ASweepTakenInMotionIsDeskewedToItsStart) {
+  const double on = error_after_moving_sweeps(true);
+  const double off = error_after_moving_sweeps(false);
+  EXPECT_LT(on, 0.01);
+  EXPECT_GT(off, 5 * on);
+  std::cout << "deskew on " << on << " m, off " << off << " m\n";
 }

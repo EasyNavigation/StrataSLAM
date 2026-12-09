@@ -515,3 +515,21 @@ TEST(Fusion, ADeclaredPairIsNotListedAgainAsACandidate) {
   ASSERT_TRUE(r.ok());
   EXPECT_TRUE(r.value().same_level_candidates.empty());
 }
+
+// The structure of two floors decides their relative heading when the transition knows it only
+// loosely: its 0.1 rad error is the stacking's to correct, to a fraction of a degree.
+TEST(Fusion, TheStackingCorrectsTheHeadingALooseTransitionGotWrong) {
+  MapData map = two_floors(3.0, asymmetric_building(), {}, 0.5);
+  constexpr double kTrueYaw = 0.05;  // two_floors' relative pose
+  (*map.transitions.front().relative)[0] = kTrueYaw + 0.1;
+  FusionOptions opt;
+  opt.floor_height_prior = std::nullopt;
+  const auto r = fuse(map, opt);
+  ASSERT_TRUE(r.ok());
+  bool stacked = false;
+  for (const auto& c : r.value().constraints)
+    stacked = stacked || (c.kind == "cross_floor_match" && c.accepted);
+  ASSERT_TRUE(stacked) << r.value().report_yaml();
+  const double yaw = r.value().floor_to_map.at(1).theta() - r.value().floor_to_map.at(0).theta();
+  EXPECT_NEAR(Pose4::WrapAngle(yaw), kTrueYaw, 0.5 * M_PI / 180) << r.value().report_yaml();
+}

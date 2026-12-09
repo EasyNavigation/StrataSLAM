@@ -47,6 +47,11 @@ struct ScenarioResult {
 /// criteria of the scenario (docs/decisions.md and the development spec, section 12.4).
 ScenarioResult run_scenario(const ScenarioSpec& spec);
 
+/// Measures a finished scenario against the ground truth and applies its acceptance criteria:
+/// fills `result.report` and `result.failures` (cleared first). What run_scenario does after the
+/// run; public so that a test can check that a map changed on purpose fails them.
+void assess_scenario(const ScenarioSpec& spec, ScenarioResult& result);
+
 /// Visual vocabulary for the simulator. The synthetic descriptors are random 256-bit codes, so the
 /// vocabulary is trained on random descriptors with its own seed (never on the test building).
 std::shared_ptr<const strataslam::BowVocabulary> sim_vocabulary();
@@ -61,6 +66,10 @@ struct FusedMetrics {
 };
 FusedMetrics evaluate_fusion(const ScenarioSpec& spec, const Simulator& sim,
                              const ScenarioResult& result, const strataslam::FusionResult& fusion);
+/// The same measures for the live map: each floor placed by its `metadata.placement` (relative to
+/// the lowest floor), against where the floor's frame is in the building. A floor without a
+/// placement is not measured.
+FusedMetrics evaluate_live_placement(const Simulator& sim, const ScenarioResult& result);
 
 /// Anchors as a user marks them on the estimated floor clouds (ADR-0034). Each structural corner is
 /// placed where it appears in that floor's map: expressed relative to the keyframe of that floor

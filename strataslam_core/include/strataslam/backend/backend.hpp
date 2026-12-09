@@ -34,6 +34,7 @@ struct KeyframeInput {
 struct AcceptedLoop {
   KeyframeId from, to;
   FloorId from_floor, to_floor;  ///< floors the backend assigned (equal unless gating is off)
+  gtsam::Pose3 T_from_to;        ///< the relative pose the loop measured (base frames)
 };
 
 /// Owns one FloorGraph per floor. There is no code path that adds a loop between different floors

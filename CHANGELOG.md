@@ -23,6 +23,14 @@
 
 ### Changed
 
+- The simulated scenarios judge the building, not only its floors one by one (ADR-0099). Every scenario measures
+  where the live map places each floor against the building, how far each loop's relative pose is from the true
+  one, and how many levels the trajectory stands on; it requires one floor per level, no loop 1 m or 10 degrees off,
+  and each floor within 1 m, 3 degrees and 0.5 m in height. Before, the ATE aligned each floor on its own and passed
+  a floor 3 m off or 90 degrees round, and a wrong loop within one floor went unseen. Runs that passed before fail
+  now where a floor opened after a tracking loss is misplaced (see the ADR). New unit tests cover the LiDAR loop's
+  acceptance (`lidar_loop_accepted`), the loops' weight and robust kernel, the stacking's heading in the fusion and
+  the deskew.
 - `/strataslam/floor_cloud` carries the time of the data, as the path and the transforms do. It carried the wall
   clock: a recording processed offline had its cloud days or years after its transforms, and a viewer that places a
   cloud with the transform of its instant could not.

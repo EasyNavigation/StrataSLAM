@@ -18,6 +18,20 @@
 
 namespace strataslam {
 
+bool lidar_loop_accepted(const TrackingQuality& quality, double mean_error,
+                         const SystemTuning& tuning,
+                         const std::function<std::optional<double>()>& reference_error) {
+  // Degraded: the geometry leaves the registration ambiguous (a corridor slides along itself).
+  if (quality.fitness < tuning.loop_min_fitness || quality.state == TrackingState::Degraded)
+    return false;
+  if (mean_error <= tuning.loop_max_mean_error) return true;
+  // The residual of a right registration depends on the sensor and the scene (an HDL-64 in a
+  // street leaves more than a LiDAR indoors): above the fixed bound, the loop is compared with the
+  // residual of this scan against its own predecessors, a registration known to be right.
+  const auto ref = reference_error ? reference_error() : std::nullopt;
+  return ref && mean_error <= tuning.loop_max_error_ratio * *ref;
+}
+
 struct SlamSystem::Impl {
   Config cfg;
   Extrinsics ext;
@@ -1312,17 +1326,14 @@ struct SlamSystem::Impl {
         have = true;
       }
     }
-    // The residual of a right registration depends on the sensor and the scene (an HDL-64 in a
-    // street leaves more than a LiDAR indoors): above the fixed bound, the loop is compared with
-    // the residual of this scan against its own predecessors, a registration known to be right
-    // (ADR-0057).
-    const bool fits =
-        have && best.quality.fitness >= tuning.loop_min_fitness &&
-        best.quality.state != TrackingState::Degraded;  // degraded: ambiguous geometry
+    // Fitness, geometry and residual (ADR-0057); the reference residual is kept for the log.
     double ref = -1.0;
-    if (fits && best.mean_error > tuning.loop_max_mean_error) {
-      if (const auto r = reference_error(cur, fg)) ref = *r;
-    }
+    const bool accepted =
+        have && lidar_loop_accepted(best.quality, best.mean_error, tuning, [&] {
+          const auto r = reference_error(cur, fg);
+          if (r) ref = *r;
+          return r;
+        });
     if (debug_channel("LOOPS"))
       log->log(LogLevel::Debug,
                strprintf("loop verify kf %lu -> %lu: fitness=%.3f (min %.3f) mean_error=%.3f (max "
@@ -1332,9 +1343,7 @@ struct SlamSystem::Impl {
                          have ? best.mean_error : -1.0, tuning.loop_max_mean_error,
                          tuning.loop_max_error_ratio, ref,
                          have && best.quality.state == TrackingState::Degraded));
-    if (!fits) return std::nullopt;
-    if (best.mean_error > std::max(tuning.loop_max_mean_error, tuning.loop_max_error_ratio * ref))
-      return std::nullopt;
+    if (!accepted) return std::nullopt;
     return T_lc * best.T_target_source * T_lc.inverse();
   }
 

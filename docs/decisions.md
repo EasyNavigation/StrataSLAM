@@ -2247,3 +2247,46 @@ its own decision.
 - with one ride between two floors, the fusion places the upper floor where the map does.
 
 It fails on the code before: in S05 the arrival keyframe stood 0.02 m over the departure, against 2.95 m.
+
+## ADR-0099 · The scenarios judge where the floors are and whether a loop is right
+
+The scenarios' acceptance (ADR-0035) judged a building by its keyframes floor by floor. The ATE aligns each floor
+on its own, so it absorbs where the floor stands: an audit (TEST-01) moved one floor of a passing map 3 m, 5 m,
+1.2 m up, a whole level up or 90 degrees round, and the ATE stayed 0.034 m. The collapse rate reads the floor labels
+of a loop's ends, so a loop in the wrong place within one floor counted as right (TEST-02). And the LiDAR loop's
+acceptance, the loop's weight against the odometry, its robust kernel, the stacking's heading in the fusion and the
+deskew could each be removed without any test failing (mutants M12, M13, M14, M16 and M17).
+
+**Decision.** Every scenario now measures, against the simulator's ground truth:
+- **the live placement**: each floor's frame where the map puts it (`metadata.placement`, in the frame of the lowest
+  floor) against where it stands in the building (the floor's keyframes aligned in 4 DoF to their true positions;
+  by their headings when they stand within a metre of each other, as a flight up an atrium does). Reported as
+  `placement_err_m`, `placement_rot_deg` and `placement_height_err_m`, the worst floor;
+- **false loops**: a loop whose measured relative pose is more than 1 m or 10 degrees from the true one
+  (`false_loops`, and the worst loop's error);
+- **the levels**: how many the trajectory stands on (`true_levels`).
+
+And every scenario requires: one floor per level, no false loop, and, with more than one floor, the live placement
+within 1 m, 3 degrees and 0.5 m in height. Those bounds stand over the worst right run of 10 seeds of every
+scenario (0.6 m, 1.7 degrees and 0.38 m, all on S13's long gentle ramp; the worst right loop 0.54 m and 4.3
+degrees, a camera's loop in S06) and under the misplacements the audit showed passing. A map that declares a ride
+Unknown (S07: no sensor saw it) is not judged on its live placement: the fusion places those floors, and S07 judges
+the fusion. S15 keeps 0.75 m in height, its own floor-height bound, while its stairs are measured 0.2 m short a
+flight (audit ORQ-02).
+
+Unit tests cover the five mutants:
+- `lidar_loop_accepted` (the LiDAR loop's acceptance, taken out of `verify_lidar` so it can be tested) needs the
+  fitness, a geometry that is not degenerate and a residual within its bound; a room seen again is accepted, a
+  different room and a corridor slid along itself are not;
+- a small loop error is shared by the covariances (0.79 of it moves the chain, within 3 %), and the Cauchy kernel
+  holds a gross one to under a tenth;
+- the fusion corrects by the structure a transition's heading that is 0.1 rad off and loose, to half a degree;
+- a spinning LiDAR moving at 2 m/s and turning at 0.6 rad/s is deskewed: 0.003 m of error, 0.084 m without.
+
+**Consequences.** The new criteria fail runs that passed before, as they should. Over seeds 1001-1020 they fail
+RESULTS_PLACEHOLDER
+
+**Tests.** `scenario_test.cpp`, `AFloorPlacedWrongFailsTheCriteria`: S05 passes; its upper floor moved by each of
+the audit's perturbations (3 m, 5 m, 1.2 m up, 90 degrees, a level up, all of them) and by 1.5 m, 5 degrees and
+0.7 m in height fails, and the same result untouched still passes. The five mutants were each checked against the
+unit tests: each is killed by its own test, and the code without a mutant passes them all.
