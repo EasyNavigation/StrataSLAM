@@ -361,7 +361,7 @@ class StrataslamNode : public rclcpp::Node {
     save_srv_ = create_service<std_srvs::srv::Trigger>(
         "~/save_map", [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>,
                              std::shared_ptr<std_srvs::srv::Trigger::Response> res) {
-          if (!guard("save_map", [&] { on_save_map(res); })) {
+          if (!guard("save_map", [&] { on_save_map(res, /*end_of_run=*/false); })) {
             res->success = false;
             res->message = "internal error (see the node log)";
           }
@@ -440,7 +440,7 @@ class StrataslamNode : public rclcpp::Node {
                 kfs - keyframes_at_last_save_);
     try {
       auto res = std::make_shared<std_srvs::srv::Trigger::Response>();
-      on_save_map(res);
+      on_save_map(res, /*end_of_run=*/true);
     } catch (const std::exception& e) {
       RCLCPP_ERROR(get_logger(), "could not save the map: %s", e.what());
     }
@@ -1054,7 +1054,7 @@ class StrataslamNode : public rclcpp::Node {
       return;
     }
     auto res = std::make_shared<std_srvs::srv::Trigger::Response>();
-    on_save_map(res);
+    on_save_map(res, /*end_of_run=*/true);
     if (!res->success) RCLCPP_ERROR(get_logger(), "no map saved: %s", res->message.c_str());
     if (!interrupted && slam_) guard("final view", [&] { publish_final_view(); });
   }
@@ -1983,14 +1983,24 @@ class StrataslamNode : public rclcpp::Node {
 
   // ---------------- services ----------------
 
-  void on_save_map(std::shared_ptr<std_srvs::srv::Trigger::Response> res) {
+  /// `end_of_run`: the run is over (Ctrl+C, the end of a bag), what is still open is decided and
+  /// the map closed (`finalize`). Otherwise (~/save_map during the run) the map as it stands is
+  /// saved and the run goes on untouched (ADR-0101): an open transition stays open.
+  void on_save_map(std::shared_ptr<std_srvs::srv::Trigger::Response> res, bool end_of_run) {
     if (!slam_) {
       res->success = false;
       res->message = "the pipeline has not started yet";
       return;
     }
     const std::string dir = expand_map_dir(cfg_.output.map_dir);
-    const strataslam::MapData map = slam_->finalize(profile_text_);
+    const strataslam::MapData map =
+        end_of_run ? slam_->finalize(profile_text_) : slam_->snapshot(profile_text_);
+    const size_t undecided = end_of_run ? 0 : slam_->undecided_keyframes();
+    if (undecided > 0)
+      RCLCPP_WARN(get_logger(),
+                  "save_map: %zu keyframe(s) of a floor change still open are not in this map; "
+                  "the map saved at the end of the run will have them",
+                  undecided);
     const auto w = strataslam::write_map(dir, map);
     res->success = static_cast<bool>(w);
     res->message = w ? dir : w.error().message;

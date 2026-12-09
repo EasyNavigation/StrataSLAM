@@ -97,6 +97,9 @@ class FloorGraph {
   /// Full Levenberg-Marquardt optimization of the stored graph; refreshes the estimates. On a
   /// failure (the solver throws or returns a non-finite pose) the estimates stay as they were.
   Result<void> optimize_batch();
+  /// The poses optimize_batch would leave, the graph left as it is: for a map saved during the run
+  /// (ADR-0101). Where the solver fails, the incremental estimate (as optimize_batch keeps it).
+  std::map<KeyframeId, gtsam::Pose3> batch_poses() const;
 
   std::vector<EdgeRecord> edge_records() const { return edges_; }
 
@@ -107,6 +110,9 @@ class FloorGraph {
   /// Adds `factors` (and the new `values`) to the graph and to ISAM2 as one step: if ISAM2 throws,
   /// or the estimate it returns is not finite, the graph and the estimate are put back and ISAM2
   /// is rebuilt from them. `relinearize` extra ISAM2 iterations after the update.
+  static gtsam::ISAM2Params isam_params();
+  /// Levenberg-Marquardt on the stored graph from the current estimate; nothing changes.
+  Result<gtsam::Values> solve_batch() const;
   Result<void> commit(const gtsam::NonlinearFactorGraph& factors, const gtsam::Values& values,
                       int relinearize = 0);
   /// Rotation and translation sigmas of a bridge from `from` to a keyframe at `stamp` of `session`,

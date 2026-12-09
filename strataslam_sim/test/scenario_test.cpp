@@ -314,15 +314,12 @@ TEST(Scenario, AFloorPlacedWrongFailsTheCriteria) {
     const char* what;
     double theta, x, y, z;
   };
-  const std::vector<Shift> shifts = {{"x +3 m", 0, 3, 0, 0},
-                                     {"y +5 m", 0, 0, 5, 0},
-                                     {"z +1.2 m", 0, 0, 0, 1.2},
-                                     {"yaw 90 deg", M_PI / 2, 0, 0, 0},
-                                     {"one level up", 0, 0, 0, 3.0},
-                                     {"x +3, y +5, z +1.2, yaw 90", M_PI / 2, 3, 5, 1.2},
-                                     {"x +1.5 m", 0, 1.5, 0, 0},
-                                     {"yaw 8 deg", 8 * M_PI / 180, 0, 0, 0},
-                                     {"z +0.7 m", 0, 0, 0, 0.7}};
+  const std::vector<Shift> shifts = {
+      {"x +3 m", 0, 3, 0, 0},         {"y +5 m", 0, 0, 5, 0},
+      {"z +1.2 m", 0, 0, 0, 1.2},     {"yaw 90 deg", M_PI / 2, 0, 0, 0},
+      {"one level up", 0, 0, 0, 3.0}, {"x +3, y +5, z +1.2, yaw 90", M_PI / 2, 3, 5, 1.2},
+      {"x +1.5 m", 0, 1.5, 0, 0},     {"yaw 8 deg", 8 * M_PI / 180, 0, 0, 0},
+      {"z +0.7 m", 0, 0, 0, 0.7}};
   for (const Shift& s : shifts) {
     ScenarioResult bad = r;
     auto& upper = bad.map.floors[0].metadata.id == 0 ? bad.map.floors[1] : bad.map.floors[0];
@@ -338,4 +335,31 @@ TEST(Scenario, AFloorPlacedWrongFailsTheCriteria) {
   ScenarioResult same = r;
   assess_scenario(spec, same);
   EXPECT_TRUE(same.passed());
+}
+
+// Saving the map during the run left the run changed (audit ROB-01, MULTI-16): a save in an
+// elevator or on the stairs closed the floor change there, and the rest of the run went on from it
+// (a ghost floor, a floor at the wrong height, keyframes out of the map). A map saved during the
+// run is a copy (ADR-0101): saving every few seconds through an elevator (S07), the stairs (S11)
+// and the sessions of S15 leaves the run and its final map the same, to the last bit.
+TEST(Scenario, SavingTheMapDuringTheRunChangesNothing) {
+  for (const std::string id : {"S07", "S11", "S15"}) {
+    SCOPED_TRACE(id);
+    ScenarioSpec plain = make_scenario(id);
+    plain.slam.runtime.threads = 1;
+    ScenarioSpec saving = plain;
+    saving.save_every_s = 5.0;
+    const ScenarioResult a = run_scenario(plain);
+    const ScenarioResult b = run_scenario(saving);
+    EXPECT_GT(b.saves, 10u);
+    ASSERT_EQ(a.keyframes.size(), b.keyframes.size());
+    for (size_t i = 0; i < a.keyframes.size(); ++i)
+      EXPECT_EQ(a.keyframes[i].floor, b.keyframes[i].floor) << "keyframe " << a.keyframes[i].id;
+    EXPECT_EQ(a.transitions, b.transitions);
+    ASSERT_EQ(a.map.floors.size(), b.map.floors.size());
+    for (size_t f = 0; f < a.map.floors.size(); ++f) {
+      EXPECT_EQ(a.map.floors[f].keyframes, b.map.floors[f].keyframes) << "floor " << f;
+      EXPECT_EQ(a.map.floors[f].metadata.placement, b.map.floors[f].metadata.placement);
+    }
+  }
 }

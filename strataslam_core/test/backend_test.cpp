@@ -3,8 +3,12 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <map>
 #include <memory>
+#include <optional>
 #include <random>
+
+#include "strataslam/backend/floor_graph.hpp"
 
 using namespace strataslam;
 using Eigen::Vector3d;
@@ -389,4 +393,37 @@ TEST(Backend, ARobustKernelHoldsBackAGrossLoopError) {
   const double moved = shift_from_a_loop(e);
   EXPECT_GT(moved, 0.0);
   EXPECT_LT(moved, 0.1 * e) << "least squares would move it " << 0.79 * e;
+}
+
+// A map saved during the run optimizes its floors on a copy (ADR-0101): batch_poses gives the poses
+// the batch optimization gives, and the graph stays as it was.
+TEST(FloorGraphBatch, BatchPosesAreTheBatchOptimizationsAndLeaveTheGraphAsItWas) {
+  BackendConfig cfg;
+  FloorGraph g{0, gtsam::Pose3(), cfg};
+  const auto truth = square_truth(8);
+  std::mt19937 rng(7);
+  std::normal_distribution<double> n(0, 0.01);
+  gtsam::Pose3 odom = truth[0];
+  for (size_t i = 0; i < truth.size(); ++i) {
+    const gtsam::Pose3 rel =
+        i ? truth[i - 1].between(truth[i]) *
+                gtsam::Pose3(gtsam::Rot3::Yaw(n(rng)), Vector3d(n(rng), n(rng), 0))
+          : gtsam::Pose3();
+    if (i) odom = odom * rel;
+    std::optional<KeyframeId> from;
+    if (i) from = static_cast<KeyframeId>(i - 1);
+    ASSERT_TRUE(g.add_keyframe(static_cast<KeyframeId>(i), static_cast<Timestamp>(i) * 100000000, 0,
+                               odom, from, rel, 1.0, std::nullopt));
+  }
+  const auto last = static_cast<KeyframeId>(truth.size() - 1);
+  ASSERT_TRUE(g.add_loop(0, last, truth[0].between(truth.back()), /*check_consistency=*/false));
+
+  std::map<KeyframeId, gtsam::Pose3> live;
+  for (KeyframeId id : g.keyframe_ids()) live[id] = g.pose(id);
+  const auto batch = g.batch_poses();
+  ASSERT_EQ(batch.size(), live.size());
+  for (KeyframeId id : g.keyframe_ids()) EXPECT_TRUE(g.pose(id).equals(live[id], 0.0)) << id;
+
+  ASSERT_TRUE(g.optimize_batch());
+  for (KeyframeId id : g.keyframe_ids()) EXPECT_TRUE(g.pose(id).equals(batch.at(id), 0.0)) << id;
 }

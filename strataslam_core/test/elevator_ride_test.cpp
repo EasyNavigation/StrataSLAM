@@ -6,14 +6,17 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <random>
 #include <vector>
 
 #include "strataslam/common/logging.hpp"
 #include "strataslam/config/config.hpp"
 #include "strataslam/floors/transition_frame.hpp"
+#include "strataslam/io/map_io.hpp"
 #include "strataslam/pipeline/slam_system.hpp"
 #include "strataslam/sensors/barometer.hpp"
 
@@ -83,8 +86,10 @@ struct Ride {
 
   bool baro = true;
   double imu_scale = 1.0;  ///< the accelerometer's scale error on the cabin's acceleration
+  std::function<void()> after_scan;  ///< called after every scan (a save during the run, say)
 
-  explicit Ride(bool with_baro = true, double storey = kStorey) : baro(with_baro) {
+  /// `threads`: the pipeline's (0: automatic); 1 makes two runs of the same ride bit-identical.
+  explicit Ride(bool with_baro = true, double storey = kStorey, int threads = 0) : baro(with_baro) {
     std::mt19937 rng(3);
     hall(halls, rng, 0.0, false);
     hall(halls, rng, storey, true);
@@ -96,6 +101,7 @@ struct Ride {
     cfg.sensors.barometer.enabled = baro;
     cfg.fusion.odometry_from = OdometryFrom::Lidar;
     cfg.multifloor.floor_height_prior.reset();
+    cfg.runtime.threads = threads;
     slam = std::make_unique<SlamSystem>(cfg, Extrinsics(), SystemTuning(),
                                         std::make_shared<NullLogger>());
   }
@@ -130,6 +136,7 @@ struct Ride {
         if (std::abs(p.z() - floor_z) < 3.2) see(p);  // a hall's slab hides the other one
     slam->add_lidar(s);
     t += 0.2;
+    if (after_scan) after_scan();
   }
   void stand(double seconds) {
     for (double e = 0; e < seconds - 1e-9; e += 0.2) scan();
@@ -370,4 +377,98 @@ TEST(TransitionFrame, AKeyframeBeforeTheRestartsIsTakenToTheFrameOfTheArrival) {
   const auto plain = transition_relative(before, std::nullopt, after, std::nullopt);
   EXPECT_NEAR(plain[3], truth.z(), 1e-9);
   EXPECT_NEAR(plain[1], truth.x(), 1e-9);
+}
+
+// ---------------- a map saved during the run (ADR-0101) ----------------
+
+namespace {
+
+/// Keyframes on no floor: those of a floor change still open, and the cabin's of a ride that ended
+/// (they stay out of the map).
+size_t unplaced(const SlamSystem& slam) {
+  size_t n = 0;
+  for (const auto& k : slam.keyframes())
+    if (k.floor == kUnassignedFloor) ++n;
+  return n;
+}
+
+/// Two maps the same, keyframe by keyframe and transition by transition, to the last bit.
+void expect_same_map(const MapData& a, const MapData& b) {
+  ASSERT_EQ(a.floors.size(), b.floors.size());
+  for (size_t f = 0; f < a.floors.size(); ++f) {
+    EXPECT_EQ(a.floors[f].metadata.id, b.floors[f].metadata.id);
+    EXPECT_EQ(a.floors[f].metadata.placement, b.floors[f].metadata.placement) << "floor " << f;
+    EXPECT_EQ(a.floors[f].keyframes, b.floors[f].keyframes) << "floor " << f;
+  }
+  EXPECT_EQ(a.transitions, b.transitions);
+}
+
+/// Two floors and back: a lap, the ride up, a lap, the ride down. `save`: a map every 10 scans
+/// (2 s), as an operator or an autosave would, counting those saved with a ride still open.
+MapData two_rides(bool save, size_t* saved_open = nullptr) {
+  Ride r(true, kStorey, /*threads=*/1);
+  size_t scans = 0;
+  if (save)
+    r.after_scan = [&] {
+      if (++scans % 10) return;
+      const MapData m = r.slam->snapshot();
+      if (r.slam->undecided_keyframes() > 0 && saved_open) ++*saved_open;
+    };
+  r.stand(2);
+  r.lap();
+  r.elevator(kStorey, /*rise=*/true);
+  r.lap();
+  r.elevator(-kStorey);
+  r.stand(1);
+  r.after_scan = nullptr;
+  return r.slam->finalize();
+}
+
+}  // namespace
+
+// Saving the map during the run closed the ride still open and optimized the live graphs: a save in
+// the cabin left a ghost floor of one keyframe and the floor reached at 6 m (audit ROB-01). A map
+// saved during the run is now a copy: the run, and the map saved at its end, are the same with
+// saves as without, to the last bit.
+TEST(MapSnapshot, SavingDuringTheRunLeavesTheRunAsWithoutSaving) {
+  size_t saved_open = 0;
+  const MapData with = two_rides(/*save=*/true, &saved_open);
+  const MapData without = two_rides(/*save=*/false);
+  EXPECT_GT(saved_open, 0u) << "no save fell during a ride";
+  ASSERT_EQ(without.floors.size(), 2u);
+  expect_same_map(with, without);
+}
+
+// A map saved in the cabin holds the floor left, its keyframes optimized, and not the ride: its
+// keyframes are not on a floor yet, and the ride is decided when it ends, as without the save.
+// Once it ended nothing is undecided, though the cabin's keyframes stay on no floor.
+TEST(MapSnapshot, ARideStillOpenStaysOutOfTheSavedMapAndOpen) {
+  Ride r;
+  std::optional<MapData> in_cabin;
+  size_t open_kfs = 0, open_labels = 0, all_kfs = 0;
+  r.after_scan = [&] {
+    if (in_cabin || r.slam->undecided_keyframes() == 0) return;
+    in_cabin = r.slam->snapshot();
+    open_kfs = r.slam->undecided_keyframes();
+    open_labels = unplaced(*r.slam);
+    all_kfs = r.slam->keyframes().size();
+  };
+  r.stand(2);
+  r.lap();
+  r.elevator(kStorey);
+  r.after_scan = nullptr;
+  r.lap();
+  ASSERT_TRUE(in_cabin.has_value());
+  EXPECT_EQ(open_kfs, open_labels);
+  ASSERT_EQ(in_cabin->floors.size(), 1u);
+  EXPECT_TRUE(in_cabin->transitions.empty());
+  EXPECT_EQ(in_cabin->floors[0].keyframes.size() + open_kfs, all_kfs);
+  // The ride went on and ended on the floor above, as a ride without a save does.
+  const auto& tr = r.slam->transitions();
+  ASSERT_EQ(tr.size(), 1u);
+  EXPECT_EQ(tr[0].from, 0);
+  EXPECT_EQ(tr[0].to, 1);
+  EXPECT_EQ(r.slam->undecided_keyframes(), 0u);
+  EXPECT_GT(unplaced(*r.slam), 0u)
+      << "the cabin's keyframes were placed: the test no longer tells them apart";
 }

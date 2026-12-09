@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <deque>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <thread>
@@ -1213,8 +1214,10 @@ struct SlamSystem::Impl {
   /// The colours of keyframe `id`'s cloud in the saved map: its own image's, and for the points it
   /// did not see, the images of up to 8 other keyframes of its floor within 6 m, nearest first,
   /// where the point lies on the surface the image measured (ADR-0069). Empty without any.
-  std::vector<std::array<uint8_t, 3>> map_colors(const FloorGraph& g, KeyframeId id,
-                                                 const std::vector<Eigen::Vector3f>& cloud) const {
+  /// `pose_of`: where each keyframe of the floor stands in the map being written.
+  std::vector<std::array<uint8_t, 3>> map_colors(
+      const FloorGraph& g, const std::function<gtsam::Pose3(KeyframeId)>& pose_of, KeyframeId id,
+      const std::vector<Eigen::Vector3f>& cloud) const {
     const size_t kViews = static_cast<size_t>(std::max(0, cfg.fusion.colorize_views));
     constexpr double kRadius = 6.0;  // m
     KfColors k;
@@ -1230,11 +1233,11 @@ struct SlamSystem::Impl {
     }
     if (!keyframe_images.empty() &&
         std::find(k.seen.begin(), k.seen.end(), false) != k.seen.end()) {
-      const gtsam::Pose3 Xi = g.pose(id) * backend.keyframe(id).T_base_sensor;
+      const gtsam::Pose3 Xi = pose_of(id) * backend.keyframe(id).T_base_sensor;
       std::vector<std::pair<double, KeyframeId>> near;
       for (KeyframeId j : g.keyframe_ids()) {
         if (j == id || !keyframe_images.count(j)) continue;
-        const double d = (g.pose(j).translation() - g.pose(id).translation()).norm();
+        const double d = (pose_of(j).translation() - pose_of(id).translation()).norm();
         if (d <= kRadius) near.push_back({d, j});
       }
       std::sort(near.begin(), near.end());
@@ -1245,7 +1248,7 @@ struct SlamSystem::Impl {
         const auto v = visual_kf.find(j);
         const gtsam::Pose3& T_base_cam =
             v != visual_kf.end() ? v->second.T_base_cam : ext.T_base_camera;
-        views.push_back({(g.pose(j) * T_base_cam).inverse() * Xi, keyframe_images.at(j).get()});
+        views.push_back({(pose_of(j) * T_base_cam).inverse() * Xi, keyframe_images.at(j).get()});
       }
       colorize_from_views(cloud, views, cfg.sensors.camera.depth_max, 0.3, &k.rgb, &k.seen);
     }
@@ -2170,6 +2173,11 @@ struct SlamSystem::Impl {
       fs.ground_z = lift_hist.back().ground;
     on_floor_event(mgr.update(fs));
   }
+
+  /// The map in the on-disk model, from the live state as it is. `batch`: the poses of a batch
+  /// optimization of each floor run on copies (a save during the run, ADR-0101); otherwise the
+  /// floors' estimates as they are (after `finalize`'s own optimization).
+  MapData build_map(const std::string& profile_yaml, bool batch) const;
 };
 
 SlamSystem::SlamSystem(const Config& c, const Extrinsics& e, const SystemTuning& t,
@@ -2640,6 +2648,20 @@ MapData SlamSystem::finalize(const std::string& profile_yaml) {
   auto& s = *impl_;
   s.resolve_at_end();
   s.backend.optimize_all();
+  return s.build_map(profile_yaml, /*batch=*/false);
+}
+
+MapData SlamSystem::snapshot(const std::string& profile_yaml) const {
+  return impl_->build_map(profile_yaml, /*batch=*/true);
+}
+
+size_t SlamSystem::undecided_keyframes() const {
+  // Not every keyframe on no floor: a cabin's, of a ride that ended, stay out of the map for good.
+  return impl_->transit_kfs.size() + (impl_->pending.active ? impl_->pending.kfs.size() : 0);
+}
+
+MapData SlamSystem::Impl::build_map(const std::string& profile_yaml, bool batch) const {
+  const Impl& s = *this;
   MapData m;
   m.strataslam_version = kVersion;
   m.profile_yaml = profile_yaml;
@@ -2652,6 +2674,11 @@ MapData SlamSystem::finalize(const std::string& profile_yaml) {
     root_origin = s.backend.floor(*std::min_element(floors.begin(), floors.end())).origin();
   for (FloorId f : floors) {
     const FloorGraph& g = s.backend.floor(f);
+    const std::map<KeyframeId, gtsam::Pose3> batched =
+        batch ? g.batch_poses() : std::map<KeyframeId, gtsam::Pose3>();
+    const std::function<gtsam::Pose3(KeyframeId)> pose_of = [&](KeyframeId id) {
+      return batch ? batched.at(id) : g.pose(id);
+    };
     FloorData fd;
     fd.metadata.id = f;
     if (static_cast<size_t>(f) < s.mgr.num_floors())
@@ -2682,7 +2709,7 @@ MapData SlamSystem::finalize(const std::string& profile_yaml) {
     const std::array<uint8_t, 3> grey{128, 128, 128};
     for (KeyframeId id : g.keyframe_ids()) {
       const FloorGraph::Node& node = g.node(id);
-      const gtsam::Pose3 X = g.pose(id);
+      const gtsam::Pose3 X = pose_of(id);
       KeyframeRecord kr;
       kr.id = id;
       kr.stamp_ns = node.stamp;
@@ -2705,7 +2732,7 @@ MapData SlamSystem::finalize(const std::string& profile_yaml) {
         // Its colours: a LiDAR's points from the camera image taken at the same time and from
         // the images around it, a camera's from their own pixels (ADR-0068, ADR-0069); kept with
         // the keyframe's cloud as well.
-        std::vector<std::array<uint8_t, 3>> c = s.map_colors(g, id, *cloud);
+        std::vector<std::array<uint8_t, 3>> c = s.map_colors(g, pose_of, id, *cloud);
         if (c.empty()) {
           merged_colors.insert(merged_colors.end(), cloud->size(), grey);
         } else {

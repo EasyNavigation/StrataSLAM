@@ -24,6 +24,9 @@ struct ScenarioSpec {
   strataslam::SystemTuning tuning;
   /// Optional per-scenario evaluation customisation (e.g. fusion with anchors).
   bool run_fusion = false;
+  /// A map saved during the run every this many seconds of it (`SlamSystem::snapshot`), as
+  /// `~/save_map` or an autosave would; 0: none. The run must be the same as without (ADR-0101).
+  double save_every_s = 0;
 };
 
 /// Builds a scenario. Unknown ids throw std::invalid_argument.
@@ -38,7 +41,8 @@ struct ScenarioResult {
   std::optional<strataslam::FusionResult>
       fusion;  ///< offline floor fusion, for multi-floor scenarios that need it
   size_t cross_floor_candidates =
-      0;  ///< candidates from another floor that layer 1 let through (must be 0)
+      0;             ///< candidates from another floor that layer 1 let through (must be 0)
+  size_t saves = 0;  ///< maps saved during the run (`save_every_s`)
   std::vector<std::string> failures;  ///< acceptance criteria that were not met
   bool passed() const { return failures.empty(); }
 };

@@ -61,10 +61,7 @@ EdgeRecord make_edge(const std::string& type, KeyframeId a, KeyframeId b, const 
 
 FloorGraph::FloorGraph(FloorId id, const gtsam::Pose3& T_odom_floor, const BackendConfig& config)
     : id_(id), T_odom_floor_(T_odom_floor), cfg_(config) {
-  gtsam::ISAM2Params p;
-  p.relinearizeThreshold = 0.05;
-  p.relinearizeSkip = 1;
-  isam_ = std::make_unique<gtsam::ISAM2>(p);
+  isam_ = std::make_unique<gtsam::ISAM2>(isam_params());
 }
 
 Pose4 FloorGraph::origin() const {
@@ -255,11 +252,15 @@ Result<void> FloorGraph::add_loop(KeyframeId from, KeyframeId to, const gtsam::P
   return {};
 }
 
-void FloorGraph::rebuild_isam(bool refresh_estimate) {
+gtsam::ISAM2Params FloorGraph::isam_params() {
   gtsam::ISAM2Params p;
   p.relinearizeThreshold = 0.05;
   p.relinearizeSkip = 1;
-  isam_ = std::make_unique<gtsam::ISAM2>(p);
+  return p;
+}
+
+void FloorGraph::rebuild_isam(bool refresh_estimate) {
+  isam_ = std::make_unique<gtsam::ISAM2>(isam_params());
   isam_->update(graph_, estimate_);
   if (refresh_estimate) estimate_ = isam_->calculateEstimate();
 }
@@ -290,32 +291,62 @@ Result<void> FloorGraph::commit(const gtsam::NonlinearFactorGraph& factors,
   return Error{strprintf("floor %d: graph update refused and undone (%s)", id_, what.c_str())};
 }
 
-Result<void> FloorGraph::optimize_batch() {
-  if (nodes_.empty()) return {};
+Result<gtsam::Values> FloorGraph::solve_batch() const {
   gtsam::LevenbergMarquardtParams lm;
   lm.maxIterations = 50;
-  std::string what;
   try {
     gtsam::Values estimate = gtsam::LevenbergMarquardtOptimizer(graph_, estimate_, lm).optimize();
-    if (finite(estimate)) {
-      const gtsam::Values before = estimate_;
-      estimate_ = std::move(estimate);
-      try {
-        rebuild_isam();
-        return {};
-      } catch (const std::exception& e) {
-        estimate_ = before;
-        rebuild_isam(/*refresh_estimate=*/false);
-        what = e.what();
-      }
-    } else {
-      what = "the solver returned a pose that is not finite";
-    }
+    if (finite(estimate)) return estimate;
+    return Error{"the solver returned a pose that is not finite"};
   } catch (const std::exception& e) {
-    what = e.what();
+    return Error{e.what()};
+  }
+}
+
+Result<void> FloorGraph::optimize_batch() {
+  if (nodes_.empty()) return {};
+  std::string what;
+  auto solved = solve_batch();
+  if (solved) {
+    const gtsam::Values before = estimate_;
+    estimate_ = std::move(solved.value());
+    try {
+      rebuild_isam();
+      return {};
+    } catch (const std::exception& e) {
+      estimate_ = before;
+      rebuild_isam(/*refresh_estimate=*/false);
+      what = e.what();
+    }
+  } else {
+    what = solved.error().message;
   }
   return Error{strprintf("floor %d: batch optimization failed, incremental estimate kept (%s)", id_,
                          what.c_str())};
+}
+
+std::map<KeyframeId, gtsam::Pose3> FloorGraph::batch_poses() const {
+  // As optimize_batch leaves the floor: the batch solution, then the estimate of a solver rebuilt
+  // from it (on a solver of its own here).
+  std::optional<gtsam::Values> estimate;
+  if (!nodes_.empty()) {
+    if (auto solved = solve_batch()) {
+      try {
+        gtsam::ISAM2 isam(isam_params());
+        isam.update(graph_, solved.value());
+        gtsam::Values rebuilt = isam.calculateEstimate();
+        if (finite(rebuilt)) estimate = std::move(rebuilt);
+      } catch (const std::exception&) {
+        // optimize_batch keeps the incremental estimate when the rebuild fails: so does this
+      }
+    }
+  }
+  std::map<KeyframeId, gtsam::Pose3> out;
+  for (KeyframeId id : order_) {
+    const bool from_batch = estimate && estimate->exists(key(id));
+    out[id] = from_batch ? estimate->at<gtsam::Pose3>(key(id)) : pose(id);
+  }
+  return out;
 }
 
 }  // namespace strataslam

@@ -499,9 +499,10 @@ constexpr double kMinMapCoverage = 0.90;
 constexpr double kFalseLoopM = 1.0;
 constexpr double kFalseLoopDeg = 10.0;
 /// Bounds on where the live map places each floor against the building (ADR-0099). Over 20 seeds of
-/// every multi-floor scenario the right placements turned by 0.6 +- 0.5 deg (worst 3.0 deg, S06) and
-/// the wrong ones by 89 deg or more; the misplacements the audit showed passing were metres, tens of
-/// degrees or a whole level. Half a metre is a sixth of a storey: no level is mistaken within it.
+/// every multi-floor scenario the right placements turned by 0.6 +- 0.5 deg (worst 3.0 deg, S06)
+/// and the wrong ones by 89 deg or more; the misplacements the audit showed passing were metres,
+/// tens of degrees or a whole level. Half a metre is a sixth of a storey: no level is mistaken
+/// within it.
 constexpr double kPlacementM = 1.0;
 constexpr double kPlacementDeg = 5.0;
 constexpr double kPlacementHeightM = 0.5;
@@ -538,7 +539,18 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
     logger = std::make_shared<StderrLogger>();
   strataslam::SlamSystem slam(spec.slam, spec.sim.extrinsics, spec.tuning, logger);
   using T = SensorEvent::Type;
+  const auto save_every = static_cast<int64_t>(spec.save_every_s * 1e9);
+  std::optional<int64_t> last_save;
+  size_t saves = 0;
   for (const auto& ev : sim.events()) {
+    if (save_every > 0) {
+      if (!last_save) last_save = ev.stamp;
+      if (ev.stamp - *last_save >= save_every) {
+        slam.snapshot();
+        ++saves;
+        last_save = ev.stamp;
+      }
+    }
     switch (ev.type) {
       case T::Imu:
         slam.add_imu(sim.imu(ev.index));
@@ -558,6 +570,7 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
     }
   }
   ScenarioResult r;
+  r.saves = saves;
   // A simulated run has no profile file: profile.yaml says where its configuration comes from
   // (audit A6-04: it was empty).
   r.map = slam.finalize(

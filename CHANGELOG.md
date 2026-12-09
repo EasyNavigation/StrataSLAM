@@ -62,6 +62,12 @@
   a stamp after the previous one) and a refused one is dropped and counted by cause
   (`SlamSystem::input_rejections()`); a floor graph changes in one step or not at all; gravity and height are used
   only while their sensor is sending; and the node publishes no pose that is not finite.
+- Saving the map during the run changed the run (ADR-0101). `~/save_map` decided whatever floor change was still
+  open and optimized the live floors: a save in an elevator left a ghost floor and the floor reached at the wrong
+  height, a save on the stairs mapped the rest on the floor left, and periodic saves left keyframes out of the map.
+  A save during the run now writes a copy (`SlamSystem::snapshot()`): the run, and the map saved at its end, are the
+  same with saves as without, to the last bit. A floor change still open is not in a map saved during it; the node
+  says how many keyframes it leaves out.
 
 ## [0.6.0] - 2026-12-05
 

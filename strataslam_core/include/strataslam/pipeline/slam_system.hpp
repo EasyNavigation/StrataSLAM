@@ -169,8 +169,19 @@ class SlamSystem {
   /// Operator request: the robot is now on the next floor (`~/mark_floor_change`).
   void mark_floor_change(TransitionType type = TransitionType::Unknown);
 
-  /// Closes all floors (batch optimization) and returns the map in the on-disk model.
+  /// End of the run: decides what is still open (a transition, a session not relocalized),
+  /// optimizes every floor in batch and returns the map in the on-disk model. The live state is
+  /// closed: call it once, when the run is over.
   MapData finalize(const std::string& profile_yaml = "");
+  /// The map as it stands, for a save during the run (ADR-0101): every floor optimized in batch on
+  /// a copy, nothing of the live state changed. What is still undecided stays out of it, as it
+  /// stays open in the run: the keyframes of a transition not finished and of a session not
+  /// relocalized yet (their number is `undecided_keyframes()`).
+  MapData snapshot(const std::string& profile_yaml = "") const;
+  /// Keyframes still waiting for a floor: those of an open transition or of a session not
+  /// relocalized yet. The cabin's keyframes of a ride that ended are on no floor and not counted:
+  /// they stay out of the map for good.
+  size_t undecided_keyframes() const;
 
  private:
   struct Impl;

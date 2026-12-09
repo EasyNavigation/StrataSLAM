@@ -2369,3 +2369,42 @@ graph refuses leaves no trace; one refused on its way from a transition to a flo
 and the others go on) and the checks themselves (`InputChecks.*`). On the code before this change, without
 the counters and the new API, 10 of them fail; the camera, stamp and LiDAR-point cases fail only on their counters:
 the old code read past the buffer or kept the point without a sign that tests can see (only a sanitizer would).
+
+## ADR-0101 · A map saved during the run is a copy
+
+`~/save_map` called `finalize()`, the end of the run: it decided whatever was still open (a floor change the
+odometry was measuring, a session not relocalized yet) and optimized every floor in batch on the live graphs. An
+audit (2026-12-08: ROB-01, MULTI-16) saved during runs: a save in the elevator cabin left a ghost floor of one
+keyframe and the floor reached at 6.0 m instead of 3 m; a save on the stairs closed the change there and the rest
+was mapped on the floor left (one floor, 28 false loops); saves every 60 s in S15 left 114 keyframes out of the map
+and floor 0 twice. Whoever saves during the run (an operator, an autosave, C-09) changed the run.
+
+**Decision.**
+- **Two operations.** `SlamSystem::snapshot()` is the map as it stands, and is `const`: every floor is optimized
+  in batch on a copy (`FloorGraph::batch_poses()`, the same Levenberg-Marquardt as `optimize_batch` on the stored
+  graph and estimate, which stay as they are). `finalize()` is the end of the run, as before: it decides what is
+  open, optimizes the live floors and writes the map from them; called once, when the run is over.
+- **What is undecided stays out, and stays open.** A transition not finished and a session not relocalized are not
+  closed by a save: their keyframes are on no floor yet and are not in the saved map
+  (`undecided_keyframes()` counts them; the node says how many). The map saved at the end of the run has them.
+  The cabin's keyframes of a ride that ended are on no floor too, but for good (they never join a floor), so they
+  are not counted: "on no floor" and "undecided" are not the same.
+- **The node** saves with `snapshot()` on `~/save_map` and with `finalize()` when the run ends (Ctrl+C, the end of a
+  bag).
+- `finalize()` writes the same map as before, bit for bit: it builds the map from the live estimates after its own
+  optimization, as it did (the 20 seeds of every scenario, 320 runs, give the same values as before, to
+  the last bit).
+
+**Consequences.** Saving is free of side effects: the audit's acceptance (saving at every phase of S07, S11 and
+S15 gives the same final map, bit for bit) holds: a save every 5 s through the three runs leaves every keyframe on
+the same floor, the same transitions and the same map. A map saved mid-ride holds the floor left,
+optimized, and not the ride. Autosave (C-09) can call it.
+
+**Tests.** `MapSnapshot.SavingDuringTheRunLeavesTheRunAsWithoutSaving` (two rides, a save every 2 s, some in the
+cabin: the final map equals the one without saves, bit for bit; with the old save, `finalize()`, it fails with 4
+floors instead of 2), `MapSnapshot.ARideStillOpenStaysOutOfTheSavedMapAndOpen` (a save in the cabin: one floor, no
+transition, the cabin's keyframes left out and counted; the ride then ends on the floor above, nothing undecided),
+`FloorGraphBatch.BatchPosesAreTheBatchOptimizationsAndLeaveTheGraphAsItWas`, and
+`Scenario.SavingTheMapDuringTheRunChangesNothing` (S07, S11, S15, a save every 5 s, over 10 saves each: the
+same keyframe floors, transitions, keyframes and placements as without saves; with the old save, `finalize()`, it
+fails on S07 already: 298 keyframes on another floor, other transitions and another number of floors).
