@@ -111,6 +111,10 @@ struct FloorEvent {
   /// height cannot tell (stairs measured by the odometry differ by a fifth of a storey); the
   /// pipeline asks the place, and `revise_arrival` puts it on that level (ADR-0073).
   FloorId near_level = -1;
+  /// TransitionEnded on a new level because the arrival could as well be either of two existing
+  /// levels: its height, known within what the transitions to it measured, reaches past half the
+  /// way between them (audit MULTI-06). Not revised by the place (`near_level` is -1).
+  bool level_ambiguous = false;
   /// TransitionEnded with `from == to`, back at the height it left by jumps of the odometry's
   /// height faster than a body climbs (`max_body_vz`), not by a way down it followed. Without a
   /// height sensor its floor is unknown (audit PIPE-04).
@@ -251,6 +255,7 @@ class FloorManager {
   FloorId floor_ = 0;
   std::vector<double> levels_;
   std::vector<double> level_sigma_;  ///< m, how well each level's altitude is known
+  bool assign_ambiguous_ = false;    ///< the last assign_level found two levels it could be
   double altitude_ = 0;
   double altitude_offset_ = 0;
   Timestamp last_tracked_ = 0;  ///< stamp of the last sample with valid odometry

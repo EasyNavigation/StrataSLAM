@@ -1338,3 +1338,33 @@ TEST(FloorManager, AGroundRobotsOdometrySlidingInAConfinedCabinIsNoTravel) {
   EXPECT_EQ(e->type, TransitionType::Elevator);
   EXPECT_NEAR(e->delta_z, 4.05, 0.2);
 }
+
+// Stairs the odometry measures short (0.25 m a flight: the simulator's 16- and 32-ring LiDARs
+// measure 6-8 % short), climbed eight floors up, then an elevator ride the IMU measures down to
+// each floor below. The level of each floor was fixed by its first measure and the ride's arrival
+// was given the nearest level within a fixed tolerance: arriving at floor 1 put it on floor 0
+// (audit MULTI-06: 37 loops across floors). Each level is known to what the transitions to it
+// measured: an arrival that could as well be the neighbouring level is a level of its own, never
+// another floor's.
+TEST(FloorManager, ARideDownFromStairsMeasuredShortIsNeverPutOnAnotherFloor) {
+  Rig top;
+  for (int i = 0; i < 30; ++i) top.step(top.pos, std::nullopt, 0.0);
+  for (int k = 0; k < 8; ++k) {
+    top.climb(3.0 - 0.25, 9.1, true);
+    top.walk(12);
+    top.stand(3);
+  }
+  ASSERT_EQ(top.mgr.floor(), 8);
+  ASSERT_EQ(top.mgr.num_floors(), 9u);
+  for (int i = 0; i < 30; ++i) top.step(top.pos, std::nullopt, 0.0);
+  for (int target = 7; target >= 0; --target) {
+    SCOPED_TRACE("down to floor " + std::to_string(target));
+    Rig r = top;
+    r.events.clear();
+    ride(r, r.pos, -0.5, 2.0, 3.0 * (8 - target) - 2.0, true);  // the odometry sees a still cabin
+    for (int i = 0; i < 60; ++i) r.step(r.pos, std::nullopt, 0.0);
+    r.walk(15);
+    const FloorId f = r.mgr.floor();
+    EXPECT_TRUE(f == target || f == 9) << "on floor " << f;
+  }
+}

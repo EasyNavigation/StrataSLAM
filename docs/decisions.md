@@ -2735,3 +2735,43 @@ seeds 1001-1020): 180 runs identical; none rides back down.
 
 **Tests.** `Scenario.AnElevatorCabinIsNoPlaceToRelocalizeOn` (the audit's ride, seed 5001: no loop between keyframes
 more than 0.5 m apart in true height; before, the loop between the two cabins).
+
+## ADR-0108 · A floor change's arrival that could be either of two levels is a level of its own
+
+Each level's height is fixed by the first transition that reached it, from the level it left (ADR-0073): stairs
+measured by the odometry and rides measured by the barometer or the IMU, each with its own error. A floor reached
+again is the nearest level within a fixed tolerance (0.4 of the prior, 1.2 m for 3 m floors), or within twice the
+uncertainty of the level and of the arrival when that is larger; only rides the IMU measures had any (5 % of the
+ride). Stairs after stairs added their errors unseen. An audit (2026-12-08, MULTI-06) climbed eight floors built
+alike by the stairs (the simulator's LiDAR odometry measures each flight 6-8 % short: the top level 1.5 m low) and
+rode the elevator down six floors, which the IMU measured 5.6 % long: the arrival, 0.48 m over floor 0, was put on
+floor 0 instead of floor 1, and 37 loops joined the two floors. The manager's own probe: stairs 0.25 m short a flight,
+eight floors up, then a ride down to floor 1 or floor 2 arrived on the floor below.
+
+**Decision.**
+- **A climb the odometry measures has an uncertainty too:** 7 % of it (`kOdomClimbRelError`; stairs measured by the
+  odometry differ by a fifth of a storey, ADR-0073; the simulator's, 6-8 %). A level's uncertainty is that of the
+  level it was reached from and of the transition, as for IMU rides.
+- **An arrival that could be either of two levels is neither.** The nearest level within the tolerance is the
+  arrival's only while the arrival is known well enough to tell that level from the others: twice the uncertainty
+  of the arrival and of the level under half the way to each other level. Otherwise it is a level of its own
+  (`FloorEvent::level_ambiguous`), merged with none and not revised by the place (floors built alike look the same),
+  with a warning naming both levels. Where the arrival lands does not decide: the audit's, 0.48 m over floor 0 and
+  known within 1 m, looked surer of floor 0 than a ride of 9 m and three flights down (S15) of the floor it did
+  reach, landing farther from it but known within about half a metre; a first rule, ambiguous when twice the
+  uncertainty reached the half-way height, opened a fifth floor for S15's four. Without a model of the odometry's
+  bias no rule tells which of the two it is; one level more is mapped, two are never drawn as one.
+- The levels are not refined when a floor is reached again: the offline fusion (`strataslam fuse`) estimates them
+  from every transition. A level reached again keeps the uncertainty it had.
+
+**Consequences.** The audit's eight floors (seed 5001): no loop across floors (37 before), every map floor one
+level, the worst floor's ATE 0.33 m (1.47 before), nine floors for eight: floor 1 reached by the ride is a level of
+its own. Its six floors (the ride down to floor 1 arrived 0.99 m from it, under the 1.2 m tolerance by 0.21 m): seven
+floors for six, as uncertain an arrival as the eight floors', where the 0.21 m margin was luck; no loop across
+floors either way. Two floors by the stairs up and down twice: two floors, no loop across them. A long ride the IMU measures (5 %: past
+about 15 m) to a floor known only through it now opens a level of its own. The simulated scenarios (S01-S17,
+seeds 1001-1020): 320 runs identical.
+
+**Tests.** `FloorManager.ARideDownFromStairsMeasuredShortIsNeverPutOnAnotherFloor` (eight floors by stairs 0.25 m
+short a flight, then an IMU-measured ride down to each floor below: its floor or a level of its own; before, floors 2
+and 1 were put on the floor below).

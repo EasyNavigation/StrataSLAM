@@ -44,6 +44,10 @@
 
 ### Fixed
 
+- In a tall building climbed by the stairs, an elevator ride down could put the robot on the floor below the one it
+  reached, and draw the two floors as one (ADR-0108). Each level's height carried the stairs' errors unseen. A climb
+  the odometry measures now has an uncertainty (7 %), and an arrival that could be either of two levels is a level
+  of its own, with a warning.
 - An elevator ride there and back with a camera and a barometer joined the cabin upstairs to the cabin downstairs by
   a loop a storey off (ADR-0107). The keyframes taken in the cabin before a ride the odometry did not see were places
   of the floor reached, and the session lost in the cabin on the way back was relocalized onto them; `strataslam fuse`

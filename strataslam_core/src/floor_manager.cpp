@@ -209,8 +209,16 @@ bool FloorManager::valid_level_change(double dz) const {
 /// The level at `altitude`, known within `sigma` (m, one standard deviation), or a new one. Two
 /// levels match within the tolerance, or within twice their combined uncertainty when that is
 /// larger: a level reached by an IMU-measured ride is only known to a few percent of the ride.
+/// The nearest level is the arrival's only while the arrival is known well enough to tell it from
+/// the levels around it: twice its uncertainty under half the way to each. Otherwise wherever it
+/// lands it could as well be the other one, and it is a level of its own (audit MULTI-06: stairs
+/// measured 7 % short eight floors up, then a 19 m ride down to floor 1, known within 1 m, arrived
+/// 0.5 m over floor 0 and was put on it). Where it lands does not decide: that arrival, half its
+/// uncertainty from floor 0, looked surer of it than a shorter one, known better, that lands
+/// farther from the floor it did reach.
 FloorId FloorManager::assign_level(double altitude, double tol_override, double sigma) {
   const double tol = tol_override > 0 ? tol_override : tolerance();
+  assign_ambiguous_ = false;
   FloorId best = -1;
   double best_d = 1e9;
   for (size_t i = 0; i < levels_.size(); ++i) {
@@ -220,7 +228,22 @@ FloorId FloorManager::assign_level(double altitude, double tol_override, double 
       best = static_cast<FloorId>(i);
     }
   }
-  if (best >= 0) return best;
+  if (best >= 0) {
+    const double l = levels_[static_cast<size_t>(best)];
+    const double u = 2.0 * std::hypot(sigma, level_sigma_[static_cast<size_t>(best)]);
+    for (size_t j = 0; j < levels_.size(); ++j) {
+      if (static_cast<FloorId>(j) == best) continue;
+      if (u >= 0.5 * std::abs(levels_[j] - l)) {
+        assign_ambiguous_ = true;
+        log_->log(LogLevel::Warn,
+                  strprintf("a floor change arrived at %.2f m, known within %.2f m: level %d or %d "
+                            "(%.2f and %.2f m) alike, a level of its own",
+                            altitude, 0.5 * u, best, static_cast<FloorId>(j), l, levels_[j]));
+        break;
+      }
+    }
+    if (!assign_ambiguous_) return best;
+  }
   levels_.push_back(altitude);
   level_sigma_.push_back(sigma);
   return static_cast<FloorId>(levels_.size() - 1);
@@ -364,8 +387,13 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
   // had started: 0.68 m off, over the 0.6 m tolerance, it opened a third level instead of coming
   // back to the first.
   constexpr double kImuRideRelError = 0.05;
+  // A climb the odometry measures is as uncertain: stairs measured by the odometry differ by a
+  // fifth of a storey (ADR-0073), the simulator's LiDAR odometry measures them 6-8 % short (audit
+  // MULTI-06); a level reached by stairs after stairs is known to the sum of them.
+  constexpr double kOdomClimbRelError = 0.07;
   double sigma = level_sigma_.at(static_cast<size_t>(from));
   if (elevator_imu) sigma = std::hypot(sigma, kImuRideRelError * dz);
+  if (!elevator) sigma = std::hypot(sigma, kOdomClimbRelError * dz);
   const size_t n_levels = levels_.size();
   const FloorId to =
       (elevator || valid_level_change(dz) || plateau)
@@ -375,7 +403,8 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
   // stacked are a storey apart and never this near; a level reached again by other stairs is
   // (ADR-0073).
   near_level_ = -1;
-  if (levels_.size() > n_levels) {
+  ev.level_ambiguous = levels_.size() > n_levels && assign_ambiguous_;
+  if (levels_.size() > n_levels && !ev.level_ambiguous) {
     const double band =
         cfg_.floor_height_prior ? 0.5 * *cfg_.floor_height_prior : cfg_.min_vertical_change;
     double best = band;
