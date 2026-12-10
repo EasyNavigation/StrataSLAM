@@ -68,13 +68,16 @@ class FloorGraph {
   /// before anything changes (a non-finite `baro_dz` drops only its own factor), and an update the
   /// solver throws on, or one that leaves a pose non-finite, is undone. On an error the keyframe is
   /// not in the graph and the graph is as it was.
-  Result<void> add_keyframe(KeyframeId id, Timestamp stamp, SessionId session,
-                            const gtsam::Pose3& T_floor_base, std::optional<KeyframeId> odom_from,
-                            const gtsam::Pose3& odom_rel, double noise_scale,
-                            std::optional<KeyframeId> bridge_from,
-                            std::optional<double> baro_dz = std::nullopt,
-                            std::optional<double> bridge_blind_s = std::nullopt,
-                            std::optional<double> bridge_travel_m = std::nullopt);
+  /// `odom_shape`: the odometry step's covariance as a multiple of the nominal one (base frame,
+  /// [rot, trans]): larger along what the scans did not observe (ADR-0103). Without it the step's
+  /// covariance is `noise_scale`^2 times the nominal.
+  Result<void> add_keyframe(
+      KeyframeId id, Timestamp stamp, SessionId session, const gtsam::Pose3& T_floor_base,
+      std::optional<KeyframeId> odom_from, const gtsam::Pose3& odom_rel, double noise_scale,
+      std::optional<KeyframeId> bridge_from, std::optional<double> baro_dz = std::nullopt,
+      std::optional<double> bridge_blind_s = std::nullopt,
+      std::optional<double> bridge_travel_m = std::nullopt,
+      const std::optional<Eigen::Matrix<double, 6, 6>>& odom_shape = std::nullopt);
   /// Gravity-attitude prior on one keyframe: `up_body` is the measured up direction (any length
   /// but zero; refused when zero or not finite).
   Result<void> add_gravity(KeyframeId id, const Eigen::Vector3d& up_body, double sigma_rad);

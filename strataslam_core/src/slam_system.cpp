@@ -175,6 +175,9 @@ struct SlamSystem::Impl {
   /// mounting: a tilt between gravity and the LiDAR's floors that the turns show too is a TF's,
   /// not the accelerometer's (check_accel_bias).
   std::optional<double> turns_off_deg;
+  // What the LiDAR's scans since the last keyframe did not observe, odometry frame (ADR-0103).
+  Eigen::Matrix<double, 6, 6> unobserved_odom = Eigen::Matrix<double, 6, 6>::Zero();
+  int unobserved_scans = 0;
   VerticalNoise vertical_noise;  ///< the IMU's vertical noise (watch_vertical_noise)
   bool vibration_reported = false;
   // The accelerometer's 2 s mean against the same floors, over the last minutes
@@ -1073,6 +1076,15 @@ struct SlamSystem::Impl {
         restart_stamp == stamp && last_pose ? *last_pose : r.T_odom_base;
     in.T_odom_base = T_odom_base;
     in.tracking = r.quality.state;
+    if (r.unobserved) {
+      // What the scans since the previous keyframe did not observe, in this keyframe's frame.
+      Eigen::Matrix<double, 6, 6> R6 = Eigen::Matrix<double, 6, 6>::Zero();
+      R6.block<3, 3>(0, 0) = R6.block<3, 3>(3, 3) = T_odom_base.rotation().matrix();
+      in.unobserved = R6.transpose() * unobserved_odom * R6 /
+                      static_cast<double>(std::max(1, unobserved_scans));
+    }
+    unobserved_odom.setZero();
+    unobserved_scans = 0;
     in.cloud = std::move(cloud);
     in.T_base_sensor = T_base_sensor;
     in.baro_height = fresh_baro(stamp);
@@ -2507,13 +2519,15 @@ void SlamSystem::add_lidar(const LidarScan& in_scan) {
                              180.0 / M_PI));
   s.to_plane(r);
   if (debug_channel("TRACK"))
-    s.log->log(LogLevel::Debug,
-               strprintf("scan t=%.2f pts=%zu valid=%d inl=%d fit=%.3f eig=%.4f state=%d "
-                         "yaw=%.2f z=%.3f",
-                         scan.stamp * 1e-9, scan.points.size(), r.valid, r.quality.inliers,
-                         r.quality.fitness, r.quality.min_eigenvalue, int(r.quality.state),
-                         r.valid ? r.T_odom_base.rotation().yaw() * 180.0 / M_PI : 0.0,
-                         r.valid ? r.T_odom_base.z() : 0.0));
+    s.log->log(
+        LogLevel::Debug,
+        strprintf(
+            "scan t=%.2f pts=%zu valid=%d inl=%d fit=%.3f eig=%.4f facing_t=%.0f facing_r=%.0f "
+            "state=%d yaw=%.2f z=%.3f",
+            scan.stamp * 1e-9, scan.points.size(), r.valid, r.quality.inliers, r.quality.fitness,
+            r.quality.min_eigenvalue, r.quality.translation_facing, r.quality.rotation_facing,
+            int(r.quality.state), r.valid ? r.T_odom_base.rotation().yaw() * 180.0 / M_PI : 0.0,
+            r.valid ? r.T_odom_base.z() : 0.0));
   if (!r.valid) {
     s.handle_lost(scan.stamp);
     s.feed_manager(r, scan.stamp);
@@ -2522,6 +2536,12 @@ void SlamSystem::add_lidar(const LidarScan& in_scan) {
   s.lost_since = 0;
   s.last_pose = r.T_odom_base;
   s.last_pose_stamp = scan.stamp;
+  if (r.unobserved) {  // in the odometry frame until the keyframe (ADR-0103)
+    Eigen::Matrix<double, 6, 6> R6 = Eigen::Matrix<double, 6, 6>::Zero();
+    R6.block<3, 3>(0, 0) = R6.block<3, 3>(3, 3) = r.T_odom_base.rotation().matrix();
+    s.unobserved_odom += R6 * *r.unobserved * R6.transpose();
+    ++s.unobserved_scans;
+  }
   if (r.quality.state == TrackingState::Good) s.last_good = {scan.stamp, r.T_odom_base};
   s.learn_imu_mounting(r, scan.stamp);
   s.track_turn(r, scan.stamp);

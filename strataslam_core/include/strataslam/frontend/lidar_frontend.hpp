@@ -33,6 +33,15 @@ struct LidarFrontendConfig {
   /// repeated structure, such as the next flight of a stairwell, and the velocity model would then
   /// carry the slide on; no robot or person moves its sensor at 3 g. 0 = no bound.
   double max_acceleration = 30.0;
+  /// A translation or rotation fewer points than this observe (TrackingQuality's
+  /// `translation_facing`, `rotation_facing`) is not observed: the scan's motion along it is the
+  /// prediction's, the robot's odometry or the gyroscope when there is one (ADR-0103). A
+  /// featureless corridor's axis has 2-8 (its walls' normals tilted by their noise), a round room's
+  /// turn none; an end wall 15 m away, a pillar, 40 or more.
+  int min_facing_points = 20;
+  /// s. With nothing but the constant-velocity model to carry an unobserved direction, it is
+  /// carried this long; then the scan is `Lost` (no pose), and the session restarts where it was.
+  double unobserved_carry_s = 1.0;
   double min_fitness = 0.25;  ///< below: `Lost`
   /// Voxel size of the downsampled scans kept in keyframes (loop closure / mapping).
   double keyframe_cloud_voxel = 0.3;

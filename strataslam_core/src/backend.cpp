@@ -60,7 +60,23 @@ Result<void> Backend::insert_into_graph(const KeyframeInput& kf,
   if (const auto shift = level_shift_.find({g, kf.session}); shift != level_shift_.end())
     T_floor_base = gtsam::Pose3(T_floor_base.rotation(),
                                 T_floor_base.translation() + gtsam::Point3(0, 0, shift->second));
-  const double scale = kf.tracking == TrackingState::Degraded ? cfg_.degraded_scale : 1.0;
+  double scale = kf.tracking == TrackingState::Degraded ? cfg_.degraded_scale : 1.0;
+  std::optional<Eigen::Matrix<double, 6, 6>> shape;
+  if (kf.unobserved) {
+    // Inflated along what the scans did not observe, nominal along the rest (audit MAT-02: the
+    // isotropic x10 loosened the five directions a corridor measures well as much as its axis).
+    // A step whose scans faced every direction keeps the rule of its keyframe's state: a Hessian
+    // weak only by its regularization says too little to shape the covariance (ADR-0103).
+    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 6, 6>> es(
+        0.5 * (*kf.unobserved + kf.unobserved->transpose()));
+    const gtsam::Vector6 w = es.eigenvalues().cwiseMax(0.0).cwiseMin(1.0);
+    if (w.maxCoeff() > 1e-6) {
+      const gtsam::Vector6 d =
+          gtsam::Vector6::Ones() + (cfg_.degraded_scale * cfg_.degraded_scale - 1.0) * w;
+      shape = es.eigenvectors() * d.asDiagonal() * es.eigenvectors().transpose();
+      scale = 1.0;
+    }
+  }
   // Only link with a keyframe that lives in this graph.
   std::optional<KeyframeId> from = (odom_from && fg.has(*odom_from)) ? odom_from : std::nullopt;
   std::optional<KeyframeId> bridge =
@@ -86,7 +102,7 @@ Result<void> Backend::insert_into_graph(const KeyframeInput& kf,
     travel = travel_between(*bridge, kf.id);
   }
   if (auto r = fg.add_keyframe(kf.id, kf.stamp, kf.session, T_floor_base, from, odom_rel, scale,
-                               bridge, baro_dz, blind, travel);
+                               bridge, baro_dz, blind, travel, shape);
       !r) {
     if (created) graphs_.erase(it);
     return r;

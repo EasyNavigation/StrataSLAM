@@ -19,6 +19,12 @@ struct KeyframeInput {
   FloorId floor = kUnassignedFloor;  ///< -1 while a floor change is in progress
   gtsam::Pose3 T_odom_base;          ///< pose in the odometry frame
   TrackingState tracking = TrackingState::Good;
+  /// LiDAR: what the scans since the previous keyframe did not observe, or observed weakly (base
+  /// frame, [rot, trans]): the mean over those scans of their unit projectors (ADR-0103). The
+  /// step's variance along a direction all of them missed is `degraded_scale`^2 times the nominal,
+  /// a part of them that part of it; nominal along the rest. Without it, a Degraded keyframe's
+  /// step is `degraded_scale` times the nominal in every direction.
+  std::optional<Eigen::Matrix<double, 6, 6>> unobserved;
   std::vector<Eigen::Vector3f> cloud;  ///< downsampled scan in the sensor frame (may be empty)
   gtsam::Pose3 T_base_sensor;          ///< sensor extrinsic used for `cloud`
   std::optional<double> baro_height;   ///< filtered barometric height at the keyframe (m)

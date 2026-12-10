@@ -79,6 +79,13 @@
   a TF or to the accelerometer. A vibrating IMU is said (its vertical noise against the profile's). The node waits
   for the first IMU message when the IMU is enabled, and says when its messages carry no `frame_id`. The map keeps
   the calibration the run used (`calibration.yaml`).
+- A LiDAR in a featureless corridor longer than its range froze: the map stopped at 12.8 m while the robot drove on
+  to 53 m, `Good`, even with the wheels' odometry; turning in a round room held the heading still (ADR-0103). Each
+  scan now counts the points on surfaces facing each direction of its motion; along a direction none face the motion
+  is the robot's odometry, the gyroscope's for a turn, else the constant velocity for at most one second, then the
+  scan is `Lost` and the session restarts once the scans see every direction again. The backend's odometry step is
+  uncertain along those directions only (it was 10 times wider in every direction); a step whose scans faced
+  every direction keeps the 10 times of a `Degraded` keyframe.
 
 ## [0.6.0] - 2026-12-05
 

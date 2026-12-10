@@ -54,6 +54,15 @@ EdgeRecord make_edge(const std::string& type, KeyframeId a, KeyframeId b, const 
 }
 
 EdgeRecord make_edge(const std::string& type, KeyframeId a, KeyframeId b, const gtsam::Pose3& m,
+                     const Eigen::Matrix<double, 6, 6>& information) {
+  EdgeRecord e = make_edge(type, a, b, m, gtsam::Vector6(gtsam::Vector6::Ones()));
+  e.information.clear();
+  for (int i = 0; i < 6; ++i)
+    for (int j = i; j < 6; ++j) e.information.push_back(information(i, j));
+  return e;
+}
+
+EdgeRecord make_edge(const std::string& type, KeyframeId a, KeyframeId b, const gtsam::Pose3& m,
                      double sr, double st) {
   return make_edge(type, a, b, m, (gtsam::Vector6() << sr, sr, sr, st, st, st).finished());
 }
@@ -73,7 +82,8 @@ Result<void> FloorGraph::add_keyframe(
     KeyframeId id, Timestamp stamp, SessionId session, const gtsam::Pose3& T_floor_base,
     std::optional<KeyframeId> odom_from, const gtsam::Pose3& odom_rel, double noise_scale,
     std::optional<KeyframeId> bridge_from, std::optional<double> baro_dz,
-    std::optional<double> bridge_blind_s, std::optional<double> bridge_travel_m) {
+    std::optional<double> bridge_blind_s, std::optional<double> bridge_travel_m,
+    const std::optional<Eigen::Matrix<double, 6, 6>>& odom_shape) {
   // Checked before anything changes (ADR-0100): a NaN odometry step made ISAM2 throw at this
   // keyframe and at every one after it, the floor's graph lost for the rest of the session.
   if (has(id)) return Error{"keyframe " + std::to_string(id) + " is already in the floor graph"};
@@ -82,6 +92,11 @@ Result<void> FloorGraph::add_keyframe(
     return Error{"odometry noise scale not finite and positive"};
   const bool odometry = odom_from && has(*odom_from);
   if (odometry && !finite(odom_rel)) return Error{"odometry step not finite"};
+  if (odom_shape && (!odom_shape->allFinite() ||
+                     Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 6, 6>>(*odom_shape)
+                             .eigenvalues()
+                             .minCoeff() <= 0))
+    return Error{"odometry covariance shape not finite and positive definite"};
   gtsam::NonlinearFactorGraph fg;
   gtsam::Values vals;
   std::vector<EdgeRecord> edges;
@@ -89,7 +104,18 @@ Result<void> FloorGraph::add_keyframe(
   if (order_.empty()) {
     fg.add(gtsam::PriorFactor<gtsam::Pose3>(key(id), T_floor_base, diag_model(1e-4, 1e-4)));
   }
-  if (odometry) {
+  if (odometry && odom_shape) {
+    const gtsam::Vector6 s =
+        (gtsam::Vector6() << cfg_.odom_sigma_rot, cfg_.odom_sigma_rot, cfg_.odom_sigma_rot,
+         cfg_.odom_sigma_trans, cfg_.odom_sigma_trans, cfg_.odom_sigma_trans)
+            .finished();
+    Eigen::Matrix<double, 6, 6> C = s.asDiagonal() * *odom_shape * s.asDiagonal();
+    C = 0.5 * (C + C.transpose());
+    fg.add(gtsam::BetweenFactor<gtsam::Pose3>(key(*odom_from), key(id), odom_rel,
+                                              gtsam::noiseModel::Gaussian::Covariance(C)));
+    edges.push_back(
+        make_edge("odometry", *odom_from, id, odom_rel, Eigen::Matrix<double, 6, 6>(C.inverse())));
+  } else if (odometry) {
     fg.add(gtsam::BetweenFactor<gtsam::Pose3>(
         key(*odom_from), key(id), odom_rel,
         diag_model(cfg_.odom_sigma_rot * noise_scale, cfg_.odom_sigma_trans * noise_scale)));

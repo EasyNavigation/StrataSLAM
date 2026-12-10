@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <vector>
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #pragma GCC diagnostic ignored "-Wsign-compare"
@@ -217,6 +218,62 @@ void spectrum(const Eigen::Matrix<double, 6, 6>& H, double* min_over_max, double
   *cond = lo > 0 ? hi / lo : 1e12;
 }
 
+/// What the points of a scan observe of its motion (point-to-plane, from their normals): the
+/// directions of the translation and of the rotation, each with the other marginalized out (Schur
+/// complements of sum J J^T, J = [p x n; n]; the rotation's against its reach, sum |a x p|^2),
+/// least observed first, and how many points face each (see TrackingQuality).
+struct Observability {
+  Eigen::Matrix3d translation_axes = Eigen::Matrix3d::Identity(),
+                  rotation_axes = Eigen::Matrix3d::Identity();
+  Eigen::Vector3d translation_facing = Eigen::Vector3d::Constant(1e9),
+                  rotation_facing = Eigen::Vector3d::Constant(1e9);
+};
+
+Observability observability(const Cloud& cloud) {
+  Observability o;
+  Eigen::Matrix<double, 6, 6> I = Eigen::Matrix<double, 6, 6>::Zero();
+  Eigen::Matrix3d reach = Eigen::Matrix3d::Zero();  // sum |a x p|^2 = a^T (|p|^2 - p p^T) a
+  double n_points = 0;
+  for (size_t i = 0; i < cloud.size(); ++i) {
+    const Eigen::Vector3d p = cloud.point(i).head<3>(), n = cloud.normal(i).head<3>();
+    if (!p.allFinite() || !n.allFinite() || n.squaredNorm() < 0.5) continue;
+    Eigen::Matrix<double, 6, 1> J;
+    J << p.cross(n), n;
+    I += J * J.transpose();
+    reach += p.squaredNorm() * Eigen::Matrix3d::Identity() - p * p.transpose();
+    n_points += 1;
+  }
+  if (n_points < 10) return o;
+  const Eigen::Matrix3d Irr = I.block<3, 3>(0, 0), Itt = I.block<3, 3>(3, 3),
+                        Irt = I.block<3, 3>(0, 3);
+  const Eigen::LDLT<Eigen::Matrix3d> rr(Irr), tt(Itt);
+  Eigen::Matrix3d T = Itt - Irt.transpose() * rr.solve(Irt);
+  Eigen::Matrix3d R = Irr - Irt * tt.solve(Irt.transpose());
+  T = 0.5 * (T + T.transpose());
+  R = 0.5 * (R + R.transpose());
+  const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> et(T);
+  const Eigen::GeneralizedSelfAdjointEigenSolver<Eigen::Matrix3d> er(R, reach);
+  if (et.info() != Eigen::Success || er.info() != Eigen::Success) return o;
+  o.translation_axes = et.eigenvectors();
+  // Generalized eigenvectors are reach-orthonormal: as unit axes.
+  for (int k = 0; k < 3; ++k) o.rotation_axes.col(k) = er.eigenvectors().col(k).normalized();
+  // The points facing each direction within 60 deg. The information alone does not tell a direction
+  // seen by a few surfaces facing it from one seen by none: the noise of every normal, a few
+  // degrees, adds (n . d)^2 ~ 0.007 a point, as much as a wall 15 m away over a corridor's walls.
+  o.translation_facing.setZero();
+  o.rotation_facing.setZero();
+  for (size_t i = 0; i < cloud.size(); ++i) {
+    const Eigen::Vector3d p = cloud.point(i).head<3>(), n = cloud.normal(i).head<3>();
+    if (!p.allFinite() || !n.allFinite() || n.squaredNorm() < 0.5) continue;
+    for (int k = 0; k < 3; ++k) {
+      if (std::abs(n.dot(o.translation_axes.col(k))) > 0.5) o.translation_facing(k) += 1;
+      const Eigen::Vector3d m = o.rotation_axes.col(k).cross(p);
+      if (m.norm() > 1e-6 && std::abs(n.dot(m)) > 0.5 * m.norm()) o.rotation_facing(k) += 1;
+    }
+  }
+  return o;
+}
+
 }  // namespace
 
 struct LidarFrontend::Impl {
@@ -239,6 +296,7 @@ struct LidarFrontend::Impl {
   TrackingQuality last_quality;
   std::vector<Eigen::Vector3f> last_kf_cloud;
   int lost_count = 0;
+  Timestamp unobserved_since = 0;  // first scan of an unobserved direction carried by nothing else
   bool force_kf = false;
   bool confined = false;        // the last scan saw a confined space (kept across restarts)
   Timestamp left_confined = 0;  // when the scans last came out of a confined space
@@ -462,6 +520,22 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     return res;
   }
 
+  if (!s.initialized && s.unobserved_since != 0 && !ext_delta && !s.cfg.planar_scan) {
+    // Lost to a direction no scan observed (the restart keeps that): a map started here would be
+    // lost again a second later. It starts once the scan sees every direction.
+    auto sp0 = preprocess(small_gicp::PointCloud(registration_points(cloud, s.cfg)),
+                          s.cfg.scan_voxel * 0.5, s.cfg.num_neighbors, s.cfg.threads);
+    const Observability o = observability(*sp0.first);
+    if (o.translation_facing.minCoeff() < s.cfg.min_facing_points ||
+        (o.rotation_facing.minCoeff() < s.cfg.min_facing_points && !frame.gyro_delta)) {
+      s.last_quality.state = TrackingState::Lost;
+      s.last_quality.translation_facing = o.translation_facing.minCoeff();
+      s.last_quality.rotation_facing = o.rotation_facing.minCoeff();
+      res.quality = s.last_quality;
+      return res;
+    }
+    s.unobserved_since = 0;
+  }
   if (!s.initialized) {
     // Started some scans after the restart (they were not tracked): moved by the wheels since, or
     // turned by the gyroscope.
@@ -541,6 +615,9 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
   q.fitness = n_src > 0 ? r.num_inliers / n_src : 0.0;
   Eigen::Matrix<double, 6, 6> Hn = r.H / std::max<double>(1.0, r.num_inliers);
   spectrum(Hn, &q.min_eigenvalue, &q.hessian_condition, planar);
+  const Observability obs = planar ? Observability() : observability(*sp.first);
+  q.translation_facing = obs.translation_facing.minCoeff();
+  q.rotation_facing = obs.rotation_facing.minCoeff();
   q.state = q.fitness < s.cfg.min_fitness                   ? TrackingState::Lost
             : q.min_eigenvalue < s.cfg.degeneracy_threshold ? TrackingState::Degraded
                                                             : TrackingState::Good;
@@ -554,8 +631,51 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     ++s.lost_count;
     return res;  // no pose: the caller decides (floor manager / session reset)
   }
-  s.lost_count = 0;
   gtsam::Pose3 T_ol = from_iso(r.T_target_source);
+  // Directions the scan does not observe (a featureless corridor's axis, a round room's turn): the
+  // registration's motion along them is a false minimum, the edges of what the sensor sees moving
+  // with it (audit MAT-01: frozen while the robot drove on 40 m). They take the prediction's: the
+  // robot's odometry, the gyroscope for a turn, else the constant velocity, for a bounded time.
+  std::vector<int> weak_t, weak_r;
+  for (int k = 0; k < 3; ++k) {
+    if (obs.translation_facing(k) < s.cfg.min_facing_points) weak_t.push_back(k);
+    if (obs.rotation_facing(k) < s.cfg.min_facing_points) weak_r.push_back(k);
+  }
+  if (!rotation_from_gyro && (!weak_t.empty() || !weak_r.empty())) {
+    // The prediction in the scan's frame: the wheels' or the constant velocity's motion, its turn
+    // the gyroscope's when there is one.
+    const gtsam::Pose3 ref = frame.gyro_delta ? gyro_pred() : pred_lidar;
+    gtsam::Vector6 d = gtsam::Pose3::Logmap(ref.between(T_ol));  // [rotation, translation]
+    for (int k : weak_r) {
+      const Eigen::Vector3d a = obs.rotation_axes.col(k);
+      d.head<3>() -= a * a.dot(d.head<3>());
+    }
+    for (int k : weak_t) {
+      const Eigen::Vector3d a = obs.translation_axes.col(k);
+      d.tail<3>() -= a * a.dot(d.tail<3>());
+    }
+    T_ol = ref * gtsam::Pose3::Expmap(d);
+    if (q.state == TrackingState::Good) q.state = TrackingState::Degraded;
+    const bool carried =
+        (!weak_t.empty() && !ext_delta) || (!weak_r.empty() && !ext_delta && !frame.gyro_delta);
+    if (carried) {
+      if (s.unobserved_since == 0) s.unobserved_since = frame.stamp;
+      if ((frame.stamp - s.unobserved_since) * 1e-9 > s.cfg.unobserved_carry_s) {
+        q.state = TrackingState::Lost;
+        s.last_quality = q;
+        res.quality = q;
+        ++s.lost_count;
+        return res;  // no pose: the caller restarts the session where it was
+      }
+    } else {
+      s.unobserved_since = 0;
+    }
+    s.last_quality = q;
+    res.quality = q;
+  } else {
+    s.unobserved_since = 0;
+  }
+  s.lost_count = 0;
   if (q.state == TrackingState::Degraded && ext_delta) {
     // A degraded registration can slide along its weak direction or turn where the scan has
     // little to hold on to: the robot's odometry vetoes a motion it could not have made.
@@ -596,6 +716,18 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
   if (frame.up_base)
     T_ol = level_lidar(T_ol, s.T_base_lidar, *frame.up_base, s.cfg.max_tilt_error_deg,
                        frame.up_tilt_only);
+  {
+    // What the backend's odometry step is uncertain along (ADR-0103).
+    Eigen::Matrix<double, 6, 6> W = Eigen::Matrix<double, 6, 6>::Zero();
+    const Eigen::Matrix3d R_bl = s.T_base_lidar.rotation().matrix();
+    const auto add = [&](int block, const Eigen::Vector3d& a_lidar) {
+      const Eigen::Vector3d a = R_bl * a_lidar;
+      W.block<3, 3>(block, block) += a * a.transpose();
+    };
+    for (int k : weak_r) add(0, obs.rotation_axes.col(k));
+    for (int k : weak_t) add(3, obs.translation_axes.col(k));
+    res.unobserved = W;
+  }
   const gtsam::Pose3 new_base = T_ol * T_lidar_base;
   res.delta = s.T_odom_base.between(new_base);
   s.recent.push_back(new_base);

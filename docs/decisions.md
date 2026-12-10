@@ -111,7 +111,9 @@ and per-recording numbers and scores stay with the evaluation, outside this repo
   stayed within 0.25 m.
 - **Decision:** `pin_degenerate` is off. `Degraded` still (a) widens the odometry covariance of the
   keyframe by `degraded_scale` in the backend and (b) vetoes LiDAR loop closures. Along the weak direction the
-  registration is bounded by a physical acceleration instead (ADR-0061).
+  registration is bounded by a physical acceleration instead (ADR-0061). Where no surface faces a direction at
+  all, it does take the prediction's motion along it, and the loss is said when only the constant velocity carries it
+  (ADR-0103).
 
 ## ADR-0013 · Relocalization policy after a tracking loss
 
@@ -2479,3 +2481,63 @@ off, with the accelerometer's gravity 1.4 and 1.3 deg off the floors: they are n
 `ALidarOffItsTfIsNotBlamedOnTheAccelerometer`, `VerticalNoise.MeasuresTheNoiseDensityOnRunsOfSamples`,
 `AVibratingImuIsSaidAndACleanOneIsNot`, `MapIo.TheCalibrationTheRunUsedIsSavedWithTheMap`, and the node's
 `test_imu_start.py` (it waits for a late IMU; an empty `frame_id` is said).
+
+## ADR-0103 · What the scans do not observe comes from elsewhere, or the loss is said
+
+The LiDAR odometry flagged degeneracy (`Degraded`, ADR-0012) but gave it no consequence beyond an isotropic x10 on the
+keyframe's odometry sigma. An audit (2026-12-08: MAT-01, MAT-02, MAT-06, PIPE-02) drove a featureless corridor
+longer than the sensor's range: once its end wall was out of range the registration froze at 12.8 m while the robot
+drove on to 53 m, with a "valid" pose, and with perfect wheel odometry as the prior too, below 1.25 m/s (the veto
+was 0.10 m + 20 % of the step). A round room turning in place held the heading at 0 while the robot turned 860 deg,
+`Good`. The x10 loosened the five directions a corridor measures well as much as its axis, and every keyframe of a
+corridor with pillars in view, tracked to 2 cm, was `Degraded`.
+
+The Hessian of the registration cannot tell these cases apart: GICP's regularized covariances give a direction
+seen only along planes about 1e-3 of the best one's information, and the edges of what the sensor sees, which move
+with it, add more (the frozen corridor's ratio was 0.0025-0.003, a corridor with pillars every 6 m 0.006). Nor can
+the point-to-plane information alone: the noise of the normals, a few degrees, gives every wall point
+(n . d)^2 ~ 0.007, as much as a wall 15 m away spread over a corridor's points.
+
+**Decision.**
+- **Observed = faced by surfaces.** For each scan, the directions of its translation and of its rotation, each with
+  the other marginalized out (Schur complements of sum J J^T, J = [p x n; n], the rotation's against its reach
+  sum |a x p|^2), and for each how many points lie on a surface facing it within 60 deg (|n . d| > 0.5; for a
+  rotation, the motion a x p it gives the point). Fewer than `min_facing_points` (20): not observed. The frozen
+  corridor has 2-8 (its normals' noise), the round room's turn none; an end wall 15 m away 41-50, pillars 48-154.
+  `TrackingQuality::translation_facing` / `rotation_facing`.
+- **Along what is not observed, the prediction.** The registration's motion along it is a false minimum; it takes
+  the prediction's: the robot's odometry, the gyroscope for a turn, else the constant velocity. The scan is then
+  `Degraded`.
+- **Carried by nothing but the constant velocity, for one second** (`unobserved_carry_s`); then the scan is `Lost`
+  (no pose), and the session restarts where it was (ADR-0013). It does not restart in the corridor: a frontend
+  lost this way starts again only on a scan that observes every direction (with the wheels or, for the turn, the
+  gyroscope, at once).
+- **The odometry step's covariance follows what was not observed.** Each scan reports, in the base frame, the
+  directions no surface faced; between keyframes their mean projector is accumulated in the odometry frame and
+  given to the backend in the keyframe's frame (`KeyframeInput::unobserved`). The step's variance along a direction
+  all scans missed is `degraded_scale`^2 times the nominal, a part of them that part of it, the rest nominal. A step
+  whose scans faced every direction, or a camera's, keeps the rule of ADR-0012: x10 all round if its keyframe is
+  `Degraded`. Shaping those too, along the Hessian's weakest translation, was tried and rejected: on the Summit's
+  recordings the fused heights at the marks got worse on four of six (R2 0.19 -> 0.49 m); a Hessian weak by GICP's
+  regularization says too little about the direction to tighten the other five.
+
+ADR-0012 stands: the constant velocity is not pinned in a weak direction the scans observe (a stairwell's turn);
+only where no surface faces it.
+
+**Consequences.** Along a featureless corridor with the wheels, within 2 % of the distance at 0.5-1.5 m/s (it
+froze: 1.8 m off after 15 m at 0.5 m/s, 16.8 m after 30 m at 1 m/s); without them, the loss is said a second after the end wall leaves
+the range, where a "valid" pose was 1 m off and growing. On real recordings few scans lack a facing surface: on
+NUFR-M3F ISEC 51 of 15397, all in the elevator cabins (their walls inside the 0.8 m minimum range), each among
+observed ones; the six rides and the map score as before to the last digit. On the Summit's recordings (barometer
+read, ADR-0100; tens of scans unfaced per run) the fused heights at the marks are 0.080, 0.021, 0.153, 0.084, 0.378
+and 0.190 m on E1, E2, E3, E4, R1 and R2 (0.062, 0.082, 0.154, 0.280, 0.378, 0.190 before); the horizontal
+metrics depend on where the marks were pressed and move both ways. Seeds 1001-1020 of the 16 scenarios: 292 of 320
+pass, as before. S15 passes 20 of 20 (19), its worst ATE 0.17 m (0.87); S11's mean ATE is 0.103 m (0.114) with 18
+of 20 (19): two seeds of its two-way floor placement trade places, and one fails a 4-DoF bound by 8 mm (0.108 m
+against 0.10) with a lower ATE. The others score as before to the last digit.
+
+**Tests.** `LidarDegeneracy.AlongAFeaturelessCorridorTheWheelsCarryTheUnobservedAxis` (20 m at 1.0 and 1.5
+m/s, below and above the old veto's 1.25 m/s: within 2 % of the distance; before: 6.8 m off at 1 m/s), `AlongAFeaturelessCorridorWithoutWheelsTheLossIsDeclared`
+(before: a "valid" pose more than 1 m off from 13.8 m on, never `Lost`), `PillarsInViewKeepTheCorridorObserved` (no
+false alarm), `InARoundRoomTheTurnIsTheGyroscopesOrTheLossIsDeclared` (before: 23 deg off with the gyroscope),
+`AStepAlongAnUnobservedCorridorIsUncertainAlongItOnly` (before: inflated all round).
