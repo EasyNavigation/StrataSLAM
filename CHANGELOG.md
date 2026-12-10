@@ -44,6 +44,13 @@
 
 ### Fixed
 
+- A LiDAR loop or relocalization in a place that repeats was accepted at the wrong copy of it (ADR-0104). Scans of
+  a corridor with pilasters every 4 m registered to the candidate 4, 8 or 12 m away, or turned round, fitted as
+  well as at the right place, and the verification only asked whether the scan fitted: a session relocalized
+  after a blackout 17-64 m off and turned round, and a loop left the path 4 m off. A registration that passes is
+  now repeated from seeds along the place and turned round; another solution that fits the overlap as well, and
+  that what the candidate saw does not contradict more, refuses the loop. A room's walls, floor and ceiling fit a
+  scan slid along them too; its furniture and its end, where the candidate saw through, tell it apart.
 - The floors' fusion (`strataslam fuse`, `output.fuse_on_save`) placed the floor reached by a ride the odometry did
   not see a whole ride over its level, with no warning (ADR-0098). The tracking is lost in the cabin, and the
   keyframes taken there before the climb became the floor's first ones. The transition was closed on the first of

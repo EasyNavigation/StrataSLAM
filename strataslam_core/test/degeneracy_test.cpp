@@ -7,94 +7,16 @@
 #include <random>
 #include <vector>
 
+#include "ray_world.hpp"
 #include "strataslam/backend/backend.hpp"
 #include "strataslam/frontend/lidar_frontend.hpp"
 
 using namespace strataslam;
 using Eigen::Vector3d;
 using Eigen::Vector3f;
+using strataslam::test::RayWorld;
 
 namespace {
-
-/// An axis-aligned box.
-struct Box {
-  Vector3d lo, hi;
-};
-
-/// A world of surfaces a spinning LiDAR's rays hit: a corridor along x (walls at y = +-1, floor at
-/// z = -1, ceiling at 1.5, an end wall at x = -2) with boxes in it, or a round room.
-struct RayWorld {
-  bool round = false;  ///< a round room of radius `radius` instead of the corridor
-  double radius = 4.0;
-  std::vector<Box> boxes;
-  double range = 15.0;  ///< the sensor's range
-  std::mt19937 rng{1};
-  std::normal_distribution<double> noise{0.0, 0.01};
-
-  /// Distance along the unit ray `d` from `o` to the first surface (inf: none).
-  double cast(const Vector3d& o, const Vector3d& d) const {
-    double t = std::numeric_limits<double>::infinity();
-    const auto plane = [&](double oc, double dc, double at) {
-      if (std::abs(dc) < 1e-12) return;
-      const double s = (at - oc) / dc;
-      if (s > 1e-6) t = std::min(t, s);
-    };
-    plane(o.z(), d.z(), -1.0);
-    plane(o.z(), d.z(), 1.5);
-    if (round) {
-      // |o + s d|^2 = R^2 in x, y.
-      const double a = d.x() * d.x() + d.y() * d.y();
-      if (a > 1e-12) {
-        const double b = o.x() * d.x() + o.y() * d.y();
-        const double c = o.x() * o.x() + o.y() * o.y() - radius * radius;
-        const double disc = b * b - a * c;
-        if (disc >= 0) t = std::min(t, (-b + std::sqrt(disc)) / a);
-      }
-    } else {
-      plane(o.y(), d.y(), 1.0);
-      plane(o.y(), d.y(), -1.0);
-      plane(o.x(), d.x(), -2.0);
-    }
-    for (const auto& b : boxes) {
-      double t0 = 0, t1 = std::numeric_limits<double>::infinity();
-      bool hit = true;
-      for (int k = 0; k < 3 && hit; ++k) {
-        if (std::abs(d(k)) < 1e-12) {
-          hit = o(k) >= b.lo(k) && o(k) <= b.hi(k);
-          continue;
-        }
-        double a0 = (b.lo(k) - o(k)) / d(k), a1 = (b.hi(k) - o(k)) / d(k);
-        if (a0 > a1) std::swap(a0, a1);
-        t0 = std::max(t0, a0);
-        t1 = std::min(t1, a1);
-        hit = t0 <= t1;
-      }
-      if (hit && t0 > 1e-6) t = std::min(t, t0);
-    }
-    return t;
-  }
-
-  /// A sweep of 32 rings (+-15 deg) by 900 azimuths from the sensor at `T_world_lidar`.
-  LidarScan scan(const gtsam::Pose3& T_world_lidar, Timestamp stamp) {
-    LidarScan s;
-    s.stamp = stamp;
-    const Vector3d o = T_world_lidar.translation();
-    const Eigen::Matrix3d R = T_world_lidar.rotation().matrix();
-    for (int ring = 0; ring < 32; ++ring) {
-      const double el = (-15.0 + 30.0 * ring / 31.0) * M_PI / 180.0;
-      for (int a = 0; a < 900; ++a) {
-        const double az = 2.0 * M_PI * a / 900.0 + 1e-3 * ring;
-        const Vector3d d_l(std::cos(el) * std::cos(az), std::cos(el) * std::sin(az), std::sin(el));
-        double t = cast(o, R * d_l);
-        if (!std::isfinite(t)) continue;
-        t += noise(rng);
-        if (t > range || t < 0.5) continue;
-        s.points.push_back((t * d_l).cast<float>());
-      }
-    }
-    return s;
-  }
-};
 
 /// Drives `fe` through `w`: along the corridor at `speed` m/s (or turning in place at `rate` rad/s)
 /// for `seconds`, 10 scans a second, with the robot's odometry (perfect) when `wheels`, and the

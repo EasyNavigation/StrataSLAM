@@ -158,6 +158,7 @@ struct SlamSystem::Impl {
       Eigen::Quaternion<double, Eigen::DontAlign>::Identity();
   Timestamp gyro_last = 0;
   size_t cross_floor_seen = 0;
+  mutable size_t ambiguous_loops = 0;  // counted in verify_lidar (const)
   // The odometry's attitude over the last minute of tracking out of confined spaces, in the
   // frontend's current frame (cleared at its restarts): the gyroscope's heading drift against it.
   std::deque<std::pair<Timestamp, gtsam::Rot3>> heading_obs;
@@ -1444,16 +1445,20 @@ struct SlamSystem::Impl {
                  strprintf("visual loop kf %lu -> %lu: PnP %s", static_cast<unsigned long>(cur.id),
                            static_cast<unsigned long>(c.id), rel ? "verified" : "rejected"));
       if (!rel) continue;
+      bool checked = false;  // the consistency, before the LiDAR's search for a rival
       if (modes.verify_loop_with_lidar && lidar_fe && !cur.cloud.empty()) {
         // Camera loop candidates are verified (and refined) with LiDAR registration.
         const FloorGraph* fg = cur.floor >= 0 && backend.floor_of(c.id) == cur.floor
                                    ? &backend.floor(cur.floor)
                                    : nullptr;
-        const auto refined = verify_lidar(cur, c.id, 0.0, fg, &*rel);
+        const auto refined = verify_lidar(cur, c.id, 0.0, fg, &*rel, [&](const gtsam::Pose3& r) {
+          return backend.loop_consistent(c.id, cur.id, r).ok();
+        });
         if (!refined) continue;
         rel = refined;
+        checked = true;
       }
-      if (backend.add_loop(c.id, cur.id, *rel)) {
+      if (backend.add_loop(c.id, cur.id, *rel, checked)) {
         since_loop = 0;
         log->log(LogLevel::Info, "visual loop closure accepted");
         break;
@@ -1461,10 +1466,15 @@ struct SlamSystem::Impl {
     }
   }
 
-  /// GICP verification of a LiDAR candidate against a submap around it.
-  std::optional<gtsam::Pose3> verify_lidar(const KeyframeInput& cur, KeyframeId cand_id, double yaw,
-                                           const FloorGraph* fg,
-                                           const gtsam::Pose3* init_rel_base = nullptr) const {
+  /// GICP verification of a LiDAR candidate against a submap around it. `admits`: whether the
+  /// graph would take the loop (the backend's consistency check), asked before the search for a
+  /// rival, which costs several registrations: only a loop that would be added pays for it
+  /// (ADR-0104; on a hand-held rig revisiting a room, most verified candidates are refused by the
+  /// graph, and the search made the run three times as long).
+  std::optional<gtsam::Pose3> verify_lidar(
+      const KeyframeInput& cur, KeyframeId cand_id, double yaw, const FloorGraph* fg,
+      const gtsam::Pose3* init_rel_base = nullptr,
+      const std::function<bool(const gtsam::Pose3&)>& admits = {}) const {
     const gtsam::Pose3 T_lc = ext.T_base_lidar;
     std::vector<Eigen::Vector3f> submap;
     gtsam::Pose3 init_graph;
@@ -1530,7 +1540,27 @@ struct SlamSystem::Impl {
                          tuning.loop_max_error_ratio, ref,
                          have && best.quality.state == TrackingState::Degraded));
     if (!accepted) return std::nullopt;
-    return T_lc * best.T_target_source * T_lc.inverse();
+    const gtsam::Pose3 rel = T_lc * best.T_target_source * T_lc.inverse();
+    if (admits && !admits(rel)) return std::nullopt;
+    // A repeated place (pilasters every few metres, a symmetric room) fits the scan as well
+    // elsewhere: fitness and residual are those of the alias as much as the place's (ADR-0104).
+    if (const auto rival = LidarFrontend::rival_solution(submap, cur.cloud, best, tuning.lidar,
+                                                         tuning.loop_rival)) {
+      ++ambiguous_loops;
+      if (debug_channel("LOOPS")) {
+        const gtsam::Pose3 d = best.T_target_source.between(rival->T_target_source);
+        log->log(
+            LogLevel::Debug,
+            strprintf("loop verify kf %lu -> %lu: ambiguous, another solution %.2f m / %.1f deg "
+                      "away fits as well (fitness=%.3f mean_error=%.3f)",
+                      static_cast<unsigned long>(cur.id), static_cast<unsigned long>(cand_id),
+                      d.translation().norm(),
+                      gtsam::Rot3::Logmap(d.rotation()).norm() * 180.0 / M_PI,
+                      rival->quality.fitness, rival->mean_error));
+      }
+      return std::nullopt;
+    }
+    return rel;
   }
 
   /// Mean residual of `cur` registered against the submap of the keyframes before it, from their
@@ -1578,9 +1608,19 @@ struct SlamSystem::Impl {
         ++cross_floor_seen;
         continue;
       }
-      const auto rel = verify_lidar(cur, c.id, c.match.yaw, &fg);
-      if (!rel) continue;
-      const bool accepted = backend.add_loop(c.id, cur.id, *rel).ok();
+      bool consistent = true;
+      const auto rel =
+          verify_lidar(cur, c.id, c.match.yaw, &fg, nullptr, [&](const gtsam::Pose3& r) {
+            return consistent = backend.loop_consistent(c.id, cur.id, r).ok();
+          });
+      if (!rel) {
+        if (!consistent && debug_channel("LOOPS"))
+          log->log(LogLevel::Debug,
+                   strprintf("loop kf %lu -> %lu: backend rejected",
+                             static_cast<unsigned long>(cur.id), static_cast<unsigned long>(c.id)));
+        continue;
+      }
+      const bool accepted = backend.add_loop(c.id, cur.id, *rel, /*consistency_checked=*/true).ok();
       if (debug_channel("LOOPS"))
         log->log(LogLevel::Debug,
                  strprintf("loop kf %lu -> %lu: backend %s", static_cast<unsigned long>(cur.id),
@@ -2781,6 +2821,7 @@ std::optional<double> SlamSystem::floor_altitude(FloorId floor) const {
 }
 const Backend& SlamSystem::backend() const { return impl_->backend; }
 size_t SlamSystem::cross_floor_candidates_seen() const { return impl_->cross_floor_seen; }
+size_t SlamSystem::ambiguous_loops_refused() const { return impl_->ambiguous_loops; }
 
 MapData SlamSystem::finalize(const std::string& profile_yaml) {
   auto& s = *impl_;

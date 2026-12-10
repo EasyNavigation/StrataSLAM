@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "strataslam/frontend/frontend.hpp"
@@ -115,6 +116,46 @@ class LidarFrontend final : public OdometryFrontend {
                                             const std::vector<Eigen::Vector3f>& source,
                                             const gtsam::Pose3& init_T_target_source,
                                             const LidarFrontendConfig& config);
+
+  /// Where to look for another solution of a registration (ADR-0104): seeds `step` apart along the
+  /// target's horizontal axes (`steps` each way along the longer, half as many along the other),
+  /// and the source turned about its vertical by 90, 180 and 270 deg. A solution at least
+  /// `min_offset` or `min_turn_deg` from the best is a rival when it fits as well: on the points
+  /// within `tight_correspondence` of the target, `min_fitness` of the source's with a residual at
+  /// most `error_ratio` times, or `error_margin` above, the best's; and what the target saw from
+  /// its origin contradicts hardly more of it (`contradiction_margin`), points where the target saw
+  /// through. The scans then do not tell the two places apart (a corridor's pilasters every 4 m, a
+  /// room's symmetry). `steps` = 0: no search.
+  struct RivalSearch {
+    double step = 2.0;  ///< m: within the registration's reach (`max_correspondence`) of each other
+    int steps = 4;
+    int seed_iterations = 10;  ///< of the registration from each seed
+    /// One source point in this many registered from each seed: enough to bring a seed to its
+    /// minimum; the solution it reaches is judged on all of them.
+    int seed_stride = 4;
+    double min_offset = 1.0;  ///< m
+    double min_turn_deg = 15.0;
+    double tight_correspondence = 0.5;  ///< m
+    double min_fitness = 0.55;          ///< as a loop's own (`SystemTuning::loop_min_fitness`)
+    /// On a scan sampled from elsewhere a right solution leaves 1-6 times the residual of a scan
+    /// from the same spot; a wrong one, where the place differs, 10-100 times.
+    double error_ratio = 6.0;
+    double error_margin = 0.03;
+    double bin_deg = 1.0;          ///< the target's range image
+    double range_tolerance = 0.5;  ///< m, from the plane of the surface the target sees there
+    /// A target point stands for a surface only when the target saw its neighbours (those within
+    /// two voxels) at least this wide across its view for their length (the ratio of their angular
+    /// spreads): the points of one ring, or of a corridor's end, have no plane of their own.
+    double min_spread = 0.25;
+    /// The right solution of a repeated place contradicts as much of the source as the best does,
+    /// within 3 points in 100 in nine cases of ten (16 and 32 rings); a wrong one in a furnished
+    /// room 7.5 or more above the best.
+    double contradiction_margin = 0.04;
+  };
+  /// The first rival of `best` (`source` registered to `target`, see `register_clouds`), if any.
+  static std::optional<RegistrationOutput> rival_solution(
+      const std::vector<Eigen::Vector3f>& target, const std::vector<Eigen::Vector3f>& source,
+      const RegistrationOutput& best, const LidarFrontendConfig& config, const RivalSearch& search);
 
  private:
   struct Impl;

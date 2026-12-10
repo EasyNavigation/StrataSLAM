@@ -101,8 +101,13 @@ class Backend {
 
   /// Layer 2: floors must be equal and assigned.
   Result<void> verify_loop_allowed(KeyframeId a, KeyframeId b) const;
+  /// Layers 2 and 3 and the consistency check of `add_loop`, without adding the loop: a loop
+  /// verified further only if it would be added (ADR-0104).
+  Result<void> loop_consistent(KeyframeId from, KeyframeId to, const gtsam::Pose3& T_from_to) const;
   /// Layer 3 + insertion. `T_from_to` is the measured relative pose between the base frames.
-  Result<void> add_loop(KeyframeId from, KeyframeId to, const gtsam::Pose3& T_from_to);
+  /// `consistency_checked`: `loop_consistent` passed it against the graph as it stands.
+  Result<void> add_loop(KeyframeId from, KeyframeId to, const gtsam::Pose3& T_from_to,
+                        bool consistency_checked = false);
 
   bool has_keyframe(KeyframeId id) const { return registry_.count(id) > 0; }
   FloorId floor_of(KeyframeId id) const;

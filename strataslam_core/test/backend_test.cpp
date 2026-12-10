@@ -103,6 +103,38 @@ TEST(Backend, InconsistentLoopIsRejectedByMahalanobisCheck) {
   EXPECT_TRUE(be.add_loop(0, truth.size() - 1, truth.front().between(truth.back())).ok());
 }
 
+// The check alone, without adding the loop (a loop verified further, as for a rival, only if the
+// graph would take it: ADR-0104); a loop it passed is added without computing it again, and the
+// floor gate still holds.
+TEST(Backend, TheConsistencyOfALoopIsCheckedWithoutAddingIt) {
+  const auto truth = square_truth(20);
+  Backend be(BackendConfig{});
+  for (size_t i = 0; i < truth.size(); ++i) {
+    std::optional<KeyframeId> from;
+    gtsam::Pose3 rel;
+    if (i > 0) {
+      from = i - 1;
+      rel = truth[i - 1].between(truth[i]);
+    }
+    ASSERT_TRUE(be.add_keyframe(kf(i, 0, truth[i]), from, rel, std::nullopt).ok());
+  }
+  const KeyframeId last = truth.size() - 1;
+  const gtsam::Pose3 good = truth.front().between(truth.back());
+  const gtsam::Pose3 bad = good * gtsam::Pose3(gtsam::Rot3(), Vector3d(3, 0, 0));
+  const auto r = be.loop_consistent(0, last, bad);
+  ASSERT_FALSE(r.ok());
+  EXPECT_NE(r.error().message.find("Mahalanobis"), std::string::npos);
+  EXPECT_FALSE(be.loop_consistent(0, last + 1, good).ok());  // an unknown keyframe
+  EXPECT_TRUE(be.loop_consistent(0, last, good).ok());
+  EXPECT_TRUE(be.loops().empty());
+  EXPECT_TRUE(be.add_loop(0, last, good, /*consistency_checked=*/true).ok());
+  EXPECT_EQ(be.loops().size(), 1u);
+  // A keyframe of another floor: refused by the floor gate, checked or not.
+  ASSERT_TRUE(be.add_keyframe(kf(last + 1, 1, truth.back()), std::nullopt, {}, std::nullopt).ok());
+  EXPECT_FALSE(be.loop_consistent(0, last + 1, good).ok());
+  EXPECT_FALSE(be.add_loop(0, last + 1, good, /*consistency_checked=*/true).ok());
+}
+
 TEST(BackendGating, LoopBetweenDifferentFloorsIsRejected) {
   Backend be(BackendConfig{});
   const gtsam::Pose3 p0(gtsam::Rot3(), Vector3d(0, 0, 1.2));

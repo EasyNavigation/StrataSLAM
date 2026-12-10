@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <limits>
 #include <vector>
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
@@ -383,21 +384,28 @@ void LidarFrontend::reset(const gtsam::Pose3& T_init) {
   s.last_kf_cloud.clear();
 }
 
-LidarFrontend::RegistrationOutput LidarFrontend::register_clouds(
-    const std::vector<Eigen::Vector3f>& target, const std::vector<Eigen::Vector3f>& source,
-    const gtsam::Pose3& init, const LidarFrontendConfig& cfg) {
-  RegistrationOutput out;
-  out.T_target_source = init;
-  if (target.size() < 50 || source.size() < 50) {
-    out.quality.state = TrackingState::Lost;
-    return out;
-  }
+namespace {
+
+/// The two clouds of a registration, downsampled, with normals and the target's kd-tree.
+struct PreparedPair {
+  std::pair<std::shared_ptr<Cloud>, std::shared_ptr<Tree>> target, source;
+};
+
+PreparedPair prepare(const std::vector<Eigen::Vector3f>& target,
+                     const std::vector<Eigen::Vector3f>& source, const LidarFrontendConfig& cfg) {
   // Both clouds are in sensor frames whose z is the sensor's (a planar scanner's plane, level).
   const auto t_h = registration_points(voxel_downsample(target, cfg.scan_voxel), cfg);
   const auto s_h = registration_points(voxel_downsample(source, cfg.scan_voxel), cfg);
   small_gicp::PointCloud t_raw(t_h), s_raw(s_h);
-  auto tp = preprocess(t_raw, cfg.scan_voxel * 0.5, cfg.num_neighbors, cfg.threads);
-  auto sp = preprocess(s_raw, cfg.scan_voxel * 0.5, cfg.num_neighbors, cfg.threads);
+  return {preprocess(t_raw, cfg.scan_voxel * 0.5, cfg.num_neighbors, cfg.threads),
+          preprocess(s_raw, cfg.scan_voxel * 0.5, cfg.num_neighbors, cfg.threads)};
+}
+
+LidarFrontend::RegistrationOutput register_prepared(const PreparedPair& c, const gtsam::Pose3& init,
+                                                    const LidarFrontendConfig& cfg) {
+  LidarFrontend::RegistrationOutput out;
+  const auto& tp = c.target;
+  const auto& sp = c.source;
   const auto r = align_gicp(*tp.first, *sp.first, *tp.second, to_iso(init), cfg.max_correspondence,
                             cfg.max_iterations, cfg.threads, cfg.planar_scan);
   out.T_target_source = from_iso(r.T_target_source);
@@ -414,6 +422,238 @@ LidarFrontend::RegistrationOutput LidarFrontend::register_clouds(
                           ? TrackingState::Degraded
                           : TrackingState::Good;
   return out;
+}
+
+}  // namespace
+
+LidarFrontend::RegistrationOutput LidarFrontend::register_clouds(
+    const std::vector<Eigen::Vector3f>& target, const std::vector<Eigen::Vector3f>& source,
+    const gtsam::Pose3& init, const LidarFrontendConfig& cfg) {
+  if (target.size() < 50 || source.size() < 50) {
+    RegistrationOutput out;
+    out.T_target_source = init;
+    out.quality.state = TrackingState::Lost;
+    return out;
+  }
+  return register_prepared(prepare(target, source, cfg), init, cfg);
+}
+
+std::optional<LidarFrontend::RegistrationOutput> LidarFrontend::rival_solution(
+    const std::vector<Eigen::Vector3f>& target, const std::vector<Eigen::Vector3f>& source,
+    const RegistrationOutput& best, const LidarFrontendConfig& cfg, const RivalSearch& search) {
+  if (search.steps <= 0 || target.size() < 50 || source.size() < 50) return std::nullopt;
+  const PreparedPair c = prepare(target, source, cfg);
+  // The target's horizontal axes: the longer first (a corridor's).
+  Eigen::Vector2d mean = Eigen::Vector2d::Zero();
+  const auto& tpts = c.target.first->points;
+  for (const auto& p : tpts) mean += p.head<2>();
+  mean /= std::max<double>(1.0, static_cast<double>(tpts.size()));
+  Eigen::Matrix2d cov = Eigen::Matrix2d::Zero();
+  for (const auto& p : tpts) {
+    const Eigen::Vector2d d = p.head<2>() - mean;
+    cov += d * d.transpose();
+  }
+  const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> es(cov);
+  const Eigen::Vector2d major = es.eigenvectors().col(1), minor = es.eigenvectors().col(0);
+  std::vector<gtsam::Pose3> seeds;
+  const auto shifted = [&](const Eigen::Vector2d& axis, double d) {
+    return gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(d * axis.x(), d * axis.y(), 0.0)) *
+           best.T_target_source;
+  };
+  for (int k = 1; k <= search.steps; ++k)
+    for (const double sign : {1.0, -1.0}) seeds.push_back(shifted(major, sign * k * search.step));
+  for (int k = 1; k <= std::max(1, search.steps / 2); ++k)
+    for (const double sign : {1.0, -1.0}) seeds.push_back(shifted(minor, sign * k * search.step));
+  for (const double turn : {0.5 * M_PI, M_PI, 1.5 * M_PI})
+    seeds.push_back(best.T_target_source *
+                    gtsam::Pose3(gtsam::Rot3::Yaw(turn), gtsam::Point3(0, 0, 0)));
+  // Each solution is judged by what the target saw from its origin: a range image of its points
+  // (the nearest per bin). A source point in a bin where the target has a return about as far
+  // agrees with it; one nearer than the target's return, in space the target saw through,
+  // contradicts it; one farther (behind what the target saw) or in an empty bin (past its range,
+  // between a LiDAR's rings) says nothing. A scan shifted to a repeated place agrees where the
+  // two overlap and is silent past the candidate's range; one slid along a room's walls has the
+  // room's end, or its furniture, where the target saw through.
+  const double az_res = search.bin_deg * M_PI / 180.0, el_res = az_res;
+  const int n_az = static_cast<int>(std::ceil(2.0 * M_PI / az_res));
+  const int n_el = static_cast<int>(std::ceil(M_PI / el_res));
+  // Built the first time a candidate needs it: per bin, the range its centre ray meets the
+  // target's surface at and the target point (its plane) that surface is.
+  std::vector<float> image;
+  std::vector<int> owner;
+  const auto bin = [&](const Eigen::Vector3d& p, double* range) -> long {
+    *range = p.norm();
+    if (*range < 1e-6) return -1;
+    const int ia =
+        std::clamp(static_cast<int>((std::atan2(p.y(), p.x()) + M_PI) / az_res), 0, n_az - 1);
+    const int ie = std::clamp(
+        static_cast<int>((std::asin(std::clamp(p.z() / *range, -1.0, 1.0)) + 0.5 * M_PI) / el_res),
+        0, n_el - 1);
+    return static_cast<long>(ie) * n_az + ia;
+  };
+  // Each point stands for the surface around it: a disc a voxel across on its plane (its normal),
+  // drawn into the bins it covers at the range where their rays meet it, nearest kept. A disc,
+  // not the point alone (a voxel's points are far apart at short range), and on its plane (a
+  // floor seen at a grazing angle does not stretch past the LiDAR's lowest ring).
+  const auto draw = [&] {
+    image.assign(static_cast<size_t>(n_az) * static_cast<size_t>(n_el),
+                 std::numeric_limits<float>::infinity());
+    owner.assign(image.size(), -1);
+    std::vector<double> ca(static_cast<size_t>(n_az)), sa(ca.size()), ce(static_cast<size_t>(n_el)),
+        se(ce.size());
+    for (long a = 0; a < n_az; ++a) {
+      ca[static_cast<size_t>(a)] = std::cos((a + 0.5) * az_res - M_PI);
+      sa[static_cast<size_t>(a)] = std::sin((a + 0.5) * az_res - M_PI);
+    }
+    for (long e = 0; e < n_el; ++e) {
+      ce[static_cast<size_t>(e)] = std::cos((e + 0.5) * el_res - 0.5 * M_PI);
+      se[static_cast<size_t>(e)] = std::sin((e + 0.5) * el_res - 0.5 * M_PI);
+    }
+    const auto& tcl = *c.target.first;
+    const auto& tree = *c.target.second;
+    const double radius = cfg.scan_voxel;
+    const int k_nb = std::max(5, cfg.num_neighbors);
+    std::vector<size_t> nb(static_cast<size_t>(k_nb));
+    std::vector<double> nb_d2(nb.size());
+    const double min_spread2 = search.min_spread * search.min_spread;
+    const double reach2 = 4.0 * cfg.scan_voxel * cfg.scan_voxel;
+    for (size_t i = 0; i < tcl.size(); ++i) {
+      const Eigen::Vector3d p = tcl.points[i].head<3>();
+      const Eigen::Vector3d n = tcl.normals[i].head<3>();
+      // Only a point the target saw as a patch, its neighbours spread across the view in both
+      // directions, has a plane: those of one ring (a far floor, a wall far along a corridor) lie
+      // on a line of the view, tilted or not, their normal any direction across it, and its disc
+      // would stand across the space the target saw through.
+      // The neighbours within two voxels: farther ones are other surfaces (at the end of a
+      // corridor the nearest ones of a point of its floor are its walls and its ceiling).
+      const size_t found = tree.knn_search(tcl.points[i], k_nb, nb.data(), nb_d2.data());
+      const double az0 = std::atan2(p.y(), p.x());
+      const double el0 = std::atan2(p.z(), p.head<2>().norm());
+      Eigen::Vector2d mean = Eigen::Vector2d::Zero();
+      std::vector<Eigen::Vector2d> view;
+      for (size_t j = 0; j < found; ++j) {
+        if (nb_d2[j] > reach2) continue;
+        const Eigen::Vector3d v = tcl.points[nb[j]].head<3>();
+        view.emplace_back(std::remainder(std::atan2(v.y(), v.x()) - az0, 2.0 * M_PI),
+                          std::atan2(v.z(), v.head<2>().norm()) - el0);
+        mean += view.back();
+      }
+      if (view.size() < 5) continue;
+      mean /= static_cast<double>(view.size());
+      Eigen::Matrix2d cov = Eigen::Matrix2d::Zero();
+      for (const auto& v : view) cov += (v - mean) * (v - mean).transpose();
+      const Eigen::Vector2d ev = Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d>(cov).eigenvalues();
+      if (!(ev(0) >= min_spread2 * ev(1))) continue;
+      double r = 0;
+      const long k = bin(p, &r);
+      if (k < 0) continue;
+      const long ia = k % n_az, ie = k / n_az;
+      const double half = std::min(0.25, std::atan2(radius, r));
+      const long de = static_cast<long>(std::ceil(half / el_res));
+      const long da = std::min<long>(
+          n_az / 2, static_cast<long>(
+                        std::ceil(half / (az_res * std::max(0.05, ce[static_cast<size_t>(ie)])))));
+      const double np = n.dot(p);
+      for (long e = std::max(0L, ie - de); e <= std::min<long>(n_el - 1, ie + de); ++e) {
+        const double cee = ce[static_cast<size_t>(e)], see = se[static_cast<size_t>(e)];
+        for (long a = ia - da; a <= ia + da; ++a) {
+          const size_t aw = static_cast<size_t>((a + n_az) % n_az);
+          const Eigen::Vector3d u(cee * ca[aw], cee * sa[aw], see);
+          const double nu = n.dot(u);
+          if (std::abs(nu) < 1e-3) continue;
+          const double t = np / nu;
+          if (t <= 0 || (t * u - p).norm() > radius) continue;
+          const size_t at = static_cast<size_t>(e * n_az) + aw;
+          if (t < image[at]) {
+            image[at] = static_cast<float>(t);
+            owner[at] = static_cast<int>(i);
+          }
+        }
+      }
+    }
+  };
+  // The share of the source's points the target contradicts, of those it agrees with or
+  // contradicts (the rest it says nothing of). A point is judged against the plane of the surface
+  // its bin sees, not the range of the bin's centre ray: across a bin a wall seen at a grazing
+  // angle spans metres of range, and a scan from another viewpoint samples it elsewhere in the
+  // bin than the target did.
+  const auto& spts = c.source.first->points;
+  const auto contradicted = [&](const gtsam::Pose3& T_ts) {
+    if (image.empty()) draw();
+    const Eigen::Matrix4d T = T_ts.matrix();
+    const auto& tcl = *c.target.first;
+    double agree = 0, contradict = 0;
+    for (const auto& p : spts) {
+      double r = 0;
+      const Eigen::Vector3d q = (T * Eigen::Vector4d(p.x(), p.y(), p.z(), 1.0)).head<3>();
+      const long k = bin(q, &r);
+      if (k < 0) continue;
+      const int i = owner[static_cast<size_t>(k)];
+      if (i < 0) continue;
+      const Eigen::Vector3d pt = tcl.points[static_cast<size_t>(i)].head<3>();
+      Eigen::Vector3d n = tcl.normals[static_cast<size_t>(i)].head<3>();
+      if (n.dot(pt) > 0) n = -n;       // towards the target's origin
+      const double d = n.dot(q - pt);  // > 0: on the target's side of its surface
+      if (std::abs(d) <= search.range_tolerance)
+        agree += 1;
+      else if (d > 0)
+        contradict += 1;
+    }
+    return agree + contradict > 0 ? contradict / (agree + contradict) : 1.0;
+  };
+  // And on the points that overlap: within `tight_correspondence` of the target. With the
+  // registration's own reach the points of a shifted scan past the candidate's find a partner
+  // too, a metre off, and their residual hides how well the rest fits.
+  LidarFrontendConfig tight = cfg;
+  tight.max_correspondence = search.tight_correspondence;
+  tight.max_iterations = 5;
+  tight.min_fitness = 0.0;
+  const auto b = register_prepared(c, best.T_target_source, tight);
+  std::optional<double> b_contradicted;
+  const double max_error =
+      std::max(search.error_ratio * b.mean_error, b.mean_error + search.error_margin);
+  const double min_turn = search.min_turn_deg * M_PI / 180.0;
+  std::vector<gtsam::Pose3> judged{b.T_target_source};
+  const auto known = [&](const gtsam::Pose3& T) {
+    for (const auto& J : judged) {
+      const gtsam::Pose3 d = J.between(T);
+      if (d.translation().norm() < search.min_offset &&
+          gtsam::Rot3::Logmap(d.rotation()).norm() < min_turn)
+        return true;
+    }
+    return false;
+  };
+  // From a seed a solution is reached in a few iterations (a step is within the registration's
+  // reach); one still far after `seed_iterations` is no rival. Reached with a share of the source's
+  // points (`seed_stride`), judged with all: the search cost a loop's verification several times
+  // over (a hand-held rig's run three times as long).
+  LidarFrontendConfig from_seed = cfg;
+  from_seed.max_iterations = search.seed_iterations;
+  PreparedPair coarse = c;
+  if (search.seed_stride > 1) {
+    const Cloud& all = *c.source.first;
+    const size_t stride = static_cast<size_t>(search.seed_stride);
+    auto some = std::make_shared<Cloud>();
+    some->resize((all.size() + stride - 1) / stride);
+    for (size_t i = 0, j = 0; i < all.size(); i += stride, ++j) {
+      some->points[j] = all.points[i];
+      if (!all.normals.empty()) some->normals[j] = all.normals[i];
+      if (!all.covs.empty()) some->covs[j] = all.covs[i];
+    }
+    coarse.source.first = some;
+  }
+  for (const auto& seed : seeds) {
+    const auto wide = register_prepared(coarse, seed, from_seed);
+    if (wide.quality.state == TrackingState::Lost) continue;
+    if (known(wide.T_target_source)) continue;  // back to the best, or a solution already judged
+    const auto r = register_prepared(c, wide.T_target_source, tight);
+    if (known(r.T_target_source)) continue;  // the best again, or a solution already judged
+    judged.push_back(r.T_target_source);
+    if (r.quality.fitness < search.min_fitness || r.mean_error > max_error) continue;
+    if (!b_contradicted) b_contradicted = contradicted(b.T_target_source);
+    if (contradicted(r.T_target_source) <= *b_contradicted + search.contradiction_margin) return r;
+  }
+  return std::nullopt;
 }
 
 namespace {

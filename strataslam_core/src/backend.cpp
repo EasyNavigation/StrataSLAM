@@ -252,14 +252,30 @@ Result<void> Backend::verify_loop_allowed(KeyframeId a, KeyframeId b) const {
   return {};
 }
 
-Result<void> Backend::add_loop(KeyframeId from, KeyframeId to, const gtsam::Pose3& T_from_to) {
+Result<void> Backend::loop_consistent(KeyframeId from, KeyframeId to,
+                                      const gtsam::Pose3& T_from_to) const {
+  if (!has_keyframe(from) || !has_keyframe(to))
+    return Error{"loop closure references an unknown keyframe"};
+  if (auto allowed = verify_loop_allowed(from, to); !allowed) return allowed;
+  const FloorGraph& g = *graphs_.at(floor_of(from));
+  if (!g.has(from) || !g.has(to))
+    return Error{
+        "backend assertion: cross-floor loop closure factors are not allowed (keyframe not in this "
+        "floor graph)"};
+  if (!(g.loop_mahalanobis2(from, to, T_from_to) <= cfg_.mahalanobis_chi2))
+    return Error{"loop closure rejected by the Mahalanobis consistency check"};
+  return {};
+}
+
+Result<void> Backend::add_loop(KeyframeId from, KeyframeId to, const gtsam::Pose3& T_from_to,
+                               bool consistency_checked) {
   if (!has_keyframe(from) || !has_keyframe(to))
     return Error{"loop closure references an unknown keyframe"};
   if (auto allowed = verify_loop_allowed(from, to); !allowed) return allowed;
   const FloorId fa = floor_of(from), fb = floor_of(to);
   // Layer 3 lives in FloorGraph::add_loop: the graph of `from` refuses a node it does not hold.
   FloorGraph& g = *graphs_.at(fa);
-  auto r = g.add_loop(from, to, T_from_to, /*check_consistency=*/true);
+  auto r = g.add_loop(from, to, T_from_to, /*check_consistency=*/!consistency_checked);
   if (!r) return r;
   loops_.push_back({from, to, fa, fb, T_from_to});
   return {};

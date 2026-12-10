@@ -53,6 +53,9 @@ struct SystemTuning {
   int loop_cooldown_keyframes = 8;
   /// Neighbours merged on each side of the candidate.
   int loop_submap_radius = 2;
+  /// A LiDAR loop or relocalization whose registration has a rival, another pose where the scan
+  /// fits the candidate's submap as well, is refused: the place repeats (ADR-0104).
+  LidarFrontend::RivalSearch loop_rival;
 };
 
 /// The geometric test a LiDAR loop's registration must pass to be accepted (ADR-0057): enough of
@@ -135,6 +138,9 @@ class SlamSystem {
   /// per-floor databases make this impossible by construction; the counter exists so a test can
   /// check that the first gating layer never has to be rescued by the later ones.
   size_t cross_floor_candidates_seen() const;
+
+  /// LiDAR loops and relocalizations refused because another pose fitted as well (ADR-0104).
+  size_t ambiguous_loops_refused() const;
   struct FloorStatus {
     FloorState state = FloorState::OnFloor;
     FloorId floor = 0;     ///< -1 while a transition is in progress or the floor is pending

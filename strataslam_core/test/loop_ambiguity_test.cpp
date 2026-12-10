@@ -1,0 +1,228 @@
+// Repeated places in the verification of LiDAR loops and relocalizations
+// (ADR-0104).
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "ray_world.hpp"
+#include "strataslam/common/logging.hpp"
+#include "strataslam/config/config.hpp"
+#include "strataslam/frontend/lidar_frontend.hpp"
+#include "strataslam/pipeline/slam_system.hpp"
+
+using namespace strataslam;
+using strataslam::test::RayWorld;
+
+namespace {
+
+/// A corridor 2.4 m wide and 90 m long with pilasters (`width` wide, 0.3 m
+/// deep) on both walls at `xs`.
+RayWorld corridor_with_pilasters(const std::vector<double> &xs, double width = 1.0) {
+  RayWorld w;
+  w.half_width = 1.2;
+  w.floor_z = -1.2;
+  w.ceiling_z = 1.8;
+  w.end_back = -45.0;
+  w.end_front = 45.0;
+  for (const double x : xs) {
+    w.boxes.push_back({{x, 0.9, -1.2}, {x + width, 1.2, 1.8}});
+    w.boxes.push_back({{x, -1.2, -1.2}, {x + width, -0.9, 1.8}});
+  }
+  return w;
+}
+
+/// A room 8 m by 16 m with furniture.
+RayWorld furnished_room() {
+  RayWorld w;
+  w.half_width = 4.0;
+  w.floor_z = -1.2;
+  w.ceiling_z = 1.8;
+  w.end_back = -6.0;
+  w.end_front = 10.0;
+  w.boxes = {{{-3.5, 2.5, -1.2}, {-2.0, 4.0, -0.4}},  {{1.0, -4.0, -1.2}, {1.8, -2.8, 0.6}},
+             {{4.2, 1.0, -1.2}, {5.0, 1.6, 1.8}},     {{7.0, -1.5, -1.2}, {8.5, -0.5, -0.3}},
+             {{-5.0, -3.0, -1.2}, {-4.2, -1.0, 1.0}}, {{2.5, 3.2, -1.2}, {6.0, 4.0, 0.2}}};
+  return w;
+}
+
+std::vector<Eigen::Vector3f> scan_at(RayWorld &w, double x, double yaw = 0.0, double y = 0.0) {
+  return w.scan(gtsam::Pose3(gtsam::Rot3::Yaw(yaw), gtsam::Point3(x, y, 0)), 0).points;
+}
+
+/// What the verification accepted before ADR-0104: fitness, geometry and
+/// residual.
+bool passes_fit(const LidarFrontend::RegistrationOutput &out) {
+  return lidar_loop_accepted(out.quality, out.mean_error, SystemTuning(), {});
+}
+
+LidarFrontendConfig config(const RayWorld &w) {
+  LidarFrontendConfig cfg;
+  cfg.max_range = w.range;
+  return cfg;
+}
+
+}  // namespace
+
+// Pilasters every 4 m (audit PIPE-03): a scan 4, 8 or 12 m along the corridor,
+// or turned round, fits the candidate's as well where it is not, with fitness
+// 0.98 and a residual of 2 cm, and the loop was accepted there, metres off. Now
+// another solution is found as good: the place repeats.
+TEST(LoopAmbiguity, PilastersEveryFourMetresHaveARival) {
+  std::vector<double> xs;
+  for (double x = -44; x < 45; x += 4) xs.push_back(x);
+  RayWorld w = corridor_with_pilasters(xs);
+  const LidarFrontendConfig cfg = config(w);
+  const auto target = scan_at(w, 0.5);
+  struct Case {
+    double x, yaw;
+  };
+  for (const Case c : {Case{4.5, 0.0}, Case{8.5, 0.0}, Case{12.5, 0.0}, Case{0.5, M_PI}}) {
+    const auto source = scan_at(w, c.x, c.yaw);
+    const auto out = LidarFrontend::register_clouds(target, source, gtsam::Pose3(), cfg);
+    // The alias: where the scan context's guess left it, metres or half a turn
+    // from the truth.
+    const gtsam::Pose3 truth(gtsam::Rot3::Yaw(c.yaw), gtsam::Point3(c.x - 0.5, 0, 0));
+    const gtsam::Pose3 err = truth.between(out.T_target_source);
+    EXPECT_TRUE(err.translation().norm() > 3.0 ||
+                gtsam::Rot3::Logmap(err.rotation()).norm() > M_PI / 2)
+        << c.x << " " << c.yaw;
+    EXPECT_TRUE(passes_fit(out)) << c.x << " " << c.yaw;
+    const auto rival =
+        LidarFrontend::rival_solution(target, source, out, cfg, SystemTuning().loop_rival);
+    EXPECT_TRUE(rival.has_value()) << c.x << " " << c.yaw;
+  }
+}
+
+// The audit's LiDAR: 16 rings 2 deg apart, seeing 40 m, and its pilasters, 0.4
+// m wide. Far along the corridor the points of one ring lie on a line of its
+// view, and the voxels of the corridor's far section on a plane facing it:
+// drawn as surfaces, they stood across the corridor and contradicted the alias
+// 3.5-4 % more than the best here, 6-12 % in the audit's run, where a session
+// lost was relocalized on a copy. Only what the candidate saw as a patch is
+// drawn now: the alias contradicts as much as the best, and is a rival with
+// half the margin.
+TEST(LoopAmbiguity, WithSixteenRingsSeeingFarTheAliasContradictsAsMuchAsTheBest) {
+  std::vector<double> xs;
+  for (double x = -76; x < 77; x += 4) xs.push_back(x);
+  RayWorld w = corridor_with_pilasters(xs, 0.4);
+  w.end_back = -77.0;
+  w.end_front = 77.0;
+  w.rings = 16;
+  w.azimuths = 720;
+  w.range = 40.0;
+  const LidarFrontendConfig cfg = config(w);
+  const auto target = scan_at(w, 0.5);
+  LidarFrontend::RivalSearch search = SystemTuning().loop_rival;
+  search.contradiction_margin = 0.02;
+  for (const double x : {4.5, 8.5, 20.5}) {
+    const auto source = scan_at(w, x);
+    const auto out = LidarFrontend::register_clouds(target, source, gtsam::Pose3(), cfg);
+    EXPECT_GT(std::abs(out.T_target_source.x() - (x - 0.5)), 3.0) << x;  // at the alias
+    EXPECT_TRUE(passes_fit(out)) << x;
+    EXPECT_TRUE(LidarFrontend::rival_solution(target, source, out, cfg, search).has_value()) << x;
+  }
+}
+
+// A furnished room revisited a metre or two away, turned: the scan registers to
+// the truth, and what else fits the walls, floor and ceiling (slid along them,
+// turned round) puts the furniture and the room's end where the candidate saw
+// through; the loop stands.
+TEST(LoopAmbiguity, AFurnishedRoomHasNoRival) {
+  RayWorld w = furnished_room();
+  const LidarFrontendConfig cfg = config(w);
+  const auto target = scan_at(w, 0.5);
+  for (const double x : {1.5, 2.5})
+    for (const double yaw : {0.0, 0.3, 1.0}) {
+      if (x > 2 && yaw > 0.5) continue;  // too far from the guess for the registration alone
+      const auto source = scan_at(w, x, yaw, 0.5);
+      const gtsam::Pose3 init(gtsam::Rot3::Yaw(yaw), gtsam::Point3(0, 0, 0));
+      const auto out = LidarFrontend::register_clouds(target, source, init, cfg);
+      EXPECT_NEAR(out.T_target_source.x(), x - 0.5, 0.1) << x << " " << yaw;
+      EXPECT_TRUE(passes_fit(out)) << x << " " << yaw;
+      EXPECT_FALSE(
+          LidarFrontend::rival_solution(target, source, out, cfg, SystemTuning().loop_rival))
+          << x << " " << yaw;
+    }
+  // No search asked for: no rival.
+  LidarFrontend::RivalSearch none;
+  none.steps = 0;
+  const auto source = scan_at(w, 1.5);
+  const auto out = LidarFrontend::register_clouds(target, source, gtsam::Pose3(), cfg);
+  EXPECT_FALSE(LidarFrontend::rival_solution(target, source, out, cfg, none));
+}
+
+namespace {
+
+struct Messages final : Logger {
+  std::vector<std::string> lines;
+  void log(LogLevel, const std::string &m) override { lines.push_back(m); }
+  bool said(const std::string &text) const {
+    return std::any_of(lines.begin(), lines.end(),
+                       [&](const std::string &m) { return m.find(text) != std::string::npos; });
+  }
+};
+
+/// Random samples on o + u a + v b (u, v in [0, 1]), `per_m2` of them per
+/// square metre.
+void face(std::vector<Eigen::Vector3d> &pts, std::mt19937 &rng, const Eigen::Vector3d &o,
+          const Eigen::Vector3d &a, const Eigen::Vector3d &b, double per_m2) {
+  std::uniform_real_distribution<double> u(0, 1);
+  const int n = static_cast<int>(a.norm() * b.norm() * per_m2);
+  for (int i = 0; i < n; ++i) pts.push_back(o + u(rng) * a + u(rng) * b);
+}
+
+}  // namespace
+
+// The same, end to end (audit PIPE-03): a session lost in a corridor with
+// pilasters every 4 m and found again on a stretch it never saw, 12 m past
+// where it had been. Every copy of the place it saw fits its scans: it was
+// relocalized on one, 12 m or more off, and said so. Now no copy is taken; the
+// session opens a floor of its own, as a session nowhere seen before does.
+TEST(LoopAmbiguity, ASessionLostInARepeatedCorridorIsNotPlacedOnAnotherCopy) {
+  std::vector<Eigen::Vector3d> world;
+  std::mt19937 rng(5);
+  const double lo = -20, hi = 60,
+               d = 6;  // m, the corridor's ends (out of range); points per m^2
+  face(world, rng, {lo, -1.2, 0}, {hi - lo, 0, 0}, {0, 2.4, 0},
+       d);  // floor and ceiling
+  face(world, rng, {lo, -1.2, 3}, {hi - lo, 0, 0}, {0, 2.4, 0}, d);
+  face(world, rng, {lo, -1.2, 0}, {hi - lo, 0, 0}, {0, 0, 3}, d);  // walls
+  face(world, rng, {lo, 1.2, 0}, {hi - lo, 0, 0}, {0, 0, 3}, d);
+  for (double x = lo; x < hi; x += 4)
+    for (const double side : {-1.0, 1.0}) {  // a pilaster 1 m wide and 0.6 m deep on each wall
+      const double face_y = side * 0.6;
+      face(world, rng, {x, face_y, 0}, {1.0, 0, 0}, {0, 0, 3}, 2 * d);
+      face(world, rng, {x, face_y, 0}, {0, side * 0.6, 0}, {0, 0, 3}, 2 * d);
+      face(world, rng, {x + 1.0, face_y, 0}, {0, side * 0.6, 0}, {0, 0, 3}, 2 * d);
+    }
+  Config cfg;
+  cfg.robot.platform = Platform::Handheld;
+  cfg.sensors.lidar.enabled = true;
+  cfg.fusion.odometry_from = OdometryFrom::Lidar;
+  cfg.multifloor.floor_height_prior.reset();
+  auto messages = std::make_shared<Messages>();
+  SlamSystem slam(cfg, Extrinsics(), SystemTuning(), messages);
+  double t = 0, x = 0;
+  const auto scan = [&] {
+    const Eigen::Vector3d at(x, 0, 1.2);
+    LidarScan s;
+    s.stamp = 1'000'000'000LL + static_cast<Timestamp>(std::llround(t * 1e9));
+    for (const auto &p : world)
+      if ((p - at).norm() < 12.0) s.points.push_back((p - at).cast<float>());
+    slam.add_lidar(s);
+    t += 0.2;
+  };
+  for (; x < 20.0; x += 0.2) scan();  // 0 to 20 m at 1 m/s
+  const double seen_to = x;
+  x = 1000;  // a blackout: nothing in range, the odometry is lost
+  for (int k = 0; k < 15; ++k) scan();
+  for (x = seen_to + 12; x < seen_to + 16; x += 0.2) scan();  // found again 12 m on
+  slam.finalize();
+  EXPECT_FALSE(messages->said("relocalized: session placed on its floor"));
+  EXPECT_GT(slam.ambiguous_loops_refused(), 0u);
+}

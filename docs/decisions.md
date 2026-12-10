@@ -2541,3 +2541,74 @@ m/s, below and above the old veto's 1.25 m/s: within 2 % of the distance; before
 (before: a "valid" pose more than 1 m off from 13.8 m on, never `Lost`), `PillarsInViewKeepTheCorridorObserved` (no
 false alarm), `InARoundRoomTheTurnIsTheGyroscopesOrTheLossIsDeclared` (before: 23 deg off with the gyroscope),
 `AStepAlongAnUnobservedCorridorIsUncertainAlongItOnly` (before: inflated all round).
+
+## ADR-0104 · A loop whose scan fits as well elsewhere is refused
+
+A LiDAR loop or relocalization was accepted on the registration of the scan against the candidate's submap alone:
+enough of the scan within 1.5 m of it (fitness), a geometry that is not `Degraded`, and a small residual (ADR-0057).
+None of these says whether the solution is the only one. An audit (2026-12-08, PIPE-03) registered scans of a
+corridor with pilasters every 4 m to the candidate 4, 8 and 12 m away, or turned round: each was accepted at the
+alias, fitness 0.98-0.99, residual 2 cm. End to end, a session relocalized after a blackout 17-64 m off and turned
+180 deg, and without a blackout one loop left the path 4.15 m off, all without a warning.
+
+**Decision.** Once a registration passes those tests, `LidarFrontend::rival_solution` looks for another solution
+(`SystemTuning::loop_rival`): it registers the scan again, 10 iterations each, from seeds 2, 4, 6 and 8 m along
+the submap's longer horizontal axis each way, 2 and 4 m along the other, and turned by 90, 180 and 270 deg about the
+best solution.
+One that converges at least 1 m or 15 deg from the best is a rival when it fits as well, by two tests, each blind
+where the other sees:
+- **The residual where the two overlap.** Of the scan's points within 0.5 m of the submap, at least 55 % (a loop's
+  own `loop_min_fitness`), with a residual at most 6 times the best's (or 3 cm above it). With the registration's
+  1.5 m reach the points of a scan shifted along a corridor past the candidate's find partners a metre off, and their
+  residual hid the alias's fit: 0.13 against 0.015. A right solution of a scan taken elsewhere leaves 1-6 times the
+  residual of one from the same spot; a wrong one, where the place differs, 10-100 times. What fits the residual
+  but not the place is a solution slid along large planes: a room's floor, ceiling and walls fit 1.65 m off.
+- **What the candidate saw through.** The submap is drawn as a range image from its origin: each point a disc a
+  voxel across on its own plane (its normal), drawn into the 1 deg bins it covers, the nearest kept with the point
+  it stands for. A point of the scan is judged against the plane of the surface its bin sees: more than 0.5 m in
+  front of it, on the candidate's side, it lies where the candidate saw through and contradicts it; within 0.5 m it
+  agrees; behind it, or in an empty bin, it says nothing. Of the points the image agrees with or contradicts, a
+  rival contradicts at most 4 % more than the best. A right solution of a repeated place contradicts as much as the
+  best, within 3 % in nine cases of ten (462 of them, 16 rings); a wrong one in a furnished room, 7.5 % or more
+  above it (its end and its furniture in the candidate's free space).
+  Only a point the candidate saw as a patch stands for a surface: its neighbours within two voxels spread across
+  the view in both directions, the narrower spread at least a quarter of the wider. The points of one ring (a floor
+  or a wall far along a corridor) lie on a line of the view, and the voxels of a corridor's far section on a plane
+  facing it; their normals point anywhere across the view, and their discs stood across the corridor, 5 m nearer
+  than its floor further on. With a 16-ring LiDAR they contradicted the right solutions of the audit's corridor
+  6-12 %, the best under 1 %, and a session lost there was relocalized on a copy of it.
+  Drawing points as round discs instead of on their plane stretched a floor seen at a grazing angle past the
+  LiDAR's lowest ring, and comparing the range of the bin's centre ray instead of the plane misjudged a wall seen
+  at a grazing angle, metres of range across a bin.
+
+A rival refuses the loop or the relocalization (`SlamSystem::ambiguous_loops_refused`, and the `LOOPS` debug channel
+logs it). The search runs only for a registration that passed: at most 15 more registrations, and the range image
+only once a candidate passes the residual test. On a full 32 x 900 scan it takes 15-20 ms where a rival is found at
+once and some 190 ms where none is (Release); keyframe clouds are sparser.
+Three things keep that cost to the loops it could refuse. The backend's consistency test of the loop
+(`Backend::loop_consistent`, the Mahalanobis gate `add_loop` applies) runs before the search instead of after it:
+an inconsistent loop is refused without one, the same loops as before are accepted, and `add_loop` does not
+compute the marginals again. The seeds register every fourth point of the scan (`RivalSearch::seed_stride`), the
+tight registration all of them; and a seed that converges back to the best solution is not registered again.
+
+**Consequences.** The audit's end to end (PIPE-03, 16 rings): without a blackout the path ends 0.03 m off, 4.15 m
+before; its corridor repeats wholly, and its 8 loops, one at a copy, are all refused now. After a 4 s blackout at
+55, 62 or 70 s the lost session is no longer placed on a copy (63.9, 19.7 and 4.1 m off before, at worst) and
+stays a floor of its own: a session lost where the place repeats is joined to the map only where it differs. RING5
+(seed 1): its 158 loops, none bad, as before. Seeds 1001-1020 of the 16 scenarios: 292 of 320 pass, as before;
+S11 accepts one loop fewer in 11 of 20 seeds (an alias now refused) and moves by millimetres in the rest, S15 two
+fewer in one (its worst floor 0.077 m, 0.087 before) and by less than a millimetre in four; the other fourteen
+score as before to the last digit. The search made cheaper (the gate first, a quarter of the points for the seeds)
+left the scenarios with LiDAR or loops (S01, S02, S10-S12, S15) as they were in 118 of their 120 seeds, and moved
+two by 2 mm or less; the slowest test it made (a hand-held rig revisiting a room) takes 1.5 s, 2.9 s before and
+0.9 s without the search.
+
+**Tests.** `LoopAmbiguity.PilastersEveryFourMetresHaveARival` (the scans 4, 8 and 12 m on, and turned round: each
+registers to the alias and passes the fit, as the audit found; each has a rival),
+`LoopAmbiguity.WithSixteenRingsSeeingFarTheAliasContradictsAsMuchAsTheBest` (the audit's LiDAR, 16 rings seeing 40
+m, and its 0.4 m pilasters: the alias is a rival with half the margin, 2 %; drawing every point against the bin's
+centre ray, it needed 3.5-4 %),
+`LoopAmbiguity.AFurnishedRoomHasNoRival` (revisits 1-2 m away, turned up to 57 deg: registered to the truth, no
+rival), `LoopAmbiguity.ASessionLostInARepeatedCorridorIsNotPlacedOnAnotherCopy` (end to end: a session lost and
+found again 12 m past what it saw; before, relocalized on a copy of the place, "relocalized" said; now refused, and
+the session opens a floor of its own).

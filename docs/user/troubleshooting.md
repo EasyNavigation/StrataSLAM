@@ -23,6 +23,7 @@
 | colcon builds only one package called `strataslam` | an old checkout with a `CMakeLists.txt` at the root; the superbuild is in `superbuild/` now (ADR-0041) |
 | The node drops frames when a bag is played at 2x | the subscriptions keep 5 messages (sensor QoS); a run that cannot keep up loses frames. Process the bag offline (`bag:=`), which never drops one |
 | Few or no LiDAR loop closures outdoors | Scan Context is tuned for buildings (rooms of a few metres, 50 m range); on the KITTI drive no loop was accepted (docs/results.md) |
+| Few LiDAR loop closures, or a lost session not reconnecting, in a corridor of repeated doors or pilasters, or a symmetric room | the place repeats: the scan fits as well at another copy of it, or turned round, so the loop is refused (ADR-0104; the `LOOPS` debug channel logs "ambiguous"). The loop is taken where the place differs (a corner, an open door, furniture) |
 | LiDAR timestamps | provide a per-point `t`/`time` field (s or ns) for deskew; without it the scan is used as is. A 2D scanner's LaserScan gives it with `time_increment` (0: no deskew) |
 | 2D scanner: `"2d" requires robot.platform: ground` | a planar sweep measures the motion in its plane only (x, y, heading): hand-held and aerial platforms need a camera or a 3D LiDAR |
 | 2D scanner drifts along a long corridor | a sweep of two parallel walls does not see the motion along them; the frontend reports `Degraded` and the acceleration bound holds the estimate. Add the camera, or keep something across the corridor in view |
