@@ -16,6 +16,7 @@
 #include "strataslam/fusion/fusion.hpp"
 #include "strataslam/mapping/voxel_grid.hpp"
 #include "strataslam_sim/scenarios.hpp"
+#include "strataslam_sim/simulator.hpp"
 
 using namespace strataslam_sim;
 
@@ -300,6 +301,76 @@ TEST(Scenario, LidarLoopCandidatesNeverComeFromAnotherFloor) {
   EXPECT_EQ(r.map.floors.size(), 2u);
   EXPECT_GT(r.loops.size(), 0u);
   for (const auto& l : r.loops) EXPECT_EQ(l.from_floor, l.to_floor);
+}
+
+// Floors built alike, climbed by the stairs with a LiDAR alone (no IMU, no barometer: a floor
+// change during a loss goes unseen), the LiDAR blind while walking floor 1 or floor 2 (audit
+// PIPE-01, its L3B1 and L3B). The lost session was placed on the first floor its place verified on,
+// floor 0 first: the rest of the walk drawn in floor 0's map, 18 loops across floors (ADR-0105).
+// Blind for 4 s on floor 1, less than a floor change takes, the session is on the floor it left:
+// placed there or kept there. Blind for 10 s on floor 2 it may have changed floors; its place
+// verifies on floors 0 and 1, which does not tell them apart: it is left unplaced, and becomes a
+// floor of its own, merged with none.
+TEST(Scenario, ALidarLossOnFloorsBuiltAlikeIsNotPlacedOnAnotherFloor) {
+  struct Case {
+    int blind_floor;
+    double blind_s;
+  };
+  for (const Case c : {Case{1, 4.0}, Case{2, 10.0}}) {
+    const int blind_floor = c.blind_floor;
+    ScenarioSpec spec = make_scenario("S02");
+    BuildingConfig bc;
+    bc.seed = 42;
+    bc.num_floors = 3;
+    bc.identical_floors = true;
+    bc.with_elevator = false;
+    spec.building = std::make_shared<Building>(bc);
+    TrajectoryConfig tc;
+    tc.seed = 42;
+    TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
+    tb.walk({{29, 3}, {29, 19}, {3, 19}, {3, 3}, {11.0, 3}, {11.0, 0.8}}).stairs(0, true);
+    const double t1 = tb.build().duration();
+    tb.walk({{13.2, 3}, {29, 3}, {29, 19}, {3, 19}, {3, 3}, {11.0, 3}, {11.0, 0.8}})
+        .stairs(1, true);
+    const double t2 = tb.build().duration();
+    tb.walk({{13.2, 3}, {29, 3}, {29, 19}, {3, 19}, {3, 3}, {13.2, 3}});
+    spec.trajectory = std::make_shared<Trajectory>(tb.build());
+    // 40 s into the floor: its north side, walked on the floors below but not yet on this one.
+    const double t = blind_floor == 1 ? t1 : t2;
+    spec.sim.lidar_blackouts = {{t + 40.0, t + 40.0 + c.blind_s}};
+    spec.sim.camera = false;
+    spec.sim.imu = false;
+    spec.sim.lidar = true;
+    spec.sim.lidar_beams = 32;  // a 16-beam sensor loses height in the stairwell (ADR-0015)
+    spec.slam.sensors.camera.enabled = false;
+    spec.slam.sensors.imu.enabled = false;
+    spec.slam.sensors.barometer.enabled = false;
+    spec.slam.sensors.lidar.enabled = true;
+    spec.slam.multifloor.enabled = true;
+    spec.slam.multifloor.floor_height_prior = 3.0;
+    const ScenarioResult r = run_scenario(spec);
+    const Simulator sim(spec.building, spec.trajectory, spec.sim);
+    // Each floor of the map holds keyframes of one floor of the building (and of its stairs).
+    for (const auto& f : r.map.floors) {
+      std::set<int> levels;
+      for (const auto& k : f.keyframes)
+        if (const int l = sim.true_floor(k.stamp_ns); l >= 0) levels.insert(l);
+      EXPECT_LE(levels.size(), 1u) << "blind " << c.blind_s << " s on floor " << blind_floor
+                                   << ": map floor " << f.metadata.id << " holds several";
+    }
+    std::map<strataslam::KeyframeId, int> level;
+    for (const auto& k : r.keyframes) level[k.id] = sim.true_floor(k.stamp);
+    for (const auto& l : r.loops) {
+      if (level.at(l.from) >= 0 && level.at(l.to) >= 0) {
+        EXPECT_EQ(level.at(l.from), level.at(l.to)) << "blind on floor " << blind_floor;
+      }
+    }
+    if (c.blind_s < spec.tuning.min_floor_change_s) {
+      EXPECT_EQ(r.map.floors.size(), 3u) << "blind on floor " << blind_floor;
+    } else {
+      EXPECT_EQ(r.map.floors.size(), 4u) << "a floor of its own";
+    }
+  }
 }
 
 // A floor the live map placed wrong fails the criteria (audit TEST-01): the ATE aligns each floor

@@ -41,6 +41,15 @@ struct SystemTuning {
       floors;  ///< thresholds not exposed in the profile (floor_height_prior etc. come from it)
   int pending_keyframes_for_new_floor =
       8;  ///< unlocalized keyframes after a loss before a new floor is opened
+  /// s, the shortest floor change: an elevator's doors close, it rides a floor and they open (8-10
+  /// s); a flight of stairs takes longer. A session lost with less than this between the last
+  /// keyframe before the loss and the first after it is on the floor it left (ADR-0105).
+  double min_floor_change_s = 6.0;
+  /// A session kept on its floor after a loss is relocalized no farther from where it was lost
+  /// than this many times the body's speed (the faster of before the loss and since), over the
+  /// time it was blind, plus `blind_reach_margin` (ADR-0105).
+  double blind_speed_factor = 2.0;
+  double blind_reach_margin = 2.0;  ///< m
   ScanContextConfig scan_context;
   /// GICP inlier fraction required to accept a LiDAR loop.
   double loop_min_fitness = 0.55;
@@ -141,6 +150,9 @@ class SlamSystem {
 
   /// LiDAR loops and relocalizations refused because another pose fitted as well (ADR-0104).
   size_t ambiguous_loops_refused() const;
+  /// Keyframes of a lost session whose place verified on two floors or more, left unplaced
+  /// (ADR-0105).
+  size_t ambiguous_relocalizations() const;
   struct FloorStatus {
     FloorState state = FloorState::OnFloor;
     FloorId floor = 0;     ///< -1 while a transition is in progress or the floor is pending

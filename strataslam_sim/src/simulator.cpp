@@ -237,6 +237,8 @@ strataslam::LidarScan Simulator::lidar(size_t idx) const {
   const int cols = cfg_.lidar_columns, beams = cfg_.lidar_beams;
   strataslam::LidarScan scan;
   scan.stamp = stamp_at(t0);
+  for (const auto& w : cfg_.lidar_blackouts)
+    if (t0 >= w.first && t0 < w.second) return scan;  // blind LiDAR: an empty scan
   const double sweep = 1.0 / cfg_.lidar_hz;
   std::vector<std::vector<std::pair<Eigen::Vector3f, float>>> col_pts(cols);
   const TrajectorySample mid = trajectory_->state_at(t0 + 0.5 * sweep);

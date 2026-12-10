@@ -33,6 +33,8 @@ struct SimConfig {
   double lidar_fov_deg = 30.0;
   double lidar_range_sigma = 0.02;
   double lidar_min_range = 0.5, lidar_max_range = 60.0;
+  /// Time windows (s) in which the LiDAR delivers empty scans.
+  std::vector<std::pair<double, double>> lidar_blackouts;
 
   // IMU (continuous-time densities, SI) and bias walk.
   double accel_noise_density = 2.0e-3, gyro_noise_density = 1.7e-4;

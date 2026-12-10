@@ -44,6 +44,14 @@
 
 ### Fixed
 
+- A LiDAR-only session lost for a few seconds on one of several floors built alike was placed on another floor,
+  the first where its place verified, and the rest of its floor was drawn in that floor's map (ADR-0105). A
+  session blind for less than a floor change takes (6 s) is now kept on the floor it left; after a longer loss a
+  place that verifies on two floors leaves the session unplaced, and it becomes a floor of its own. A session
+  kept on its floor is relocalized no farther from where it was lost than it could go blind, its keyframe before
+  the loss tried first: a corridor bay 16 m along and a ring building's side across it, both after 4 s blind, are
+  no longer taken for where it was. The time blind counts from the last keyframe before the loss: a ride the
+  odometry tracked still, then a short loss at the cabin's doors, may be a floor change.
 - A LiDAR loop or relocalization in a place that repeats was accepted at the wrong copy of it (ADR-0104). Scans of
   a corridor with pilasters every 4 m registered to the candidate 4, 8 or 12 m away, or turned round, fitted as
   well as at the right place, and the verification only asked whether the scan fitted: a session relocalized

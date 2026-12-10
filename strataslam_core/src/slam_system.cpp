@@ -159,6 +159,7 @@ struct SlamSystem::Impl {
   Timestamp gyro_last = 0;
   size_t cross_floor_seen = 0;
   mutable size_t ambiguous_loops = 0;  // counted in verify_lidar (const)
+  size_t ambiguous_relocalizations = 0;
   // The odometry's attitude over the last minute of tracking out of confined spaces, in the
   // frontend's current frame (cleared at its restarts): the gyroscope's heading drift against it.
   std::deque<std::pair<Timestamp, gtsam::Rot3>> heading_obs;
@@ -227,6 +228,11 @@ struct SlamSystem::Impl {
     std::optional<KeyframeId> kf_before;
     bool in_transition = false;  ///< started inside stairs or a ramp the odometry was measuring
     bool height_cues = false;    ///< a height sensor was sending all along (height_cues_live)
+    /// The last keyframe (or good frame, if later) before a loss, until a keyframe comes.
+    Timestamp blind_start = 0;
+    double blind_s = 0.0;      ///< the longest time without a keyframe across a loss
+    double blind_sum_s = 0.0;  ///< all of them
+    bool ambiguity_said = false;
   } pending;
 
   static FloorManagerConfig floor_config(const Config& c, FloorManagerConfig base) {
@@ -1165,6 +1171,13 @@ struct SlamSystem::Impl {
       register_place(in.id);
     } else if (pending.active) {
       pending.kfs.push_back(in.id);
+      // Blind from the last keyframe before the loss to this, the first keyframe after it.
+      if (pending.blind_start != 0) {
+        const double blind = (in.stamp - pending.blind_start) * 1e-9;
+        pending.blind_s = std::max(pending.blind_s, blind);
+        pending.blind_sum_s += blind;
+        pending.blind_start = 0;
+      }
       resolve_pending(in, vis);
     } else {
       transit_kfs.push_back(in.id);
@@ -1467,8 +1480,9 @@ struct SlamSystem::Impl {
   }
 
   /// GICP verification of a LiDAR candidate against a submap around it. `admits`: whether the
-  /// graph would take the loop (the backend's consistency check), asked before the search for a
-  /// rival, which costs several registrations: only a loop that would be added pays for it
+  /// result would be taken (the backend's consistency check of a loop, the reach of a session
+  /// relocalized on its floor), asked before the search for a rival, which costs several
+  /// registrations: only a loop or a relocalization that would be taken pays for it
   /// (ADR-0104; on a hand-held rig revisiting a room, most verified candidates are refused by the
   /// graph, and the search made the run three times as long).
   std::optional<gtsam::Pose3> verify_lidar(
@@ -1656,6 +1670,53 @@ struct SlamSystem::Impl {
             imu_frame != 0);
   }
 
+  /// No floor change can have happened while the pending session was lost: a height sensor would
+  /// have seen it, there is no other floor, or the session went without a keyframe for less than
+  /// the shortest one takes (`SystemTuning::min_floor_change_s`).
+  bool floor_kept() const {
+    return (pending.height_cues && height_cues_live()) || !cfg.multifloor.enabled ||
+           (pending.kf_before && pending.blind_s < tuning.min_floor_change_s);
+  }
+
+  /// m, how far the body may have gone while the pending session was blind: `blind_speed_factor`
+  /// times the faster of its speeds before the loss (its last 3 s of keyframes) and since (the
+  /// session's keyframes), over all the time it was blind, plus `blind_reach_margin` and 5 % of the
+  /// way since (the odometry's drift). Unknown without a keyframe before the loss or a measured
+  /// blind time.
+  std::optional<double> pending_reach() const {
+    if (!pending.kf_before || pending.kfs.empty() || pending.blind_sum_s <= 0.0)
+      return std::nullopt;
+    constexpr double kWindow = 3.0;  // s
+    constexpr double kDrift = 0.05;  // of the way
+    const auto speed = [](const KeyframeInfo& a, const KeyframeInfo& b) {
+      const double dt = (b.stamp - a.stamp) * 1e-9;
+      return dt > 0.5 ? (b.T_odom_base.translation() - a.T_odom_base.translation()).norm() / dt
+                      : 0.0;
+    };
+    const auto at = [&](KeyframeId id) {
+      return std::find_if(kfs.begin(), kfs.end(),
+                          [&](const KeyframeInfo& k) { return k.id == id; });
+    };
+    double v = 0.0;
+    const auto last = at(*pending.kf_before);
+    if (last != kfs.end()) {
+      auto first = last;
+      while (first != kfs.begin() && std::prev(first)->session == last->session &&
+             (last->stamp - std::prev(first)->stamp) * 1e-9 <= kWindow)
+        --first;
+      v = speed(*first, *last);
+    }
+    double way = 0.0;
+    const auto from = at(pending.kfs.front());
+    if (from != kfs.end()) {
+      for (auto it = from; std::next(it) != kfs.end(); ++it)
+        way += (std::next(it)->T_odom_base.translation() - it->T_odom_base.translation()).norm();
+      v = std::max(v, speed(*from, kfs.back()));
+    }
+    return tuning.blind_speed_factor * v * pending.blind_sum_s + tuning.blind_reach_margin +
+           kDrift * way;
+  }
+
   /// Per frame: which height sensors have sent since the last one, said in the log when one falls
   /// silent and when it comes back.
   void watch_height_sensors(Timestamp stamp) {
@@ -1700,7 +1761,10 @@ struct SlamSystem::Impl {
     // floor to go to. Otherwise (none, or silent since the loss) the change is unobservable and
     // every floor is a relocalization candidate (and a failure to relocalize opens a new floor).
     pending.height_cues = pending.height_cues && height_cues_live();
-    const bool height_sensors = pending.height_cues || !cfg.multifloor.enabled;
+    // Blind for less than a floor change takes (a 4 s blackout of the LiDAR walking a floor) the
+    // session is on its floor as surely as with a height sensor (audit PIPE-01: it was placed on
+    // another floor built alike, the first that verified).
+    const bool same_floor = floor_kept();
     // Relocalization may legitimately look at every floor: it decides which floor this session is
     // on. As the loop closures: the LiDAR first, then the camera, each as `loop_closure_from` says;
     // a camera's candidate verified (and refined) by the LiDAR. Until ADR-0081 a keyframe with an
@@ -1711,18 +1775,55 @@ struct SlamSystem::Impl {
     const bool lidar_reloc = lidar_kf && modes.loop_closure != LoopSource::Camera;
     const bool camera_reloc =
         vis && tuning.vocabulary && (modes.loop_closure != LoopSource::Lidar || !lidar_kf);
-    const auto place = [&](KeyframeId cand, const gtsam::Pose3& rel) {
-      const FloorId target = backend.floor_of(cand);
-      if (target < 0 || (height_sensors && target != pending.from_floor)) return false;
-      place_pending_on(target, cand, cur.id, rel);
-      return true;
+    // Each floor's first verified candidate. A place that verifies on two floors or more does not
+    // tell which one the session is on: floors built alike look the same at the same spot, and
+    // the first floor tried, in the order of their ids, won (audit PIPE-01: 142 keyframes of floor
+    // 2 placed on floor 0, 18 loops across floors). One floor places the session; two or more
+    // leave it pending, and without a place of one floor it gets a floor of its own.
+    std::map<FloorId, std::pair<KeyframeId, gtsam::Pose3>> found;
+    const auto admissible = [&](KeyframeId cand) {
+      const FloorId f = backend.floor_of(cand);
+      return f >= 0 && (!same_floor || f == pending.from_floor) && !found.count(f);
     };
+    // Kept on its floor, the session is also near where it was lost: no farther than the body
+    // could go blind. Its keyframe before the loss, which the place recognition never offers (the
+    // most recent places are not candidates), is tried first, from where the odometry puts the
+    // session; a place farther than that reach is another that looks the same (audit PIPE-01: a
+    // corridor's bay 16 m along, a ring building's side across it, both after 4 s blind).
+    const std::optional<double> reach = same_floor ? pending_reach() : std::nullopt;
+    const auto reachable = [&](KeyframeId cand, const gtsam::Pose3& rel) {
+      if (!reach) return true;
+      const gtsam::Pose3 T_odom_session =
+          backend.pose_odom(cand) * rel * backend.keyframe(cur.id).T_odom_base.inverse();
+      const gtsam::Point3 start = backend.keyframe(pending.kfs.front()).T_odom_base.translation();
+      const double moved = (T_odom_session.transformFrom(start) - start).norm();
+      if (moved <= *reach) return true;
+      if (debug_channel("LOOPS"))
+        log->log(LogLevel::Debug,
+                 strprintf("relocalization kf %lu -> %lu: %.1f m from where the session was lost, "
+                           "beyond the %.1f m it could go blind",
+                           static_cast<unsigned long>(cur.id), static_cast<unsigned long>(cand),
+                           moved, *reach));
+      return false;
+    };
+    if (reach && lidar_reloc && admissible(*pending.kf_before) &&
+        backend.has_keyframe(*pending.kf_before)) {
+      const KeyframeId before = *pending.kf_before;
+      const gtsam::Pose3 guess =
+          backend.pose_odom(before).between(backend.keyframe(cur.id).T_odom_base);
+      const auto reaches = [&](const gtsam::Pose3& rel) { return reachable(before, rel); };
+      if (const auto rel = verify_lidar(cur, before, 0.0, nullptr, &guess, reaches))
+        found.emplace(backend.floor_of(before), std::make_pair(before, *rel));
+    }
     if (lidar_reloc) {
       const ScanContext sc = make_scan_context(cur.cloud, tuning.scan_context);
       for (auto& [floor_key, db] : sc_db)
         for (const auto& c : db.query(sc))
-          if (const auto rel = verify_lidar(cur, c.id, c.match.yaw, nullptr))
-            if (place(c.id, *rel)) return;
+          if (admissible(c.id)) {
+            const auto reaches = [&](const gtsam::Pose3& rel) { return reachable(c.id, rel); };
+            if (const auto rel = verify_lidar(cur, c.id, c.match.yaw, nullptr, nullptr, reaches))
+              found.emplace(backend.floor_of(c.id), std::make_pair(c.id, *rel));
+          }
     }
     if (camera_reloc) {
       const BowVector q = bow_of(*vis);
@@ -1730,11 +1831,29 @@ struct SlamSystem::Impl {
         const auto cands = db.query(q, cur.session, cur.stamp, 0.0, tuning.bow_min_score,
                                     static_cast<size_t>(tuning.bow_max_candidates));
         for (const auto& c : cands) {
+          if (!admissible(c.id)) continue;
           auto rel = verify_visual(*vis, c.id);
           if (rel && modes.verify_loop_with_lidar && lidar_kf)
             rel = verify_lidar(cur, c.id, 0.0, nullptr, &*rel);
-          if (rel && place(c.id, *rel)) return;
+          if (rel && reachable(c.id, *rel))
+            found.emplace(backend.floor_of(c.id), std::make_pair(c.id, *rel));
         }
+      }
+    }
+    if (found.size() == 1) {
+      const auto& [target, match] = *found.begin();
+      place_pending_on(target, match.first, cur.id, match.second);
+      return;
+    }
+    if (found.size() > 1) {
+      ++ambiguous_relocalizations;
+      if (!pending.ambiguity_said) {
+        std::string floors;
+        for (const auto& [f, m] : found) floors += (floors.empty() ? "" : ", ") + std::to_string(f);
+        log->log(LogLevel::Warn,
+                 "relocalization ambiguous: the place verifies on floors " + floors +
+                     ": the session is left unplaced until a place tells them apart");
+        pending.ambiguity_said = true;
       }
     }
     if (static_cast<int>(pending.kfs.size()) >= tuning.pending_keyframes_for_new_floor)
@@ -1745,18 +1864,22 @@ struct SlamSystem::Impl {
   /// sensors the session stays on its floor, otherwise the change was unobservable and it gets a
   /// new floor.
   void give_up_pending() {
-    const bool height_sensors =
-        (pending.height_cues && height_cues_live()) || !cfg.multifloor.enabled;
-    if (height_sensors) {
+    if (floor_kept()) {
       // Not relocalized, but the height sensors saw no change: a new session of the same floor.
       const FloorId f = pending.from_floor;
+      const bool cues = pending.height_cues && height_cues_live();
+      const double blind = pending.blind_s;  // commit_pending clears the session
       mgr.set_floor(f);
       commit_pending(f, last_kf_on_floor.count(f) ? std::optional<KeyframeId>(last_kf_on_floor[f])
                                                   : std::nullopt);
       log->log(LogLevel::Info,
-               cfg.multifloor.enabled
+               !cfg.multifloor.enabled
+                   ? "relocalization failed: session kept on the only level (multifloor disabled)"
+               : cues
                    ? "relocalization failed with height sensors active: session kept on its floor"
-                   : "relocalization failed: session kept on the only level (multifloor disabled)");
+                   : strprintf("relocalization failed: blind %.1f s, too short for a floor change: "
+                               "session kept on its floor",
+                               blind));
       return;
     }
     {
@@ -1999,6 +2122,17 @@ struct SlamSystem::Impl {
         last_pose = last_good->second;
         last_pose_stamp = last_good->first;
         blind_since = last_good->first;
+      }
+      // Unobserved since the last keyframe before the loss, not only since the last good frame:
+      // none is made standing still, nor riding a cabin the odometry sees still, and a ride may end
+      // in a short loss at its doors (a camera's: lost 1.8 s after a ride it tracked as standing).
+      if (pending.blind_start == 0) {
+        pending.blind_start = blind_since;
+        const std::optional<KeyframeId> last_kf_before =
+            pending.kfs.empty() ? pending.kf_before : std::optional<KeyframeId>(pending.kfs.back());
+        if (last_kf_before && backend.has_keyframe(*last_kf_before))
+          pending.blind_start =
+              std::min(pending.blind_start, backend.keyframe(*last_kf_before).stamp);
       }
       // Lost in the middle of stairs or a ramp: the climb did not stop while the camera was blind.
       restart_frontend(mgr.climb_rate() * (stamp - blind_since) * 1e-9);
@@ -2822,6 +2956,7 @@ std::optional<double> SlamSystem::floor_altitude(FloorId floor) const {
 const Backend& SlamSystem::backend() const { return impl_->backend; }
 size_t SlamSystem::cross_floor_candidates_seen() const { return impl_->cross_floor_seen; }
 size_t SlamSystem::ambiguous_loops_refused() const { return impl_->ambiguous_loops; }
+size_t SlamSystem::ambiguous_relocalizations() const { return impl_->ambiguous_relocalizations; }
 
 MapData SlamSystem::finalize(const std::string& profile_yaml) {
   auto& s = *impl_;

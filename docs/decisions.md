@@ -2612,3 +2612,57 @@ centre ray, it needed 3.5-4 %),
 rival), `LoopAmbiguity.ASessionLostInARepeatedCorridorIsNotPlacedOnAnotherCopy` (end to end: a session lost and
 found again 12 m past what it saw; before, relocalized on a copy of the place, "relocalized" said; now refused, and
 the session opens a floor of its own).
+
+## ADR-0105 · A lost session is placed on another floor only when it could have changed floors, and only on one
+
+Without a height sensor (no barometer, no IMU measuring floor changes, or one that fell silent) a tracking loss
+may be a floor change nobody saw, an elevator ride, so relocalization looked at every floor: the first floor
+where a candidate verified, in the order of their ids, took the session; and a session not relocalized opened a
+new floor. An audit (2026-12-08, PIPE-01) walked three floors built alike with a LiDAR alone and covered it for 4 s
+on floor 2, on a side it had walked on floors 0 and 1 but not yet on 2: the session was placed on floor 0, and the
+rest of floor 2 was drawn in floor 0's map (142 keyframes, 18 loops across floors, ATE 2.44 m against 0.19 m
+without the blackout), the log saying "relocalized".
+
+**Decision.**
+- **A floor change takes time.** A session blind for less than `SystemTuning::min_floor_change_s` (6 s) is on
+  the floor it left, as with a height sensor: relocalization looks at that floor alone, and if it finds no place
+  the session is kept there ("blind 4.0 s, too short for a floor change"). The shortest floor change is an
+  elevator's: its doors close, it rides a floor, they open, 8-10 s (the simulator's, 10 s); a flight of stairs
+  takes longer. Blind is from the last keyframe before the loss (or the last good frame, if later) to the first
+  keyframe after it, the longest of the session's losses. A keyframe needs motion: a ride in a cabin the odometry
+  tracks still (its walls move with the sensor) makes none, and may end in a short loss at its doors. Timed from
+  the last good frame, the camera of S07 (no height sensor) was blind 1.8 s after its ride, and both floors were
+  drawn as one: S07 passed in none of its 20 seeds (13 without the rule).
+- **One floor, or none.** Otherwise every floor is a candidate, and each floor's first verified candidate is kept.
+  A place that verifies on one floor places the session there; on two floors or more it does not tell them apart:
+  the session is left unplaced (a warning names the floors, `SlamSystem::ambiguous_relocalizations` counts it) and,
+  without a place of one floor, it becomes a floor of its own, merged with none.
+- **Where it could have gone.** Kept on its floor, the session is also near where it was lost. Its keyframe before
+  the loss, which the place recognition never offers (its 20 most recent places are not candidates), is tried
+  first, registered from where the odometry puts the session. Any place that verifies is refused when it would
+  move the session's start farther from where it was lost than `blind_speed_factor` (2) times the body's speed
+  (the faster of its last 3 s before the loss and of the session since) over all the time blind, plus
+  `blind_reach_margin` (2 m) and 5 % of the way since. The same audit's walk on the building with a ring
+  corridor, blind 4 s, was relocalized on a bay 16 m along the corridor, and on floor 1 on the side across the
+  ring, turned half round (15 loops 16-30 m off followed it): both copies fit as well, and the second is beyond
+  the reach of the rival search (ADR-0104), whose seeds go 8 m. Neither is where a body walking 1 m/s could be.
+- The log said "blind 0.0 s" of every session kept on its floor: it read the time after the session was cleared.
+
+**Consequences.** The audit's walks with a 32-ring LiDAR: blind on floor 2 (seed 1), no loop across floors (18
+before), its floor 2 ATE 2.03 m, which is the restart's (it leaves out the way walked blind); seed 3 is no longer
+relocalized 16 m along the corridor (ATE 5.71 to 0.17 m); blind on floor 1, the session is no longer placed
+turned round on the other side of the ring, and its wrong loops go from 15 to 2 (ATE 14.0 to 10.4 m): the two left
+are within its floor, 90 deg off, accepted after the session was kept, a loop the graph cannot check without a
+gyroscope (the bridge's 70 deg for 4 s blind). With 16 rings the stairs merge two floors before any loss, as before
+(the odometry loses the climb, audit PIPE-04). Seeds 1001-1020 of the scenarios with losses, elevators or floors
+built alike (S05-S07, S11, S12, S14-S17): as before to the last digit. A long loss on floors built alike where
+only one other floor has walked the place is still placed there: only a height sensor tells the floors apart.
+
+**Tests.** `FloorRevisit.ASessionBlindForLessThanAFloorChangeTakesIsKeptOnItsFloor` (blind 3 s: kept on its floor,
+one floor; before, a new floor; blind 8 s: a new floor), `Scenario.ALidarLossOnFloorsBuiltAlikeIsNotPlacedOnAnotherFloor`
+(the audit's walk, LiDAR blind 4 s on floor 1, 10 s on floor 2: every floor of the map holds one floor of the
+building, no loop between two; 3 and 4 floors). `FloorRevisit.ASessionLostAfterAHeightSensorFellSilentIsNotKeptOnItsFloor`
+now rides 8 s in the cabin (3 s before: shorter than any ride). `FloorRevisit.ASessionBlindForAFewSecondsIsPlacedWhereItCouldHaveGone` (a corridor whose bays
+repeat every 30 m, blind 3 s at the copy of where the walk began: found again there, placed by its keyframe before
+the loss; found 3 m on, kept where the odometry puts it; before, both placed in the bay 30 m back). `FloorRevisit.ARideTrackedStillInTheCabinIsNotTakenForAShortLoss` (tracked still for 10 s, then blind 3 s,
+out in a hall never seen: a new floor; timed from the last good frame, kept on its floor).
