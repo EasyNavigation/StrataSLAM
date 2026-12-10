@@ -959,8 +959,8 @@ double error_after_moving_sweeps(bool deskew, int n = 8) {
     for (const auto& pw : world) {
       const Vector3d w = pw.cast<double>();
       const Vector3d at_start = pose_at(t0).transformTo(w);
-      const double tau = k == 0 ? 0.0 : (std::atan2(at_start.y(), at_start.x()) + M_PI) /
-                                            (2 * M_PI) * kSweep;
+      const double tau =
+          k == 0 ? 0.0 : (std::atan2(at_start.y(), at_start.x()) + M_PI) / (2 * M_PI) * kSweep;
       scan.points.push_back(pose_at(t0 + tau).transformTo(w).cast<float>());
       if (k > 0) scan.time_offsets_s.push_back(static_cast<float>(tau));
     }
