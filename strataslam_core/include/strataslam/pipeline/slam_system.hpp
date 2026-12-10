@@ -150,9 +150,12 @@ class SlamSystem {
 
   /// LiDAR loops and relocalizations refused because another pose fitted as well (ADR-0104).
   size_t ambiguous_loops_refused() const;
-  /// Keyframes of a lost session whose place verified on two floors or more, left unplaced
-  /// (ADR-0105).
+  /// Lost sessions whose place verified on two floors or more: each left unplaced, a floor of its
+  /// own (ADR-0105, ADR-0106).
   size_t ambiguous_relocalizations() const;
+  /// Floor changes whose height the odometry lost, back at the height they left: the session after
+  /// each was placed by its place, or opened a floor of its own (audit PIPE-04).
+  size_t height_lost_transitions() const;
   struct FloorStatus {
     FloorState state = FloorState::OnFloor;
     FloorId floor = 0;     ///< -1 while a transition is in progress or the floor is pending

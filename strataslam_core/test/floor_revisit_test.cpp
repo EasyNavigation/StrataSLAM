@@ -153,6 +153,27 @@ std::vector<Vector3d> corridor_of_like_bays() {
   return w;
 }
 
+/// A corridor along x, 3 m wide and high, closed at x = -80 and 2, with fins out of its walls at
+/// random places: no stretch of it looks like another.
+std::vector<Vector3d> corridor_unlike() {
+  std::vector<Vector3d> w;
+  std::mt19937 rng(7);
+  constexpr double a = -80, b = 2;
+  face(w, rng, {a, -1.5, 0}, {b - a, 0, 0}, {0, 3, 0}, kDensity);  // floor
+  face(w, rng, {a, -1.5, 3}, {b - a, 0, 0}, {0, 3, 0}, kDensity);  // ceiling
+  face(w, rng, {a, -1.5, 0}, {b - a, 0, 0}, {0, 0, 3}, kDensity);  // walls
+  face(w, rng, {a, 1.5, 0}, {b - a, 0, 0}, {0, 0, 3}, kDensity);
+  face(w, rng, {a, -1.5, 0}, {0, 3, 0}, {0, 0, 3}, kDensity);  // ends
+  face(w, rng, {b, -1.5, 0}, {0, 3, 0}, {0, 0, 3}, kDensity);
+  std::uniform_real_distribution<double> gap(1.0, 4.0), depth(0.4, 1.2), side(0, 1);
+  for (double x = a + 2; x < b - 2; x += gap(rng)) {
+    const double sd = side(rng) < 0.5 ? -1.0 : 1.0, d = depth(rng);
+    for (const double dx : {0.0, 0.3})
+      face(w, rng, {x + dx, sd * 1.5, 0}, {0, -sd * d, 0}, {0, 0, 3}, 6 * kDensity);
+  }
+  return w;
+}
+
 struct Walk {
   std::shared_ptr<Messages> messages = std::make_shared<Messages>();
   std::unique_ptr<SlamSystem> slam;
@@ -169,10 +190,11 @@ struct Walk {
   /// `same_room`: room B is room A turned round (the place of floor 0), or another room. `imu`,
   /// `baro`: the profile declares an IMU that measures floor changes, a barometer, sending while
   /// `imu_sends`, `baro_sends`.
-  explicit Walk(bool same_room = true, bool imu = false, bool baro = false)
+  explicit Walk(bool same_room = true, bool imu = false, bool baro = false,
+                Platform platform = Platform::Handheld)
       : world(building(same_room)) {
     Config cfg;
-    cfg.robot.platform = Platform::Handheld;
+    cfg.robot.platform = platform;
     cfg.sensors.lidar.enabled = true;
     cfg.sensors.imu.enabled = imu;
     cfg.sensors.barometer.enabled = baro;
@@ -491,6 +513,48 @@ TEST(FloorRevisit, ARideTrackedStillInTheCabinIsNotTakenForAShortLoss) {
   EXPECT_FALSE(w.messages->said("too short for a floor change"));
   EXPECT_TRUE(w.messages->said("opened a new floor (unobservable change)"));
   EXPECT_EQ(w.slam->floor_status().num_floors, 2u);
+}
+
+// A 16-ring LiDAR on a stair landing lost the height: it jumped 7-15 m/s, and out on the floor
+// above the registration took it for the copy of it it had just left, back at the height it left.
+// The transition closed as no floor change, and two floors built alike were drawn as one, 26 loops
+// a storey off (audit PIPE-04). Here a ground robot's odometry climbs 0.6 m as a body climbs and
+// jumps back down a second later, faster than a body goes down (under a hand-held sensor its floor
+// would tell a lift): its floor is unknown, and so is a place of one floor (the only floor in the
+// map verifies), so it opens one of its own, driven on or back. A jump up and one back down are no
+// floor change: the odometry's height is where it was.
+TEST(FloorRevisit, AFloorChangeWhoseHeightTheOdometryLostOpensAFloorOfItsOwn) {
+  for (const bool back : {false, true}) {
+    for (const bool climbed : {true, false}) {
+      SCOPED_TRACE(std::string(back ? "driven back" : "driven on") +
+                   (climbed ? ", climbed" : ", jumped up"));
+      Walk w(/*same_room=*/true, /*imu=*/false, /*baro=*/false, Platform::Ground);
+      w.world = corridor_unlike();
+      w.x = -1;
+      w.stand(2);
+      w.walk_to(-10);
+      if (climbed)
+        w.lift_to(1.8);  // the odometry climbs 0.6 m at 1.5 m/s
+      else
+        w.carry = 1.8;  // or jumps up 0.6 m
+      w.stand(1);
+      w.carry = 1.2;  // and jumps back down
+      w.stand(1);
+      if (back) {
+        w.turn_round();
+        w.walk_to(-1);
+      } else {
+        w.walk_to(-60);
+      }
+      w.slam->finalize();
+      EXPECT_EQ(w.messages->said("the odometry lost the height of a floor change"), climbed);
+      EXPECT_EQ(w.slam->height_lost_transitions(), climbed ? 1u : 0u);
+      EXPECT_EQ(w.messages->said("the floor change's height was lost: opened a new floor"),
+                climbed);
+      EXPECT_FALSE(w.messages->said("relocalized"));
+      EXPECT_EQ(w.slam->floor_status().num_floors, climbed ? 2u : 1u);
+    }
+  }
 }
 
 // A hand-held rig: its camera and IMU stopped 20 s before an elevator ride, and the

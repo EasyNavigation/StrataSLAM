@@ -57,6 +57,11 @@ struct FloorManagerConfig {
   /// measures: its height is integrated up to there, without waiting for the odometry to calm down
   /// (a person walks out of the cabin at once).
   double ride_stop_s = 1.0;
+  /// m/s, the fastest a walking body or a ground robot climbs (stairs: under 1 m/s). The odometry's
+  /// height moving faster between two samples of a transition is not motion but a registration
+  /// that lost the height: a 16-ring LiDAR's on a stair landing jumped 7-15 m/s, then took the
+  /// floor above for the copy of it it had left (audit PIPE-04). Not for an aerial platform.
+  double max_body_vz = 2.0;
   double max_transition_s = 120.0;     ///< forced close after this long
   double tracking_loss_timeout = 2.0;  ///< s
   bool aerial_platform = false;        ///< robot.platform == aerial
@@ -106,6 +111,12 @@ struct FloorEvent {
   /// height cannot tell (stairs measured by the odometry differ by a fifth of a storey); the
   /// pipeline asks the place, and `revise_arrival` puts it on that level (ADR-0073).
   FloorId near_level = -1;
+  /// TransitionEnded with `from == to`, back at the height it left by jumps of the odometry's
+  /// height faster than a body climbs (`max_body_vz`), not by a way down it followed. Without a
+  /// height sensor its floor is unknown (audit PIPE-04).
+  bool height_lost = false;
+  /// Its last jump: the samples from there on are on the floor it is unknown (0: none).
+  Timestamp height_lost_at = 0;
 };
 
 /// State machine OnFloor / InTransition(type) / Lost. Pure logic over scalar signals, so it is
@@ -200,6 +211,10 @@ class FloorManager {
     Timestamp pulse1_end = 0;       ///< where its first pulse ended
     double pulse1_v = 0;            ///< m/s, ride_v there
     Timestamp gait_since = 0;       ///< since when the IMU has jolted as steps do
+    Timestamp prev_stamp = 0;       ///< the last sample whose odometry saw the vertical (0: none)
+    double prev_alt = 0;            ///< m, its altitude
+    double jumped = 0;              ///< m, the altitude changed faster than `max_body_vz`
+    Timestamp last_jump = 0;        ///< the sample after the last of those changes
   };
   struct Motion {
     double vz = 0;            ///< m/s, vertical speed of the odometry altitude (0 without odometry)

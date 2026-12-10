@@ -2666,3 +2666,48 @@ now rides 8 s in the cabin (3 s before: shorter than any ride). `FloorRevisit.AS
 repeat every 30 m, blind 3 s at the copy of where the walk began: found again there, placed by its keyframe before
 the loss; found 3 m on, kept where the odometry puts it; before, both placed in the bay 30 m back). `FloorRevisit.ARideTrackedStillInTheCabinIsNotTakenForAShortLoss` (tracked still for 10 s, then blind 3 s,
 out in a hall never seen: a new floor; timed from the last good frame, kept on its floor).
+
+## ADR-0106 · A floor change whose height the odometry lost is no evidence of the floor kept
+
+Without a height sensor, a floor change is the odometry's height: a transition that ends back at the height it
+left is no floor change, and its keyframes join the floor it left. An audit (2026-12-08, PIPE-04) walked three
+floors built alike by their stairs with a 16-ring LiDAR alone: on each stair landing the registration lost the
+height (Degraded, its z jumping 7-15 m/s between scans), and out on the floor above it took that floor for the
+copy of it it had just left. On the second stairs it came back to the height it left: the transition ended as no
+floor change, floor 2 was drawn in floor 1's map, and 26 loops joined them a storey off, without a warning.
+
+**Decision.**
+- **A height no body climbs is lost.** Between two samples of a transition whose odometry sees the vertical, a
+  change of height faster than `FloorManagerConfig::max_body_vz` (2 m/s; stairs are climbed under 1 m/s, and a
+  hand-held rig is lifted about as fast) is not motion: it is a jump. A transition that ends back at the height it
+  left with its jumps adding up to `depart_dz` or more came back by jumps, not by a way down the odometry
+  followed: its height is lost (`FloorEvent::height_lost`). Jumps that cancel (up and back) leave the height where
+  it was: no floor change, as before. Not for an aerial platform.
+- **Its floor is unknown, and so is a place that would tell it.** With no height sensor live, the climb's
+  keyframes up to its last jump stay on the floor it left; those from it on, on the floor above until the
+  transition settled (25 keyframes of the audit's walk), and the session that follows are a floor of their own,
+  at the first keyframe after the transition, merged with none and chained to the floor left by no odometry; the
+  log says it (`SlamSystem::height_lost_transitions`). It is not relocalized: floors built alike look the same at the same
+  spot, and the floor left, the only one in the map when it happens on the first stairs, verifies. Placed by its
+  place, the audit's walks put floor 2, and in two of three seeds floor 1 too, on floor 0 (25-42 loops a storey
+  off).
+- **Ambiguous once, ambiguous for good.** A lost session whose place verifies on two floors or more is a floor of
+  its own at once. It waited for a place that verified on one floor only: on floors built alike that says only that
+  the other floor's candidate was not found that time, and the audit's walk, ambiguous between floors 0 and 1 for a
+  few keyframes, was then placed on floor 1, a storey off, with 25 loops after it.
+
+**Consequences.** The audit's walks with a 16-ring LiDAR alone: no loop across floors (L3, seeds 1 and 2: 33 and
+36 before; with a 4 s blackout on floor 2, seeds 1-3: 25, 41 and 36; on floor 1: 14), three floors, each holding one
+level (four in one seed, whose second stairs lost the height too: a floor of its own), 70-72 keyframes of the
+stairs on a floor (the 32-ring walks': 72-74; 354-559 before), the worst floor's ATE of L3 0.29 and 0.30 m (1.48
+and 1.51 before). With 32 rings nothing changes. One loop 4.1 m off within a floor remains in the walks with a
+blackout (none in those without, nor with 32 rings): it follows the session kept on its floor after the loss,
+still open. The simulated scenarios (S01-S17, seeds 1001-1020): 292 of 320 pass, as before; 318 runs identical, two
+differ in the fourth decimal of a floor's placement.
+
+**Tests.** `FloorRevisit.AFloorChangeWhoseHeightTheOdometryLostOpensAFloorOfItsOwn` (a ground robot's odometry
+climbs 0.6 m at 1.5 m/s and jumps back down a second later: driven on or back, a floor of its own; before, kept on
+its floor, one floor; jumped up and back down instead: one floor, no warning);
+`Scenario.StairsWhoseHeightA16BeamLidarLosesDoNotDrawTwoFloorsAsOne` (the audit's walk up three floors built alike,
+16 beams, seed 1: one level per floor of the map, no loop across levels; before, floors 1 and 2 drawn as one, with
+loops across them).

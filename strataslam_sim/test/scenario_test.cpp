@@ -373,6 +373,59 @@ TEST(Scenario, ALidarLossOnFloorsBuiltAlikeIsNotPlacedOnAnotherFloor) {
   }
 }
 
+// The same floors built alike, climbed with a 16-beam LiDAR alone and no loss (audit PIPE-04, its
+// L3). On each stair landing the registration loses the height, its z jumping metres a second, and
+// out on the floor above it may take that floor for the copy of it it had just left: back at the
+// height it left, the transition was no floor change, two floors were drawn as one, and loops
+// joined them a storey off. A transition back at its height by jumps no body makes leaves the floor
+// unknown: without a height sensor, a floor of its own (ADR-0106). One level per floor of the map,
+// no loop across levels.
+TEST(Scenario, StairsWhoseHeightA16BeamLidarLosesDoNotDrawTwoFloorsAsOne) {
+  ScenarioSpec spec = make_scenario("S02");
+  BuildingConfig bc;
+  bc.seed = 1;
+  bc.num_floors = 3;
+  bc.identical_floors = true;
+  bc.with_elevator = false;
+  spec.building = std::make_shared<Building>(bc);
+  TrajectoryConfig tc;
+  tc.seed = 1;
+  TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
+  tb.walk({{29, 3}, {29, 19}, {3, 19}, {3, 3}, {11.0, 3}, {11.0, 0.8}}).stairs(0, true);
+  tb.walk({{13.2, 3}, {29, 3}, {29, 19}, {3, 19}, {3, 3}, {11.0, 3}, {11.0, 0.8}}).stairs(1, true);
+  tb.walk({{13.2, 3}, {29, 3}, {29, 19}, {3, 19}, {3, 3}, {13.2, 3}});
+  spec.trajectory = std::make_shared<Trajectory>(tb.build());
+  spec.sim.seed = 1;  // the audit's walk (its L3, seed 1)
+  spec.sim.camera = false;
+  spec.sim.imu = false;
+  spec.sim.lidar = true;
+  spec.sim.lidar_beams = 16;
+  spec.slam.sensors.camera.enabled = false;
+  spec.slam.sensors.imu.enabled = false;
+  spec.slam.sensors.barometer.enabled = false;
+  spec.slam.sensors.lidar.enabled = true;
+  spec.slam.multifloor.enabled = true;
+  spec.slam.multifloor.floor_height_prior = 3.0;
+  const ScenarioResult r = run_scenario(spec);
+  const Simulator sim(spec.building, spec.trajectory, spec.sim);
+  std::set<int> walked;
+  for (const auto& f : r.map.floors) {
+    std::set<int> levels;
+    for (const auto& k : f.keyframes)
+      if (const int l = sim.true_floor(k.stamp_ns); l >= 0) levels.insert(l);
+    EXPECT_LE(levels.size(), 1u) << "map floor " << f.metadata.id << " holds several";
+    walked.insert(levels.begin(), levels.end());
+  }
+  EXPECT_EQ(walked.size(), 3u);
+  std::map<strataslam::KeyframeId, int> level;
+  for (const auto& k : r.keyframes) level[k.id] = sim.true_floor(k.stamp);
+  for (const auto& l : r.loops) {
+    if (level.at(l.from) >= 0 && level.at(l.to) >= 0) {
+      EXPECT_EQ(level.at(l.from), level.at(l.to));
+    }
+  }
+}
+
 // A floor the live map placed wrong fails the criteria (audit TEST-01): the ATE aligns each floor
 // on its own and gave 0.034 m for a floor 3 m off, turned 90 degrees or one level up. The live
 // placement is measured in the frame of the lowest floor, against the building.

@@ -44,6 +44,13 @@
 
 ### Fixed
 
+- A LiDAR-only walk up the stairs of floors built alike drew two floors as one (ADR-0106). With 16 rings the
+  registration loses the height on a stair landing (it jumps metres a second) and, out on the floor above, takes it
+  for the copy of the floor it left: the transition ended back at the height it left, no floor change, and loops
+  joined the two floors a storey off. A transition that comes back to its height by jumps faster than a body climbs
+  (`max_body_vz`, 2 m/s) now leaves the floor unknown: without a height sensor the session after it is a floor of
+  its own, with a warning. A lost session whose place verifies on two floors is a floor of its own at once; it
+  waited for a place of one floor, which on floors built alike placed it a storey off.
 - A LiDAR-only session lost for a few seconds on one of several floors built alike was placed on another floor,
   the first where its place verified, and the rest of its floor was drawn in that floor's map (ADR-0105). A
   session blind for less than a floor change takes (6 s) is now kept on the floor it left; after a longer loss a

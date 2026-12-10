@@ -160,6 +160,7 @@ struct SlamSystem::Impl {
   size_t cross_floor_seen = 0;
   mutable size_t ambiguous_loops = 0;  // counted in verify_lidar (const)
   size_t ambiguous_relocalizations = 0;
+  size_t height_lost_transitions = 0;
   // The odometry's attitude over the last minute of tracking out of confined spaces, in the
   // frontend's current frame (cleared at its restarts): the gyroscope's heading drift against it.
   std::deque<std::pair<Timestamp, gtsam::Rot3>> heading_obs;
@@ -232,7 +233,9 @@ struct SlamSystem::Impl {
     Timestamp blind_start = 0;
     double blind_s = 0.0;      ///< the longest time without a keyframe across a loss
     double blind_sum_s = 0.0;  ///< all of them
-    bool ambiguity_said = false;
+    /// Opened by a floor change whose height the odometry lost, back at the height it left
+    /// (audit PIPE-04): not lost, but its floor no more known than after a loss.
+    bool height_lost = false;
   } pending;
 
   static FloorManagerConfig floor_config(const Config& c, FloorManagerConfig base) {
@@ -1675,7 +1678,8 @@ struct SlamSystem::Impl {
   /// the shortest one takes (`SystemTuning::min_floor_change_s`).
   bool floor_kept() const {
     return (pending.height_cues && height_cues_live()) || !cfg.multifloor.enabled ||
-           (pending.kf_before && pending.blind_s < tuning.min_floor_change_s);
+           (pending.kf_before && !pending.height_lost &&
+            pending.blind_s < tuning.min_floor_change_s);
   }
 
   /// m, how far the body may have gone while the pending session was blind: `blind_speed_factor`
@@ -1756,6 +1760,14 @@ struct SlamSystem::Impl {
     // when the odometry is lost in the cabin: a glass cabin looks onto the floor it left
     // (a recorded ride: relocalized on floor 0 half-way up, the ride was dropped).
     if (mgr.state() == FloorState::InTransition) return;
+    // Back at the height it left by jumps, not by a way down the odometry followed: which floor it
+    // is on is unknown, and so is the place of one floor that would decide it (floors built alike
+    // look the same at the same spot, and the only floor in the map then verifies: audit PIPE-04,
+    // a second floor placed on the first). A floor of its own, as a loss without a place.
+    if (pending.height_lost) {
+      give_up_pending();
+      return;
+    }
     // With a barometer or an IMU sending a floor change cannot go unnoticed, so a tracking loss is
     // not one: the session stays on its floor; with `multifloor.enabled: false` there is no other
     // floor to go to. Otherwise (none, or silent since the loss) the change is unobservable and
@@ -1846,15 +1858,17 @@ struct SlamSystem::Impl {
       return;
     }
     if (found.size() > 1) {
+      // On two floors or more: floors built alike are told apart by a height sensor, not by a
+      // later place that verifies on one of them only, which says only that the other's candidate
+      // was not found that time (audit PIPE-04: ambiguous between floors 0 and 1 for a few
+      // keyframes, then placed on floor 1 by one, a storey off, and 25 loops followed).
       ++ambiguous_relocalizations;
-      if (!pending.ambiguity_said) {
-        std::string floors;
-        for (const auto& [f, m] : found) floors += (floors.empty() ? "" : ", ") + std::to_string(f);
-        log->log(LogLevel::Warn,
-                 "relocalization ambiguous: the place verifies on floors " + floors +
-                     ": the session is left unplaced until a place tells them apart");
-        pending.ambiguity_said = true;
-      }
+      std::string floors;
+      for (const auto& [f, m] : found) floors += (floors.empty() ? "" : ", ") + std::to_string(f);
+      log->log(LogLevel::Warn, "relocalization ambiguous: the place verifies on floors " + floors +
+                                   ": the session is left unplaced, a floor of its own");
+      give_up_pending();
+      return;
     }
     if (static_cast<int>(pending.kfs.size()) >= tuning.pending_keyframes_for_new_floor)
       give_up_pending();
@@ -1883,6 +1897,7 @@ struct SlamSystem::Impl {
       return;
     }
     {
+      const bool height_lost = pending.height_lost;  // commit_pending clears the session
       const FloorId f = mgr.open_new_floor();
       TransitionRecord t;
       t.type = TransitionType::Unknown;
@@ -1895,7 +1910,10 @@ struct SlamSystem::Impl {
       t.covariance = transition_covariance(TransitionType::Unknown, false);
       transitions.push_back(t);
       commit_pending(f, std::nullopt);
-      log->log(LogLevel::Warn, "relocalization failed: opened a new floor (unobservable change)");
+      log->log(LogLevel::Warn,
+               height_lost
+                   ? "the floor change's height was lost: opened a new floor (unobservable change)"
+                   : "relocalization failed: opened a new floor (unobservable change)");
     }
   }
 
@@ -2238,6 +2256,31 @@ struct SlamSystem::Impl {
       return ev;
     }
     if (ev.kind != FloorEvent::Kind::TransitionEnded) return ev;
+    if (ev.from == ev.to && ev.type == TransitionType::Unknown && ev.height_lost &&
+        cfg.multifloor.enabled && !height_cues_live() && !ev.ride_follows && !pending.active) {
+      // Back at the height it left, but the odometry lost the height on the way (it jumped faster
+      // than a body climbs): a 16-ring LiDAR on a stair landing took the floor above for the copy
+      // of it it had just left, and two floors built alike were drawn as one, 26 loops a storey
+      // off (audit PIPE-04). Without a height sensor its floor is unknown: the climb's keyframes
+      // stay on the floor it left; those from its last jump on, and what follows, are a floor of
+      // their own (resolve_pending), not chained to the floor left. On the floor above until the
+      // transition settled, they were drawn on the floor left (25 keyframes of the audit's walk).
+      std::vector<KeyframeId> after;
+      while (!transit_kfs.empty() &&
+             backend.keyframe(transit_kfs.back()).stamp >= ev.height_lost_at) {
+        after.insert(after.begin(), transit_kfs.back());
+        transit_kfs.pop_back();
+      }
+      absorb_transit_keyframes(ev.to);
+      start_pending(ev.from);
+      pending.height_lost = true;
+      pending.kfs = after;  // tracked throughout: the odometry between them holds
+      ++height_lost_transitions;
+      log->log(LogLevel::Warn,
+               "the odometry lost the height of a floor change and came back to the height it "
+               "left: the floor it is on is unknown");
+      return ev;
+    }
     if (ev.from == ev.to && ev.type == TransitionType::Unknown) {
       // The height came back to where the transition started: no floor change, nothing to record.
       // Its keyframes join the floor (a pending session keeps waiting for its relocalization, as
@@ -2957,6 +3000,7 @@ const Backend& SlamSystem::backend() const { return impl_->backend; }
 size_t SlamSystem::cross_floor_candidates_seen() const { return impl_->cross_floor_seen; }
 size_t SlamSystem::ambiguous_loops_refused() const { return impl_->ambiguous_loops; }
 size_t SlamSystem::ambiguous_relocalizations() const { return impl_->ambiguous_relocalizations; }
+size_t SlamSystem::height_lost_transitions() const { return impl_->height_lost_transitions; }
 
 MapData SlamSystem::finalize(const std::string& profile_yaml) {
   auto& s = *impl_;

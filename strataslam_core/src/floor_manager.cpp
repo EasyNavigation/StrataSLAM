@@ -236,6 +236,7 @@ void FloorManager::odometry_rebased(double dz) {
 
 void FloorManager::shift_altitude(double dz) {
   altitude_offset_ -= dz;
+  acc_.prev_stamp = 0;  // a correction of the height, not motion
   alt_hist_.clear();
   slope_win_.clear();
   climbing_long_ = false;
@@ -564,6 +565,20 @@ FloorEvent FloorManager::update_on_floor(const FloorSample& s, const Motion& m) 
     acc_.baro0 = baro_ref_.value_or(0.0);
     acc_.last_pos = s.position;
     acc_.profile.push_back({0.0, altitude_});
+    // A jump may be what opened the transition: those of the last second of height, which the
+    // departure follows by a sample or more.
+    if (s.tracking_ok && s.vertical_observed && !cfg_.aerial_platform) {
+      for (size_t i = 1; i < alt_hist_.size(); ++i) {
+        const double dt = (alt_hist_[i].first - alt_hist_[i - 1].first) * 1e-9;
+        const double dalt = alt_hist_[i].second - alt_hist_[i - 1].second;
+        if (dt > 0 && std::abs(dalt) > cfg_.max_body_vz * dt) {
+          acc_.jumped += dalt;
+          acc_.last_jump = alt_hist_[i].first;
+        }
+      }
+      acc_.prev_stamp = s.stamp;
+      acc_.prev_alt = altitude_;
+    }
     acc_.unobserved = !odom_departure;
     acc_.imu_onset = imu_onset ? imu_onset : s.stamp - static_cast<Timestamp>(1.0e9);
     ev.kind = FloorEvent::Kind::TransitionStarted;
@@ -595,6 +610,23 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
     acc_.s_h += m.dh;
     if (s.vertical_observed) acc_.s_h_open += m.dh;
     acc_.profile.push_back({acc_.s_h, altitude_});
+  }
+  // A height that moves faster than a body climbs was not climbed: the registration lost it (a
+  // 16-ring LiDAR on a stair landing, audit PIPE-04).
+  if (s.tracking_ok && s.vertical_observed && !cfg_.aerial_platform) {
+    const double dt = (s.stamp - acc_.prev_stamp) * 1e-9;
+    if (acc_.prev_stamp != 0 && dt > 0 &&
+        std::abs(altitude_ - acc_.prev_alt) > cfg_.max_body_vz * dt) {
+      if (debug_channel("FLOORS"))
+        log_->log(LogLevel::Debug, strprintf("the odometry's height jumped %.2f m in %.2f s",
+                                             altitude_ - acc_.prev_alt, dt));
+      acc_.jumped += altitude_ - acc_.prev_alt;
+      acc_.last_jump = s.stamp;
+    }
+    acc_.prev_stamp = s.stamp;
+    acc_.prev_alt = altitude_;
+  } else {
+    acc_.prev_stamp = 0;
   }
   push(run_win_, s.stamp, acc_.s_h, 3.0);
   // A ground robot's base vibrates as it drives (the Summit XL's 1 s mean: tenths of m/s^2): its
@@ -967,8 +999,14 @@ FloorEvent FloorManager::decide_transition(const FloorSample& s, bool forced) {
                         "onset_to_now=%.1fs az_samples=%zu",
                         dz_odom, dz_baro, dz_imu, acc_.unobserved, forced,
                         (s.stamp - acc_.imu_onset) * 1e-9, az_hist_.size()));
-  // Went back to where it started: no floor change.
-  if (std::abs(dz) < cfg_.depart_dz) return end_on_floor(s, dz);
+  // Went back to where it started: no floor change, unless it came back by jumps of the height (a
+  // registration that lost it), not by a way down the odometry followed.
+  if (std::abs(dz) < cfg_.depart_dz) {
+    FloorEvent back = end_on_floor(s, dz);
+    back.height_lost = std::abs(acc_.jumped) >= cfg_.depart_dz;
+    if (back.height_lost) back.height_lost_at = acc_.last_jump;
+    return back;
+  }
   if (valid_level_change(dz) || forced) return close_transition(s);
   // A plateau lived on (a stair landing lasts a few seconds, a floor is walked on) is a level from
   // plateau_min_change up; below it, the floor left. A hand-held rig picked up slowly while its
