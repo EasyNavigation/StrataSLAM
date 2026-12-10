@@ -2321,19 +2321,28 @@ void SlamSystem::add_baro(const BaroSample& b) {
   // One reading of 0 Pa used to leave the height NaN and the session without a map (ADR-0100).
   if (!Impl::advances(s.prev_baro, b.stamp))
     return s.refuse(s.rejected.baro_stamp, "barometer: sample not after the previous one, dropped");
-  if (!plausible_pressure(b.pressure_pa))
+  if (!s.baro_filter->accepts(b.pressure_pa))
     return s.refuse(s.rejected.baro_invalid,
-                    "barometer: pressure not finite or outside 30-120 kPa, dropped");
+                    "barometer: pressure not finite or outside 30-120 kPa in its unit, dropped");
+  const bool unit_known = s.baro_filter->unit_scale().has_value();
   s.baro_since_frame = true;
   s.baro_arrived = true;
   s.baro_h = s.baro_filter->update(b.stamp, b.pressure_pa);
+  if (!unit_known && *s.baro_filter->unit_scale() != 1.0 && s.log)
+    s.log->log(
+        LogLevel::Info,
+        strprintf("barometer: its pressures are not in pascals (first %.6g): read as Pa x %g, "
+                  "the unit a pressure near sea level is in (ADR-0100)",
+                  b.pressure_pa, *s.baro_filter->unit_scale()));
 }
 void SlamSystem::add_baro_reference(const BaroSample& b) {
   auto& s = *impl_;
   if (!s.baro_filter) return;
-  if (!plausible_pressure(b.pressure_pa))
-    return s.refuse(s.rejected.baro_invalid,
-                    "barometer base station: pressure not finite or outside 30-120 kPa, dropped");
+  if (!s.baro_filter->accepts_base_station(b.pressure_pa))
+    return s.refuse(
+        s.rejected.baro_invalid,
+        "barometer base station: pressure not finite or outside 30-120 kPa in its unit, "
+        "dropped");
   s.baro_filter->set_base_station(b.pressure_pa);
 }
 

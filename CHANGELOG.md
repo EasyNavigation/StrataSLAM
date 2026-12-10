@@ -61,7 +61,9 @@
   left its last gravity and height in use. Every input is now checked where it enters (finite, physically possible,
   a stamp after the previous one) and a refused one is dropped and counted by cause
   (`SlamSystem::input_rejections()`); a floor graph changes in one step or not at all; gravity and height are used
-  only while their sensor is sending; and the node publishes no pose that is not finite.
+  only while their sensor is sending; and the node publishes no pose that is not finite. A barometer's pressure is
+  read in any decimal unit (hPa, kPa, the ZED 2's 1e4 Pa), found from its first sample and said: a height is a ratio
+  of pressures; `strataslam doctor` warns of a unit other than Pa instead of failing.
 - Saving the map during the run changed the run (ADR-0101). `~/save_map` decided whatever floor change was still
   open and optimized the live floors: a save in an elevator left a ghost floor and the floor reached at the wrong
   height, a save on the stairs mapped the rest on the floor left, and periodic saves left keyframes out of the map.

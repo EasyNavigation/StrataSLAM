@@ -16,6 +16,21 @@ bool plausible_pressure(double pa) {
   return std::isfinite(pa) && pa >= kMinPressurePa && pa <= kMaxPressurePa;
 }
 
+std::optional<double> pressure_unit_scale(double pressure) {
+  if (!std::isfinite(pressure) || pressure <= 0) return std::nullopt;
+  for (int k = -3; k <= 6; ++k) {
+    const double scale = std::pow(10.0, k);
+    if (plausible_pressure(pressure * scale)) return scale;
+  }
+  return std::nullopt;
+}
+
+std::optional<double> BaroFilter::to_pa(double pressure, const std::optional<double>& unit) {
+  const std::optional<double> scale = unit ? unit : pressure_unit_scale(pressure);
+  if (!scale || !plausible_pressure(pressure * *scale)) return std::nullopt;
+  return pressure * *scale;
+}
+
 BaroFilter::BaroFilter(double temperature_k, double settle_time_s)
     : temperature_k_(temperature_k), tau_s_(settle_time_s / std::log(100.0)) {}
 
@@ -26,13 +41,18 @@ void BaroFilter::reset() {
   last_stamp_ = 0;
 }
 
-void BaroFilter::set_base_station(double base_pressure_pa) {
-  if (plausible_pressure(base_pressure_pa)) base_station_pa_ = base_pressure_pa;
+void BaroFilter::set_base_station(double base_pressure) {
+  const std::optional<double> pa = to_pa(base_pressure, base_unit_);
+  if (!pa) return;
+  if (!base_unit_) base_unit_ = pressure_unit_scale(base_pressure);
+  base_station_pa_ = *pa;
 }
 
-double BaroFilter::update(Timestamp stamp, double pressure_pa) {
-  if (!plausible_pressure(pressure_pa))
-    return height_.value_or(std::numeric_limits<double>::quiet_NaN());
+double BaroFilter::update(Timestamp stamp, double pressure) {
+  const std::optional<double> pa = to_pa(pressure, unit_);
+  if (!pa) return height_.value_or(std::numeric_limits<double>::quiet_NaN());
+  if (!unit_) unit_ = pressure_unit_scale(pressure);
+  const double pressure_pa = *pa;
   if (!p_ref_) {
     p_ref_ = pressure_pa;
     base_station_ref_ = base_station_pa_;

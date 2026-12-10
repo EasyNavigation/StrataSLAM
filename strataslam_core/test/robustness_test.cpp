@@ -162,6 +162,28 @@ TEST(BaroFilterRobustness, AnImpossiblePressureIsIgnored) {
   }
 }
 
+// A barometer whose driver publishes hPa (or the ZED 2's 1e4 Pa) measures the same heights: a
+// height is a ratio of pressures. Before (ADR-0100 as first written), every such sample was refused
+// as outside 30-120 kPa, and the barometer was lost on the Summit's recordings (ADR-0100).
+TEST(BaroFilterRobustness, APressureInAnotherDecimalUnitMeasuresTheSameHeight) {
+  const auto pressure = [](double z) {
+    return 101325.0 * std::exp(-kStandardGravity * z / (kDryAirGasConstant * 288.15));
+  };
+  for (double unit : {1.0, 0.01, 1e-3, 1e-4}) {
+    BaroFilter f(288.15, 1.0);
+    double h = 0;
+    for (int i = 0; i < 100; ++i)
+      h = f.update(kT0 + i * kScanDt, pressure(i < 20 ? 0.0 : 3.92) * unit);
+    EXPECT_NEAR(h, 3.92, 1e-3) << "unit " << unit;
+    ASSERT_TRUE(f.unit_scale());
+    EXPECT_NEAR(*f.unit_scale() * unit, 1.0, 1e-12);
+    // In that unit a broken sample is still refused, and so is one in another unit.
+    EXPECT_FALSE(f.accepts(0.0));
+    EXPECT_FALSE(f.accepts(pressure(3.92) * unit * 100));
+    EXPECT_NEAR(f.update(kT0 + 100 * kScanDt, pressure(3.92) * unit * 100), h, 1e-9);
+  }
+}
+
 // ---------------- SlamSystem ----------------
 
 namespace {
@@ -195,6 +217,7 @@ struct Drive {
   double x = 2.0;
   int exceptions = 0;
   bool baro = true;
+  double baro_unit = 1.0;  // the barometer's pressures in Pa x baro_unit^-1 (0.01: hPa)
   Drive() {
     const auto r = load_profile_file(std::string(STRATASLAM_PROFILE_DIR) +
                                      "/ground_lidar_camera_imu_baro.yaml");
@@ -215,7 +238,7 @@ struct Drive {
     for (int i = 0; i < n; ++i) {
       t += kScanDt;
       imu_until(t);
-      if (baro) s->add_baro({t, 101325.0});
+      if (baro) s->add_baro({t, 101325.0 * baro_unit});
       x += 0.5 * kScanDt * 1e-9;
       LidarScan sc;
       sc.stamp = t;
@@ -301,6 +324,25 @@ TEST(SlamSystemRobustness, ImpossiblePressuresAreDropped) {
       EXPECT_TRUE(std::isfinite(*d.s->baro_height()));
       d.expect_like_clean(clean_drive());
     }
+  }
+}
+
+// A barometer publishing hPa, or the ZED 2's unit: its samples are read, not refused (before, all
+// were, and the barometer was lost; ADR-0100), and the keyframes have its heights.
+TEST(SlamSystemRobustness, ABarometerInAnotherUnitIsRead) {
+  for (double unit : {0.01, 1e-4}) {
+    SCOPED_TRACE(unit);
+    Drive d;
+    d.baro_unit = unit;
+    d.scans(45);
+    EXPECT_EQ(d.s->input_rejections().baro_invalid, 0u);
+    ASSERT_TRUE(d.s->baro_height());
+    EXPECT_NEAR(*d.s->baro_height(), 0.0, 1e-6);
+    size_t with = 0;
+    for (const KeyframeInfo& k : d.s->keyframes())
+      with += d.s->backend().keyframe(k.id).baro_height.has_value();
+    EXPECT_EQ(with, d.s->keyframes().size());
+    d.expect_like_clean(clean_drive());
   }
 }
 
@@ -490,6 +532,15 @@ TEST(InputChecks, ImuSamplesWithinWhatASensorCanMeasure) {
   EXPECT_FALSE(valid_imu(m));
   m.gyro.z() = kNaN;
   EXPECT_FALSE(valid_imu(m));
+}
+
+TEST(InputChecks, APressureInADecimalUnitHasThePowerOfTenToPascals) {
+  EXPECT_EQ(pressure_unit_scale(101325.0), 1.0);
+  EXPECT_EQ(pressure_unit_scale(1013.25), 100.0);
+  EXPECT_EQ(pressure_unit_scale(101.325), 1000.0);
+  EXPECT_EQ(pressure_unit_scale(9.4812), 1e4);  // the ZED 2's barometer
+  for (double bad : {0.0, -101325.0, kNaN, kInf}) EXPECT_FALSE(pressure_unit_scale(bad)) << bad;
+  EXPECT_FALSE(pressure_unit_scale(2.0));  // 20 or 200 kPa: no power of ten is a pressure
 }
 
 TEST(InputChecks, PressuresWithinWhatABarometerCanRead) {

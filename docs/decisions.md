@@ -2329,8 +2329,8 @@ end. And an IMU or a barometer that stopped left its last gravity and height in 
 - **Inputs are checked where they enter `SlamSystem`**, and a refused one is dropped and counted by cause
   (`SlamSystem::input_rejections()`, a warning at the first, tenth, hundredth... of each):
   - IMU: finite, |accel| < 1000 m/s^2 (100 g) and |gyro| < 100 rad/s, far beyond any sensor's range;
-  - barometer (rover and base station): finite and within 30-120 kPa (9 km up to beyond any sea-level record; a
-    pressure in hPa falls outside);
+  - barometer (rover and base station): finite and within 30-120 kPa (9 km up to beyond any sea-level record) in
+    the sensor's unit, found from its first sample (see the amendment below);
   - odometry: a finite pose;
   - camera: depth and colour of the size they say, intrinsics and keypoints finite;
   - LiDAR: the points that are not finite are taken out of the scan, with their time offsets;
@@ -2369,6 +2369,19 @@ graph refuses leaves no trace; one refused on its way from a transition to a flo
 and the others go on) and the checks themselves (`InputChecks.*`). On the code before this change, without
 the counters and the new API, 10 of them fail; the camera, stamp and LiDAR-point cases fail only on their counters:
 the old code read past the buffer or kept the point without a sign that tests can see (only a sanitizer would).
+
+**Amendment (same release).** As first written the check refused a pressure in hPa, taking sensor_msgs/FluidPressure
+at its word (Pa). Drivers do not: the ZED 2's barometer publishes 9.48 for 94.8 kPa (units of 1e4 Pa). Every sample
+of the Summit's recordings was refused, the barometer was lost, and their elevator rides were measured by the IMU
+alone (3.50 m for 3.92 m on E2, where the barometer gave 4.31 and 3.91). A height is a ratio of pressures: any unit
+measures it once known. The unit is now the power of ten that makes the sensor's first finite, positive sample
+30-120 kPa (`pressure_unit_scale`; the range spans less than a factor of ten, so at most one does), kept for the
+run (base station apart); later samples must be plausible in it. A unit other than Pa is said once, and
+`strataslam doctor` says it instead of failing. Limit: a first sample that is broken yet plausible in some unit
+(0.5, read as 50 kPa) fixes the wrong one, and the barometer is then refused for the run, said by the count of
+refusals. Tests: `InputChecks.APressureInADecimalUnitHasThePowerOfTenToPascals`,
+`BaroFilterRobustness.APressureInAnotherDecimalUnitMeasuresTheSameHeight` and
+`SlamSystemRobustness.ABarometerInAnotherUnitIsRead` (both fail as first written: no height).
 
 ## ADR-0101 · A map saved during the run is a copy
 
