@@ -1965,14 +1965,16 @@ struct SlamSystem::Impl {
     }
   }
 
-  void commit_pending(FloorId floor, std::optional<KeyframeId> bridge) {
+  /// `places`: whether its keyframes become places of the floor, candidates of its loops and
+  /// relocalizations (not those taken in an elevator's cabin, ADR-0107).
+  void commit_pending(FloorId floor, std::optional<KeyframeId> bridge, bool places = true) {
     const auto r = backend.promote_to_floor(pending.kfs, floor, bridge);
     if (!r) log->log(LogLevel::Error, r.error().message);
     if (!pending.kfs.empty() && !level_kf.count(floor)) level_kf[floor] = pending.kfs.front();
     for (KeyframeId id : pending.kfs) {
       for (auto& k : kfs)
         if (k.id == id) k.floor = floor;
-      register_place(id);
+      if (places) register_place(id);
       last_kf_on_floor[floor] = id;
       last_kf_in_graph[floor] = id;
     }
@@ -2357,9 +2359,16 @@ struct SlamSystem::Impl {
       } else {
         const KeyframeId first = pending.kfs.front();
         const bool had_level = level_kf.count(ev.to) > 0;
-        commit_pending(ev.to, last_kf_on_floor.count(ev.to)
-                                  ? std::optional<KeyframeId>(last_kf_on_floor[ev.to])
-                                  : std::nullopt);
+        // Taken in the cabin of a ride the odometry did not see (below), they are no place: a cabin
+        // looks the same on every floor, and they stand under the floor's level, where the cabin
+        // was. Back in the cabin upstairs, a camera's session lost there was relocalized onto the
+        // cabin downstairs: a loop a storey off, and the floor's height measured by the barometer
+        // turned false in the fusion (audit MULTI-18).
+        commit_pending(ev.to,
+                       last_kf_on_floor.count(ev.to)
+                           ? std::optional<KeyframeId>(last_kf_on_floor[ev.to])
+                           : std::nullopt,
+                       /*places=*/!open_tr.dz_from_sensor);
         if (open_tr.dz_from_sensor) {
           // A ride the odometry did not see: the restart above raised it by the height measured,
           // and only the keyframes after it carry the climb. The pending ones were taken in the

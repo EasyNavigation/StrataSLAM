@@ -2711,3 +2711,27 @@ its floor, one floor; jumped up and back down instead: one floor, no warning);
 `Scenario.StairsWhoseHeightA16BeamLidarLosesDoNotDrawTwoFloorsAsOne` (the audit's walk up three floors built alike,
 16 beams, seed 1: one level per floor of the map, no loop across levels; before, floors 1 and 2 drawn as one, with
 loops across them).
+
+## ADR-0107 · An elevator's cabin is no place
+
+In a ride the odometry did not see, the keyframes taken in the cabin, before the ride or during it, go to the floor
+reached, under its level, where the cabin was (ADR-0098). They also became places of that floor: candidates of its
+loop closures and of the relocalization of its sessions. A cabin looks the same on every floor. An audit (2026-12-08,
+MULTI-18) rode an elevator up and back with a camera and a barometer (S05's building and ride, then a walk round the
+floor and the ride down): the camera is lost in the cabin before each ride, and the session lost in the cabin
+upstairs, kept on its floor by the barometer, was relocalized onto a keyframe of the cabin downstairs. A loop joined
+the two cabins a storey apart (1.6 m between the two keyframes' true heights in the simulation), and `strataslam fuse`
+received two contradictory measures of the floor's height: by default it rejected the ride down's (14.6 sigma), with
+`--floor-height-prior` the ride up's, which was right, and the floor stood 2.9 m off.
+
+**Decision.** The keyframes of a pending session that the end of a ride the odometry did not see assigns to the
+floor reached (`open_tr.dz_from_sensor`) join its graph as before, but not its place databases (Scan Context, bag of
+words): no loop closure or relocalization finds them. Keyframes taken in a cabin the odometry tracks through the
+ride (an IMU measuring it) are transit keyframes, placed by height, as before.
+
+**Consequences.** The audit's ride: no loop between the two cabins, and no relocalization in the cabin upstairs (one
+visual loop more, within the floor). The simulated scenarios with rides and losses (S05-S07, S11, S12, S14-S17,
+seeds 1001-1020): 180 runs identical; none rides back down.
+
+**Tests.** `Scenario.AnElevatorCabinIsNoPlaceToRelocalizeOn` (the audit's ride, seed 5001: no loop between keyframes
+more than 0.5 m apart in true height; before, the loop between the two cabins).

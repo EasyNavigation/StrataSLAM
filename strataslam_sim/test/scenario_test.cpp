@@ -426,6 +426,41 @@ TEST(Scenario, StairsWhoseHeightA16BeamLidarLosesDoNotDrawTwoFloorsAsOne) {
   }
 }
 
+// An elevator ride with a camera and a barometer, there and back (audit MULTI-18, its X02b). The
+// camera is lost in the cabin before each ride; the keyframes taken in it before the ride up stay
+// on the floor reached, under its level, where the cabin was. Back in the cabin upstairs, the
+// session lost there was relocalized onto them: a loop between the cabin downstairs and the cabin
+// upstairs, a storey off, and a floor height measured by the barometer turned false in the fusion.
+// A cabin looks the same on every floor: its keyframes are no place. No loop between keyframes a
+// storey apart.
+TEST(Scenario, AnElevatorCabinIsNoPlaceToRelocalizeOn) {
+  ScenarioSpec spec = make_scenario("S05");
+  BuildingConfig bc;
+  bc.seed = 5001;
+  bc.num_floors = 2;
+  bc.identical_floors = true;
+  bc.with_stairs = false;
+  spec.building = std::make_shared<Building>(bc);
+  TrajectoryConfig tc;
+  tc.seed = 5001;
+  TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
+  const std::vector<Eigen::Vector2d> ring{{21.6, 0.5}, {21.6, 3}, {29, 3},  {29, 19},
+                                          {3, 19},     {3, 3},    {21.6, 3}};
+  tb.walk({{29, 3}, {29, 19}, {3, 19}, {3, 3}, {21.6, 3}});
+  tb.walk_facing({{21.6, 0.5}, {21.6, -1.1}}, M_PI / 2).elevator(0, 1);
+  tb.walk(ring);
+  tb.walk_facing({{21.6, 0.5}, {21.6, -1.1}}, M_PI / 2).elevator(1, 0);
+  tb.walk(ring);
+  spec.trajectory = std::make_shared<Trajectory>(tb.build());
+  spec.sim.seed = 5001;  // the audit's walk
+  const ScenarioResult r = run_scenario(spec);
+  const Simulator sim(spec.building, spec.trajectory, spec.sim);
+  std::map<strataslam::KeyframeId, double> z;
+  for (const auto& k : r.keyframes) z[k.id] = sim.gt_pose(k.stamp).z();
+  for (const auto& l : r.loops)
+    EXPECT_LT(std::abs(z.at(l.from) - z.at(l.to)), 0.5) << "loop " << l.from << "-" << l.to;
+}
+
 // A floor the live map placed wrong fails the criteria (audit TEST-01): the ATE aligns each floor
 // on its own and gave 0.034 m for a floor 3 m off, turned 90 degrees or one level up. The live
 // placement is measured in the frame of the lowest floor, against the building.

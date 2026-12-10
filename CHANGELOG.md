@@ -44,6 +44,11 @@
 
 ### Fixed
 
+- An elevator ride there and back with a camera and a barometer joined the cabin upstairs to the cabin downstairs by
+  a loop a storey off (ADR-0107). The keyframes taken in the cabin before a ride the odometry did not see were places
+  of the floor reached, and the session lost in the cabin on the way back was relocalized onto them; `strataslam fuse`
+  then had two contradictory measures of the floor's height. They are no longer places: no loop or relocalization
+  finds them.
 - A LiDAR-only walk up the stairs of floors built alike drew two floors as one (ADR-0106). With 16 rings the
   registration loses the height on a stair landing (it jumps metres a second) and, out on the floor above, takes it
   for the copy of the floor it left: the transition ended back at the height it left, no floor change, and loops
