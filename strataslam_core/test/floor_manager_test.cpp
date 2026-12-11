@@ -674,6 +674,29 @@ TEST(FloorManager, ManualChangeGoesToTheFloorNamed) {
   EXPECT_EQ(r.mgr.num_floors(), 3u);
 }
 
+// Two minutes on a landing are no end of the climb (audit MULTI-02): the forced close counted from
+// the transition's start, closed half a storey up as the floor left and moved its level there, and
+// the second flight, half a storey again, was no floor change either.
+TEST(FloorManager, AWaitOnALandingKeepsTheClimbWhole) {
+  Rig r;
+  r.stand(3);
+  r.walk(2);
+  r.climb(1.5, 4.5, /*stepped=*/true);
+  r.walk(1);
+  r.stand(150);
+  EXPECT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 0) << "closed on the landing";
+  r.climb(1.5, 4.5, /*stepped=*/true);
+  r.walk(3);
+  r.stand(8);
+  const FloorEvent* e = r.ended();
+  ASSERT_NE(e, nullptr);
+  EXPECT_EQ(e->from, 0);
+  EXPECT_EQ(e->to, 1);
+  EXPECT_NEAR(e->delta_z, 3.0, 0.2);
+  EXPECT_EQ(r.mgr.num_floors(), 2u);
+  EXPECT_NEAR(r.mgr.altitude(), 3.0, 0.2);
+}
+
 TEST(FloorManager, WithoutAPriorTheMinimumVerticalChangeDecides) {
   FloorManagerConfig c;
   c.floor_height_prior.reset();

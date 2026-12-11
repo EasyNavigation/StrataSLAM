@@ -48,6 +48,9 @@
   back to a floor already mapped included, which then shared no loop with its first visit (ADR-0110). The floor named
   is now the floor reached; a floor that does not exist, or the current one, is refused (`success: false`). The new
   request field `below` opens the new floor under the current one.
+- A transition was closed by force 120 s after it opened: a wait on a stair landing closed it half-way as no floor
+  change, and the two floors were mapped as one (ADR-0111). The limit now counts from the last time the height settled
+  or moved.
 - An elevator ride back down that the barometer read a few tenths of a metre short of the floor it had left opened
   a level of its own (ADR-0109). A ride the barometer measures was taken as exact; on recorded rides it is 0.01-0.60 m
   off. It now adds 0.3 m to the uncertainty of the level it reaches, as an IMU-measured ride adds its share.

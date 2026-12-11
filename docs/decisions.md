@@ -2824,3 +2824,28 @@ exist refused), `FloorRevisit.AManualMarkTakesTheRobotToTheFloorItNames` (a walk
 keyframes back on floor 0; before, three floors), and the node test of the handheld profile (`target_floor: 0`
 answers floor 0, `target_floor: 9` is refused).
 
+## ADR-0111 · A transition is closed by force only when its height neither settles nor moves
+
+A transition was closed by force `max_transition_s` (120 s) after it opened, whatever it was doing. An audit
+(2026-12-08, MULTI-02) waited 150 s on the landing half-way up S03's stairs: the transition closed there as no floor
+change (1.5 m is half a storey), the floor's level moved to the landing, the second flight measured 1.5 m again, and
+the two floors were mapped as one, with false loops between them (three seeds of three). A ramp climbed slowly, with
+no stop at all, met the same limit before its top.
+
+**Decision.** The limit counts from the latest of the transition's start, the last time its height settled (the calm
+that decides a transition), and the last time its height moved by `depart_dz` from where it was then. The
+height is the barometer's (its 1.5 s mean) when the transition had one, the odometry's otherwise: an odometry
+drifting through a ride the barometer measures (ADR-0090) is no progress. A transition is closed by force when its
+height has neither settled nor moved for `max_transition_s`, the case the limit is for (an odometry never calm on
+terrain).
+
+**Consequences.** A wait on a landing, however long, keeps the climb whole, and a climb the odometry follows is not
+closed half-way however long it takes. While the robot stands on a landing the transition stays open: its keyframes
+are transit keyframes until it ends. A climb slower than 0.5 m/s is still not seen as one (audit MULTI-17: the floor
+reference follows it as drift); judging it per metre travelled took the odometry's drift for climbs on a recorded
+elevator walk (Summit E2: a false ramp of -1.26 m and four levels for two), so it waits for a second sensor's
+evidence (audit MULTI-05).
+
+**Tests.** `FloorManager.AWaitOnALandingKeepsTheClimbWhole` (half a storey, 150 s on the landing, the other half:
+one floor change of 3 m, two levels; before, closed on the landing).
+

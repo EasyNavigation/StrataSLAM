@@ -598,6 +598,7 @@ FloorEvent FloorManager::update_on_floor(const FloorSample& s, const Motion& m) 
     acc_.ground0 = ground_floor_;
     acc_.had_baro = baro_ref_.has_value() && s.baro_height.has_value();
     acc_.baro0 = baro_ref_.value_or(0.0);
+    acc_.progress_alt = progress_height(s).value_or(altitude_);
     acc_.last_pos = s.position;
     acc_.profile.push_back({0.0, altitude_});
     // A jump may be what opened the transition: those of the last second of height, which the
@@ -940,7 +941,17 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
   }
   const double settle = cfg_.settle_s * (cfg_.floor_height_prior ? 1.0 : 2.5);
   const bool settled = acc_.calm_since != 0 && (s.stamp - acc_.calm_since) * 1e-9 >= settle;
-  const double elapsed = (s.stamp - acc_.t0) * 1e-9;
+  // The forced close is for a height that never settles. It counted from the start: a wait of two
+  // minutes on a landing, or a ramp climbed slowly, closed half a storey up as the floor left, its
+  // level moved there, and the rest of the climb, half a storey again, was no floor change either
+  // (audit MULTI-02). It counts from the last time the height settled or moved by depart_dz: the
+  // barometer's, when there is one (the odometry's drift is no climb, ADR-0090), or the odometry's.
+  if (const auto h = progress_height(s); h && std::abs(*h - acc_.progress_alt) >= cfg_.depart_dz) {
+    acc_.progress_alt = *h;
+    acc_.progress_at = s.stamp;
+  }
+  if (settled) acc_.settled_at = s.stamp;
+  const double elapsed = (s.stamp - std::max({acc_.t0, acc_.settled_at, acc_.progress_at})) * 1e-9;
   if (settled || lived_on(s) || elapsed > cfg_.max_transition_s) {
     ev = decide_transition(s, elapsed > cfg_.max_transition_s);
     if (ev.kind == FloorEvent::Kind::None)
@@ -957,6 +968,17 @@ std::optional<double> FloorManager::ground_now() const {
   const auto mid = v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2);
   std::nth_element(v.begin(), mid, v.end());
   return *mid;
+}
+
+std::optional<double> FloorManager::progress_height(const FloorSample& s) const {
+  if (acc_.had_baro) {
+    if (!s.baro_height || baro_hist_.empty()) return std::nullopt;
+    double sum = 0;  // the 1.5 s mean: a sample's noise is no climb
+    for (const auto& b : baro_hist_) sum += b.second;
+    return sum / static_cast<double>(baro_hist_.size());
+  }
+  if (!s.tracking_ok) return std::nullopt;
+  return altitude_;
 }
 
 bool FloorManager::lived_on(const FloorSample& s) const {

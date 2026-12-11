@@ -62,7 +62,7 @@ struct FloorManagerConfig {
   /// that lost the height: a 16-ring LiDAR's on a stair landing jumped 7-15 m/s, then took the
   /// floor above for the copy of it it had left (audit PIPE-04). Not for an aerial platform.
   double max_body_vz = 2.0;
-  double max_transition_s = 120.0;     ///< forced close after this long
+  double max_transition_s = 120.0;     ///< forced close after this long unsettled and no climb
   double tracking_loss_timeout = 2.0;  ///< s
   bool aerial_platform = false;        ///< robot.platform == aerial
   /// robot.platform == ground: a cabin carries it standing still, so the IMU measures a ride only
@@ -194,6 +194,10 @@ class FloorManager {
     Eigen::Vector3d last_pos = Eigen::Vector3d::Zero();
     std::vector<std::pair<double, double>> profile;  ///< (horizontal run, altitude)
     Timestamp calm_since = 0;
+    /// The last time the height settled, and the last time it moved by depart_dz (from
+    /// `progress_alt`): max_transition_s counts from the latest of them and t0.
+    Timestamp settled_at = 0, progress_at = 0;
+    double progress_alt = 0;
     Timestamp plateau_since = 0;    ///< start of the current plateau (no climb, height kept)
     double plateau_h0 = 0;          ///< s_h at that moment
     double plateau_alt = 0;         ///< altitude at that moment
@@ -241,6 +245,9 @@ class FloorManager {
   /// An IMU ride that was none: the transition goes back to the odometry.
   void drop_ride();
   /// The transition sits on a plateau it has lived on: plateau_s long, plateau_travel_m walked.
+  /// The height a transition's progress is measured by: the barometer's (its 1.5 s mean) when the
+  /// transition had one, the odometry's otherwise; none when that one is missing now.
+  std::optional<double> progress_height(const FloorSample& s) const;
   bool lived_on(const FloorSample& s) const;
   /// The altitude's offset moved by `dz` without the odometry's frame moving (a lift, a plateau).
   void shift_altitude(double dz);
