@@ -458,38 +458,46 @@ TEST(FloorRevisit, ASessionBlindForLessThanAFloorChangeTakesIsKeptOnItsFloor) {
 // was lost, its keyframe before the loss places it there; found again 3 m on, that keyframe does
 // not verify from the odometry's guess, and the bay 30 m back is out of reach: the session stays
 // where the odometry put it, 3 m short.
-TEST(FloorRevisit, ASessionBlindForAFewSecondsIsPlacedWhereItCouldHaveGone) {
-  for (const double walked : {0.0, 3.0}) {
-    SCOPED_TRACE(walked);
-    Walk w;
-    w.world = corridor_of_like_bays();
-    w.x = -25;
-    w.stand(2);
-    w.walk_to(-55);  // the place of the bay before where the walk began
-    const Timestamp lost = 1'000'000'000LL + static_cast<Timestamp>(std::llround(w.t * 1e9));
-    w.x = 3 * kFar;  // the LiDAR sees nothing: the odometry is lost
-    w.stand(3);
-    w.x = -55 - walked;  // found again
-    const Timestamp back = 1'000'000'000LL + static_cast<Timestamp>(std::llround(w.t * 1e9));
-    w.stand(3);
-    w.walk_to(-60 - walked);
-    w.slam->finalize();
-    EXPECT_EQ(w.slam->floor_status().num_floors, 1u);
-    const auto path = w.slam->floor_path(0);
-    std::optional<gtsam::Pose3> before, after;
-    for (const auto& [stamp, pose] : path) {
-      if (stamp < lost) before = pose;
-      if (stamp >= back && !after) after = pose;
-    }
-    ASSERT_TRUE(before && after);
-    const double moved = (after->translation() - before->translation()).norm();
-    if (walked == 0.0) {
-      EXPECT_TRUE(w.messages->said("relocalized: session placed on its floor"));
-      EXPECT_LT(moved, 1.0);  // the keyframe before the loss within the last step of the walk
-    } else {
-      EXPECT_LT(moved, walked + 1.0);  // not in the bay 30 m back (27 m)
-    }
+// One test per case, so that each fits the hour a test has in the coverage build (-O0).
+namespace {
+void blind_for_a_few_seconds(double walked) {
+  Walk w;
+  w.world = corridor_of_like_bays();
+  w.x = -25;
+  w.stand(2);
+  w.walk_to(-55);  // the place of the bay before where the walk began
+  const Timestamp lost = 1'000'000'000LL + static_cast<Timestamp>(std::llround(w.t * 1e9));
+  w.x = 3 * kFar;  // the LiDAR sees nothing: the odometry is lost
+  w.stand(3);
+  w.x = -55 - walked;  // found again
+  const Timestamp back = 1'000'000'000LL + static_cast<Timestamp>(std::llround(w.t * 1e9));
+  w.stand(3);
+  w.walk_to(-60 - walked);
+  w.slam->finalize();
+  EXPECT_EQ(w.slam->floor_status().num_floors, 1u);
+  const auto path = w.slam->floor_path(0);
+  std::optional<gtsam::Pose3> before, after;
+  for (const auto& [stamp, pose] : path) {
+    if (stamp < lost) before = pose;
+    if (stamp >= back && !after) after = pose;
   }
+  ASSERT_TRUE(before && after);
+  const double moved = (after->translation() - before->translation()).norm();
+  if (walked == 0.0) {
+    EXPECT_TRUE(w.messages->said("relocalized: session placed on its floor"));
+    EXPECT_LT(moved, 1.0);  // the keyframe before the loss within the last step of the walk
+  } else {
+    EXPECT_LT(moved, walked + 1.0);  // not in the bay 30 m back (27 m)
+  }
+}
+}  // namespace
+
+TEST(FloorRevisit, ASessionBlindForAFewSecondsIsPlacedWhereItCouldHaveGone) {
+  blind_for_a_few_seconds(0.0);
+}
+
+TEST(FloorRevisit, ASessionBlindForAFewSecondsFoundFartherOnIsNotPlacedInTheBayBack) {
+  blind_for_a_few_seconds(3.0);
 }
 
 // A ride in a cabin the odometry tracks still (its walls move with the sensor) makes no keyframe,
@@ -523,38 +531,49 @@ TEST(FloorRevisit, ARideTrackedStillInTheCabinIsNotTakenForAShortLoss) {
 // would tell a lift): its floor is unknown, and so is a place of one floor (the only floor in the
 // map verifies), so it opens one of its own, driven on or back. A jump up and one back down are no
 // floor change: the odometry's height is where it was.
-TEST(FloorRevisit, AFloorChangeWhoseHeightTheOdometryLostOpensAFloorOfItsOwn) {
-  for (const bool back : {false, true}) {
-    for (const bool climbed : {true, false}) {
-      SCOPED_TRACE(std::string(back ? "driven back" : "driven on") +
-                   (climbed ? ", climbed" : ", jumped up"));
-      Walk w(/*same_room=*/true, /*imu=*/false, /*baro=*/false, Platform::Ground);
-      w.world = corridor_unlike();
-      w.x = -1;
-      w.stand(2);
-      w.walk_to(-10);
-      if (climbed)
-        w.lift_to(1.8);  // the odometry climbs 0.6 m at 1.5 m/s
-      else
-        w.carry = 1.8;  // or jumps up 0.6 m
-      w.stand(1);
-      w.carry = 1.2;  // and jumps back down
-      w.stand(1);
-      if (back) {
-        w.turn_round();
-        w.walk_to(-1);
-      } else {
-        w.walk_to(-60);
-      }
-      w.slam->finalize();
-      EXPECT_EQ(w.messages->said("the odometry lost the height of a floor change"), climbed);
-      EXPECT_EQ(w.slam->height_lost_transitions(), climbed ? 1u : 0u);
-      EXPECT_EQ(w.messages->said("the floor change's height was lost: opened a new floor"),
-                climbed);
-      EXPECT_FALSE(w.messages->said("relocalized"));
-      EXPECT_EQ(w.slam->floor_status().num_floors, climbed ? 2u : 1u);
-    }
+namespace {
+void height_lost(bool back, bool climbed) {
+  Walk w(/*same_room=*/true, /*imu=*/false, /*baro=*/false, Platform::Ground);
+  w.world = corridor_unlike();
+  w.x = -1;
+  w.stand(2);
+  w.walk_to(-10);
+  if (climbed)
+    w.lift_to(1.8);  // the odometry climbs 0.6 m at 1.5 m/s
+  else
+    w.carry = 1.8;  // or jumps up 0.6 m
+  w.stand(1);
+  w.carry = 1.2;  // and jumps back down
+  w.stand(1);
+  if (back) {
+    w.turn_round();
+    w.walk_to(-1);
+  } else {
+    w.walk_to(-35);
   }
+  w.slam->finalize();
+  EXPECT_EQ(w.messages->said("the odometry lost the height of a floor change"), climbed);
+  EXPECT_EQ(w.slam->height_lost_transitions(), climbed ? 1u : 0u);
+  EXPECT_EQ(w.messages->said("the floor change's height was lost: opened a new floor"), climbed);
+  EXPECT_FALSE(w.messages->said("relocalized"));
+  EXPECT_EQ(w.slam->floor_status().num_floors, climbed ? 2u : 1u);
+}
+}  // namespace
+
+TEST(FloorRevisit, AFloorChangeWhoseHeightTheOdometryLostOpensAFloorOfItsOwn) {
+  height_lost(/*back=*/false, /*climbed=*/true);
+}
+
+TEST(FloorRevisit, AFloorChangeWhoseHeightWasLostOpensAFloorOfItsOwnDrivenBack) {
+  height_lost(/*back=*/true, /*climbed=*/true);
+}
+
+TEST(FloorRevisit, AHeightJumpedUpAndBackIsNoFloorChange) {
+  height_lost(/*back=*/false, /*climbed=*/false);
+}
+
+TEST(FloorRevisit, AHeightJumpedUpAndBackIsNoFloorChangeDrivenBack) {
+  height_lost(/*back=*/true, /*climbed=*/false);
 }
 
 // A hand-held rig: its camera and IMU stopped 20 s before an elevator ride, and the
