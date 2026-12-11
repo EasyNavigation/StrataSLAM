@@ -231,9 +231,11 @@ def test_a_camera_whose_images_do_not_fit_together_is_said(ros_domain, tmp_path:
             for topic, m in (("/rgb", Image), ("/depth", Image), ("/info", CameraInfo))}
     try:
         end = time.monotonic() + 30.0
-        while pubs["/rgb"].get_subscription_count() == 0 and time.monotonic() < end:
+        # Every topic: a camera_info published before its subscription matched is lost (best effort).
+        while any(p.get_subscription_count() == 0 for p in pubs.values()) and time.monotonic() < end:
             rclpy.spin_once(node, timeout_sec=0.1)
-        assert pubs["/rgb"].get_subscription_count() > 0, "the node never subscribed to /rgb"
+        for topic, p in pubs.items():
+            assert p.get_subscription_count() > 0, f"the node never subscribed to {topic}"
         for k in range(15):
             s = node.get_clock().now().to_msg()
             s.sec, s.nanosec = 1000 + k // 10, (k % 10) * 100_000_000
