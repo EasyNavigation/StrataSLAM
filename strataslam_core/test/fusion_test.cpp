@@ -328,6 +328,71 @@ TEST(Fusion, TheFloorHeightPriorHoldsBetweenTheLevelsNotTheFrameOrigins) {
   for (const auto& c : r.value().constraints) EXPECT_TRUE(c.accepted) << c.kind << " " << c.label;
 }
 
+namespace {
+
+/// Two floors, `gap` m apart by an elevator whose height is measured (0.2 m), not by a barometer.
+MapData two_floors_by_elevator(double gap) {
+  MapData map;
+  for (int f = 0; f < 2; ++f) {
+    FloorData fd;
+    fd.metadata.id = f;
+    fd.metadata.altitude_m = gap * f;
+    for (int k = 0; k < 4; ++k) {
+      KeyframeRecord kr;
+      kr.id = static_cast<KeyframeId>(10 * f + k);
+      kr.t = Vector3d(1.0 * k, 0.5 * k, 0.0);
+      kr.q = Eigen::Quaterniond::Identity();
+      fd.keyframes.push_back(kr);
+    }
+    map.floors.push_back(fd);
+  }
+  TransitionRecord t;
+  t.type = TransitionType::Elevator;
+  t.from = 0;
+  t.to = 1;
+  t.kf_before = 3;  // (3, 1.5, 0) on floor 0
+  t.kf_after = 10;  // (0, 0, 0) on floor 1
+  t.relative = std::array<double, 4>{0.0, -3.0, -1.5, gap};
+  t.continuous_tracking = true;
+  t.covariance = Eigen::Vector4d(1e-4, 1e-4, 1e-4, 0.2 * 0.2).asDiagonal();
+  map.transitions.push_back(t);
+  return map;
+}
+
+bool has_warning(const FusionResult& r, const std::string& text) {
+  for (const auto& w : r.warnings)
+    if (w.find(text) != std::string::npos) return true;
+  return false;
+}
+
+}  // namespace
+
+// Storeys 3.6 m high, an elevator's measured height, and floor_height_prior 3.0: the prior puts the
+// floor 3.12 m up, and nothing said so (audit MULTI-08). The mismatch is warned about.
+TEST(Fusion, AStoreyHeightOtherThanThePriorIsWarnedAbout) {
+  FusionOptions opt;
+  opt.floor_height_prior = 3.0;
+  const auto r = fuse(two_floors_by_elevator(3.6), opt);
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_TRUE(has_warning(r.value(), "not 1 x floor_height_prior"));
+  // A tenth of a storey off, as a stairwell's LiDAR reads it, is no mismatch.
+  const auto near = fuse(two_floors_by_elevator(3.2), opt);
+  ASSERT_TRUE(near.ok()) << near.error().message;
+  EXPECT_FALSE(has_warning(near.value(), "floor_height_prior"));
+}
+
+// Two floors 0.3 m apart (a level mapped twice, a mezzanine's step): the prior held them a whole
+// storey apart (audit MULTI-08). Less than half a storey apart, there is no prior between them.
+TEST(Fusion, FloorsLessThanHalfAStoreyApartGetNoHeightPrior) {
+  FusionOptions opt;
+  opt.floor_height_prior = 3.0;
+  const auto r = fuse(two_floors_by_elevator(0.3), opt);
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_NEAR(r.value().floor_to_map.at(1).translation().z(), 0.3, 0.05);
+  for (const auto& c : r.value().constraints) EXPECT_NE(c.kind, "floor_height_prior");
+  EXPECT_TRUE(has_warning(r.value(), "no height prior between them"));
+}
+
 // The stairs arrive 50 m from the origin of the floor they reach: the yaw's uncertainty between the
 // keyframes is a horizontal one of 50 m x yaw at that origin (audit MAT-03: left out, right
 // transitions far from the origins were rejected).

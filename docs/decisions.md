@@ -140,6 +140,7 @@ and per-recording numbers and scores stay with the evaluation, outside this repo
   defaults to 0.10 m. The prior is the user's statement that floors are about `floor_height_prior`
   apart; it corrects such a bias, while the barometer (0.05 m) or good odometry still dominate it.
   A profile with `floor_height_prior: null` gets no height prior and keeps the raw bias.
+- ADR-0133 keeps the 0.10 m sigma until the stairwell bias is fixed, and warns when a storey is off the prior.
 
 ## ADR-0016 · S11 is evaluated with structural anchors; the figures without them are reported
 
@@ -3308,3 +3309,29 @@ handrail and a light say the sensor rose 0.1 m; held, the height stays and the h
 registration's. `LidarFrontend.AWeakVerticalTakesItsHeightFromTheImu`: a sensor climbs a shaft at 0.5 m/s. After ten
 scans that see its floor and ceiling, five show only the walls and a small box, where they stood at the tenth.
 Without the IMU the height stops at 0.42 m. With an IMU that says the climb went on, it reaches 0.70 m.
+
+## ADR-0133 · Floors less than half a storey apart get no height prior; a storey off the prior is said
+
+`fuse`'s height prior between floors adjacent in altitude has a standard deviation of 0.10 m (ADR-0015), below an
+elevator's measured height (0.20 m) and a stairwell's (0.15 m and its drift). With one measurement per pair of floors
+the prior wins: storeys 3.6 m high, measured by the IMU, came out 3.12 m apart with `floor_height_prior: 3.0`, and
+nothing said so. Two floors 0.3 m apart (one level mapped twice, a mezzanine's step) were held a whole storey apart,
+because the number of storeys between them could not be 0 (audit 2026-12-08, MULTI-08).
+
+**Decision.** Two floors less than half a storey apart get no prior, and `fuse` says so. When the measured heights
+put two floors farther from the prior than a tenth of the height it expects (or its sigma, if more), `fuse` warns
+that the floors are not that high or a height was measured wrong. The sigma stays at 0.10 m. The audit asked for
+0.3 to 0.5 m and the prior out of GNC, so that it never outvotes a measurement; that waits for the stairwell's
+LiDAR bias, which the prior corrects, to be fixed at its source (ADR-0132: about 0.2 m short per storey). In S11,
+seeds 1001-1020, the fused map's floors are within 0.062 m of the building on average (worst 0.085 m) with 0.10, and
+0.144 m (worst 0.188) with 0.3 and 0.159 m (worst 0.209) with 0.4: 1 and 0 of 20 runs within the scenario's 0.10 m.
+S07 did not change. A profile whose storeys are not all `floor_height_prior` high should leave it `null`; the
+warning names the floors.
+
+**Consequences.** The fused map no longer stacks a duplicated level or a mezzanine a storey up, and a wrong prior or a
+wrong measured height shows in the warnings (the Summit's barometer reads its rides up 0.4 to 0.6 m long: ADR-0131).
+A right measurement the prior outvotes is still outvoted.
+
+**Tests.** `Fusion.AStoreyHeightOtherThanThePriorIsWarnedAbout`: two floors 3.6 m apart by an elevator, prior 3.0:
+warned; 3.2 m apart: not. `Fusion.FloorsLessThanHalfAStoreyApartGetNoHeightPrior`: two floors 0.3 m apart stay
+0.3 m apart (they were 3.0 m apart), with no prior between them and a warning.

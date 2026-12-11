@@ -337,10 +337,27 @@ void add_height_constraints(FusionContext& c) {
     for (FloorId f : floors)
       by_alt.push_back({altitude.count(f) ? altitude[f] : f * *opt.floor_height_prior, f});
     std::sort(by_alt.begin(), by_alt.end());
+    const double P = *opt.floor_height_prior;
     for (size_t i = 0; i + 1 < by_alt.size(); ++i) {
       const FloorId a = by_alt[i].second, b = by_alt[i + 1].second;
-      const double n = std::max(
-          1.0, std::round((by_alt[i + 1].first - by_alt[i].first) / *opt.floor_height_prior));
+      const double gap = by_alt[i + 1].first - by_alt[i].first;
+      const double n = std::round(gap / P);
+      if (n < 1.0) {
+        // Less than half a storey apart: a mezzanine, or one level mapped twice. Held a storey
+        // apart, the prior separated them by P (audit MULTI-08); it says nothing about them.
+        res.warnings.push_back(strprintf(
+            "floors %d and %d are %.2f m apart, less than half of floor_height_prior (%.2f m): no "
+            "height prior between them",
+            a, b, gap, P));
+        continue;
+      }
+      // A tenth of the height apart from what the prior says (or its sigma, if more): the prior
+      // does not describe this building, or a measured height is wrong (audit MULTI-08).
+      if (std::abs(gap - n * P) > std::max(opt.floor_height_sigma, 0.1 * n * P))
+        res.warnings.push_back(strprintf(
+            "floors %d and %d are %.2f m apart, not %g x floor_height_prior (%.2f m): the floors "
+            "are not that high, or a height was measured wrong",
+            a, b, gap, n, n * P));
       Constraint h;
       h.kind = Constraint::Kind::FloorHeightPrior;
       h.label = "floors " + std::to_string(a) + "," + std::to_string(b);
@@ -350,7 +367,7 @@ void add_height_constraints(FusionContext& c) {
       // floor's frame is where its first keyframe was, in a cabin that had not reached the level
       // yet, and the prior between the origins put the floor 2.9 m off and outvoted the
       // barometer's right height (audit MULTI-04).
-      h.dz = n * *opt.floor_height_prior + base_height(c.map, a) - base_height(c.map, b);
+      h.dz = n * P + base_height(c.map, a) - base_height(c.map, b);
       h.sigma = opt.floor_height_sigma;
       cons.push_back(h);
       height_constrained.insert({a, b});

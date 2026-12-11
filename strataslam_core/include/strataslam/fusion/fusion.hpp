@@ -54,7 +54,8 @@ struct FusionOptions {
   std::optional<double> floor_height_prior;
   /// m. The prior is the user's statement that floors are about this far apart. 0.10 m lets it
   /// correct the height bias of a LiDAR climbing a stairwell (~0.2 m) while a barometer (0.05 m) or
-  /// good odometry still dominate it.
+  /// good odometry still dominate it. It also outvotes an elevator's measured height (0.2 m): a
+  /// storey a tenth off the prior is warned about (ADR-0133).
   double floor_height_sigma = 0.10;
   std::vector<AnchorSet> anchors;
   std::vector<CrossFloorMatch> matches;

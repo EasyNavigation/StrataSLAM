@@ -53,6 +53,9 @@
 
 ### Fixed
 
+- `fuse` held two floors less than half a storey apart (a level mapped twice, a mezzanine) a whole storey apart, and
+  said nothing when the measured storey heights were far from `floor_height_prior` (ADR-0133). Such floors get no
+  height prior now, and a storey a tenth off the prior is warned about.
 - A ground robot standing in an elevator cabin rose 0.5 m in one LiDAR scan called Good, and the floors above kept it
   (ADR-0131). With its floor and ceiling barely seen, its base no longer moves along its own z axis between scans;
   on a ramp the climb follows the forward motion.
