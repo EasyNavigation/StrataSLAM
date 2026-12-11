@@ -56,6 +56,9 @@
   keyframe was, in a cabin still below the level. It now holds between the levels, where the robot stands.
 - `strataslam fuse` reported the floors better known than they are (ADR-0115): their covariances counted the
   constraints it had rejected as outliers. They now count what was kept.
+- `strataslam fuse` rejected right transitions that arrive far from the origin of the floor they reach (ADR-0116):
+  the transition's uncertainty, between its keyframes, was used as it is between the floors' origins, where its yaw
+  is a horizontal error of the lever arm. It is now carried there.
 - Two elevator rides with a stop of a few seconds between them, measured by the IMU: the second was dropped and the
   robot left on the floor of the stop (ADR-0112). It now measures from the first one's rest.
 - An elevator ride back down that the barometer read a few tenths of a metre short of the floor it had left opened

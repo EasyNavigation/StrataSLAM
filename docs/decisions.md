@@ -2896,3 +2896,21 @@ uncertainty of what is left, and a floor left with nothing says so (the marginal
 **Tests.** `Fusion.ARejectedConstraintDoesNotNarrowTheUncertainty` (four anchor sets, one 5 m off and rejected: the
 floor's covariance equals that of the three right ones alone; before, smaller).
 
+## ADR-0116 · A transition's uncertainty is carried to the floors' origins
+
+A transition records the relative pose between its last keyframe on the floor left and its first on the floor
+reached, with its covariance there. The fusion's constraint is between the floors' frames,
+`Z = T_fa_kfa * rel * T_fb_kfb^-1`, and it took that covariance as it was. Between the keyframes the yaw's
+uncertainty is a rotation in place; at an origin metres away it is also a horizontal error of the lever arm. Right
+transitions arriving 20 m from the origin were rejected in 27 % of the cases, 50 m away in 67 % (audit 2026-12-08,
+MAT-03).
+
+**Decision.** The covariance is carried with the adjoint: `rel * Exp(d)` gives `Z * Exp(Ad(T_fb_kfb) d)`, so the
+constraint's covariance is `Ad S Ad^T`, the drift `fuse` adds included.
+
+**Consequences.** A transition far from the origin of the floor it reaches weighs less on that floor's horizontal
+position, as it should, and is not rejected for the lever arm. Near the origin nothing changes.
+
+**Tests.** `Fusion.ATransitionsUncertaintyIsCarriedToTheFloorsOrigin` (stairs arriving 50 m from the origin: the
+floor's variance across is that of the transition plus 50^2 times its yaw's; before, without the yaw's).
+

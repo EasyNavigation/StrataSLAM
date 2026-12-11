@@ -328,6 +328,45 @@ TEST(Fusion, TheFloorHeightPriorHoldsBetweenTheLevelsNotTheFrameOrigins) {
   for (const auto& c : r.value().constraints) EXPECT_TRUE(c.accepted) << c.kind << " " << c.label;
 }
 
+// The stairs arrive 50 m from the origin of the floor they reach: the yaw's uncertainty between the
+// keyframes is a horizontal one of 50 m x yaw at that origin (audit MAT-03: left out, right
+// transitions far from the origins were rejected).
+TEST(Fusion, ATransitionsUncertaintyIsCarriedToTheFloorsOrigin) {
+  MapData map;
+  for (int f = 0; f < 2; ++f) {
+    FloorData fd;
+    fd.metadata.id = f;
+    KeyframeRecord kr;
+    kr.id = static_cast<KeyframeId>(10 * f);
+    kr.t = f == 0 ? Vector3d(0, 0, 0) : Vector3d(50, 0, 0);  // floor 1's origin is 50 m behind
+    kr.q = Eigen::Quaterniond::Identity();
+    fd.keyframes.push_back(kr);
+    map.floors.push_back(fd);
+  }
+  TransitionRecord t;
+  t.type = TransitionType::Stairs;
+  t.from = 0;
+  t.to = 1;
+  t.kf_before = 0;
+  t.kf_after = 10;
+  t.relative = std::array<double, 4>{0.0, 0.0, 0.0, 3.0};
+  t.continuous_tracking = true;
+  const double var_yaw = 1e-4, var_xyz = 1e-4;
+  t.covariance = Eigen::Vector4d(var_yaw, var_xyz, var_xyz, var_xyz).asDiagonal();
+  map.transitions.push_back(t);
+  FusionOptions opt;
+  opt.auto_stacking = false;
+  const auto r = fuse(map, opt);
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  // What fuse adds to every transition, then the lever arm of 50 m.
+  const double sy = opt.transition_yaw_drift_per_m * 3.0, sd = opt.transition_drift_per_m * 3.0;
+  const double th = var_yaw + 0.005 * 0.005 + sy * sy, xy = var_xyz + 0.02 * 0.02 + sd * sd;
+  const Eigen::Matrix4d& c = r.value().covariance.at(1);
+  EXPECT_NEAR(c(0, 0), th, 1e-3 * th);
+  EXPECT_NEAR(c(1, 1), xy, 1e-3 * xy);
+  EXPECT_NEAR(c(2, 2), xy + 50.0 * 50.0 * th, 1e-3 * (xy + 2500.0 * th));
+}
+
 TEST(Fusion, AFloorWithoutConstraintsIsReportedNotInvented) {
   Synthetic s;
   s.map.transitions.clear();

@@ -175,6 +175,15 @@ void add_transition_constraints(FusionContext& c) {
           c.cov(1, 1) += sd * sd;
           c.cov(2, 2) += sd * sd;
         }
+        // That is the uncertainty of the relative pose between the keyframes; the constraint is
+        // between the floors' frames, Z = T_fa_kfa * rel * T_fb_kfb^-1, and rel * Exp(d) gives
+        // Z * Exp(Ad(T_fb_kfb) d). A keyframe far from its floor's origin turns the yaw's
+        // uncertainty into a horizontal one there: left out, 27 % of right transitions 20 m away
+        // and 67 % 50 m away were rejected (audit MAT-03).
+        {
+          const Eigen::Matrix4d Ad = keyframe_pose4(*kb).AdjointMap();
+          c.cov = Ad * c.cov * Ad.transpose();
+        }
         c.has_relative = true;
         if (t.type == TransitionType::Elevator && t.delta_z) {
           // The height of an elevator comes from the barometer/IMU: its own factor, and the
