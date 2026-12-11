@@ -627,7 +627,12 @@ void collect_results(FusionContext& c, const FusionGraph& g, const gtsam::Values
     res.constraints.push_back(r);
   }
   try {
-    gtsam::Marginals marg(graph, result);
+    // The uncertainty of what was kept: a constraint GNC rejected is no information, and counted
+    // it made the floors look better known than they are (audit MAT-07).
+    gtsam::NonlinearFactorGraph kept;
+    for (size_t i = 0; i < graph.size(); ++i)
+      if (weights(static_cast<Eigen::Index>(i)) > 0.5) kept.add(graph.at(i));
+    gtsam::Marginals marg(kept, result);
     for (FloorId f : floors) {
       const Eigen::Matrix4d c4 = marg.marginalCovariance(key_of(f));
       res.covariance[f] = c4;

@@ -254,6 +254,40 @@ TEST(Fusion, GncRejectsAFalseFiveMeterConstraintAmongThreeCorrectOnes) {
   EXPECT_EQ(rejected, 1);
 }
 
+// A constraint GNC rejected is no information: the floors are as uncertain as without it (audit
+// MAT-07: the marginals counted it).
+TEST(Fusion, ARejectedConstraintDoesNotNarrowTheUncertainty) {
+  Synthetic s;
+  s.map.transitions.clear();
+  s.map.floors.resize(2);
+  const Pose4 X1 = s.truth.at(1);
+  const auto options = [&X1](bool with_false) {
+    FusionOptions opt;
+    opt.floor_height_prior = 3.0;
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<double> u(-6, 6);
+    for (int i = 0; i < 4; ++i) {
+      AnchorSet a;
+      a.name = "door" + std::to_string(i);
+      for (int k = 0; k < 4; ++k) {
+        const Vector3d w(u(rng), u(rng), 1.0 + k * 0.4);
+        Vector3d p1 = X1.inverse().act(w + Vector3d(0, 0, 3.0));
+        if (i == 3) p1 += Vector3d(5.0, 0.0, 0.0);  // the false constraint
+        a.points[0].push_back(w);
+        a.points[1].push_back(p1);
+      }
+      if (i < 3 || with_false) opt.anchors.push_back(a);
+    }
+    return opt;
+  };
+  const auto with_false = fuse(s.map, options(true));
+  const auto without = fuse(s.map, options(false));
+  ASSERT_TRUE(with_false.ok() && without.ok());
+  const Eigen::Matrix4d a = with_false.value().covariance.at(1),
+                        b = without.value().covariance.at(1);
+  for (int i = 0; i < 4; ++i) EXPECT_NEAR(a(i, i), b(i, i), 1e-3 * b(i, i)) << i;
+}
+
 // A floor reached by elevator whose frame began in the cabin before it reached the level: its first
 // keyframe at the frame's origin, the rest 2.9 m up, on the level. The floor height prior holds
 // between the levels: the floor stays where the barometer put it, 0.1 m above the first one's

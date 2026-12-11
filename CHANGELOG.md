@@ -54,6 +54,8 @@
 - `strataslam fuse --floor-height-prior` put a floor reached by elevator 2.9 m off and rejected the barometer's right
   height (ADR-0114): the prior held between the floors' frame origins, and a floor's frame begins where its first
   keyframe was, in a cabin still below the level. It now holds between the levels, where the robot stands.
+- `strataslam fuse` reported the floors better known than they are (ADR-0115): their covariances counted the
+  constraints it had rejected as outliers. They now count what was kept.
 - Two elevator rides with a stop of a few seconds between them, measured by the IMU: the second was dropped and the
   robot left on the floor of the stop (ADR-0112). It now measures from the first one's rest.
 - An elevator ride back down that the barometer read a few tenths of a metre short of the floor it had left opened

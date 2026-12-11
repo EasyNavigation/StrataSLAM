@@ -2882,3 +2882,17 @@ or the IMU put them.
 **Tests.** `Fusion.TheFloorHeightPriorHoldsBetweenTheLevelsNotTheFrameOrigins` (a floor whose frame begins 2.9 m
 under its level: it stays where the barometer puts it and every constraint is accepted; before, 2.9 m off).
 
+## ADR-0115 · The fusion's covariances count only the constraints it kept
+
+`fuse` rejects wrong constraints with GNC (a truncated loss) and reports each floor's covariance from the marginals
+of the graph. The marginals were computed over the whole graph: a rejected constraint, no information at all,
+narrowed them as much as a right one (audit 2026-12-08, MAT-07).
+
+**Decision.** The marginals are computed over the factors GNC kept (weight over 0.5).
+
+**Consequences.** With nothing rejected nothing changes. A floor whose constraints were rejected reports the
+uncertainty of what is left, and a floor left with nothing says so (the marginals are unavailable).
+
+**Tests.** `Fusion.ARejectedConstraintDoesNotNarrowTheUncertainty` (four anchor sets, one 5 m off and rejected: the
+floor's covariance equals that of the three right ones alone; before, smaller).
+
