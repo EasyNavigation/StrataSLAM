@@ -56,6 +56,11 @@
 - A ground robot standing in an elevator cabin rose 0.5 m in one LiDAR scan called Good, and the floors above kept it
   (ADR-0131). With its floor and ceiling barely seen, its base no longer moves along its own z axis between scans;
   on a ramp the climb follows the forward motion.
+- On a stair landing the LiDAR height slid down 1 m within ADR-0061's bound (ADR-0132). With an IMU, a scan that does
+  not observe the vertical takes its height from the accelerometer, fitted to the last second of scans that did, for
+  up to 3 s. In an elevator cabin whose scan does not observe the vertical the height is held: it drifted up to 0.3 m
+  over a ride and placed the next floor that much off. Storeys climbed by the stairs still read about 0.2 m short in
+  the simulator (see the ADR).
 - In `mode: single` or `planar`, the IMU samples kept for the floor manager were never taken and grew by 39 MB an hour
   (ADR-0128). They are kept only where the floor manager takes them, and 10 minutes at most.
 - A robot's odometry that started after the node's first pose left `odom -> base` with two publishers, the node's and

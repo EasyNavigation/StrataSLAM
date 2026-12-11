@@ -977,6 +977,24 @@ struct SlamSystem::Impl {
                        *density, cfg.sensors.imu.noise.accel_noise_density, kRideS, sigma));
   }
 
+  /// The base's acceleration along up, gravity taken out, averaged over the IMU samples in
+  /// (from, to]: the LiDAR frontend's vertical between two scans (ADR-0132). None without samples
+  /// or before the IMU's gravity can be trusted.
+  std::optional<double> vertical_accel_between(Timestamp from, Timestamp to) const {
+    const auto up = gravity.up();
+    if (!up || to <= from) return std::nullopt;
+    const Eigen::Matrix3d R_bi = ext.T_base_imu.rotation().matrix();
+    double sum = 0;
+    size_t n = 0;
+    for (auto it = imu_buf.rbegin(); it != imu_buf.rend() && it->stamp > from; ++it) {
+      if (it->stamp > to) continue;
+      sum += (R_bi * it->accel).dot(*up) - kStandardGravity;
+      ++n;
+    }
+    if (n == 0) return std::nullopt;
+    return sum / static_cast<double>(n);
+  }
+
   std::optional<double> take_vertical_accel() {
     if (!cfg.sensors.imu.floor_changes)
       imu_since_update.clear();  // the IMU gives the attitude only
@@ -2744,6 +2762,10 @@ void SlamSystem::add_lidar(const LidarScan& given) {
   if (!s.planar() && s.imu_trusted && s.imu_fresh(scan.stamp)) {
     f.up_base = s.gravity.up();
     f.up_tilt_only = s.cfg.robot.platform == Platform::Ground && !s.imu_learned;
+    // The IMU's vertical, for the scans whose height the registration does not hold (ADR-0132);
+    // a ground robot's base keeps to its floor (ADR-0131).
+    if (s.cfg.robot.platform != Platform::Ground && s.last_pose)
+      f.vertical_accel = s.vertical_accel_between(s.last_pose_stamp, scan.stamp);
   }
   // The gyroscope's turn since the last pose, its heading drift (measured against the odometry out
   // of confined spaces) taken out: the rotation of a scan in an elevator cabin, where the
@@ -2784,11 +2806,11 @@ void SlamSystem::add_lidar(const LidarScan& given) {
         LogLevel::Debug,
         strprintf(
             "scan t=%.2f pts=%zu valid=%d inl=%d fit=%.3f eig=%.4f facing_t=%.0f facing_r=%.0f "
-            "up=%.0f state=%d yaw=%.2f z=%.3f",
+            "up=%.0f imu_h=%d conf=%d state=%d yaw=%.2f z=%.3f",
             scan.stamp * 1e-9, scan.points.size(), r.valid, r.quality.inliers, r.quality.fitness,
             r.quality.min_eigenvalue, r.quality.translation_facing, r.quality.rotation_facing,
-            r.quality.up_facing, int(r.quality.state),
-            r.valid ? r.T_odom_base.rotation().yaw() * 180.0 / M_PI : 0.0,
+            r.quality.up_facing, int(r.quality.height_from_imu), int(r.confined),
+            int(r.quality.state), r.valid ? r.T_odom_base.rotation().yaw() * 180.0 / M_PI : 0.0,
             r.valid ? r.T_odom_base.z() : 0.0));
   if (!r.valid) {
     s.handle_lost(scan.stamp);

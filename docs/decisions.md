@@ -3262,3 +3262,49 @@ view, that the registration places 0.2 m higher. Without the rule the base rises
 forward on a 5° slope rises 0.026 m with the rule.
 `LidarFrontend.AGroundRobotSeeingItsFloorKeepsTheRegistrationsHeight`: in a room, its floor in view, a 0.05 m rise
 the registration sees stands.
+
+## ADR-0132 · A scan that does not observe the vertical takes its height from the IMU
+
+On a stair landing the scans see the walls of the stairwell and little that faces the vertical. In S11 the height
+then slid down about 1 m over 20 Degraded scans, each step under ADR-0061's bound (30 m/s², 0.3 m a scan at
+10 Hz), and the next flight climbed it back when the steps came into view (audit 2026-12-08, ORQ-02;
+`strataslam_probe_lidar` on the frontend alone). Scans called Good wander too: on a landing with 40 to 100 points
+facing up, the height moved by ±0.1 m. `pin_degenerate` keeps the constant-velocity prediction along the weak
+direction, and it diverged where a flight starts or ends (ADR-0012).
+
+**Decision.** When the IMU is trusted, the pipeline gives the LiDAR frontend the base's acceleration along up,
+gravity taken out, averaged over the samples since its last pose. Ground robots are left out: ADR-0131 holds their
+height. The frontend carries the accelerometer's double integral P(t) from scan to scan, its offset taken out (its
+mean along up out of confined spaces, over 30 s). Over the last second of scans that observe the vertical (at least
+`vertical_facing` points facing the base's z axis), the registered heights are fitted to z = c + v (t - t0) + P(t).
+A scan that does not observe it takes that fit's height, for up to `imu_vertical_carry_s` (3 s) after the last scan
+that did. The fit's velocity follows a flight's start and end, which the accelerometer measures. A first version
+pulled a velocity a fifth of the way to each Good scan's; on a stair step the accelerometer's 0.7 m/s jumps landed
+in the scan before, and it entered a landing at 0.85 m/s instead of 0.735. In a confined space nothing is carried:
+the LiDAR measures against the cabin, and the floor manager counts the ride (ADR-0070). There, when the scan does
+not observe the vertical either (its floor and ceiling within the LiDAR's minimum range), the base's height is held
+(`confined_holds_height`): the cabin moves with the base. In S11 the registration's height drifted in the cabin by
+0.10 m without the IMU and by 0.33 m with it, and the floor reached by the elevator was placed that much off (its
+fused 4-DoF error 0.110 m, over the scenario's 0.10 m). Held, it is 0.079 m with the IMU as without it, and the
+live map's height error of that floor 0.12 m instead of 0.37 m. Ground robots are held by ADR-0131 already.
+
+**Consequences.** S11 and S15, seeds 1001-1005: the ATE of S11 fell from 0.068 to 0.033 m (mean); S15's stayed at
+0.05 m. The storeys' heights did not change: every storey still reads about 0.2 m short, climbing and descending.
+That shortfall is not the landings'. Two causes were found and neither is fixed here. Arriving on a floor by the
+stairs, the scan's floor is registered onto the underside of the same slab, seen from below while climbing (the
+simulator's slab is 0.2 m thick). A map that tells a surface's two faces apart (normals oriented to the sensor,
+opposite-facing pairs rejected) recovered 0.06 m of it in S11 but made S15 worse (two of five seeds failed), and was
+not kept. On the steps themselves each flight reads about 7 % short, the nearest-neighbour bias of a registration on
+a repeated sawtooth. A filter that blends the IMU into every scan's height reached 2.91 m of 3.0 in S11, but it put
+the elevator rides the IMU feels into the odometry, which the floor manager counts already; it would need to know
+when a ride is under way. Over 3 s an accelerometer offset of 0.02 m/s² that the 30 s mean has not taken out yet
+moves the height by 0.09 m. Without an IMU, ADR-0061's bound acts as before. Over 320 runs (S01-S17 but S04, seeds
+1001-1020) 298 pass against 297 without it: the same failures but S11/1001, whose floor reached by the elevator
+stood 1.37 m too high. S11's ATE fell from 0.064 to 0.030 m (mean), S15's went from 0.047 to 0.050 m, and no other
+scenario changed. The recordings at hand (Summit, NUFR-M3F ISEC) are of ground robots, which this ADR leaves out.
+
+**Tests.** `LidarFrontend.InACabinThatDoesNotObserveTheVerticalTheHeightIsHeld`: the scans of a cabin's walls, a
+handrail and a light say the sensor rose 0.1 m; held, the height stays and the horizontal motion is the
+registration's. `LidarFrontend.AWeakVerticalTakesItsHeightFromTheImu`: a sensor climbs a shaft at 0.5 m/s. After ten
+scans that see its floor and ceiling, five show only the walls and a small box, where they stood at the tenth.
+Without the IMU the height stops at 0.42 m. With an IMU that says the climb went on, it reaches 0.70 m.

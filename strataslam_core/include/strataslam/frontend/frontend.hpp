@@ -30,6 +30,8 @@ struct TrackingQuality {
   /// LiDAR: how many points of the scan face the base's z axis within 60 deg (|n . z| > 0.5): the
   /// floor and the ceiling a ground robot's height is registered on (ADR-0131).
   double up_facing = 1e9;
+  /// LiDAR: the scan did not observe the vertical and its height is the IMU's (ADR-0132).
+  bool height_from_imu = false;
 };
 
 /// One synchronized input for a frontend. Pointers are valid during `process` only.
@@ -47,6 +49,10 @@ struct SensorFrame {
   /// What the base turned since the frontend's last pose, by the gyroscope (in the base frame at
   /// that pose, its heading drift taken out), when the IMU is trusted and covers both stamps.
   std::optional<gtsam::Rot3> gyro_delta;
+  /// m/s^2. The base's acceleration along up, gravity taken out, averaged over the IMU samples
+  /// since the frontend's last pose, when the IMU is trusted. Not given for a ground robot: its
+  /// base does not leave its floor, and in a cabin the IMU feels the ride.
+  std::optional<double> vertical_accel;
 };
 
 struct FrontendResult {

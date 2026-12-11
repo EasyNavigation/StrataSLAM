@@ -996,7 +996,97 @@ std::vector<Vector3f> shaft(bool ends) {
   return pts;
 }
 
+/// The height the frontend gives a sensor going up the shaft at 0.5 m/s, 0.05 m a scan: ten scans
+/// with the ledges in view, then five with the walls and the small box alone, which the scans show
+/// where they were at the tenth (a registration weak along the vertical stopped there).
+/// `vertical_accel`: the IMU's (0: the climb goes on), or none.
+double height_after_a_weak_stretch(std::optional<double> vertical_accel, TrackingState* state,
+                                   double carry_s = 3.0) {
+  LidarFrontendConfig cfg;
+  cfg.vertical_facing = 100;  // the shaft's ends: 140 points face the vertical, its box 20
+  cfg.imu_vertical_carry_s = carry_s;
+  LidarFrontend fe{cfg};
+  LidarScan scan;
+  SensorFrame f;
+  f.lidar = &scan;
+  f.vertical_accel = vertical_accel;
+  const auto good = shaft(true), weak = shaft(false);
+  FrontendResult r;
+  for (int i = 0; i < 15; ++i) {
+    const double z = 0.05 * std::min(i, 9);
+    scan.points = transform_points(i < 10 ? good : weak,
+                                   gtsam::Pose3(gtsam::Rot3(), Vector3d(0, 0, -z)).matrix());
+    scan.stamp = f.stamp = 1'000'000'000LL + i * 100'000'000LL;
+    r = fe.process(f);
+    EXPECT_TRUE(r.valid);
+  }
+  *state = r.quality.state;
+  return r.T_odom_base.z();
+}
+
 }  // namespace
+
+// ORQ-02 (ADR-0132): on a stair landing the registration, weak along the vertical, slid 1 m in 20
+// scans, each step within ADR-0061's bound. With the IMU's vertical acceleration, a scan that does
+// not observe the vertical takes the height of the scans that did, carried by the accelerometer.
+TEST(LidarFrontend, AWeakVerticalTakesItsHeightFromTheImu) {
+  TrackingState state;
+  const double free = height_after_a_weak_stretch(std::nullopt, &state);
+  ASSERT_EQ(state, TrackingState::Degraded);
+  ASSERT_NEAR(free, 0.45, 0.05);  // without the IMU the registration's stop stands (0.42)
+  const double held = height_after_a_weak_stretch(0.0, &state);
+  EXPECT_NEAR(held, 0.70, 0.03);  // the IMU says the climb went on
+}
+
+// Past `imu_vertical_carry_s` after the last scan that observed the vertical, the height is the
+// registration's again: an accelerometer offset grows quadratically with time.
+TEST(LidarFrontend, PastTheCarryTheHeightIsTheRegistrationsAgain) {
+  TrackingState state;
+  const double free = height_after_a_weak_stretch(std::nullopt, &state);
+  const double back = height_after_a_weak_stretch(0.0, &state, 0.25);
+  EXPECT_NEAR(back, free, 0.05);
+}
+
+// In an elevator cabin the scan barely observes the vertical and the IMU feels the ride: the
+// registration's height drifted 0.1 to 0.3 m over a ride, and the next floor was placed that much
+// off. The cabin moves with the base: its height is held (ADR-0132), its horizontal motion is the
+// registration's.
+TEST(LidarFrontend, InACabinThatDoesNotObserveTheVerticalTheHeightIsHeld) {
+  // Its floor and ceiling within the minimum range: the walls, a handrail and a light's top.
+  std::vector<Vector3f> walls =
+      sample_room({-0.8, -0.7, -1.2}, {0.8, 0.7, 1.2}, 400, 3,
+                  {{{0.7, -0.5, -0.3}, {0.8, 0.5, -0.25}}, {{-0.5, -0.4, 0.9}, {0.5, 0.4, 1.0}}});
+  walls.erase(std::remove_if(walls.begin(), walls.end(),
+                             [](const Vector3f& p) { return std::abs(p.z()) > 1.15f; }),
+              walls.end());
+  const gtsam::Pose3 moved(gtsam::Rot3(), gtsam::Point3(0.1, 0.0, 0.1));
+  const auto after = [&](bool hold) {
+    LidarFrontendConfig c;
+    c.scan_voxel = 0.2;       // a cabin's walls alone
+    c.min_facing_points = 5;  // the light holds the vertical, registered
+    c.confined_holds_height = hold;
+    LidarFrontend fe{c};
+    LidarScan scan;
+    SensorFrame f;
+    f.lidar = &scan;
+    scan.points = walls;
+    scan.stamp = f.stamp = 1'000'000'000LL;
+    EXPECT_TRUE(fe.process(f).valid);
+    scan.points = transform_points(walls, moved.inverse().matrix());
+    scan.stamp = f.stamp = 1'100'000'000LL;
+    f.gyro_delta = gtsam::Rot3();  // in a cabin the rotation is the gyroscope's
+    const FrontendResult r = fe.process(f);
+    EXPECT_TRUE(r.valid);
+    EXPECT_TRUE(r.confined);
+    return r.T_odom_base;
+  };
+  const gtsam::Pose3 free = after(false);
+  ASSERT_NEAR(free.z(), 0.1, 0.03);  // without the hold the registration's rise stands
+  const gtsam::Pose3 held = after(true);
+  EXPECT_NEAR(held.z(), 0.0, 1e-6);
+  EXPECT_NEAR(held.x(), free.x(), 1e-6);
+  EXPECT_NEAR(held.y(), free.y(), 1e-6);
+}
 
 namespace {
 

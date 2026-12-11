@@ -302,6 +302,42 @@ struct LidarFrontend::Impl {
   bool confined = false;        // the last scan saw a confined space (kept across restarts)
   Timestamp left_confined = 0;  // when the scans last came out of a confined space
   std::optional<OdomMeasurement> last_ext;  // the robot's odometry at the previous scan
+  // The IMU's vertical (ADR-0132): the accelerometer's integral and double integral along up (from
+  // an arbitrary start), its mean along up out of confined spaces (its offset: over minutes a
+  // body's vertical acceleration averages out), the stamp they were carried to (0: not carried),
+  // and the scans of the last second that observed the vertical: height and double integral.
+  double imu_v = 0.0, imu_p = 0.0, az_offset = 0.0;
+  Timestamp imu_stamp = 0;
+  struct VerticalSample {
+    Timestamp t;
+    double z, p;
+  };
+  std::deque<VerticalSample> vwin;
+
+  /// The window spans enough of the last second, and its last scan is recent enough.
+  bool vertical_fit_ok(Timestamp t) const {
+    constexpr Timestamp kMinSpan = 300'000'000;
+    return vwin.size() >= 3 && vwin.back().t - vwin.front().t >= kMinSpan &&
+           (t - vwin.back().t) * 1e-9 <= cfg.imu_vertical_carry_s;
+  }
+
+  /// The height at `t` from the window's fit of z - P(t) = c + v (t - t0), P carried to `t`.
+  double vertical_fit(Timestamp t) const {
+    const Timestamp t0 = vwin.front().t;
+    double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (const auto& w : vwin) {
+      const double x = (w.t - t0) * 1e-9, y = w.z - w.p;
+      n += 1;
+      sx += x;
+      sy += y;
+      sxx += x * x;
+      sxy += x * y;
+    }
+    const double den = n * sxx - sx * sx;
+    const double v = den > 0 ? (n * sxy - sx * sy) / den : 0.0;
+    const double c = (sy - v * sx) / n;
+    return c + v * (t - t0) * 1e-9 + imu_p;
+  }
 
   /// The registration lost the scan, or slid where the robot's odometry says it could not have
   /// gone: the pose follows the odometry (degraded, so the backend weighs it less) and no tracking
@@ -320,6 +356,7 @@ struct LidarFrontend::Impl {
     T_odom_base = new_base;
     last_stamp = stamp;
     lost_count = 0;
+    vwin.clear();  // a pose the registration did not give
     if (restart_pts) {
       const gtsam::Pose3 T_ol = new_base * T_base_lidar;
       const gtsam::Pose3 rel = last_keyframe_pose.between(T_ol);
@@ -380,6 +417,8 @@ void LidarFrontend::reset(const gtsam::Pose3& T_init) {
   s.recent.clear();
   s.recent.push_back(T_init);
   s.lost_count = 0;
+  s.vwin.clear();
+  s.imu_stamp = 0;
   s.last_quality = TrackingQuality();
   s.last_kf_cloud.clear();
 }
@@ -1018,6 +1057,43 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
                             Eigen::Vector3d(s.T_odom_base.translation() + d - axis * axis.dot(d)));
     T_ol = new_base * s.T_base_lidar;
   }
+  if (frame.vertical_accel && s.imu_stamp > 0 && frame.stamp > s.imu_stamp && !res.confined) {
+    // The IMU's vertical (ADR-0132). The accelerometer's double integral P(t) is carried from scan
+    // to scan; over the last second of scans that observe the vertical, the registered heights fit
+    // z = c + v (t - t0) + P(t). A scan that does not observe it (fewer than `vertical_facing`
+    // points face the base's z axis: a stair landing, a flight whose steps are half seen) takes
+    // that fit's height, for up to `imu_vertical_carry_s` after the last that did.
+    constexpr double kOffsetS = 30.0;  // s: the accelerometer's offset, averaged over this long
+    constexpr Timestamp kWindow = 1'000'000'000;
+    const double dt = (frame.stamp - s.imu_stamp) * 1e-9;
+    const double a = *frame.vertical_accel - s.az_offset;
+    s.az_offset += (*frame.vertical_accel - s.az_offset) * std::min(1.0, dt / kOffsetS);
+    s.imu_p += s.imu_v * dt + 0.5 * a * dt * dt;
+    s.imu_v += a * dt;
+    const bool observed = q.up_facing >= s.cfg.vertical_facing;
+    if (!observed && s.vertical_fit_ok(frame.stamp)) {
+      const double z_imu = s.vertical_fit(frame.stamp);
+      new_base =
+          gtsam::Pose3(new_base.rotation(), Eigen::Vector3d(new_base.x(), new_base.y(), z_imu));
+      T_ol = new_base * s.T_base_lidar;
+      res.quality.height_from_imu = true;
+    }
+    if (observed) {
+      s.vwin.push_back({frame.stamp, new_base.z(), s.imu_p});
+      while (frame.stamp - s.vwin.front().t > kWindow) s.vwin.pop_front();
+    }
+  } else {
+    s.vwin.clear();  // no IMU, a cabin (the IMU feels the ride), or a gap: start again
+  }
+  if (s.cfg.confined_holds_height && res.confined && !s.cfg.ground_contact &&
+      q.up_facing < s.cfg.vertical_facing) {
+    // A cabin that does not observe the vertical: it moves with the base (ADR-0132; a ground
+    // robot's base is held along its own axis above).
+    new_base = gtsam::Pose3(new_base.rotation(),
+                            Eigen::Vector3d(new_base.x(), new_base.y(), s.T_odom_base.z()));
+    T_ol = new_base * s.T_base_lidar;
+  }
+  s.imu_stamp = frame.vertical_accel ? frame.stamp : 0;
   res.delta = s.T_odom_base.between(new_base);
   s.recent.push_back(new_base);
   if (s.recent.size() > 4) s.recent.pop_front();

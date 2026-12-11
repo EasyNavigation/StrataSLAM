@@ -36,9 +36,20 @@ struct LidarFrontendConfig {
   double max_acceleration = 30.0;
   /// A scan observes the base's vertical when at least this many of its points face the base's z
   /// axis within 60 deg (`TrackingQuality::up_facing`): its floor and ceiling. Below it, a ground
-  /// robot's height is held (ADR-0131). A floor in view gives 400 to 900; an elevator cabin or a
-  /// stair landing 20 to 100.
+  /// robot's height is held (ADR-0131) and, with the IMU, another's is the accelerometer's
+  /// (ADR-0132). A floor in view gives 400 to 900; an elevator cabin or a stair landing 20 to 100.
   double vertical_facing = 200;
+  /// s. With the IMU's vertical acceleration (`SensorFrame::vertical_accel`), for how long after
+  /// the last scan that observed the vertical (out of confined spaces) a scan that does not takes
+  /// its height from the IMU (ADR-0132): the last second of observed heights against the
+  /// accelerometer's double integral, extrapolated by it. On a stair landing the registration
+  /// slid down 1 m in 20 scans, each within `max_acceleration`. 0 = never.
+  double imu_vertical_carry_s = 3.0;
+  /// In a confined space (an elevator cabin) whose scan does not observe the vertical, the base's
+  /// height is held (ADR-0132): the cabin moves with it, the IMU feels the ride, and the ride is
+  /// the floor manager's. The registration's height there drifted 0.1 to 0.3 m over a ride, and the
+  /// next floor was placed that much off.
+  bool confined_holds_height = true;
   /// A translation or rotation fewer points than this observe (TrackingQuality's
   /// `translation_facing`, `rotation_facing`) is not observed: the scan's motion along it is the
   /// prediction's, the robot's odometry or the gyroscope when there is one (ADR-0103). A
