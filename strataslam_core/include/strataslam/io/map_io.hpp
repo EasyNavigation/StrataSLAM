@@ -2,6 +2,7 @@
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -108,9 +109,17 @@ struct MapData {
   }
 };
 
+namespace detail {
+/// For tests: called by `write_map` once the new map is written and flushed, before it takes the
+/// old one's place.
+extern std::function<void()> write_map_before_swap;
+}  // namespace detail
+
 /// Writes `map` into `dir` (created if needed). Floor ids must be >= 0 and unique. When every
 /// floor with a cloud has a `placement`, also `global_cloud.pcd`: the floor clouds placed by it,
-/// the building as the live view shows it at the end of the run.
+/// the building as the live view shows it at the end of the run. The map replaces a map already
+/// in `dir` whole, or not at all (files of the user's there are kept); a directory that is not
+/// empty and holds no map is refused.
 Result<void> write_map(const std::string& dir, const MapData& map);
 /// The floor clouds of `map` in the frame of its lowest floor, each placed by its `placement`;
 /// nullopt when a floor with a cloud has none (a map written before the field).

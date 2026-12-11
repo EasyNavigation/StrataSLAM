@@ -2972,3 +2972,29 @@ begin on their level are judged as before.
 
 **Tests.** `Fusion.FloorsWhoseFrameOriginsAreCloseButNotTheirLevelsAreNoCandidates` (origins 0.1 m apart, levels
 3 m: no candidate, no warning; before, listed).
+
+## ADR-0120 · A map is written beside its directory and put in its place whole
+
+`write_map` wrote into the map directory in place, file by file, and removed only the global cloud. A map saved
+where another was (a fixed `output.map_dir`, two saves within a second, a map saved again after `strataslam fuse`)
+kept the other's floors, keyframe clouds and `fused/` folder; the readers took them as part of the new map, and the
+export and the viewer used the old fusion (audit 2026-12-08, ARQ-01: a 2-floor map written over a 3-floor one read
+back with the third floor and 176 orphan clouds). The old `manifest.yaml` stayed while the new map was written, so
+a run killed then left a mix that looked complete.
+
+**Decision.** The map is written whole into a hidden directory beside its own (`.<name>.writing-<pid>-<n>`), the
+file system is flushed (`syncfs`), and the new directory takes the old one's place in one step
+(`renameat2(RENAME_EXCHANGE)`; on a file system without it, the old one is moved aside first). The old map is then
+removed. Files in the old directory that are not the map's (a user's anchors, notes) are copied into the new one
+first. A directory that is not empty and holds no `manifest.yaml` is refused rather than written into. A hidden
+directory left by a run killed while it wrote is removed by the next write.
+
+**Consequences.** A map directory always holds one map, the last one saved whole. Saving costs a flush of the file
+system and, when a map is replaced, the removal of the old one. A map directory pointed at a folder with other
+contents now fails to save, with a message, instead of mixing the map into it.
+
+**Tests.** `MapIo.ASavedMapReplacesTheOneInItsDirectoryWhole` (a 1-floor map over a 2-floor one with a `fused/`
+folder and a user's file: reads back as the new map, without the second floor or `fused/`, with the user's file;
+before, the old floor and folder stayed); `MapIo.AMapWhoseWritingFailsLeavesTheOneBefore` (a write that fails before
+the swap leaves the old map, and no hidden directory); `MapIo.ADirectoryThatHoldsNoMapIsNotOverwritten`.
+

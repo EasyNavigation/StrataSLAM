@@ -1,7 +1,11 @@
 # Map data format (version 1)
 
 Open and versioned; readable without StrataSLAM. `manifest.yaml` is written last, so its presence
-marks a complete map. Readers reject any `format_version` other than 1.
+marks a complete map. Readers reject any `format_version` other than 1. A map is written whole into a hidden
+directory beside its own (`.<name>.writing-<pid>-<n>`), flushed to the disk, and then put in its place: a map saved
+again replaces the one there whole (its floors, clouds and `fused/` folder go with it; other files are kept), and a
+run killed while it writes leaves the map saved before. A directory that is not empty and holds no map is not
+written into.
 
 ```
 <map_dir>/

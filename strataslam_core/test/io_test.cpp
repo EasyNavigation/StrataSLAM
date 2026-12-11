@@ -2,7 +2,9 @@
 
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <random>
+#include <stdexcept>
 
 #include "strataslam/common/version.hpp"
 #include "strataslam/io/map_io.hpp"
@@ -130,6 +132,71 @@ TEST(MapIo, FullRoundTripIsExact) {
   const auto r = read_map(dir.str() + "/map");
   ASSERT_TRUE(r.ok()) << r.error().message;
   EXPECT_TRUE(r.value() == original);
+}
+
+namespace {
+/// Hidden directories a write left beside `dir`.
+int leftovers(const fs::path& parent) {
+  int n = 0;
+  for (const auto& e : fs::directory_iterator(parent))
+    n += e.path().filename().string().rfind('.', 0) == 0;
+  return n;
+}
+}  // namespace
+
+// A map saved where another was replaces it whole: none of the other's floors, clouds or fusion
+// stays to be read as part of it (audit ARQ-01), and a file of the user's there is kept.
+TEST(MapIo, ASavedMapReplacesTheOneInItsDirectoryWhole) {
+  TempDir dir;
+  const fs::path map_dir = dir.path() / "map";
+  ASSERT_TRUE(write_map(map_dir.string(), make_map(7)).ok());
+  fs::create_directories(map_dir / "fused");
+  std::ofstream(map_dir / "fused" / "floor_transforms.yaml") << "stale\n";
+  std::ofstream(map_dir / "anchors.yaml") << "anchors: []\n";
+  MapData smaller = make_map(8);
+  smaller.floors.pop_back();
+  smaller.transitions.clear();
+  const auto w = write_map(map_dir.string(), smaller);
+  ASSERT_TRUE(w.ok()) << w.error().message;
+  const auto r = read_map(map_dir.string());
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_TRUE(r.value() == smaller);
+  EXPECT_FALSE(fs::exists(map_dir / "floor_001"));
+  EXPECT_FALSE(fs::exists(map_dir / "fused"));
+  EXPECT_TRUE(fs::exists(map_dir / "anchors.yaml"));
+  EXPECT_EQ(leftovers(dir.path()), 0);
+}
+
+// A write that fails before the new map is in place (a run killed while it writes) leaves the map
+// saved before as it was.
+TEST(MapIo, AMapWhoseWritingFailsLeavesTheOneBefore) {
+  TempDir dir;
+  const fs::path map_dir = dir.path() / "map";
+  const MapData before = make_map(7);
+  ASSERT_TRUE(write_map(map_dir.string(), before).ok());
+  detail::write_map_before_swap = [] { throw std::runtime_error("killed"); };
+  const auto w = write_map(map_dir.string(), make_map(8));
+  detail::write_map_before_swap = nullptr;
+  EXPECT_FALSE(w.ok());
+  const auto r = read_map(map_dir.string());
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_TRUE(r.value() == before);
+  EXPECT_EQ(leftovers(dir.path()), 0);
+  // What a killed run leaves behind is cleared by the next write.
+  fs::create_directories(dir.path() / ".map.writing-1-0" / "floor_000");
+  ASSERT_TRUE(write_map(map_dir.string(), make_map(8)).ok());
+  EXPECT_EQ(leftovers(dir.path()), 0);
+}
+
+// A directory that holds something else is not a map to replace.
+TEST(MapIo, ADirectoryThatHoldsNoMapIsNotOverwritten) {
+  TempDir dir;
+  std::ofstream(dir.path() / "notes.txt") << "mine\n";
+  const auto w = write_map(dir.str(), make_map(7));
+  ASSERT_FALSE(w.ok());
+  EXPECT_NE(w.error().message.find("not a map"), std::string::npos) << w.error().message;
+  EXPECT_TRUE(fs::exists(dir.path() / "notes.txt"));
+  EXPECT_FALSE(fs::exists(dir.path() / "manifest.yaml"));
 }
 
 TEST(MapIo, LayoutMatchesSpec) {

@@ -69,6 +69,10 @@
 - `strataslam fuse` said two floors a storey apart "could be the same level" when one was reached by elevator
   (ADR-0119): it compared the heights of their frame origins, and the frame of a floor reached by elevator begins in
   the cabin, at the height of the floor left. It now compares their levels.
+- A map saved where another was kept the other's floors, clouds and `fused/` folder, read back as part of it, and a
+  run killed while it saved left half a map under the old manifest (ADR-0120). A map is now written into a hidden
+  directory beside its own, flushed, and put in its place whole; files of the user's in it are kept, and a
+  directory that holds something else is not written into.
 - Two elevator rides with a stop of a few seconds between them, measured by the IMU: the second was dropped and the
   robot left on the floor of the stop (ADR-0112). It now measures from the first one's rest.
 - An elevator ride back down that the barometer read a few tenths of a metre short of the floor it had left opened

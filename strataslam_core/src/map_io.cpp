@@ -1,11 +1,18 @@
 #include "strataslam/io/map_io.hpp"
 
+#include <fcntl.h>
+#include <unistd.h>
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
+#include <atomic>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -407,51 +414,119 @@ FloorData read_floor(const fs::path& dir) {
 
 }  // namespace
 
-Result<void> write_map(const std::string& dir, const MapData& map) {
-  try {
-    if (map.format_version != kMapFormatVersion) {
-      return Error{"cannot write format version " + std::to_string(map.format_version)};
-    }
-    std::set<FloorId> seen;
-    for (const auto& f : map.floors) {
-      if (f.metadata.id < 0) return Error{"floor ids must be >= 0"};
-      if (!seen.insert(f.metadata.id).second) return Error{"duplicate floor id"};
-    }
-    const fs::path root(dir);
-    fs::create_directories(root);
-    write_text(root / "profile.yaml", map.profile_yaml);
-    if (!map.calibration_yaml.empty())
-      write_text(root / "calibration.yaml", map.calibration_yaml);
-    else
-      fs::remove(root / "calibration.yaml");
-    write_text(root / "transitions.yaml", transitions_to_yaml(map.transitions));
-    for (const auto& f : map.floors) write_floor(root / floor_dir_name(f.metadata.id), f);
-    // The building as the live view shows it; a map saved again without placements drops a stale
-    // one.
-    if (const auto global = placed_global_cloud(map))
-      check(write_pcd((root / "global_cloud.pcd").string(), *global));
-    else
-      fs::remove(root / "global_cloud.pcd");
+namespace {
 
-    YAML::Emitter out;
-    setup_emitter(out);
-    out << YAML::BeginMap;
-    out << YAML::Key << "strataslam_version" << YAML::Value << map.strataslam_version;
-    out << YAML::Key << "format_version" << YAML::Value << map.format_version;
-    out << YAML::Key << "profile" << YAML::Value << "profile.yaml";
-    if (!map.calibration_yaml.empty())
-      out << YAML::Key << "calibration" << YAML::Value << "calibration.yaml";
-    out << YAML::Key << "transitions" << YAML::Value << "transitions.yaml";
-    out << YAML::Key << "floors" << YAML::Value << YAML::BeginSeq;
-    for (const auto& f : map.floors) {
-      out << YAML::BeginMap << YAML::Key << "id" << YAML::Value << f.metadata.id << YAML::Key
-          << "dir" << YAML::Value << floor_dir_name(f.metadata.id) << YAML::Key << "keyframes"
-          << YAML::Value << f.keyframes.size() << YAML::EndMap;
+/// Flushes to the disk a directory's entries, or with `whole_fs` everything written to its file
+/// system (one call for the thousands of files of a map).
+void sync_path(const fs::path& p, bool whole_fs = false) {
+  const int fd = ::open(p.c_str(), O_RDONLY | O_DIRECTORY);
+  if (fd < 0) throw IoError("cannot open " + p.string() + " to flush it");
+  const int r = whole_fs ? ::syncfs(fd) : ::fsync(fd);
+  ::close(fd);
+  if (r != 0) throw IoError("cannot flush " + p.string());
+}
+
+/// What a map directory holds of the map: what is written there, and what the tools make of it
+/// (`fused/`, `export/`: of the map it replaces). The rest, a user's anchors or notes, is not the
+/// map's.
+bool of_the_map(const std::string& name) {
+  return name == "profile.yaml" || name == "calibration.yaml" || name == "transitions.yaml" ||
+         name == "manifest.yaml" || name == "global_cloud.pcd" || name == "fused" ||
+         name == "export" || name.rfind("floor_", 0) == 0;
+}
+
+/// The map's files, written into `root` (a new, empty directory).
+void write_map_files(const fs::path& root, const MapData& map) {
+  write_text(root / "profile.yaml", map.profile_yaml);
+  if (!map.calibration_yaml.empty()) write_text(root / "calibration.yaml", map.calibration_yaml);
+  write_text(root / "transitions.yaml", transitions_to_yaml(map.transitions));
+  for (const auto& f : map.floors) write_floor(root / floor_dir_name(f.metadata.id), f);
+  // The building as the live view shows it.
+  if (const auto global = placed_global_cloud(map))
+    check(write_pcd((root / "global_cloud.pcd").string(), *global));
+
+  YAML::Emitter out;
+  setup_emitter(out);
+  out << YAML::BeginMap;
+  out << YAML::Key << "strataslam_version" << YAML::Value << map.strataslam_version;
+  out << YAML::Key << "format_version" << YAML::Value << map.format_version;
+  out << YAML::Key << "profile" << YAML::Value << "profile.yaml";
+  if (!map.calibration_yaml.empty())
+    out << YAML::Key << "calibration" << YAML::Value << "calibration.yaml";
+  out << YAML::Key << "transitions" << YAML::Value << "transitions.yaml";
+  out << YAML::Key << "floors" << YAML::Value << YAML::BeginSeq;
+  for (const auto& f : map.floors) {
+    out << YAML::BeginMap << YAML::Key << "id" << YAML::Value << f.metadata.id << YAML::Key << "dir"
+        << YAML::Value << floor_dir_name(f.metadata.id) << YAML::Key << "keyframes" << YAML::Value
+        << f.keyframes.size() << YAML::EndMap;
+  }
+  out << YAML::EndSeq << YAML::EndMap;
+  write_text(root / "manifest.yaml", out.c_str());  // written last: marks a complete map
+}
+
+std::atomic<unsigned> g_writes{0};
+
+}  // namespace
+
+namespace detail {
+std::function<void()> write_map_before_swap;
+}  // namespace detail
+
+/// The map is written whole into a hidden directory beside `dir`, flushed, and only then put in
+/// its place: a run killed while it writes leaves the map saved before, never a mix of the two or
+/// half a map (audit ARQ-01: written in place, a map saved over another kept the other's floors,
+/// clouds and fused/ folder, and read back as one map). A directory that holds no map and is not
+/// empty is not overwritten.
+Result<void> write_map(const std::string& dir, const MapData& map) {
+  if (map.format_version != kMapFormatVersion) {
+    return Error{"cannot write format version " + std::to_string(map.format_version)};
+  }
+  std::set<FloorId> seen;
+  for (const auto& f : map.floors) {
+    if (f.metadata.id < 0) return Error{"floor ids must be >= 0"};
+    if (!seen.insert(f.metadata.id).second) return Error{"duplicate floor id"};
+  }
+  fs::path root = fs::path(dir).lexically_normal();
+  if (root.filename().empty()) root = root.parent_path();  // "map/"
+  if (root.empty()) return Error{"no map directory given"};
+  const fs::path parent = root.has_parent_path() ? root.parent_path() : fs::path(".");
+  const std::string hidden = "." + root.filename().string() + ".writing-";
+  const fs::path tmp =
+      parent / (hidden + std::to_string(::getpid()) + "-" + std::to_string(g_writes.fetch_add(1)));
+  try {
+    const bool exists = fs::exists(root);
+    if (exists &&
+        (!fs::is_directory(root) || (!fs::exists(root / "manifest.yaml") && !fs::is_empty(root))))
+      return Error{root.string() + " holds something that is not a map: not overwritten"};
+    fs::create_directories(parent);
+    // Left by a run killed while it wrote.
+    for (const auto& e : fs::directory_iterator(parent))
+      if (e.path().filename().string().rfind(hidden, 0) == 0) fs::remove_all(e.path());
+    fs::create_directories(tmp);
+    write_map_files(tmp, map);
+    if (exists)
+      for (const auto& e : fs::directory_iterator(root))
+        if (!of_the_map(e.path().filename().string()))
+          fs::copy(e.path(), tmp / e.path().filename(), fs::copy_options::recursive);
+    sync_path(tmp, /*whole_fs=*/true);
+    if (detail::write_map_before_swap) detail::write_map_before_swap();
+    if (!exists || fs::is_empty(root)) {
+      fs::rename(tmp, root);
+    } else if (::renameat2(AT_FDCWD, tmp.c_str(), AT_FDCWD, root.c_str(), RENAME_EXCHANGE) != 0) {
+      // A file system without the exchange: the old map aside, the new one in its place.
+      const fs::path old =
+          parent / ("." + root.filename().string() + ".old-" + std::to_string(::getpid()));
+      fs::remove_all(old);
+      fs::rename(root, old);
+      fs::rename(tmp, root);
+      fs::remove_all(old);
     }
-    out << YAML::EndSeq << YAML::EndMap;
-    write_text(root / "manifest.yaml", out.c_str());  // written last: marks a complete map
+    fs::remove_all(tmp);  // after the exchange, the map replaced
+    sync_path(parent);
     return {};
   } catch (const std::exception& e) {
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
     return Error{e.what()};
   }
 }
