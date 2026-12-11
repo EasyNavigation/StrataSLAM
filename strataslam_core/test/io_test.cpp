@@ -199,6 +199,86 @@ TEST(MapIo, ADirectoryThatHoldsNoMapIsNotOverwritten) {
   EXPECT_FALSE(fs::exists(dir.path() / "manifest.yaml"));
 }
 
+namespace {
+std::vector<std::string> lines_of(const fs::path& p) {
+  std::ifstream in(p);
+  std::vector<std::string> out;
+  for (std::string l; std::getline(in, l);) out.push_back(l);
+  return out;
+}
+void write_lines(const fs::path& p, const std::vector<std::string>& lines) {
+  std::ofstream out(p);
+  for (const auto& l : lines) out << l << "\n";
+}
+}  // namespace
+
+// A map damaged after it was written (a copy cut short, two saves mixed, an edit) is refused with
+// the file named, not read as a valid map the tools then use (audit ROB-07).
+TEST(MapIo, AMapWhoseFilesDisagreeIsRefused) {
+  const MapData original = make_map(7);
+  const auto damaged = [&](const std::function<void(const fs::path&)>& damage) {
+    TempDir dir;
+    const fs::path m = dir.path() / "map";
+    EXPECT_TRUE(write_map(m.string(), original).ok());
+    damage(m);
+    const auto r = read_map(m.string());
+    return r.ok() ? std::string() : r.error().message;
+  };
+  const fs::path kfs = fs::path("floor_001") / "keyframes.csv";
+  // A row lost: the manifest counts the floor's keyframes.
+  std::string why = damaged([&](const fs::path& m) {
+    auto l = lines_of(m / kfs);
+    l.pop_back();
+    write_lines(m / kfs, l);
+  });
+  EXPECT_NE(why.find("keyframes.csv has 4"), std::string::npos) << why;
+  // A cloud of a keyframe that is not there (left by another map).
+  why = damaged([](const fs::path& m) {
+    fs::copy_file(m / "floor_001" / "clouds" / "100.pcd", m / "floor_001" / "clouds" / "999.pcd");
+  });
+  EXPECT_NE(why.find("999.pcd: keyframe 999 is not in keyframes.csv"), std::string::npos) << why;
+  // A keyframe twice.
+  why = damaged([&](const fs::path& m) {
+    auto l = lines_of(m / kfs);
+    l[2] = l[1];
+    write_lines(m / kfs, l);
+  });
+  EXPECT_NE(why.find("listed twice"), std::string::npos) << why;
+  // A pose that is not a number: x of the first keyframe.
+  why = damaged([&](const fs::path& m) {
+    auto l = lines_of(m / kfs);
+    size_t at = 0;
+    for (int c = 0; c < 3; ++c) at = l[1].find(',', at) + 1;  // id, stamp, session
+    l[1].replace(at, l[1].find(',', at) - at, "nan");
+    write_lines(m / kfs, l);
+  });
+  EXPECT_NE(why.find("not a finite number"), std::string::npos) << why;
+  // A quaternion that is no rotation.
+  why = damaged([&](const fs::path& m) {
+    auto l = lines_of(m / kfs);
+    l[1] = l[1].substr(0, l[1].rfind(',')) + ",3";
+    write_lines(m / kfs, l);
+  });
+  EXPECT_NE(why.find("no unit quaternion"), std::string::npos) << why;
+  // An edge to a keyframe the floor does not have.
+  why = damaged([](const fs::path& m) {
+    const fs::path e = m / "floor_001" / "edges.csv";
+    auto l = lines_of(e);
+    l[1].replace(l[1].find(",100,"), 5, ",777,");
+    write_lines(e, l);
+  });
+  EXPECT_NE(why.find("keyframe 777"), std::string::npos) << why;
+  // A transition's height that is not a number.
+  why = damaged([](const fs::path& m) {
+    std::ifstream in(m / "transitions.yaml");
+    std::string t((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const size_t at = t.find("delta_z: ");
+    t.replace(at + 9, t.find('\n', at) - at - 9, ".nan");
+    std::ofstream(m / "transitions.yaml") << t;
+  });
+  EXPECT_NE(why.find("finite"), std::string::npos) << why;
+}
+
 TEST(MapIo, LayoutMatchesSpec) {
   TempDir dir;
   ASSERT_TRUE(write_map(dir.str(), make_map(1)).ok());

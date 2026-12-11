@@ -73,6 +73,9 @@
   run killed while it saved left half a map under the old manifest (ADR-0120). A map is now written into a hidden
   directory beside its own, flushed, and put in its place whole; files of the user's in it are kept, and a
   directory that holds something else is not written into.
+- A map damaged after it was saved (a copy cut short, two saves mixed, an edit) was read as a valid one: a lost row,
+  a keyframe twice, a NaN pose, clouds of keyframes that were not there (ADR-0121). The C++ reader and
+  `validate_map` (used by `export` and `eval`) now refuse it and name the file.
 - Two elevator rides with a stop of a few seconds between them, measured by the IMU: the second was dropped and the
   robot left on the floor of the stop (ADR-0112). It now measures from the first one's rest.
 - An elevator ride back down that the barometer read a few tenths of a metre short of the floor it had left opened

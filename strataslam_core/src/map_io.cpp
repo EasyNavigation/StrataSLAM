@@ -39,6 +39,9 @@ double parse_double(const std::string& s, const std::string& where) {
   if (r.ec != std::errc() || r.ptr != s.data() + s.size()) {
     throw IoError(where + ": invalid number \"" + s + "\"");
   }
+  // No writer writes one: a NaN pose made the evaluation's ATE NaN and the export drop the floor,
+  // both without an error (audit ROB-07).
+  if (!std::isfinite(v)) throw IoError(where + ": \"" + s + "\" is not a finite number");
   return v;
 }
 
@@ -376,11 +379,49 @@ void write_floor(const fs::path& dir, const FloorData& f) {
 
 KeyframeId id_from_stem(const fs::path& p) { return parse_u64(p.stem().string(), p.string()); }
 
-FloorData read_floor(const fs::path& dir) {
+/// A floor's files agree with each other: every keyframe once, with a unit quaternion, and no
+/// cloud, payload or edge of a keyframe the floor does not have. A map truncated, mixed with
+/// another or edited was read as a valid one, and the tools used it (audit ROB-07: a lost row, a
+/// duplicate, 110 clouds of keyframes that were not there).
+void check_floor(const FloorData& f, const fs::path& dir) {
+  std::set<KeyframeId> ids;
+  const std::string csv = (dir / "keyframes.csv").string();
+  for (const auto& k : f.keyframes) {
+    if (!ids.insert(k.id).second)
+      throw IoError(csv + ": keyframe " + std::to_string(k.id) + " listed twice");
+    if (std::abs(k.q.norm() - 1.0) > 1e-6)
+      throw IoError(csv + ": keyframe " + std::to_string(k.id) + " has no unit quaternion");
+  }
+  const auto known = [&](KeyframeId id, const fs::path& file) {
+    if (!ids.count(id))
+      throw IoError(file.string() + ": keyframe " + std::to_string(id) +
+                    " is not in keyframes.csv");
+  };
+  for (const auto& c : f.clouds)
+    known(c.first, dir / "clouds" / (std::to_string(c.first) + ".pcd"));
+  for (const auto& c : f.depth_clouds)
+    known(c.first, dir / "depth_clouds" / (std::to_string(c.first) + ".pcd"));
+  for (const auto& c : f.visual)
+    known(c.first, dir / "visual" / (std::to_string(c.first) + ".bin"));
+  for (const auto& c : f.lidar) known(c.first, dir / "lidar" / (std::to_string(c.first) + ".bin"));
+  for (const auto& e : f.edges) {
+    known(e.from, dir / "edges.csv");
+    known(e.to, dir / "edges.csv");
+  }
+}
+
+/// `listed`: the manifest's count of the floor's keyframes, checked first: a row lost leaves its
+/// cloud behind, and the count names what happened.
+FloorData read_floor(const fs::path& dir, const std::string& name, std::optional<size_t> listed) {
   FloorData f;
   f.metadata = metadata_from_yaml(read_text(dir / "metadata.yaml"));
   f.keyframes =
       keyframes_from_csv(read_text(dir / "keyframes.csv"), (dir / "keyframes.csv").string());
+  // The manifest is written last, with the count of every floor's keyframes: a floor that has
+  // another count was not written with it.
+  if (listed && *listed != f.keyframes.size())
+    throw IoError("floor " + name + ": the manifest lists " + std::to_string(*listed) +
+                  " keyframes, keyframes.csv has " + std::to_string(f.keyframes.size()));
   f.edges = edges_from_csv(read_text(dir / "edges.csv"), (dir / "edges.csv").string());
   if (fs::exists(dir / "clouds")) {
     for (const auto& e : fs::directory_iterator(dir / "clouds")) {
@@ -409,6 +450,7 @@ FloorData read_floor(const fs::path& dir) {
   if (fs::exists(dir / "floor_cloud.pcd")) {
     f.floor_cloud = unwrap(read_pcd((dir / "floor_cloud.pcd").string()));
   }
+  check_floor(f, dir);
   return f;
 }
 
@@ -606,9 +648,19 @@ Result<MapData> read_map(const std::string& dir) {
       if (!dirs.insert(name).second)
         return Error{"manifest: floor directory \"" + name + "\" listed twice"};
     }
+    for (const auto& t : map.transitions) {
+      const bool finite = (!t.delta_z || std::isfinite(*t.delta_z)) && t.covariance.allFinite() &&
+                          (!t.relative || std::all_of(t.relative->begin(), t.relative->end(),
+                                                      [](double x) { return std::isfinite(x); }));
+      if (!finite) return Error{"transitions.yaml: a transition with a number that is not finite"};
+    }
     std::set<FloorId> ids;
     for (const auto& f : floors) {
-      map.floors.push_back(read_floor(root / f["dir"].as<std::string>()));
+      const std::string name = f["dir"].as<std::string>();
+      map.floors.push_back(read_floor(root / name, name,
+                                      f["keyframes"].IsDefined()
+                                          ? std::optional<size_t>(f["keyframes"].as<size_t>())
+                                          : std::nullopt));
       const FloorId id = map.floors.back().metadata.id;
       if (id < 0)
         return Error{"floor " + f["dir"].as<std::string>() + ": negative floor id " +

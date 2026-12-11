@@ -5,7 +5,9 @@ marks a complete map. Readers reject any `format_version` other than 1. A map is
 directory beside its own (`.<name>.writing-<pid>-<n>`), flushed to the disk, and then put in its place: a map saved
 again replaces the one there whole (its floors, clouds and `fused/` folder go with it; other files are kept), and a
 run killed while it writes leaves the map saved before. A directory that is not empty and holds no map is not
-written into.
+written into. Readers (`read_map`, `strataslam_tools.mapio.validate_map`) refuse a map whose files disagree: a
+floor whose `keyframes.csv` has another count than the manifest lists, a keyframe listed twice, a number that is
+not finite, a quaternion that is not unit, a cloud, payload or edge of a keyframe the floor does not have.
 
 ```
 <map_dir>/

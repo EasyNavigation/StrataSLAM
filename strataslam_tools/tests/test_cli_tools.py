@@ -45,6 +45,34 @@ def test_unknown_format_version_and_missing_files(tmp_path: Path) -> None:
     assert "missing" in mapio.validate_map(tmp_path / "nothing")[0]
 
 
+def test_a_map_whose_files_disagree_is_invalid(tmp_path: Path) -> None:
+    """A map damaged after it was written is reported, the file named (audit ROB-07): as the C++ reader."""
+    cases = {
+        "keyframes.csv has 1": lambda r: (r / "floor_000" / "keyframes.csv").write_text(
+            "id,stamp_ns,session,x,y,z,qx,qy,qz,qw\n0,1000000000,0,0,0,1.2,0,0,0,1\n"),
+        "listed twice": lambda r: (r / "floor_000" / "keyframes.csv").write_text(
+            "id,stamp_ns,session,x,y,z,qx,qy,qz,qw\n0,1,0,0,0,1.2,0,0,0,1\n0,2,0,1,0,1.2,0,0,0,1\n"),
+        "not finite": lambda r: (r / "floor_000" / "keyframes.csv").write_text(
+            "id,stamp_ns,session,x,y,z,qx,qy,qz,qw\n0,1,0,nan,0,1.2,0,0,0,1\n1,2,0,1,0,1.2,0,0,0,1\n"),
+        "no unit quaternion": lambda r: (r / "floor_000" / "keyframes.csv").write_text(
+            "id,stamp_ns,session,x,y,z,qx,qy,qz,qw\n0,1,0,0,0,1.2,0,0,0,3\n1,2,0,1,0,1.2,0,0,0,1\n"),
+        "7.pcd: keyframe 7": lambda r: ((r / "floor_000" / "clouds").mkdir(),
+                                        (r / "floor_000" / "clouds" / "7.pcd").write_text("")),
+        "keyframe 9 is not": lambda r: (r / "floor_000" / "edges.csv").write_text(
+            "type,from,to,measurement,info_dim,information\nodometry,0,9,1;0;0;0;0;0;1,1,2.5\n"),
+        "transition with a number": lambda r: (r / "transitions.yaml").write_text(
+            "transitions:\n  - {type: stairs, from: 0, to: 0, delta_z: .nan, covariance: [], relative: ~}\n"),
+    }
+    for i, (said, damage) in enumerate(cases.items()):
+        root = make_map(tmp_path / f"map{i}")
+        damage(root)
+        problems = mapio.validate_map(root)
+        assert any(said in p for p in problems), (said, problems)
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "empty" / "manifest.yaml").write_text("")
+    assert "not a YAML map" in mapio.validate_map(tmp_path / "empty")[0]
+
+
 @pytest.mark.parametrize("colored", [False, True])
 def test_pcd_ply_writers_roundtrip_and_open3d_reads_them(tmp_path: Path, colored: bool) -> None:
     o3d = require_open3d()
@@ -96,6 +124,8 @@ def test_eval_on_a_tiny_map(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     # Three keyframes are needed for an alignment; add one.
     kf = root / "floor_000" / "keyframes.csv"
     kf.write_text(kf.read_text() + "2,1500000000,0,0.5,0,1.2,0,0,0,1\n")
+    manifest = root / "manifest.yaml"
+    manifest.write_text(manifest.read_text().replace("keyframes: 2", "keyframes: 3"))
     assert cli.main(["eval", str(root), "--gt", str(gt), "--json"]) == 0
     out = capsys.readouterr().out
     assert '"ate_rmse_m"' in out and '"keyframes": 3.0' in out

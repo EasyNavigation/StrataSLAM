@@ -2998,3 +2998,25 @@ folder and a user's file: reads back as the new map, without the second floor or
 before, the old floor and folder stayed); `MapIo.AMapWhoseWritingFailsLeavesTheOneBefore` (a write that fails before
 the swap leaves the old map, and no hidden directory); `MapIo.ADirectoryThatHoldsNoMapIsNotOverwritten`.
 
+## ADR-0121 · A map whose files disagree is refused
+
+The readers checked the manifest, the format version, the floors listed and the format of every row and binary,
+not whether the files agree: the C++ reader took every cloud and payload in a floor's folders, with or without its
+keyframe, and parsed `nan` as a number; `validate_map` only checked that five files exist. A truncated
+`keyframes.csv`, a duplicated row moved 50 m, a NaN pose, the clouds of another map were read as valid: `fuse` and
+`eval` ran (ATE NaN, or 49.9 m), `export` made a grid twice as large or left a floor out, all with code 0 (audit
+2026-12-08, ROB-07 and ARQ-06; 18 of 23 damaged maps were valid to `validate_map`).
+
+**Decision.** A floor's files are checked against each other and against the manifest: the keyframe count the
+manifest lists, every keyframe once, every number finite, every quaternion unit (within 1e-6), and no cloud, depth
+cloud, payload or edge of a keyframe the floor does not have. A transition's numbers must be finite. The C++ reader
+refuses such a map with the file named; `validate_map` (Python) lists the same problems, and `export` and `eval`
+stop on them. An empty manifest is a format error, not an exception.
+
+**Consequences.** A damaged map fails to load instead of giving wrong results. A keyframe without a cloud is still
+valid (a camera's keyframes have none). A map edited by hand must keep the manifest's counts.
+
+**Tests.** `MapIo.AMapWhoseFilesDisagreeIsRefused` (seven damages of a valid map, each refused with the file
+named; before, all read); `test_cli_tools.py::test_a_map_whose_files_disagree_is_invalid` (the same in Python, and
+an empty manifest).
+
