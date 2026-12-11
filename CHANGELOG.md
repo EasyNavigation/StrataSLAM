@@ -62,6 +62,9 @@
   counted from the message's stamp: a driver writing nanoseconds in a float made the deskew move points by 10^8 s,
   and a sweep stamped at its end was placed a sweep late (ADR-0125). The convention is now read from the times
   themselves, said at the first scan, and times that fit none are not used.
+- A camera_info with distortion was taken as rectified without a word, a colour image larger than its depth read
+  each keypoint's depth at another pixel, and a depth of another size than its camera_info was dropped silently
+  (ADR-0127). The node warns about the distortion and drops mismatched frames saying why.
 - `~/mark_floor_change` ignored `target_floor`: every mark opened a new floor above the current one, a ride
   back to a floor already mapped included, which then shared no loop with its first visit (ADR-0110). The floor named
   is now the floor reached; a floor that does not exist, or the current one, is refused (`success: false`). The new

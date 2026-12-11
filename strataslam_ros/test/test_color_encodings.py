@@ -57,7 +57,7 @@ GREY_LEFT, GREY_RIGHT = 60, 200  # a mono8 image's two sides
 ORDER = {"rgb8": "rgb", "bgr8": "bgr", "rgba8": "rgba", "bgra8": "bgra"}
 
 
-def color_image(stamp, encoding: str) -> Image:  # type: ignore[no-untyped-def]
+def color_image(stamp, encoding: str, W: int = W, H: int = H) -> Image:  # type: ignore[no-untyped-def]
     if encoding == "mono8":
         row = bytes([GREY_LEFT]) * (W // 2) + bytes([GREY_RIGHT]) * (W // 2) + b"\x00" * PAD
         m = Image(height=H, width=W, encoding=encoding, step=W + PAD, data=row * H)
@@ -74,7 +74,7 @@ def color_image(stamp, encoding: str) -> Image:  # type: ignore[no-untyped-def]
     return m
 
 
-def depth_image(stamp) -> Image:  # type: ignore[no-untyped-def]
+def depth_image(stamp, W: int = W, H: int = H) -> Image:  # type: ignore[no-untyped-def]
     m = Image(
         height=H, width=W, encoding="32FC1", step=W * 4, data=struct.pack("<f", 2.0) * (W * H)
     )
@@ -82,8 +82,10 @@ def depth_image(stamp) -> Image:  # type: ignore[no-untyped-def]
     return m
 
 
-def info(stamp) -> CameraInfo:  # type: ignore[no-untyped-def]
+def info(stamp, W: int = W, H: int = H, d: list[float] | None = None) -> CameraInfo:  # type: ignore[no-untyped-def]
     m = CameraInfo(height=H, width=W)
+    if d is not None:
+        m.distortion_model, m.d = "plumb_bob", d
     m.k = [250.0, 0.0, W / 2, 0.0, 250.0, H / 2, 0.0, 0.0, 1.0]
     m.header.stamp, m.header.frame_id = stamp, "camera"
     return m
@@ -204,3 +206,61 @@ def test_every_colour_encoding_shows_its_colours_in_the_camera_view(
         except subprocess.TimeoutExpired:
             proc.kill()
         node.destroy_node()
+
+
+@pytest.mark.parametrize("case", ["distortion", "colour_larger", "depth_not_info"])
+def test_a_camera_whose_images_do_not_fit_together_is_said(ros_domain, tmp_path: Path, case: str) -> None:  # type: ignore[no-untyped-def]
+    # Audit FUS-11: a camera_info with distortion was taken as rectified without a word; a colour image larger than the
+    # depth read each keypoint's depth at another pixel; a depth of another size than its camera_info was dropped
+    # silently.
+    profile = tmp_path / "profile.yaml"
+    profile.write_text(PROFILE.format(map_dir=tmp_path / "map"))
+    log_path = tmp_path / "node.log"
+    with open(log_path, "w") as log:
+        exe = Path(get_package_prefix("strataslam_ros")) / "lib" / "strataslam_ros" / "strataslam_node_exe"
+        proc = subprocess.Popen([str(exe), "--ros-args", "-p", f"profile:={profile}"], stdout=log,
+                                stderr=subprocess.STDOUT, env=dict(os.environ, RCUTILS_COLORIZED_OUTPUT="0"))
+    node = Node("strataslam_camera_fit_probe")
+    static = node.create_publisher(TFMessage, "/tf_static", QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+    tf = TransformStamped()
+    tf.header.frame_id, tf.child_frame_id = "base_link", "camera"
+    tf.header.stamp = node.get_clock().now().to_msg()
+    tf.transform.rotation.x, tf.transform.rotation.y, tf.transform.rotation.z, tf.transform.rotation.w = -0.5, 0.5, -0.5, 0.5
+    static.publish(TFMessage(transforms=[tf]))
+    pubs = {topic: node.create_publisher(m, topic, qos_profile_sensor_data)
+            for topic, m in (("/rgb", Image), ("/depth", Image), ("/info", CameraInfo))}
+    try:
+        end = time.monotonic() + 30.0
+        while pubs["/rgb"].get_subscription_count() == 0 and time.monotonic() < end:
+            rclpy.spin_once(node, timeout_sec=0.1)
+        assert pubs["/rgb"].get_subscription_count() > 0, "the node never subscribed to /rgb"
+        for k in range(15):
+            s = node.get_clock().now().to_msg()
+            s.sec, s.nanosec = 1000 + k // 10, (k % 10) * 100_000_000
+            if case == "distortion":
+                frame = (color_image(s, "rgb8"), depth_image(s), info(s, d=[-0.1, 0.02, 0.0, 0.0, 0.0]))
+            elif case == "colour_larger":
+                frame = (color_image(s, "rgb8", 2 * W, 2 * H), depth_image(s), info(s))
+            else:
+                frame = (color_image(s, "rgb8"), depth_image(s), info(s, 2 * W, 2 * H))
+            pubs["/depth"].publish(frame[1])
+            pubs["/info"].publish(frame[2])
+            pubs["/rgb"].publish(frame[0])
+            stop = time.monotonic() + 0.2
+            while time.monotonic() < stop:
+                rclpy.spin_once(node, timeout_sec=0.02)
+    finally:
+        proc.send_signal(2)
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        node.destroy_node()
+    text = log_path.read_text()
+    expected = {
+        "distortion": "camera_info on /info has distortion (plumb_bob: -0.1, 0.02, 0, 0, 0)",
+        "colour_larger": f"colour image {2 * W}x{2 * H} and depth {W}x{H}: frames dropped",
+        "depth_not_info": f"depth {W}x{H} and camera_info {2 * W}x{2 * H}: frames dropped",
+    }[case]
+    assert expected in text, text[-3000:]
+

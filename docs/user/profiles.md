@@ -65,6 +65,14 @@ Rules (validated before anything starts, all errors reported at once as `config 
   difference between the two, which cancels the weather (a front moving through changes the pressure by about 1 hPa,
   8 m, in an hour). `settle_time_s` is how long the low-pass filter of the barometric height takes to settle within
   1 % after a step (2 s by default).
+- Every sensor takes a `time_offset` (s, default 0, at most 1 either way): added to its stamps, it puts a sensor
+  whose clock is off on the others' (ADR-0126). A LiDAR whose scans are stamped 50 ms late against its IMU takes
+  `time_offset: -0.05`; uncorrected, such an offset doubled the trajectory's error in simulation. The LiDAR's per-point
+  times are read in whatever convention its driver writes (seconds, microseconds or nanoseconds; from the message's
+  stamp, before it for a sweep stamped at its end, or on a clock): the node says at the first scan what it found,
+  and does not deskew with times that fit no convention (ADR-0125). The camera's images are taken as rectified and its
+  depth aligned to the colour image at its resolution, in millimetres for `16UC1` (REP 118): the node warns about a
+  `camera_info` with distortion and drops frames whose sizes disagree, saying why (ADR-0127).
 - `external_odometry` is the robot's own odometry (wheels) as the motion prior of the tracking: it predicts each
   frame or scan, carries the pose through a tracking loss, which then opens no new session, and vetoes motions it
   could not have made (ADR-0043, ADR-0071). `prior` says which tracking uses it: `auto` (the default) the camera's,

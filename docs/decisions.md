@@ -3147,3 +3147,22 @@ the offset it was meant to take out. The barometer's base station keeps its own 
 ATE at least 1.3 times larger; with `time_offset: -0.05` it is within 10 % of the run without the offset);
 `Rules.NumericRanges` (the range); `ProfileWriter.ReadsBackAsTheSameConfiguration`.
 
+## ADR-0127 · A camera whose images do not fit together is said
+
+The node took every image as rectified (it reads K, not the distortion), read a 16UC1 depth in millimetres, and
+looked up each keypoint's depth at the keypoint's pixel. A camera_info with distortion was used without a word (23
+px at the edge of a VGA image for k1 = -0.1); a colour image larger than the depth (1280x720 against 640x480) read
+the depth at pixels not the keypoint's, and its detection mask was ignored; a depth of another size than its
+camera_info was dropped without a word (audit 2026-12-08, FUS-11).
+
+**Decision.** The node warns once when the camera_info has a non-zero distortion coefficient, naming the model and
+the coefficients and pointing at the rectified topics. A frame whose depth is not of the camera_info's size, or
+whose colour image is not of the depth's, is dropped with a warning (every 5 s) that says the sizes and what to
+use. A 16UC1 depth stays in millimetres, as REP 118 has it.
+
+**Consequences.** A camera used through its raw topics is said at the start instead of mapping worse. A camera
+whose colour and depth differ in size no longer maps wrongly; it maps not at all until its depth is aligned to the
+colour image.
+
+**Tests.** `test_color_encodings.py::test_a_camera_whose_images_do_not_fit_together_is_said` (distortion, a colour
+image twice the depth's size, a depth half its camera_info's: each said in the log; before, none was).

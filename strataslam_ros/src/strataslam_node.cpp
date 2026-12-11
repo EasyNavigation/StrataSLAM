@@ -1512,13 +1512,34 @@ class StrataslamNode : public rclcpp::Node {
           cfg_.sensors.camera.info_topic.c_str(), f->K.fx);
       return false;
     }
+    // The image is taken as rectified (audit FUS-11): a camera_info with distortion is a raw
+    // image's, whose rays are off by tens of pixels at its edges.
+    if (!distortion_warned_ &&
+        std::any_of(info.d.begin(), info.d.end(), [](double d) { return std::abs(d) > 1e-6; })) {
+      distortion_warned_ = true;
+      std::string d;
+      for (size_t i = 0; i < std::min<size_t>(info.d.size(), 5); ++i)
+        d += (i ? ", " : "") + strataslam::strprintf("%g", info.d[i]);
+      RCLCPP_WARN(get_logger(),
+                  "camera_info on %s has distortion (%s: %s): the images are taken as rectified; "
+                  "use the camera's rectified topics (image_rect, aligned depth), or the "
+                  "features are off at the edges",
+                  cfg_.sensors.camera.info_topic.c_str(), info.distortion_model.c_str(), d.c_str());
+    }
     if (!depth_to_meters(depth, &f->depth)) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
                            "unsupported depth encoding '%s' (need 16UC1 or 32FC1)",
                            depth.encoding.c_str());
       return false;
     }
-    return f->K.fx > 0 && f->depth.width == f->K.width && f->depth.height == f->K.height;
+    if (f->depth.width != f->K.width || f->depth.height != f->K.height) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+                           "depth %dx%d and camera_info %dx%d: frames dropped (the depth must be "
+                           "registered to the camera whose camera_info is given)",
+                           f->depth.width, f->depth.height, f->K.width, f->K.height);
+      return false;
+    }
+    return true;
   }
 
   void on_features(const sm::Image::ConstSharedPtr& depth,
@@ -1548,6 +1569,16 @@ class StrataslamNode : public rclcpp::Node {
     if (!ensure_system(depth->header.frame_id, lidar_frame_pending_, imu_frame_pending_)) return;
     strataslam::RgbdFrame f;
     if (!fill_frame(*depth, *info, &f)) return;
+    // A keypoint's depth is read at its own pixel: colour and depth of one size, one aligned to the
+    // other (audit FUS-11: a larger colour image read the depth at pixels not its own).
+    if (static_cast<int>(rgb->width) != f.depth.width ||
+        static_cast<int>(rgb->height) != f.depth.height) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+                           "colour image %ux%u and depth %dx%d: frames dropped (use the depth "
+                           "aligned to the colour image, at its resolution)",
+                           rgb->width, rgb->height, f.depth.width, f.depth.height);
+      return;
+    }
     strataslam::GrayImage g;
     g.width = static_cast<int>(rgb->width);
     g.height = static_cast<int>(rgb->height);
@@ -1703,6 +1734,7 @@ class StrataslamNode : public rclcpp::Node {
   }
 
   size_t lidar_received_ = 0;
+  bool distortion_warned_ = false;   ///< a camera_info with distortion was said
   bool lidar_times_logged_ = false;  ///< the per-point times' convention was said
   std::string lidar_times_problem_;  ///< the last reason the per-point times were not used
   size_t lidar_malformed_ =
