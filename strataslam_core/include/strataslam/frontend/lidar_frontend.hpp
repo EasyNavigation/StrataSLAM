@@ -116,6 +116,17 @@ class LidarFrontend final : public OdometryFrontend {
                                             const std::vector<Eigen::Vector3f>& source,
                                             const gtsam::Pose3& init_T_target_source,
                                             const LidarFrontendConfig& config);
+  /// Two clouds made ready for registration (downsampled, with normals and the target's kd-tree),
+  /// for several registrations of one pair: prepared again for each, they took most of a loop
+  /// candidate's time (audit PERF-06).
+  struct PreparedClouds;
+  static std::shared_ptr<const PreparedClouds> prepare_clouds(
+      const std::vector<Eigen::Vector3f>& target, const std::vector<Eigen::Vector3f>& source,
+      const LidarFrontendConfig& config);
+  /// `register_clouds` of a prepared pair: the same result.
+  static RegistrationOutput register_clouds(const PreparedClouds& clouds,
+                                            const gtsam::Pose3& init_T_target_source,
+                                            const LidarFrontendConfig& config);
 
   /// Where to look for another solution of a registration (ADR-0104): seeds `step` apart along the
   /// target's horizontal axes (`steps` each way along the longer, half as many along the other),
@@ -156,6 +167,11 @@ class LidarFrontend final : public OdometryFrontend {
   static std::optional<RegistrationOutput> rival_solution(
       const std::vector<Eigen::Vector3f>& target, const std::vector<Eigen::Vector3f>& source,
       const RegistrationOutput& best, const LidarFrontendConfig& config, const RivalSearch& search);
+  /// `rival_solution` of a prepared pair: the same result.
+  static std::optional<RegistrationOutput> rival_solution(const PreparedClouds& clouds,
+                                                          const RegistrationOutput& best,
+                                                          const LidarFrontendConfig& config,
+                                                          const RivalSearch& search);
 
  private:
   struct Impl;

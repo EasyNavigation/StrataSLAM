@@ -30,7 +30,8 @@
 ### Changed
 
 - The loop gate takes the two poses' covariance from iSAM2's Bayes tree instead of building the whole floor's
-  marginals for every candidate (ADR-0129): 6 ms instead of 83 ms per candidate at 8000 keyframes.
+  marginals for every candidate (ADR-0129): 6 ms instead of 83 ms per candidate at 8000 keyframes. A loop candidate's
+  clouds are prepared once for its starts and the search for a rival (ADR-0130), with the same results.
 - The simulated scenarios judge the building, not only its floors one by one (ADR-0099). Every scenario measures
   where the live map places each floor against the building, how far each loop's relative pose is from the true
   one, and how many levels the trajectory stands on; it requires one floor per level, no loop 1 m or 10 degrees off,

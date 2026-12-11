@@ -426,23 +426,50 @@ LidarFrontend::RegistrationOutput register_prepared(const PreparedPair& c, const
 
 }  // namespace
 
+struct LidarFrontend::PreparedClouds {
+  bool too_small = false;  ///< fewer than 50 points on either side: not registered
+  PreparedPair pair;
+};
+
+std::shared_ptr<const LidarFrontend::PreparedClouds> LidarFrontend::prepare_clouds(
+    const std::vector<Eigen::Vector3f>& target, const std::vector<Eigen::Vector3f>& source,
+    const LidarFrontendConfig& cfg) {
+  auto out = std::make_shared<PreparedClouds>();
+  out->too_small = target.size() < 50 || source.size() < 50;
+  if (!out->too_small) out->pair = prepare(target, source, cfg);
+  return out;
+}
+
 LidarFrontend::RegistrationOutput LidarFrontend::register_clouds(
     const std::vector<Eigen::Vector3f>& target, const std::vector<Eigen::Vector3f>& source,
     const gtsam::Pose3& init, const LidarFrontendConfig& cfg) {
-  if (target.size() < 50 || source.size() < 50) {
+  return register_clouds(*prepare_clouds(target, source, cfg), init, cfg);
+}
+
+LidarFrontend::RegistrationOutput LidarFrontend::register_clouds(const PreparedClouds& clouds,
+                                                                 const gtsam::Pose3& init,
+                                                                 const LidarFrontendConfig& cfg) {
+  if (clouds.too_small) {
     RegistrationOutput out;
     out.T_target_source = init;
     out.quality.state = TrackingState::Lost;
     return out;
   }
-  return register_prepared(prepare(target, source, cfg), init, cfg);
+  return register_prepared(clouds.pair, init, cfg);
 }
 
 std::optional<LidarFrontend::RegistrationOutput> LidarFrontend::rival_solution(
     const std::vector<Eigen::Vector3f>& target, const std::vector<Eigen::Vector3f>& source,
     const RegistrationOutput& best, const LidarFrontendConfig& cfg, const RivalSearch& search) {
-  if (search.steps <= 0 || target.size() < 50 || source.size() < 50) return std::nullopt;
-  const PreparedPair c = prepare(target, source, cfg);
+  if (search.steps <= 0) return std::nullopt;
+  return rival_solution(*prepare_clouds(target, source, cfg), best, cfg, search);
+}
+
+std::optional<LidarFrontend::RegistrationOutput> LidarFrontend::rival_solution(
+    const PreparedClouds& clouds, const RegistrationOutput& best, const LidarFrontendConfig& cfg,
+    const RivalSearch& search) {
+  if (search.steps <= 0 || clouds.too_small) return std::nullopt;
+  const PreparedPair& c = clouds.pair;
   // The target's horizontal axes: the longer first (a corridor's).
   Eigen::Vector2d mean = Eigen::Vector2d::Zero();
   const auto& tpts = c.target.first->points;

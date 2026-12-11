@@ -3204,3 +3204,20 @@ at the current estimate. Where the two differ, the gate's distance changes sligh
 loop against `gtsam::Marginals` on the same factors: six pairs in both orders, adjacent and far apart, agree within
 1e-6 relative.
 
+## ADR-0130 · A loop candidate's clouds are prepared once
+
+Each loop candidate is registered from two starts (the graph's guess and the scan context's yaw), and an accepted one
+is then searched for a rival solution (ADR-0104). Every registration prepared both clouds again: downsampling,
+normals, and the submap's kd-tree. Most of a candidate's time went there (audit 2026-12-08, PERF-06: 65 % of a
+lap's time in loop closures, stalls of 100-200 ms).
+
+**Decision.** `LidarFrontend::prepare_clouds` prepares a pair once. `register_clouds` and `rival_solution` take the
+prepared pair, and the candidate's starts and rival search share it. The versions that take two clouds remain and
+prepare them as before.
+
+**Consequences.** One preparation per candidate instead of two or three. The results are the same to the last
+digit: the preparation is deterministic and the registration does not change it.
+
+**Tests.** `LoopAmbiguity.APreparedPairRegistersAsItsClouds`: in a corridor with pilasters, two starts give the same
+pose, inliers and residual, and the same rival, from the prepared pair as from the clouds. A side with fewer than 50
+points is still refused.

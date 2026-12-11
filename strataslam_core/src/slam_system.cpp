@@ -1542,8 +1542,10 @@ struct SlamSystem::Impl {
       for (gtsam::Pose3& init : inits)
         init = gtsam::Pose3(gtsam::Rot3::Yaw(init.rotation().yaw()),
                             gtsam::Point3(init.x(), init.y(), 0.0));
+    // Prepared once for every start and the search for a rival (audit PERF-06).
+    const auto clouds = LidarFrontend::prepare_clouds(submap, cur.cloud, tuning.lidar);
     for (const gtsam::Pose3& init : inits) {
-      auto out = LidarFrontend::register_clouds(submap, cur.cloud, init, tuning.lidar);
+      auto out = LidarFrontend::register_clouds(*clouds, init, tuning.lidar);
       if (!have || out.quality.fitness > best.quality.fitness) {
         best = out;
         have = true;
@@ -1570,8 +1572,8 @@ struct SlamSystem::Impl {
     if (admits && !admits(rel)) return std::nullopt;
     // A repeated place (pilasters every few metres, a symmetric room) fits the scan as well
     // elsewhere: fitness and residual are those of the alias as much as the place's (ADR-0104).
-    if (const auto rival = LidarFrontend::rival_solution(submap, cur.cloud, best, tuning.lidar,
-                                                         tuning.loop_rival)) {
+    if (const auto rival =
+            LidarFrontend::rival_solution(*clouds, best, tuning.lidar, tuning.loop_rival)) {
       ++ambiguous_loops;
       if (debug_channel("LOOPS")) {
         const gtsam::Pose3 d = best.T_target_source.between(rival->T_target_source);

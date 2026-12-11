@@ -226,3 +226,38 @@ TEST(LoopAmbiguity, ASessionLostInARepeatedCorridorIsNotPlacedOnAnotherCopy) {
   EXPECT_FALSE(messages->said("relocalized: session placed on its floor"));
   EXPECT_GT(slam.ambiguous_loops_refused(), 0u);
 }
+
+// A loop candidate's clouds are prepared once for its starts and the search for a rival (audit
+// PERF-06: prepared again for each, they took most of the candidate's time): the same results as
+// from the clouds themselves, and too few points are still refused.
+TEST(LoopAmbiguity, APreparedPairRegistersAsItsClouds) {
+  std::vector<double> xs;
+  for (double x = -44; x < 45; x += 4) xs.push_back(x);
+  RayWorld w = corridor_with_pilasters(xs);
+  const LidarFrontendConfig cfg = config(w);
+  const auto target = scan_at(w, 0.5);
+  const auto source = scan_at(w, 4.5);
+  const auto clouds = LidarFrontend::prepare_clouds(target, source, cfg);
+  for (const gtsam::Pose3 &init :
+       {gtsam::Pose3(), gtsam::Pose3(gtsam::Rot3::Yaw(0.3), gtsam::Point3(0.5, 0.2, 0))}) {
+    const auto a = LidarFrontend::register_clouds(target, source, init, cfg);
+    const auto b = LidarFrontend::register_clouds(*clouds, init, cfg);
+    EXPECT_TRUE(a.T_target_source.equals(b.T_target_source, 0.0));
+    EXPECT_EQ(a.quality.inliers, b.quality.inliers);
+    EXPECT_EQ(a.mean_error, b.mean_error);
+    const auto ra =
+        LidarFrontend::rival_solution(target, source, a, cfg, SystemTuning().loop_rival);
+    const auto rb = LidarFrontend::rival_solution(*clouds, b, cfg, SystemTuning().loop_rival);
+    ASSERT_EQ(ra.has_value(), rb.has_value());
+    if (ra) {
+      EXPECT_TRUE(ra->T_target_source.equals(rb->T_target_source, 0.0));
+    }
+  }
+  const std::vector<Eigen::Vector3f> few(source.begin(), source.begin() + 20);
+  const auto small = LidarFrontend::prepare_clouds(target, few, cfg);
+  EXPECT_EQ(LidarFrontend::register_clouds(*small, gtsam::Pose3(), cfg).quality.state,
+            TrackingState::Lost);
+  EXPECT_FALSE(LidarFrontend::rival_solution(*small, LidarFrontend::RegistrationOutput(), cfg,
+                                             SystemTuning().loop_rival)
+                   .has_value());
+}
