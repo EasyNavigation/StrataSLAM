@@ -2800,3 +2800,27 @@ elevator recordings (E1, E2, E4: their arrivals within the tolerance) are unchan
 
 **Tests.** `FloorManager.ARideBackDownTheBarometerReadsAFewTenthsOffIsTheFloorItLeft` (the recording's two rides: back
 on floor 0, two levels; before, a third level 0.68 m over floor 0).
+
+## ADR-0110 · The floor a manual mark names is the floor reached
+
+`~/mark_floor_change` takes the floor reached (`target_floor`: an existing floor, or -1 for a new one), but the node
+never passed it on: every mark opened a new floor a storey above the current one. An audit (2026-12-08, MULTI-07)
+marked a ride up and the ride back down to floor 0: the second mark opened floor 2, 3 m above floor 1, and the walk
+back on floor 0 shared no loop or relocalization with its first visit. A target that does not exist also opened a
+new floor, and a floor below the current one could not be opened at all.
+
+**Decision.** The node passes `target_floor` on. `SlamSystem::mark_floor_change` returns an error, and changes
+nothing, for a floor that does not exist or the floor the robot is on; the service answers `success: false` with the
+message. A target of -1 opens a new floor a storey above the current one (the height prior, or
+`min_vertical_change`), below it with the new request field `below`. On an existing floor the altitude continues from
+its level, as a floor change detected by height does.
+
+**Consequences.** A manual ride back to a mapped floor joins its graph and places. A client that sent a
+`target_floor` other than -1 now gets that floor, not a new one; one that sent a floor that does not exist gets an
+error.
+
+**Tests.** `FloorManager.ManualChangeGoesToTheFloorNamed` (back to floor 0, a new floor below, a floor that does not
+exist refused), `FloorRevisit.AManualMarkTakesTheRobotToTheFloorItNames` (a walk marked up and back: two floors, its
+keyframes back on floor 0; before, three floors), and the node test of the handheld profile (`target_floor: 0`
+answers floor 0, `target_floor: 9` is refused).
+

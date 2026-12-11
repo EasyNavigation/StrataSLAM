@@ -8,6 +8,7 @@
 
 #include "strataslam/backend/backend.hpp"
 #include "strataslam/common/logging.hpp"
+#include "strataslam/common/result.hpp"
 #include "strataslam/config/config.hpp"
 #include "strataslam/floors/floor_manager.hpp"
 #include "strataslam/frontend/lidar_frontend.hpp"
@@ -187,8 +188,11 @@ class SlamSystem {
   PointCloud floor_cloud_colored(FloorId floor, double voxel, size_t max_points = 0) const;
   /// Operator request: close the current session and start a new one on the same floor.
   void new_session();
-  /// Operator request: the robot is now on the next floor (`~/mark_floor_change`).
-  void mark_floor_change(TransitionType type = TransitionType::Unknown);
+  /// Operator request (`~/mark_floor_change`): the robot is now on floor `target`, one already
+  /// mapped, whose graph and places it joins; or on a new floor a storey above the current one
+  /// (`target` -1), below with `below`. An error for a target that is no floor or the current one.
+  Result<void> mark_floor_change(TransitionType type = TransitionType::Unknown, FloorId target = -1,
+                                 bool below = false);
 
   /// End of the run: decides what is still open (a transition, a session not relocalized),
   /// optimizes every floor in batch and returns the map in the on-disk model. The live state is

@@ -2979,9 +2979,18 @@ void SlamSystem::new_session() {
   s.log->log(LogLevel::Info, "new session requested");
 }
 
-void SlamSystem::mark_floor_change(TransitionType type) {
+Result<void> SlamSystem::mark_floor_change(TransitionType type, FloorId target, bool below) {
   auto& s = *impl_;
-  s.on_floor_event(s.mgr.mark_floor_change(type));
+  // The target was not passed on: every mark opened a new floor above, a floor reached again
+  // included, which then shared no loop with its first visit (audit MULTI-07).
+  if (target >= 0 && static_cast<size_t>(target) >= s.mgr.num_floors())
+    return Error{strprintf("floor %d does not exist (%zu floors)", target, s.mgr.num_floors())};
+  if (target >= 0 && target == s.mgr.floor())
+    return Error{strprintf("the robot is already on floor %d", target)};
+  const FloorEvent ev = s.mgr.mark_floor_change(type, target, below);
+  if (ev.kind != FloorEvent::Kind::TransitionEnded) return Error{"no floor change recorded"};
+  s.on_floor_event(ev);
+  return {};
 }
 
 const std::vector<KeyframeInfo>& SlamSystem::keyframes() const { return impl_->kfs; }

@@ -1,6 +1,7 @@
 # Tell strataslam that the robot has just changed floor.
 string transition_type     # stairs | ramp | elevator | aerial | unknown (empty = unknown)
-int32 target_floor         # existing floor id, or -1 to open the next one
+int32 target_floor         # existing floor id, or -1 to open a new one
+bool below                 # with target_floor -1: the new floor is below the current one (default above)
 ---
 bool success
 string message

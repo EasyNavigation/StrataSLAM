@@ -137,8 +137,10 @@ class FloorManager {
   /// its floor). Returns the TransitionEnded event, or nothing when no transition is open.
   FloorEvent finish();
 
-  /// Operator request (`~/mark_floor_change`): closes the current floor and opens the next one.
-  FloorEvent mark_floor_change(TransitionType type, FloorId target = -1);
+  /// Operator request (`~/mark_floor_change`): the robot is now on `target`, an existing level, or
+  /// on a new one a storey above the current one (below with `below`). An event of kind None for a
+  /// target that is no level.
+  FloorEvent mark_floor_change(TransitionType type, FloorId target = -1, bool below = false);
 
   FloorState state() const { return state_; }
   /// True while a transition opened by the barometer/IMU (not by the odometry) is in progress.

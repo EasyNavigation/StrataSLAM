@@ -136,6 +136,11 @@ def test_node_publishes_odometry_and_saves_a_valid_map(name: str, tmp_path: Path
             assert node.states[-1].floor in (1, -1)
             bad = node.call(node.mark, MarkFloorChange.Request(transition_type="teleport", target_floor=-1))
             assert not bad.success
+            # The floor named is the floor reached (audit MULTI-07: it opened a third one).
+            back = node.call(node.mark, MarkFloorChange.Request(transition_type="elevator", target_floor=0))
+            assert back.success and back.floor == 0, (back.success, back.floor, back.message)
+            none = node.call(node.mark, MarkFloorChange.Request(transition_type="elevator", target_floor=9))
+            assert not none.success and "does not exist" in none.message, none.message
         r = node.call(node.session, Trigger.Request())  # ~/new_session (section 11.1)
         assert r.success, r.message
     finally:

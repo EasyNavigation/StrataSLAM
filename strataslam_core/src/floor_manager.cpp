@@ -1128,13 +1128,15 @@ FloorEvent FloorManager::finish() {
   return decide_transition(last_sample_, /*forced=*/true);
 }
 
-FloorEvent FloorManager::mark_floor_change(TransitionType type, FloorId target) {
+FloorEvent FloorManager::mark_floor_change(TransitionType type, FloorId target, bool below) {
   FloorEvent ev;
   const FloorId from = floor_;
   FloorId to = target;
+  // A target that is no level opened a new one above (audit MULTI-07): the caller is told instead.
+  if (to >= 0 && static_cast<size_t>(to) >= levels_.size()) return ev;
   const double step = cfg_.floor_height_prior ? *cfg_.floor_height_prior : cfg_.min_vertical_change;
-  if (to < 0 || static_cast<size_t>(to) >= levels_.size()) {
-    levels_.push_back(levels_.at(static_cast<size_t>(from)) + step);
+  if (to < 0) {
+    levels_.push_back(levels_.at(static_cast<size_t>(from)) + (below ? -step : step));
     level_sigma_.push_back(level_sigma_.at(static_cast<size_t>(from)));
     to = static_cast<FloorId>(levels_.size() - 1);
   }

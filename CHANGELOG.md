@@ -44,6 +44,10 @@
 
 ### Fixed
 
+- `~/mark_floor_change` ignored `target_floor`: every mark opened a new floor above the current one, a ride
+  back to a floor already mapped included, which then shared no loop with its first visit (ADR-0110). The floor named
+  is now the floor reached; a floor that does not exist, or the current one, is refused (`success: false`). The new
+  request field `below` opens the new floor under the current one.
 - An elevator ride back down that the barometer read a few tenths of a metre short of the floor it had left opened
   a level of its own (ADR-0109). A ride the barometer measures was taken as exact; on recorded rides it is 0.01-0.60 m
   off. It now adds 0.3 m to the uncertainty of the level it reaches, as an IMU-measured ride adds its share.

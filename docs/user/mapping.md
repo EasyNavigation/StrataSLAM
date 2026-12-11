@@ -89,10 +89,12 @@ and nothing starts.
   publish on the same topics. The frames are not namespaced: two robots in one domain need different
   `robot.odom_frame`/`base_frame` in their profiles.
 - **Services.** `~/save_map`, `~/new_session`, `~/mark_floor_change` (tell it you just changed floor, with an
-  optional transition type), `~/discard_map` (do not save the map when the node stops; an explicit `~/save_map`
-  still saves). `~/save_map` during the run writes the map as it stands and leaves the run as it was: a floor
-  change still under way (an elevator ride, stairs) is not in that map yet, and the node says how many keyframes
-  it leaves out; the map saved when the node stops has it.
+  optional transition type: `target_floor` is the floor reached, one already mapped, or -1 for a new one a
+  storey above, below with `below: true`; a floor that does not exist is refused), `~/discard_map` (do not
+  save the map when the node stops; an explicit `~/save_map` still saves). `~/save_map` during the run writes
+  the map as it stands and leaves the run as it was: a floor change still under way (an elevator ride, stairs)
+  is not in that map yet, and the node says how many keyframes it leaves out; the map saved when the node stops
+  has it.
 - **Floors.** The system never closes a loop between two different floors. Stairs, ramps, elevators (with
   a barometer or an IMU) and vertical flight are detected and recorded. With neither an IMU nor a
   barometer an elevator ride is unobservable: a new floor is opened when the session cannot relocalize and the

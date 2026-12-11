@@ -595,3 +595,23 @@ TEST(FloorRevisit, ASessionLostAfterAHeightSensorFellSilentIsNotKeptOnItsFloor) 
     }
   }
 }
+
+// The operator names the floor reached (audit MULTI-07): the mark back to floor 0 opened a third
+// floor, never joined to the first visit. A floor that does not exist, or the current one, is
+// refused and changes nothing.
+TEST(FloorRevisit, AManualMarkTakesTheRobotToTheFloorItNames) {
+  Walk w;
+  w.stand(3);
+  ASSERT_TRUE(w.slam->mark_floor_change(TransitionType::Elevator).ok());
+  EXPECT_EQ(w.slam->current_floor(), 1);
+  w.stand(3);
+  EXPECT_FALSE(w.slam->mark_floor_change(TransitionType::Elevator, 5).ok());
+  EXPECT_FALSE(w.slam->mark_floor_change(TransitionType::Elevator, 1).ok());
+  EXPECT_EQ(w.slam->current_floor(), 1);
+  ASSERT_TRUE(w.slam->mark_floor_change(TransitionType::Elevator, 0).ok());
+  w.stand(3);
+  EXPECT_EQ(w.slam->current_floor(), 0);
+  EXPECT_EQ(w.slam->floor_status().num_floors, 2u);
+  ASSERT_FALSE(w.slam->keyframes().empty());
+  EXPECT_EQ(w.slam->keyframes().back().floor, 0);
+}

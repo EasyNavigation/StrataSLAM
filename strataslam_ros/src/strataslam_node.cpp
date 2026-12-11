@@ -2165,7 +2165,12 @@ class StrataslamNode : public rclcpp::Node {
       res.message = "unknown transition type '" + req.transition_type + "'";
       return;
     }
-    slam_->mark_floor_change(type);
+    if (const auto r = slam_->mark_floor_change(type, req.target_floor, req.below); !r) {
+      res.success = false;
+      res.message = r.error().message;
+      res.floor = slam_->floor_status().floor;
+      return;
+    }
     res.success = true;
     res.floor = slam_->floor_status().floor;
     res.message = "floor change recorded";

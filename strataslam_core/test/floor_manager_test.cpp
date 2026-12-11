@@ -648,6 +648,32 @@ TEST(FloorManager, ManualChangeOpensTheNextFloor) {
   EXPECT_NEAR(r.mgr.altitude(), 3.0, 1e-9);
 }
 
+// The operator names the floor reached (audit MULTI-07): one already mapped is taken back, a new
+// one goes a storey below on request, and a floor that does not exist changes nothing.
+TEST(FloorManager, ManualChangeGoesToTheFloorNamed) {
+  Rig r;
+  r.stand(2);
+  ASSERT_EQ(r.mgr.mark_floor_change(TransitionType::Elevator).to, 1);
+  r.stand(2);
+  const FloorEvent back = r.mgr.mark_floor_change(TransitionType::Elevator, 0);
+  EXPECT_EQ(back.kind, FloorEvent::Kind::TransitionEnded);
+  EXPECT_EQ(back.from, 1);
+  EXPECT_EQ(back.to, 0);
+  EXPECT_NEAR(back.delta_z, -3.0, 1e-9);
+  EXPECT_EQ(r.mgr.num_floors(), 2u);
+  EXPECT_NEAR(r.mgr.altitude(), 0.0, 1e-9);
+
+  const FloorEvent down = r.mgr.mark_floor_change(TransitionType::Stairs, -1, true);
+  EXPECT_EQ(down.to, 2);
+  EXPECT_NEAR(down.delta_z, -3.0, 1e-9);
+  EXPECT_NEAR(r.mgr.altitude(), -3.0, 1e-9);
+
+  const FloorEvent none = r.mgr.mark_floor_change(TransitionType::Stairs, 7);
+  EXPECT_EQ(none.kind, FloorEvent::Kind::None);
+  EXPECT_EQ(r.mgr.floor(), 2);
+  EXPECT_EQ(r.mgr.num_floors(), 3u);
+}
+
 TEST(FloorManager, WithoutAPriorTheMinimumVerticalChangeDecides) {
   FloorManagerConfig c;
   c.floor_height_prior.reset();
