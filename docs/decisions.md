@@ -2849,3 +2849,16 @@ evidence (audit MULTI-05).
 **Tests.** `FloorManager.AWaitOnALandingKeepsTheClimbWhole` (half a storey, 150 s on the landing, the other half:
 one floor change of 3 m, two levels; before, closed on the landing).
 
+## ADR-0112 · A ride that follows another within seconds measures from the first one's rest
+
+A ride the IMU measures is integrated from the vertical acceleration at rest before it: the mean of the 5 s before its
+push. Two rides with a stop of 1.5-4 s between them (a cabin that stops at a floor and goes on) put the first one's
+brake in that window: the second ride's rest read about -0.2 m/s^2, its push 0.7 for 0.5 m/s^2 and its brake 0.3, which
+never came back to rest; the ride was dropped and the robot left on the floor of the stop (audit 2026-12-08, MULTI-03,
+a probe of the manager with an exact IMU; with 1 s the two rides were one, with 5 s and more each was right).
+
+**Decision.** A ride whose push starts less than the window after the end of the last ride the IMU measured takes that
+ride's rest as its own: the bias does not change in seconds.
+
+**Tests.** `FloorManager.ARideThatFollowsAnotherAfterAShortStopIsMeasured` (two 3 m rides, up and up or up and down,
+stops of 1.5, 2, 3 and 4 s: the robot 6 m up or back at 0 m, on a level there; before, left 3 m up).

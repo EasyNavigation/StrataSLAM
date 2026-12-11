@@ -355,6 +355,10 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
   if (elevator) {
     type = TransitionType::Elevator;
     dz = elevator_baro ? dz_baro : dz_imu;
+    if (elevator_imu) {
+      last_ride_end_ = acc_.imu_end ? acc_.imu_end : s.stamp;
+      last_ride_ref_ = acc_.ride_ref;
+    }
     // Odometry did not follow: shift the altitude so that it continues from the measured height.
     altitude_offset_ += dz - dz_odom;
     altitude_ += dz - dz_odom;
@@ -790,8 +794,14 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
     if (acc_.last_ride_stamp == 0) {
       acc_.ride_s_h0 = acc_.s_h;
       acc_.ride_open0 = acc_.s_h_open;
-      acc_.ride_ref = std::clamp(az_mean_between(acc_.imu_onset - kRideRefWindow, acc_.imu_onset),
-                                 -kPulseAccel, kPulseAccel);
+      // A ride that follows another within the window would measure from its brake (a stop of
+      // 1.5-4 s between two: the second push read 0.2 m/s^2 strong, its brake as weak, which never
+      // came back to rest and the ride was dropped; audit MULTI-03): it measures from that ride's.
+      const bool follows = last_ride_end_ != 0 && acc_.imu_onset - last_ride_end_ < kRideRefWindow;
+      acc_.ride_ref =
+          follows ? last_ride_ref_
+                  : std::clamp(az_mean_between(acc_.imu_onset - kRideRefWindow, acc_.imu_onset),
+                               -kPulseAccel, kPulseAccel);
       // Counted from the onset: a ride taken over from the odometry is 1.5 s into its push, which
       // then fell short of a cabin's and the brake that followed never counted (a recorded ride:
       // 0.20 m/s of a 0.9 m/s push, the ride ended by chance as the person walked on).

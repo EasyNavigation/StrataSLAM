@@ -184,7 +184,9 @@ class FloorManager {
 
  private:
   Timestamp last_ride_dbg_ = 0;  ///< FLOORS debug channel: last trace of a ride's speed
-  FloorId near_level_ = -1;      ///< the last transition's FloorEvent::near_level, until another
+  Timestamp last_ride_end_ = 0;  ///< the end of the last ride the IMU measured (its brake)
+  double last_ride_ref_ = 0;  ///< m/s^2, the vertical acceleration at rest that ride measured from
+  FloorId near_level_ = -1;   ///< the last transition's FloorEvent::near_level, until another
   struct Acc {
     Timestamp t0 = 0;
     double alt0 = 0, baro0 = 0;

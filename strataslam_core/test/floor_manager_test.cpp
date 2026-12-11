@@ -882,6 +882,29 @@ TEST(FloorManager, ALongElevatorRideIsIntegratedFromItsStart) {
   EXPECT_NEAR(e->delta_z, 14.0, 0.3);
 }
 
+// Two rides with a stop of a few seconds between them, up and up or up and down (audit MULTI-03):
+// the second measured its accelerations from the first's brake, read its push strong and its brake
+// weak, never came back to rest and was dropped, the robot left on the floor of the stop.
+TEST(FloorManager, ARideThatFollowsAnotherAfterAShortStopIsMeasured) {
+  for (const double stop : {1.5, 2.0, 3.0, 4.0})
+    for (const double second : {0.5, -0.5}) {
+      SCOPED_TRACE(testing::Message() << "stop " << stop << " s, second ride " << second);
+      FloorManagerConfig c;
+      c.floor_height_prior.reset();
+      Rig r(c);
+      for (int i = 0; i < 30; ++i) r.step(r.pos, std::nullopt, 0.0);
+      ride(r, r.pos, 0.5, 2.0, 1.0, true);  // 3 m, the odometry seeing a still cabin
+      for (int i = 0; i < static_cast<int>(std::lround(stop / kDt)); ++i)
+        r.step(r.pos, std::nullopt, 0.0);
+      ride(r, r.pos, second, 2.0, 1.0, true);
+      for (int i = 0; i < 60; ++i) r.step(r.pos, std::nullopt, 0.0);
+      const double end = second > 0 ? 6.0 : 0.0;
+      EXPECT_NEAR(r.mgr.altitude(), end, 0.4);
+      EXPECT_EQ(r.mgr.floor(), r.mgr.last_floor()) << "still in a transition";
+      EXPECT_NEAR(r.mgr.level_altitude(r.mgr.last_floor()), end, 0.4);
+    }
+}
+
 // A recorded ride: the closing doors made the odometry jump 0.2 m, under depart_dz, before it was
 // lost; its altitude, frozen there, kept the IMU from opening the 3.3 m ride.
 TEST(FloorManager, AnOdometryLostAfterAJumpUnderTheThresholdStillLetsTheImuOpenTheRide) {
