@@ -1,6 +1,10 @@
 #include "strataslam/backend/backend.hpp"
 
 #include <gtest/gtest.h>
+#include <gtsam/inference/Symbol.h>
+#include <gtsam/nonlinear/Marginals.h>
+#include <gtsam/slam/BetweenFactor.h>
+#include <gtsam/slam/PriorFactor.h>
 
 #include <cmath>
 #include <map>
@@ -458,4 +462,53 @@ TEST(FloorGraphBatch, BatchPosesAreTheBatchOptimizationsAndLeaveTheGraphAsItWas)
 
   ASSERT_TRUE(g.optimize_batch());
   for (KeyframeId id : g.keyframe_ids()) EXPECT_TRUE(g.pose(id).equals(batch.at(id), 0.0)) << id;
+}
+
+// The loop gate's joint covariance of two poses comes from iSAM2's Bayes tree (audit PERF-01: the
+// whole graph's marginals, computed again for every candidate, took 41 ms at 8000 keyframes): the
+// same covariance as the whole graph's marginals.
+TEST(FloorGraphCovariance, TheJointOfTwoPosesIsTheWholeGraphsMarginal) {
+  BackendConfig cfg;
+  const auto truth = square_truth(30);
+  FloorGraph g(0, gtsam::Pose3(), cfg);
+  gtsam::NonlinearFactorGraph ref;
+  gtsam::Values values;
+  auto diag = [](double r, double t) {
+    return gtsam::noiseModel::Diagonal::Sigmas((gtsam::Vector(6) << r, r, r, t, t, t).finished());
+  };
+  auto k = [](KeyframeId id) { return gtsam::Symbol('k', id); };
+  for (size_t i = 0; i < truth.size(); ++i) {
+    const auto id = static_cast<KeyframeId>(i);
+    const std::optional<KeyframeId> from = i ? std::optional<KeyframeId>(id - 1) : std::nullopt;
+    const gtsam::Pose3 rel = i ? truth[i - 1].between(truth[i]) : gtsam::Pose3();
+    ASSERT_TRUE(g.add_keyframe(id, static_cast<Timestamp>(i) * 100'000'000, 0, truth[i], from, rel,
+                               1.0, std::nullopt)
+                    .ok());
+    values.insert(k(id), truth[i]);
+    if (i == 0)
+      ref.add(gtsam::PriorFactor<gtsam::Pose3>(k(0), truth[0], diag(1e-4, 1e-4)));
+    else
+      ref.add(gtsam::BetweenFactor<gtsam::Pose3>(k(id - 1), k(id), rel,
+                                                 diag(cfg.odom_sigma_rot, cfg.odom_sigma_trans)));
+  }
+  const auto last = static_cast<KeyframeId>(truth.size() - 1);
+  const gtsam::Pose3 loop = truth[2].between(truth[last]);
+  ASSERT_TRUE(g.add_loop(2, last, loop, false).ok());
+  ref.add(gtsam::BetweenFactor<gtsam::Pose3>(
+      k(2), k(last), loop,
+      gtsam::noiseModel::Robust::Create(
+          gtsam::noiseModel::mEstimator::Cauchy::Create(cfg.loop_cauchy_k),
+          diag(cfg.loop_sigma_rot, cfg.loop_sigma_trans))));
+  const gtsam::Marginals marginals(ref, values);
+  for (const auto& [a, b] : std::vector<std::pair<KeyframeId, KeyframeId>>{
+           {2, last}, {10, 60}, {60, 10}, {0, 5}, {70, 71}, {last, 1}}) {
+    SCOPED_TRACE(std::to_string(a) + " " + std::to_string(b));
+    // By blocks: JointMarginal::fullMatrix is in the keys' sorted order.
+    const gtsam::JointMarginal j = marginals.jointMarginalCovariance(gtsam::KeyVector{k(a), k(b)});
+    gtsam::Matrix want(12, 12);
+    want << j(k(a), k(a)), j(k(a), k(b)), j(k(b), k(a)), j(k(b), k(b));
+    const gtsam::Matrix got = g.joint_covariance(a, b);
+    ASSERT_EQ(got.rows(), 12);
+    EXPECT_LT((got - want).norm(), 1e-6 * want.norm());
+  }
 }

@@ -3182,3 +3182,25 @@ a LiDAR or camera down for an hour kept the whole hour (audit 2026-12-08, ROB-09
 **Tests.** `SlamSystemRobustness.AnHourOfImuDoesNotPileUp`: an hour of IMU after 20 scans grows the heap by less than
 2 MB in `single` and less than 12 MB with floors. Before, it grew by about 40 MB in both.
 
+## ADR-0129 · The loop gate's covariance comes from iSAM2's Bayes tree
+
+The consistency check of a loop needs the joint covariance of its two poses. It built `gtsam::Marginals` over the
+floor's whole graph for every candidate, which means eliminating the whole graph again each time. That took 41 ms
+per candidate at 8000 keyframes and grew faster than the graph (audit 2026-12-08, PERF-01, also ROB-10 and
+PIPE-08). A keyframe tries up to 10 candidates.
+
+**Decision.** The joint covariance is taken from the Bayes tree that iSAM2 already holds (`ISAM2::joint`): the
+marginal of the two poses' lowest common clique and their shortcuts to it. When the tree does not hold both poses,
+or its answer is not a positive-definite information, the whole graph's marginals are the fallback.
+`gtsam::JointMarginal::fullMatrix` is in the keys' sorted order whatever the order asked. The old code paired it with
+`[H_from H_to]`, which was right only when `from` < `to`; it always was in practice, since the candidate is the
+older keyframe. The fallback now builds the matrix block by block.
+
+**Consequences.** Per candidate, measured with another job running: 9.6 → 2.7 ms at 1000 keyframes, 29.5 → 3.9 ms at
+4000, and 83.2 → 6.4 ms at 8000. The covariance is the tree's, linearized where iSAM2 last relinearized rather than
+at the current estimate. Where the two differ, the gate's distance changes slightly.
+
+**Tests.** `FloorGraphCovariance.TheJointOfTwoPosesIsTheWholeGraphsMarginal` compares a square of 125 poses with a
+loop against `gtsam::Marginals` on the same factors: six pairs in both orders, adjacent and far apart, agree within
+1e-6 relative.
+

@@ -89,6 +89,8 @@ class FloorGraph {
                         bool check_consistency);
   /// Squared Mahalanobis distance of a loop measurement against the current estimate.
   double loop_mahalanobis2(KeyframeId from, KeyframeId to, const gtsam::Pose3& T_from_to) const;
+  /// The joint covariance of two keyframes' poses (12 x 12, `a` first, each [rot, trans]).
+  gtsam::Matrix joint_covariance(KeyframeId a, KeyframeId b) const;
 
   bool has(KeyframeId id) const { return nodes_.count(id) > 0; }
   size_t size() const { return nodes_.size(); }
