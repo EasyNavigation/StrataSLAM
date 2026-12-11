@@ -25,6 +25,7 @@
   out-of-memory kill or a power cut loses at most that much of the run; before, it lost all of it.
 - `/diagnostics` (ADR-0123): per sensor, the messages the node received, dropped and never got (gaps in the stamps),
   once a second; a loss is also said in the log and the counts are in the summary of a save.
+- `time_offset` for every sensor (ADR-0126): added to its stamps, it puts a sensor whose clock is off on the others'.
 
 ### Changed
 

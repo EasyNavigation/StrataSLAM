@@ -211,6 +211,11 @@ void parse_robot(Section s, RobotConfig& r) {
   s.finish();
 }
 
+/// A sensor's clock against the others': within a second, a stamp's error and not another clock.
+void check_time_offset(Diagnostics* d, const std::string& path, double v) {
+  if (!(std::abs(v) <= 1.0)) d->error(path, "s, at most 1 either way (another clock is no offset)");
+}
+
 void parse_camera(Section s, CameraConfig& c, Diagnostics* d) {
   c.enabled = true;  // a present section means enabled unless stated otherwise
   s.get("enabled", c.enabled);
@@ -239,6 +244,8 @@ void parse_camera(Section s, CameraConfig& c, Diagnostics* d) {
     }
     if (c.max_features <= 0) d->error(s.child_path("max_features"), "must be positive");
   }
+  s.get("time_offset", c.time_offset);
+  check_time_offset(d, s.child_path("time_offset"), c.time_offset);
   s.finish();
 }
 
@@ -259,6 +266,8 @@ void parse_lidar(Section s, LidarConfig& l, Diagnostics* d) {
       d->error(s.child_path("min_range"), "must be less than max_range");
     }
   }
+  s.get("time_offset", l.time_offset);
+  check_time_offset(d, s.child_path("time_offset"), l.time_offset);
   s.finish();
 }
 
@@ -304,6 +313,8 @@ void parse_imu(Section s, ImuConfig& i, Diagnostics* d) {
     for (const auto& kv : vals) check_positive(d, n.child_path(kv.first), kv.second);
   }
   if (i.enabled && i.topic.empty()) d->error(s.child_path("topic"), "required");
+  s.get("time_offset", i.time_offset);
+  check_time_offset(d, s.child_path("time_offset"), i.time_offset);
   s.finish();
 }
 
@@ -319,6 +330,8 @@ void parse_barometer(Section s, BarometerConfig& b, Diagnostics* d) {
     check_positive(d, s.child_path("temperature_k"), b.temperature_k);
     check_positive(d, s.child_path("settle_time_s"), b.settle_time_s);
   }
+  s.get("time_offset", b.time_offset);
+  check_time_offset(d, s.child_path("time_offset"), b.time_offset);
   s.finish();
 }
 
@@ -335,6 +348,8 @@ void parse_external_odometry(Section s, ExternalOdometryConfig& e, Diagnostics* 
     d->error(s.path(),
              "needs either a topic (nav_msgs/Odometry) or a frame (TF frame -> robot.base_frame)");
   }
+  s.get("time_offset", e.time_offset);
+  check_time_offset(d, s.child_path("time_offset"), e.time_offset);
   s.finish();
 }
 

@@ -17,6 +17,7 @@ sensors:
   # A sensor section that is present is enabled unless it says `enabled: false`; an absent one is off.
   camera:
     enabled: true
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     # RealSense D435i with realsense2_camera 4.x, launched with the aligned depth on:
     #   ros2 launch realsense2_camera rs_launch.py camera_namespace:=/ align_depth.enable:=true
     # (the driver's defaults put the topics under /camera/camera/ and leave the aligned depth off). For another RGB-D
@@ -30,6 +31,7 @@ sensors:
     max_features: 1000
   lidar:
     enabled: true
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     topic: /points  # sensor_msgs/PointCloud2
     type: 3d  # 3d | 2d (a planar scanner, sensor_msgs/LaserScan: ground robots)
     min_range: 0.5  # m
@@ -37,6 +39,7 @@ sensors:
     deskew: auto  # auto | true | false (auto: when the points carry their time)
   imu:
     enabled: true
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     topic: /imu  # sensor_msgs/Imu, the robot's; its mounting comes from the TF or is learned from the motion
     floor_changes: true  # elevator rides: a cabin carries the robot standing still, so the IMU measures a ride only
     #   while the base does not travel, and its vibration while driving is ignored (ADR-0070); with the barometer
@@ -49,12 +52,14 @@ sensors:
       gyro_random_walk: 2.0e-5  # rad/s^2/sqrt(Hz)
   barometer:
     enabled: true
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     topic: /pressure  # sensor_msgs/FluidPressure, in Pa (a ZED 2 publishes Pa / 10^4: only the ratio is used)
     # reference_topic: /pressure_base  # a fixed base station: differential altitude, weather cancelled
     # temperature_k: 288.15
     # settle_time_s: 2.0  # low-pass filter settling time
   external_odometry:
     enabled: true
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     # Give a topic or a frame, not both. With a LiDAR it is used with prior: true (ADR-0071): it predicts each scan,
     # carries the pose through a loss (an elevator cabin) and vetoes the slide of a degraded registration.
     topic: /odom  # nav_msgs/Odometry, the wheels

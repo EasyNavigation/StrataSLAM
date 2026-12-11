@@ -137,6 +137,7 @@ std::string profile_to_yaml(const Config& c) {
   o << "sensors:\n";
   o << "  camera:\n"
     << "    enabled: " << boolean(s.camera.enabled) << "\n"
+    << "    time_offset: " << num(s.camera.time_offset) << "\n"
     << "    rgb_topic: " << str(s.camera.rgb_topic) << "\n"
     << "    depth_topic: " << str(s.camera.depth_topic) << "\n"
     << "    info_topic: " << str(s.camera.info_topic) << "\n"
@@ -146,6 +147,7 @@ std::string profile_to_yaml(const Config& c) {
     << "    max_features: " << s.camera.max_features << "\n";
   o << "  lidar:\n"
     << "    enabled: " << boolean(s.lidar.enabled) << "\n"
+    << "    time_offset: " << num(s.lidar.time_offset) << "\n"
     << "    topic: " << str(s.lidar.topic) << "\n"
     << "    type: " << (s.lidar.type == LidarType::Planar ? "2d" : "3d") << "\n"
     << "    min_range: " << num(s.lidar.min_range) << "\n"
@@ -153,6 +155,7 @@ std::string profile_to_yaml(const Config& c) {
     << "    deskew: " << tri(static_cast<int>(s.lidar.deskew)) << "\n";
   o << "  imu:\n"
     << "    enabled: " << boolean(s.imu.enabled) << "\n"
+    << "    time_offset: " << num(s.imu.time_offset) << "\n"
     << "    topic: " << str(s.imu.topic) << "\n"
     << "    floor_changes: " << boolean(s.imu.floor_changes) << "\n"
     << "    accel_bias: ";
@@ -169,12 +172,14 @@ std::string profile_to_yaml(const Config& c) {
     << "      gyro_random_walk: " << num(s.imu.noise.gyro_random_walk) << "\n";
   o << "  barometer:\n"
     << "    enabled: " << boolean(s.barometer.enabled) << "\n"
+    << "    time_offset: " << num(s.barometer.time_offset) << "\n"
     << "    topic: " << str(s.barometer.topic) << "\n"
     << "    reference_topic: " << str(s.barometer.reference_topic) << "\n"
     << "    temperature_k: " << num(s.barometer.temperature_k) << "\n"
     << "    settle_time_s: " << num(s.barometer.settle_time_s) << "\n";
   o << "  external_odometry:\n"
     << "    enabled: " << boolean(s.external_odometry.enabled) << "\n"
+    << "    time_offset: " << num(s.external_odometry.time_offset) << "\n"
     << "    topic: " << str(s.external_odometry.topic) << "\n"
     << "    frame: " << str(s.external_odometry.frame) << "\n"
     << "    prior: " << tri(static_cast<int>(s.external_odometry.prior)) << "\n";

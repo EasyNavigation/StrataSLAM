@@ -390,6 +390,16 @@ TEST(Rules, NumericRanges) {
   EXPECT_TRUE(has_error(r, "config error: sensors.camera.depth_min: must be less than depth_max"));
   r = load_profile_string(with("multifloor: {tracking_loss_timeout: -1}\n"));
   EXPECT_TRUE(has_error(r, "config error: multifloor.tracking_loss_timeout: must be positive"));
+  // A sensor's clock against the others' (audit FUS-15): a second at most, either way.
+  for (const char* v : {"1.5", "-2", ".nan"}) {
+    r = load_profile_string(
+        std::string("strataslam: {version: 1}\nsensors:\n  lidar: {topic: /p, time_offset: ") + v +
+        "}\n");
+    EXPECT_TRUE(has_error(r,
+                          "config error: sensors.lidar.time_offset: s, at most 1 either way "
+                          "(another clock is no offset)"))
+        << v;
+  }
 }
 
 TEST(Rules, UnknownKeySuggestion) {
@@ -761,16 +771,17 @@ Config unusual_config() {
   Config c;
   c.robot = {Platform::Ground, "true", "odom: x", "map \"quoted\""};
   auto& s = c.sensors;
-  s.camera = {true, "/rgb", "/depth", "/info", 0.25, 7.5, FeatureType::Xfeat, 600};
-  s.lidar = {true, "/scan", LidarType::Planar, 0.1, 30.0, DeskewMode::False};
+  s.camera = {true, "/rgb", "/depth", "/info", 0.25, 7.5, FeatureType::Xfeat, 600, 0.03};
+  s.lidar = {true, "/scan", LidarType::Planar, 0.1, 30.0, DeskewMode::False, -0.05};
   s.imu.enabled = true;
   s.imu.topic = "/imu/data";
   s.imu.floor_changes = false;
   s.imu.accel_bias = std::array<double, 3>{0.1, -0.02, 1e-7};
   s.imu.accel_bias_auto = false;
   s.imu.noise = {1e-3, 2e-4, 0.1, 3e-6};
-  s.barometer = {true, "/baro", "/baro_ref", 290.5, 3.0};
-  s.external_odometry = {true, "/odom", "", OdometryPrior::True};
+  s.imu.time_offset = 0.002;
+  s.barometer = {true, "/baro", "/baro_ref", 290.5, 3.0, 0.4};
+  s.external_odometry = {true, "/odom", "", OdometryPrior::True, -1.0};
   c.fusion.odometry_from = OdometryFrom::Lidar;
   c.fusion.loop_closure_from = LoopClosureFrom::Both;
   c.fusion.colorize_cloud = false;
@@ -811,6 +822,11 @@ TEST(ProfileWriter, ReadsBackAsTheSameConfiguration) {
   EXPECT_EQ(b.sensors.imu.noise.gyro_random_walk, 3e-6);
   EXPECT_EQ(b.sensors.barometer.reference_topic, "/baro_ref");
   EXPECT_EQ(b.sensors.external_odometry.prior, OdometryPrior::True);
+  EXPECT_EQ(b.sensors.camera.time_offset, 0.03);
+  EXPECT_EQ(b.sensors.lidar.time_offset, -0.05);
+  EXPECT_EQ(b.sensors.imu.time_offset, 0.002);
+  EXPECT_EQ(b.sensors.barometer.time_offset, 0.4);
+  EXPECT_EQ(b.sensors.external_odometry.time_offset, -1.0);
   EXPECT_EQ(b.fusion.odometry_from, OdometryFrom::Lidar);
   EXPECT_EQ(b.fusion.loop_closure_from, LoopClosureFrom::Both);
   EXPECT_FALSE(b.fusion.colorize_cloud);

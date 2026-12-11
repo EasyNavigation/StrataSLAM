@@ -61,6 +61,28 @@ TEST(Scenario, S15_ElevatorUpStairsDown) { check("S15"); }
 TEST(Scenario, S16_IdenticalFloorsRamp) { check("S16"); }
 TEST(Scenario, S17_IdenticalFloorsGentleRamp) { check("S17"); }
 
+// A LiDAR whose clock is 50 ms late against its IMU (audit FUS-15: the ATE doubled, without a
+// word): its `time_offset` puts its scans back on the IMU's clock, and the run is as good as one
+// without the offset.
+TEST(Scenario, ALidarClockOffsetIsTakenOutByItsTimeOffset) {
+  const auto ate = [](const ScenarioSpec& spec) {
+    for (const auto& [key, value] : run_scenario(spec).report.values)
+      if (key == "ate_rmse_m") return value;
+    ADD_FAILURE() << "no ate_rmse_m";
+    return 0.0;
+  };
+  ScenarioSpec spec = make_scenario("S02");
+  spec.slam.sensors.imu.enabled = true;  // the gyroscope turns the LiDAR's prediction
+  spec.slam.sensors.imu.topic = "/imu";
+  const double on_time = ate(spec);
+  spec.sim.lidar_clock_offset_s = 0.05;
+  const double late = ate(spec);
+  spec.slam.sensors.lidar.time_offset = -0.05;
+  const double corrected = ate(spec);
+  EXPECT_GT(late, 1.3 * on_time) << on_time;
+  EXPECT_NEAR(corrected, on_time, 0.1 * on_time) << late;
+}
+
 TEST(Scenario, S02_MapSurvivesDiskRoundTrip) {
   const ScenarioSpec spec = make_scenario("S02");
   const ScenarioResult r = run_scenario(spec);

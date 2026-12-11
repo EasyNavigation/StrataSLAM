@@ -35,6 +35,9 @@ struct CameraConfig {
   double depth_max = 6.0;  // m
   FeatureType features = FeatureType::Orb;
   int max_features = 1000;
+  /// s added to the sensor's stamps: its clock against the others' (audit FUS-15, ADR-0126). A
+  /// LiDAR stamped 50 ms late against its IMU takes -0.05.
+  double time_offset = 0.0;
 };
 
 struct LidarConfig {
@@ -44,6 +47,9 @@ struct LidarConfig {
   double min_range = 0.5;   // m
   double max_range = 50.0;  // m
   DeskewMode deskew = DeskewMode::Auto;
+  /// s added to the sensor's stamps: its clock against the others' (audit FUS-15, ADR-0126). A
+  /// LiDAR stamped 50 ms late against its IMU takes -0.05.
+  double time_offset = 0.0;
 };
 
 /// Continuous-time IMU noise densities (SI units).
@@ -75,6 +81,9 @@ struct ImuConfig {
   /// said.
   bool accel_bias_auto = true;
   ImuNoise noise;
+  /// s added to the sensor's stamps: its clock against the others' (audit FUS-15, ADR-0126). A
+  /// LiDAR stamped 50 ms late against its IMU takes -0.05.
+  double time_offset = 0.0;
 };
 
 struct BarometerConfig {
@@ -84,6 +93,9 @@ struct BarometerConfig {
       reference_topic;  ///< a fixed base station (sensor_msgs/FluidPressure): differential altitude
   double temperature_k = 288.15;
   double settle_time_s = 2.0;  ///< s for the low-pass filter to settle within 1 % after a step
+  /// s added to the sensor's stamps: its clock against the others' (audit FUS-15, ADR-0126). A
+  /// LiDAR stamped 50 ms late against its IMU takes -0.05.
+  double time_offset = 0.0;
 };
 
 /// The robot's own odometry (wheels, typically): the motion prior of the tracking, which predicts
@@ -97,6 +109,9 @@ struct ExternalOdometryConfig {
   /// auto: the camera tracking's prior, not the LiDAR's (which rarely loses the motion); true:
   /// the prior of either; false: not used.
   OdometryPrior prior = OdometryPrior::Auto;
+  /// s added to the sensor's stamps: its clock against the others' (audit FUS-15, ADR-0126). A
+  /// LiDAR stamped 50 ms late against its IMU takes -0.05.
+  double time_offset = 0.0;
 };
 
 struct SensorsConfig {

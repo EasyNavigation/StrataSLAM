@@ -81,7 +81,7 @@ def test_the_written_profile_maps_the_bag(tmp_path: Path) -> None:
     text = profile.read_text()
     # The scenario's settings: its tracking-loss timeout, its wheels on /odom, the vocabulary of its descriptors.
     assert "  tracking_loss_timeout: 0.5\n" in text
-    assert re.search(r'external_odometry:\n    enabled: true\n    topic: "/odom"', text)
+    assert re.search(r'external_odometry:\n    enabled: true\n(    time_offset: [^\n]*\n)?    topic: "/odom"', text)
     assert '  vocabulary: "vocab.bin"\n' in text and (out / "vocab.bin").exists()
     # The command in its header maps the bag; its map goes to the test's folder, not to the user's.
     header = next(ln for ln in text.splitlines() if "ros2 launch" in ln)

@@ -14,6 +14,7 @@ sensors:
   # A sensor section that is present is enabled unless it says `enabled: false`; an absent one is off.
   camera:
     enabled: false
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     # rgb_topic: /camera/color/image_raw  # the three topics are required with a camera (ground_lidar_camera_imu.yaml)
     # depth_topic: /camera/aligned_depth_to_color/image_raw  # depth registered to the colour image
     # info_topic: /camera/color/camera_info
@@ -23,6 +24,7 @@ sensors:
     # max_features: 1000
   lidar:
     enabled: true
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     topic: /points  # sensor_msgs/PointCloud2
     type: 3d  # 3d | 2d (a planar scanner, sensor_msgs/LaserScan: ground robots)
     min_range: 0.5  # m
@@ -30,6 +32,7 @@ sensors:
     deskew: auto  # auto | true | false (auto: when the points carry their time)
   imu:
     enabled: false  # with an IMU: ground_lidar_camera_imu.yaml
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     # topic: /imu  # sensor_msgs/Imu
     # floor_changes: true  # false: the IMU gives gravity only, not elevators (a vibrating robot base)
     # accel_bias: auto  # the accelerometer's offset: auto (measured against the floors a LiDAR sees and applied, ADR-0074) | false | [x, y, z] m/s^2 in the IMU frame (ADR-0072)
@@ -40,12 +43,14 @@ sensors:
     #   gyro_random_walk: 2.0e-5  # rad/s^2/sqrt(Hz)
   barometer:
     enabled: false
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     # topic: /pressure  # sensor_msgs/FluidPressure
     # reference_topic: /pressure_base  # a fixed base station: differential altitude, weather cancelled
     # temperature_k: 288.15
     # settle_time_s: 2.0  # low-pass filter settling time
   external_odometry:
     enabled: false
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     # Give a topic or a frame, not both. With a LiDAR it is used with prior: true (ADR-0071): it predicts each scan,
     # carries the pose through a loss (an elevator cabin) and vetoes the slide of a degraded registration.
     # topic: /odom  # nav_msgs/Odometry

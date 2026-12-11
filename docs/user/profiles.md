@@ -19,13 +19,13 @@ frames.
 strataslam: {version: 1}
 robot:   {platform: handheld, base_frame: base_link, odom_frame: odom, map_frame: map}
 sensors:
-  camera: {enabled: true, rgb_topic: /camera/color/image_raw, depth_topic: /camera/aligned_depth_to_color/image_raw,
+  camera: {enabled: true, time_offset: 0.0, rgb_topic: /camera/color/image_raw, depth_topic: /camera/aligned_depth_to_color/image_raw,
            info_topic: /camera/color/camera_info, depth_min: 0.3, depth_max: 6.0, features: orb, max_features: 1000}
-  lidar:  {enabled: false, topic: /points, type: 3d, min_range: 0.5, max_range: 50.0, deskew: auto}
-  imu:    {enabled: true, topic: /camera/imu, floor_changes: true,
+  lidar:  {enabled: false, time_offset: 0.0, topic: /points, type: 3d, min_range: 0.5, max_range: 50.0, deskew: auto}
+  imu:    {enabled: true, time_offset: 0.0, topic: /camera/imu, floor_changes: true,
            noise: {accel_noise_density: 2.0e-3, gyro_noise_density: 1.7e-4, accel_random_walk: 3.0e-3, gyro_random_walk: 2.0e-5}}
-  barometer: {enabled: false, topic: /pressure, reference_topic: "", temperature_k: 288.15, settle_time_s: 2.0}
-  external_odometry: {enabled: false, topic: /odom}   # or frame: odom (TF odom -> base_frame)
+  barometer: {enabled: false, time_offset: 0.0, topic: /pressure, reference_topic: "", temperature_k: 288.15, settle_time_s: 2.0}
+  external_odometry: {enabled: false, time_offset: 0.0, topic: /odom}   # or frame: odom (TF odom -> base_frame)
 fusion:     {odometry_from: auto, loop_closure_from: auto, colorize_cloud: true, colorize_views: 8, colorize_image_scale: 1.0, vocabulary: ""}
 multifloor: {mode: floors, floor_height_prior: 3.0, split_on_tracking_loss: true, tracking_loss_timeout: 2.0, min_vertical_change: 1.5}
 output:     {map_dir: "~/strataslam_maps/{date}_{time}", voxel_size: 0.05, keyframe_translation: 0.25, keyframe_rotation_deg: 10.0, publish_tf: true, fuse_on_save: false, autosave_period_s: 0}

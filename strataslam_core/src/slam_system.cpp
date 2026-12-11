@@ -2532,8 +2532,22 @@ SlamSystem::SlamSystem(const Config& c, const Extrinsics& e, const SystemTuning&
     : impl_(std::make_unique<Impl>(c, e, t, std::move(l))) {}
 SlamSystem::~SlamSystem() = default;
 
-void SlamSystem::add_imu(const ImuSample& raw) {
+namespace {
+/// A measurement on the common clock: its stamp plus its sensor's `time_offset` (ADR-0126). A copy
+/// only when there is an offset.
+template <class T>
+const T& on_common_clock(const T& m, double offset_s, std::optional<T>& moved) {
+  if (offset_s == 0.0) return m;
+  moved = m;
+  moved->stamp += static_cast<Timestamp>(std::llround(offset_s * 1e9));
+  return *moved;
+}
+}  // namespace
+
+void SlamSystem::add_imu(const ImuSample& given) {
   auto& s = *impl_;
+  std::optional<ImuSample> moved;
+  const ImuSample& raw = on_common_clock(given, s.cfg.sensors.imu.time_offset, moved);
   if (!s.cfg.sensors.imu.enabled) return;
   // One NaN sample used to leave the mounting and the pose NaN for good (ADR-0100).
   if (!Impl::advances(s.prev_imu, raw.stamp))
@@ -2553,8 +2567,10 @@ void SlamSystem::add_imu(const ImuSample& raw) {
     s.use_imu(m);
 }
 
-void SlamSystem::add_baro(const BaroSample& b) {
+void SlamSystem::add_baro(const BaroSample& given) {
   auto& s = *impl_;
+  std::optional<BaroSample> moved;
+  const BaroSample& b = on_common_clock(given, s.cfg.sensors.barometer.time_offset, moved);
   if (!s.baro_filter) return;
   // One reading of 0 Pa used to leave the height NaN and the session without a map (ADR-0100).
   if (!Impl::advances(s.prev_baro, b.stamp))
@@ -2584,8 +2600,11 @@ void SlamSystem::add_baro_reference(const BaroSample& b) {
   s.baro_filter->set_base_station(b.pressure_pa);
 }
 
-void SlamSystem::add_odom(const OdomMeasurement& m) {
+void SlamSystem::add_odom(const OdomMeasurement& given) {
   auto& s = *impl_;
+  std::optional<OdomMeasurement> moved;
+  const OdomMeasurement& m =
+      on_common_clock(given, s.cfg.sensors.external_odometry.time_offset, moved);
   if (!s.cfg.sensors.external_odometry.enabled) return;
   if (!s.ext_odom.empty() && m.stamp <= s.ext_odom.back().stamp)
     return s.refuse(
@@ -2598,8 +2617,10 @@ void SlamSystem::add_odom(const OdomMeasurement& m) {
   while (s.ext_odom.front().stamp < m.stamp - kKeep) s.ext_odom.pop_front();
 }
 
-void SlamSystem::add_rgbd(const RgbdFrame& f) {
+void SlamSystem::add_rgbd(const RgbdFrame& given) {
   auto& s = *impl_;
+  std::optional<RgbdFrame> moved;
+  const RgbdFrame& f = on_common_clock(given, s.cfg.sensors.camera.time_offset, moved);
   if (!s.visual_fe) return;
   if (!Impl::advances(s.prev_rgbd, f.stamp))
     return s.refuse(s.rejected.rgbd_stamp, "camera: frame not after the previous one, dropped");
@@ -2671,8 +2692,10 @@ void SlamSystem::add_rgbd(const RgbdFrame& f) {
   }
 }
 
-void SlamSystem::add_lidar(const LidarScan& in_scan) {
+void SlamSystem::add_lidar(const LidarScan& given) {
   auto& s = *impl_;
+  std::optional<LidarScan> moved;
+  const LidarScan& in_scan = on_common_clock(given, s.cfg.sensors.lidar.time_offset, moved);
   if (!s.lidar_fe || s.modes.odometry != OdometrySource::Lidar) return;
   if (!Impl::advances(s.prev_lidar, in_scan.stamp))
     return s.refuse(s.rejected.lidar_stamp, "LiDAR: scan not after the previous one, dropped");

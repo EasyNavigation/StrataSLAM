@@ -3130,3 +3130,20 @@ simulation's clock and microseconds, and four kinds of times refused);
 on the clock and with float seconds up to the stamp: what it says, and the odometry stamped at each sweep's start;
 before, neither).
 
+## ADR-0126 · Every sensor takes a time offset
+
+No sensor's stamps could be corrected: a LiDAR 50 ms late against its IMU doubled the trajectory's error in
+simulation (S02, ATE 0.013 -> 0.029 m), without a word, and a camera without hardware synchronization is often that
+far off (audit 2026-12-08, FUS-15).
+
+**Decision.** `time_offset` (s) in every sensor's section, default 0, at most 1 either way: the SLAM adds it to the
+sensor's stamps as they come in (a copy of the measurement only when it is not 0), live, offline and in the
+simulator alike. The simulator can stamp the LiDAR late (`lidar_clock_offset_s`), to test it.
+
+**Consequences.** A known offset is corrected by the profile. It is not estimated: a wrong value is as harmful as
+the offset it was meant to take out. The barometer's base station keeps its own stamps.
+
+**Tests.** `Scenario.ALidarClockOffsetIsTakenOutByItsTimeOffset` (S02 with its IMU: a LiDAR 50 ms late makes the
+ATE at least 1.3 times larger; with `time_offset: -0.05` it is within 10 % of the run without the offset);
+`Rules.NumericRanges` (the range); `ProfileWriter.ReadsBackAsTheSameConfiguration`.
+
