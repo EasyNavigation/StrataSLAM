@@ -112,6 +112,13 @@ and nothing starts.
   `strataslam fuse` refines it into `fused/global_cloud.pcd`; with `output.fuse_on_save: true` in the profile the node
   does that itself when it saves the map (the map's own files stay as the odometry left them), says what the fusion
   could not use, and the live view shows the fused building (ADR-0087).
+- **Autosave.** A live run keeps its map in memory until it stops: a crash, an out-of-memory kill or a power cut
+  would lose all of it. With `output.autosave_period_s: 300` in the profile the map as it stands is also saved every
+  5 minutes (as `~/save_map` does: what is still undecided, a floor change under way, is not in it), so that such a
+  stop loses at most that much. The autosaves go to one folder, named by `output.map_dir` when the first one is
+  written, and the map saved when the node stops replaces the last of them there. Each one pauses the processing
+  while the map is copied, as `~/save_map` does; on a large map, a few seconds. 0 (the default) never autosaves;
+  with `bag:=` there is no autosave (ADR-0122).
 
 ## Processing a rosbag offline
 

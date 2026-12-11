@@ -98,6 +98,7 @@ if(BUILD_TESTING)
     ament_add_pytest_test(test_doctor_bags test/test_doctor_bags.py TIMEOUT 900)
     ament_add_pytest_test(test_sim_export test/test_sim_export.py TIMEOUT 600)
     ament_add_pytest_test(test_standard_topics test/test_standard_topics.py TIMEOUT 900)
+    ament_add_pytest_test(test_autosave test/test_autosave.py TIMEOUT 300)
   endif()
 endif()
 

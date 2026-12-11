@@ -3020,3 +3020,29 @@ valid (a camera's keyframes have none). A map edited by hand must keep the manif
 named; before, all read); `test_cli_tools.py::test_a_map_whose_files_disagree_is_invalid` (the same in Python, and
 an empty manifest).
 
+## ADR-0122 · A live run can save its map as it goes
+
+A live run kept its whole map in memory until it stopped: a crash, an out-of-memory kill or a power cut lost all of
+it, and only Ctrl+C or `~/save_map` wrote it (audit 2026-12-08, ROB-08 and PERF-09). The map could not be saved as
+it went: saving closed the run, until the snapshot of ADR-0101 (audit C-05); and a map written over another could
+mix with it, until ADR-0120.
+
+**Decision.** `output.autosave_period_s`: on a live run, every so many seconds the map as it stands (the snapshot of
+`~/save_map`, the run untouched) is written into the run's folder, named by `output.map_dir` when the first one is
+written. The processing waits for the copy of the map, not for its writing, which a thread of its own does; an
+autosave is skipped when nothing was mapped since the last one or the last one is still being written. The map
+saved when the node stops goes to the same folder (ADR-0120 replaces it whole), so a run leaves one map. After
+`~/discard_map` nothing more is autosaved, and the node says where the last autosave stays. With `bag:=` there is no
+autosave: the bag is saved at its end and can be run again. It is 0 (never) by default: each autosave pauses the
+processing as `~/save_map` does (a batch optimization of every floor and the global cloud), which on a large map
+can last long enough to drop scans from the subscription queues until the ingest no longer blocks (audit C-14).
+Values outside [10 s, 1 day] are refused.
+
+**Consequences.** With it set, a run that dies loses at most one period and what was still undecided then (a floor
+change under way). A run that autosaved and stops saves into the folder of its first autosave, not one named when it
+stops. Each autosave costs a pause of the processing and, while it is written, a copy of the map in memory.
+
+**Tests.** `test_autosave.py::test_a_killed_live_run_leaves_its_last_autosave` (a live run of a 25 s bag with a
+10 s period, killed with SIGKILL after the bag: a valid map whose last keyframe is less than one period before the
+bag's end; before, no map); `Rules.NumericRanges` (the range) and `ProfileWriter.ReadsBackAsTheSameConfiguration`.
+

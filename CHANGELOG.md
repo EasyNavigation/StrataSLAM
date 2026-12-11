@@ -20,6 +20,9 @@
   barometer) and `/strataslam/imu` (the IMU the SLAM uses). At the end of a bag with a viewer, the building is shown
   as the fusion places the floors; the TF tree keeps the live placement. A transition is drawn going up or down,
   then across.
+- Autosave of a live run (ADR-0122): with `output.autosave_period_s` (0, never, by default) the map as it stands is
+  saved every so many seconds, into one folder per run where the map is also saved when the node stops. A crash, an
+  out-of-memory kill or a power cut loses at most that much of the run; before, it lost all of it.
 
 ### Changed
 

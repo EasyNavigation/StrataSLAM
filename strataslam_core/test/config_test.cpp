@@ -370,6 +370,17 @@ TEST(Rules, NumericRanges) {
   EXPECT_TRUE(has_error(r, "config error: output.voxel_size: must be in [0.005, 1.0]"));
   r = load_profile_string(with("output: {voxel_size: 0.001}\n"));
   EXPECT_TRUE(has_error(r, "config error: output.voxel_size: must be in [0.005, 1.0]"));
+  // An autosave every few seconds would spend the run saving; 0 is never (audit ROB-08).
+  for (const char* v : {"5", "-1", ".nan", "100000"}) {
+    r = load_profile_string(with(std::string("output: {autosave_period_s: ") + v + "}\n"));
+    EXPECT_TRUE(has_error(
+        r, "config error: output.autosave_period_s: must be 0 (never) or in [10, 86400] s"))
+        << v;
+  }
+  for (const char* v : {"0", "10", "300"})
+    EXPECT_TRUE(
+        load_profile_string(with(std::string("output: {autosave_period_s: ") + v + "}\n")).ok())
+        << v;
   r = load_profile_string(
       "strataslam: {version: 1}\nsensors:\n  lidar: {min_range: 5, max_range: 2}\n");
   EXPECT_TRUE(has_error(r, "config error: sensors.lidar.min_range: must be less than max_range"));
@@ -773,7 +784,7 @@ Config unusual_config() {
   c.multifloor.split_on_tracking_loss = false;
   c.multifloor.tracking_loss_timeout = 0.5;
   c.multifloor.min_vertical_change = 1.2;
-  c.output = {"/maps/x", 0.1, 0.5, 15.0, false, true};
+  c.output = {"/maps/x", 0.1, 0.5, 15.0, false, true, 120.0};
   c.runtime = {18446744073709551615ULL, 1};
   return c;
 }
@@ -807,6 +818,7 @@ TEST(ProfileWriter, ReadsBackAsTheSameConfiguration) {
   EXPECT_EQ(b.multifloor.floor_height_prior, 3.92);
   EXPECT_EQ(b.output.publish_tf, false);
   EXPECT_TRUE(b.output.fuse_on_save);
+  EXPECT_EQ(b.output.autosave_period_s, 120.0);
   EXPECT_EQ(b.runtime.seed, 18446744073709551615ULL);
 }
 

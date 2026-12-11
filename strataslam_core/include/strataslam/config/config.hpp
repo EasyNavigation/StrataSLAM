@@ -157,6 +157,11 @@ struct OutputConfig {
   /// `strataslam fuse <map>` with its defaults would; the saved map stays as the odometry left it
   /// (ADR-0064, ADR-0087). The live view shows the fused building as a layer of its own.
   bool fuse_on_save = false;
+  /// Live runs: every this many seconds the map as it stands is also saved, so that a crash loses
+  /// at most that much of the run (audit ROB-08, ADR-0122). One folder per run, `map_dir` named
+  /// when the first one is written; the map saved when the node stops goes there too. 0: never.
+  /// Each one pauses the processing while the map is copied (as `~/save_map` does).
+  double autosave_period_s = 0.0;
 };
 
 struct RuntimeConfig {

@@ -422,18 +422,30 @@ class StrataslamNode : public rclcpp::Node {
       });
     } else {
       announce_instance();
+      // Live: the map as it stands is saved every output.autosave_period_s, so that a crash loses
+      // at most that much of the run (audit ROB-08). A bag is saved at its end and can be run
+      // again.
+      if (cfg_.output.autosave_period_s > 0.0)
+        autosave_timer_ =
+            create_wall_timer(std::chrono::duration<double>(cfg_.output.autosave_period_s),
+                              [this] { guard("autosave", [&] { autosave(); }); });
     }
   }
 
   /// Ctrl+C online: the map of the run is saved as with a bag (`bag:=` saved it, a live run lost it
   /// silently; audit AUD-092), unless nothing new was mapped since the last ~/save_map.
   ~StrataslamNode() override {
+    if (autosave_timer_) autosave_timer_->cancel();
+    if (autosave_writer_.joinable()) autosave_writer_.join();
     if (!bag_path_.empty() || !slam_) return;
     const size_t kfs = slam_->keyframes().size();
     if (kfs == 0 || kfs == keyframes_at_last_save_) return;
     if (discard_on_stop_) {
       RCLCPP_WARN(get_logger(), "stopping: %zu keyframe(s) not saved, the map was discarded",
                   kfs - keyframes_at_last_save_);
+      if (!autosave_dir_.empty())
+        RCLCPP_WARN(get_logger(), "the map autosaved during the run stays in %s",
+                    autosave_dir_.c_str());
       return;
     }
     RCLCPP_WARN(get_logger(), "stopping with %zu keyframe(s) not saved: saving the map",
@@ -2000,6 +2012,33 @@ class StrataslamNode : public rclcpp::Node {
 
   // ---------------- services ----------------
 
+  /// output.autosave_period_s: the map as it stands (`snapshot`, the run untouched), written by a
+  /// thread of its own so that the processing only waits for the copy. Nothing when nothing was
+  /// mapped since the last one, while the previous one is still being written, or once the map was
+  /// discarded. Always to the same folder, replaced whole (ADR-0120).
+  void autosave() {
+    if (!slam_ || discard_on_stop_ || autosave_busy_) return;
+    const size_t kfs = slam_->keyframes().size();
+    if (kfs == 0 || kfs == keyframes_at_autosave_) return;
+    if (autosave_dir_.empty()) autosave_dir_ = expand_map_dir(cfg_.output.map_dir);
+    if (autosave_writer_.joinable()) autosave_writer_.join();
+    auto map = std::make_shared<const strataslam::MapData>(slam_->snapshot(profile_text_));
+    keyframes_at_autosave_ = kfs;
+    autosave_busy_ = true;
+    autosave_writer_ = std::thread([this, map, dir = autosave_dir_, kfs] {
+      try {
+        const auto w = strataslam::write_map(dir, *map);
+        if (w)
+          RCLCPP_INFO(get_logger(), "autosave: %s (%zu keyframes)", dir.c_str(), kfs);
+        else
+          RCLCPP_ERROR(get_logger(), "autosave failed: %s", w.error().message.c_str());
+      } catch (const std::exception& e) {
+        RCLCPP_ERROR(get_logger(), "autosave failed: %s", e.what());
+      }
+      autosave_busy_ = false;
+    });
+  }
+
   /// `end_of_run`: the run is over (Ctrl+C, the end of a bag), what is still open is decided and
   /// the map closed (`finalize`). Otherwise (~/save_map during the run) the map as it stands is
   /// saved and the run goes on untouched (ADR-0101): an open transition stays open.
@@ -2009,7 +2048,11 @@ class StrataslamNode : public rclcpp::Node {
       res->message = "the pipeline has not started yet";
       return;
     }
-    const std::string dir = expand_map_dir(cfg_.output.map_dir);
+    // The map of the run's end goes where the autosaves went: one folder per run, not a stale
+    // autosave beside it. Never two writers of one folder at once (map_dir without {time}).
+    if (autosave_writer_.joinable()) autosave_writer_.join();
+    const std::string dir =
+        end_of_run && !autosave_dir_.empty() ? autosave_dir_ : expand_map_dir(cfg_.output.map_dir);
     const strataslam::MapData map =
         end_of_run ? slam_->finalize(profile_text_) : slam_->snapshot(profile_text_);
     const size_t undecided = end_of_run ? 0 : slam_->undecided_keyframes();
@@ -2287,6 +2330,11 @@ class StrataslamNode : public rclcpp::Node {
   std::optional<Timestamp> first_unodometered_;  ///< first frame without external odometry
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr save_srv_, session_srv_, discard_srv_;
   std::atomic<bool> discard_on_stop_{false};  ///< ~/discard_map: no save when the node stops
+  rclcpp::TimerBase::SharedPtr autosave_timer_;
+  std::string autosave_dir_;  ///< where this run autosaves, named by the first autosave
+  size_t keyframes_at_autosave_ = 0;
+  std::thread autosave_writer_;
+  std::atomic<bool> autosave_busy_{false};
   rclcpp::Service<strataslam_msgs::srv::MarkFloorChange>::SharedPtr mark_srv_;
   rclcpp::TimerBase::SharedPtr cloud_timer_;
 };

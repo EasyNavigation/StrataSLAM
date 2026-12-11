@@ -399,6 +399,7 @@ void parse_output(Section s, OutputConfig& o, Diagnostics* d) {
   s.get("keyframe_rotation_deg", o.keyframe_rotation_deg);
   s.get("publish_tf", o.publish_tf);
   s.get("fuse_on_save", o.fuse_on_save);
+  s.get("autosave_period_s", o.autosave_period_s);
   if (o.map_dir.empty()) d->error(s.child_path("map_dir"), "must not be empty");
   if (!(o.voxel_size >= 0.005 && o.voxel_size <= 1.0)) {
     d->error(s.child_path("voxel_size"), "must be in [0.005, 1.0]");
@@ -407,6 +408,9 @@ void parse_output(Section s, OutputConfig& o, Diagnostics* d) {
   if (!(o.keyframe_rotation_deg > 0.0 && o.keyframe_rotation_deg <= 180.0)) {
     d->error(s.child_path("keyframe_rotation_deg"), "must be in (0, 180]");
   }
+  if (!(o.autosave_period_s == 0.0 ||
+        (o.autosave_period_s >= 10.0 && o.autosave_period_s <= 86400.0)))
+    d->error(s.child_path("autosave_period_s"), "must be 0 (never) or in [10, 86400] s");
   s.finish();
 }
 

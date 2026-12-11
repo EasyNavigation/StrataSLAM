@@ -87,6 +87,8 @@ output:
   #   localizer such as AMCL): then only floor_<k> -> strataslam_odom
   # fuse_on_save: false  # true: when the map is saved its floors are also fused into one building
   #   (<map>/fused/, as `strataslam fuse <map>`), which the live view shows in a tab of its own
+  # autosave_period_s: 0  # live runs: the map as it stands is also saved every so many seconds (10 or
+  #   more), so that a crash loses at most that much of the run; 0: never
 
 runtime:
   # seed: 42
