@@ -1,6 +1,9 @@
 #include "strataslam/sensors/input_checks.hpp"
 
+#include <algorithm>
 #include <cmath>
+
+#include "strataslam/common/logging.hpp"
 
 namespace strataslam {
 
@@ -39,6 +42,61 @@ size_t drop_nonfinite_points(LidarScan& scan) {
   scan.points.resize(kept);
   if (offsets) scan.time_offsets_s.resize(kept);
   return dropped;
+}
+
+SweepTimes sweep_times(const std::vector<double>& raw, bool integer, Timestamp stamp) {
+  SweepTimes out;
+  out.start = stamp;
+  if (raw.empty()) return out;
+  if (!std::all_of(raw.begin(), raw.end(), [](double v) { return std::isfinite(v); })) {
+    out.problem = "a point's time is not a finite number";
+    return out;
+  }
+  const auto [lo_it, hi_it] = std::minmax_element(raw.begin(), raw.end());
+  const double lo = *lo_it, span = *hi_it - *lo_it;
+  // The unit: the field type's own when the sweep's length is plausible in it (1 us to 0.5 s: a
+  // packet's worth to a sweep at 2 Hz), else the first of nanoseconds, microseconds and seconds
+  // that makes it 1 ms to 0.5 s.
+  const auto plausible = [&](double unit, double shortest) {
+    const double s = span * unit;
+    return span == 0.0 || (s >= shortest && s <= 0.5);
+  };
+  const double preferred = integer ? 1e-9 : 1.0;
+  out.unit_s = 0.0;
+  if (plausible(preferred, 1e-6)) out.unit_s = preferred;
+  for (double unit : {1e-9, 1e-6, 1.0})
+    if (out.unit_s == 0.0 && plausible(unit, 1e-3)) out.unit_s = unit;
+  if (out.unit_s == 0.0) {
+    out.problem = strprintf(
+        "the points' times span %g, a sweep of 1 ms to 0.5 s in no unit (s, us, ns)", span);
+    out.unit_s = preferred;
+    return out;
+  }
+  // On the stamp's clock or counted from the stamp: the reading that puts the sweep's start nearer
+  // the stamp. A threshold on the size of the times took a simulation's clock (1000 s) for offsets.
+  const double lo_s = lo * out.unit_s;
+  const double from_stamp = lo_s - 1e-9 * static_cast<double>(stamp);
+  if (std::abs(from_stamp) < std::abs(lo_s)) {
+    out.absolute = true;
+    if (std::abs(from_stamp) > 1.0) {
+      out.problem = strprintf(
+          "the points' times are on a clock %.3f s away from the message's stamp: not used",
+          from_stamp);
+      return out;
+    }
+    out.start = static_cast<Timestamp>(std::llround(lo_s * 1e9));
+  } else {
+    if (std::abs(lo_s) > 0.5) {
+      out.problem = strprintf(
+          "the first point's time is %.3f s from the message's stamp, more than a sweep: not used",
+          lo_s);
+      return out;
+    }
+    out.start = stamp + static_cast<Timestamp>(std::llround(lo_s * 1e9));
+  }
+  out.offsets_s.reserve(raw.size());
+  for (double v : raw) out.offsets_s.push_back(static_cast<float>((v - lo) * out.unit_s));
+  return out;
 }
 
 }  // namespace strataslam

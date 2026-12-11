@@ -3101,3 +3101,32 @@ scans: the node starts publishing `odom -> base_link`, says that another node pu
 first wheel transform and publishes `floor_0 -> strataslam_odom`; before, it published `odom -> base_link` to the
 end).
 
+## ADR-0125 · A LiDAR's per-point times are read in its driver's convention
+
+The node took a float time field as seconds and an integer one as nanoseconds, and counted every point from the
+earliest, the sweep starting at the message's stamp. Drivers differ: Ouster writes nanoseconds as an integer from
+the stamp, Velodyne seconds as a float up to a stamp at the sweep's end, Hesai and RoboSense seconds on the clock,
+Livox nanoseconds on the clock as a float. A float in nanoseconds made the deskew move each point by its twist times
+up to 10^8 "seconds"; a sweep stamped at its end was placed a sweep (0.1 s) late against the other sensors (audit
+2026-12-08, FUS-10).
+
+**Decision.** `sweep_times` (core, `input_checks`) reads the convention from the times. The unit is the field
+type's (seconds for a float, nanoseconds for an integer) when the sweep lasts 1 us to 0.5 s in it, else the first of
+nanoseconds, microseconds and seconds in which it lasts 1 ms to 0.5 s. The times are on the stamp's clock when that
+puts the sweep's start nearer the stamp than counting them from it does (a simulation's clock at 1000 s included):
+the sweep starts at the earliest, used only within 1 s of the stamp. Otherwise they count from the stamp: the sweep
+starts at the stamp plus the earliest, before the stamp for one stamped at its end, and times more than 0.5 s off it
+are not used. The scan is stamped with its start. The node says at the first scan what it found (field, unit, clock or
+stamp, the sweep's length and start); times that fit nothing, or that are not finite, are not used (the scan is not
+deskewed) and the node says why.
+
+**Consequences.** A sweep stamped at its end now carries the time of its first point, and the odometry the time of
+the sweep's start, as for the other conventions. Integer nanoseconds and float seconds from the stamp, the most
+common, give the scans they gave.
+
+**Tests.** `InputChecks.PerPointTimesInEveryDriversConvention` (the four drivers' conventions, nanoseconds on a
+simulation's clock and microseconds, and four kinds of times refused);
+`test_malformed_clouds.py::test_per_point_times_in_a_drivers_convention` (the node on clouds with float nanoseconds
+on the clock and with float seconds up to the stamp: what it says, and the odometry stamped at each sweep's start;
+before, neither).
+

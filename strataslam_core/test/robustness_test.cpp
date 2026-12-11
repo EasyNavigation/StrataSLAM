@@ -552,6 +552,73 @@ TEST(InputChecks, PressuresWithinWhatABarometerCanRead) {
   EXPECT_FALSE(plausible_pressure(kInf));
 }
 
+// A sweep's per-point times in every convention drivers use (audit FUS-10): before, a float field
+// was taken as seconds and an integer one as nanoseconds, always from the message's stamp; a float
+// in nanoseconds gave offsets of 10^8 s, and a sweep stamped at its end was placed a sweep late.
+TEST(InputChecks, PerPointTimesInEveryDriversConvention) {
+  const Timestamp stamp = 1'733'900'000'123'456'789;
+  const auto ramp = [](double from, double to, int n = 101) {
+    std::vector<double> v;
+    for (int i = 0; i < n; ++i) v.push_back(from + (to - from) * i / (n - 1));
+    return v;
+  };
+  const auto check = [&](const SweepTimes& s, Timestamp start, double unit, bool absolute,
+                         Timestamp tolerance = 0) {
+    EXPECT_TRUE(s.problem.empty()) << s.problem;
+    EXPECT_NEAR(static_cast<double>(s.start - start), 0.0, static_cast<double>(tolerance));
+    EXPECT_EQ(s.unit_s, unit);
+    EXPECT_EQ(s.absolute, absolute);
+    ASSERT_EQ(s.offsets_s.size(), 101u);
+    EXPECT_FLOAT_EQ(s.offsets_s.front(), 0.0f);
+    EXPECT_NEAR(s.offsets_s.back(), 0.1, 1e-6);
+  };
+  {
+    SCOPED_TRACE("integer nanoseconds from the stamp (Ouster)");
+    check(sweep_times(ramp(0, 1e8), true, stamp), stamp, 1e-9, false);
+  }
+  {
+    SCOPED_TRACE("float seconds up to the stamp: a sweep stamped at its end");
+    check(sweep_times(ramp(-0.1, 0), false, stamp), stamp - 100'000'000, 1.0, false);
+  }
+  {
+    SCOPED_TRACE("float seconds on the clock (Hesai, RoboSense)");
+    const double s0 = 1e-9 * static_cast<double>(stamp);
+    check(sweep_times(ramp(s0, s0 + 0.1), false, stamp), stamp, 1.0, true, 1000);
+  }
+  {
+    SCOPED_TRACE("float nanoseconds on the clock (Livox)");
+    const double n0 = static_cast<double>(stamp);
+    check(sweep_times(ramp(n0, n0 + 1e8), false, stamp), stamp, 1e-9, true, 1000);
+  }
+  {
+    SCOPED_TRACE("float nanoseconds on a simulation's clock (1000 s), a sweep from the stamp");
+    const Timestamp sim = 1'000'000'000'000;
+    const double n0 = static_cast<double>(sim);
+    check(sweep_times(ramp(n0, n0 + 1e8), false, sim), sim, 1e-9, true, 1000);
+  }
+  {
+    SCOPED_TRACE("float microseconds from the stamp");
+    check(sweep_times(ramp(0, 1e5), false, stamp), stamp, 1e-6, false);
+  }
+  EXPECT_TRUE(sweep_times({}, false, stamp).offsets_s.empty());
+  EXPECT_EQ(sweep_times({}, false, stamp).start, stamp);
+  const std::vector<double> flat(10, 0.0);  // every point at once: no deskew to do
+  EXPECT_TRUE(sweep_times(flat, false, stamp).problem.empty());
+  // What no convention makes a sweep: said, and the times left unused (no deskew).
+  const auto unused = [&](const SweepTimes& s, const char* why) {
+    EXPECT_NE(s.problem.find(why), std::string::npos) << s.problem;
+    EXPECT_TRUE(s.offsets_s.empty());
+    EXPECT_EQ(s.start, stamp);
+  };
+  unused(sweep_times(ramp(0, 50), false, stamp), "in no unit");
+  const double off = 1e-9 * static_cast<double>(stamp) + 5.0;
+  unused(sweep_times(ramp(off, off + 0.1), false, stamp), "on a clock 5.000 s away");
+  unused(sweep_times(ramp(2.0, 2.1), false, stamp), "more than a sweep");
+  std::vector<double> nan = ramp(0, 0.1);
+  nan[3] = kNaN;
+  unused(sweep_times(nan, false, stamp), "not a finite number");
+}
+
 TEST(InputChecks, CameraFramesOfTheSizeTheySay) {
   RgbdFrame f;
   EXPECT_TRUE(valid_rgbd(f));  // empty: keypoints only

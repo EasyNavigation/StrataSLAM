@@ -67,6 +67,7 @@
 #include "strataslam/fusion/fusion.hpp"
 #include "strataslam/io/map_io.hpp"
 #include "strataslam/pipeline/slam_system.hpp"
+#include "strataslam/sensors/input_checks.hpp"
 #include "strataslam_msgs/msg/camera_view.hpp"
 #include "strataslam_msgs/msg/feature_frame.hpp"
 #include "strataslam_msgs/msg/floor_state.hpp"
@@ -1702,6 +1703,8 @@ class StrataslamNode : public rclcpp::Node {
   }
 
   size_t lidar_received_ = 0;
+  bool lidar_times_logged_ = false;  ///< the per-point times' convention was said
+  std::string lidar_times_problem_;  ///< the last reason the per-point times were not used
   size_t lidar_malformed_ =
       0;  ///< PointCloud2 messages dropped because their layout is inconsistent
   void on_lidar(const sm::PointCloud2& m) {
@@ -1730,6 +1733,8 @@ class StrataslamNode : public rclcpp::Node {
     strataslam::LidarScan scan;
     scan.stamp = stamp_ns(m.header.stamp);
     const size_t n = static_cast<size_t>(m.width) * m.height;
+    const bool integer_times =
+        ft && ft->datatype != sm::PointField::FLOAT32 && ft->datatype != sm::PointField::FLOAT64;
     const size_t row = m.height > 1 ? m.row_step : static_cast<size_t>(m.width) * m.point_step;
     scan.points.reserve(n);
     std::vector<double> times;
@@ -1740,12 +1745,37 @@ class StrataslamNode : public rclcpp::Node {
                                static_cast<float>(read_field(p, *fz)));
       if (!pt.allFinite()) continue;
       scan.points.push_back(pt);
-      if (ft)
-        times.push_back(read_field(p, *ft) * (ft->datatype == sm::PointField::UINT32 ? 1e-9 : 1.0));
+      if (ft) times.push_back(read_field(p, *ft));
     }
     if (ft && !times.empty()) {
-      const double t0 = *std::min_element(times.begin(), times.end());
-      for (double t : times) scan.time_offsets_s.push_back(static_cast<float>(t - t0));
+      // The driver's convention, from the times themselves (audit FUS-10): their unit, and whether
+      // they count from the stamp (before it, for a sweep stamped at its end) or on a clock.
+      auto st = strataslam::sweep_times(times, integer_times, scan.stamp);
+      if (!st.problem.empty()) {
+        if (st.problem != lidar_times_problem_)
+          RCLCPP_WARN(get_logger(),
+                      "%s: the per-point times (field '%s') are not used, the sweep is not "
+                      "deskewed: %s",
+                      cfg_.sensors.lidar.topic.c_str(), ft->name.c_str(), st.problem.c_str());
+        lidar_times_problem_ = st.problem;
+      } else {
+        if (!lidar_times_logged_ && !st.offsets_s.empty() && st.offsets_s.size() == times.size()) {
+          lidar_times_logged_ = true;
+          const double sweep_ms = 1e3 * *std::max_element(st.offsets_s.begin(), st.offsets_s.end());
+          RCLCPP_INFO(get_logger(),
+                      "%s: per-point times (field '%s') in %s %s, a sweep of %.1f ms starting "
+                      "%.1f ms from the message's stamp",
+                      cfg_.sensors.lidar.topic.c_str(), ft->name.c_str(),
+                      st.unit_s == 1.0    ? "s"
+                      : st.unit_s == 1e-6 ? "us"
+                                          : "ns",
+                      st.absolute ? "on a clock" : "from the stamp", sweep_ms,
+                      1e-6 * static_cast<double>(st.start - scan.stamp));
+        }
+        lidar_times_problem_.clear();
+        scan.stamp = st.start;
+        scan.time_offsets_s = std::move(st.offsets_s);
+      }
     }
     slam_->add_lidar(scan);
     publish_state(scan.stamp);

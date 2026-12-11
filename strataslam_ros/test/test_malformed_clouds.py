@@ -158,3 +158,70 @@ def test_malformed_clouds_are_dropped_and_the_node_keeps_running(ros_domain, tmp
         except subprocess.TimeoutExpired:
             proc.kill()
         node.destroy_node()
+
+
+def timed_room(stamp_ns: int, kind: str) -> tuple[bytes, list[PointField], int]:
+    """The room with a per-point time field as drivers write it: `clock_ns` a FLOAT64 'timestamp' in nanoseconds on
+    the clock (Livox), `end_s` a FLOAT32 'time' in seconds up to the stamp (a sweep stamped at its end)."""
+    pts = [struct.unpack_from("<fff", ROOM, 16 * i) for i in range(ROOM_N)]
+    if kind == "clock_ns":
+        data = b"".join(struct.pack("<fffxxxxd", *p, stamp_ns + 1e8 * i / (ROOM_N - 1)) for i, p in enumerate(pts))
+        fields = [PointField(name=n, offset=4 * i, datatype=PointField.FLOAT32, count=1) for i, n in enumerate("xyz")]
+        return data, fields + [PointField(name="timestamp", offset=16, datatype=PointField.FLOAT64, count=1)], 24
+    data = b"".join(struct.pack("<ffff", *p, -0.1 + 0.1 * i / (ROOM_N - 1)) for i, p in enumerate(pts))
+    fields = [PointField(name=n, offset=4 * i, datatype=PointField.FLOAT32, count=1) for i, n in enumerate("xyz")]
+    return data, fields + [PointField(name="time", offset=12, datatype=PointField.FLOAT32, count=1)], 16
+
+
+@pytest.mark.parametrize("kind", ["clock_ns", "end_s"])
+def test_per_point_times_in_a_drivers_convention(ros_domain, tmp_path: Path, kind: str) -> None:  # type: ignore[no-untyped-def]
+    # Audit FUS-10: a float time field was taken as seconds from the stamp (nanoseconds on a clock gave offsets of
+    # 10^8 s), and a sweep stamped at its end was placed a sweep late. The node now reads the convention from the times.
+    profile = tmp_path / "profile.yaml"
+    profile.write_text(PROFILE.format(map_dir=tmp_path / "map"))
+    log_path = tmp_path / "node.log"
+    with open(log_path, "w") as log:
+        exe = Path(get_package_prefix("strataslam_ros")) / "lib" / "strataslam_ros" / "strataslam_node_exe"
+        proc = subprocess.Popen([str(exe), "--ros-args", "-p", f"profile:={profile}"],
+                                stdout=log, stderr=subprocess.STDOUT, env=dict(os.environ, RCUTILS_COLORIZED_OUTPUT="0"))
+    node = Node("strataslam_times_probe")
+    odom: list[int] = []
+    node.create_subscription(Odometry, "/strataslam/odometry",
+                             lambda m: odom.append(m.header.stamp.sec * 10**9 + m.header.stamp.nanosec), 100)
+    pub = node.create_publisher(PointCloud2, "/points", qos_profile_sensor_data)
+    sent: list[int] = []
+    try:
+        end = time.monotonic() + 30.0
+        while pub.get_subscription_count() == 0 and time.monotonic() < end:
+            rclpy.spin_once(node, timeout_sec=0.1)
+        assert pub.get_subscription_count() > 0, "the node never subscribed to /points"
+        for k in range(20):
+            ns = 1_000_000_000_000 + k * 100_000_000
+            s = node.get_clock().now().to_msg()
+            s.sec, s.nanosec = ns // 10**9, ns % 10**9
+            data, fields, step = timed_room(ns, kind)
+            pub.publish(cloud(s, ROOM_N, step, data, fields=fields))
+            sent.append(ns)
+            stop = time.monotonic() + 0.15
+            while time.monotonic() < stop:
+                rclpy.spin_once(node, timeout_sec=0.02)
+        stop = time.monotonic() + 1.0
+        while time.monotonic() < stop:
+            rclpy.spin_once(node, timeout_sec=0.05)
+    finally:
+        proc.send_signal(2)
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        node.destroy_node()
+    text = log_path.read_text()
+    if kind == "clock_ns":
+        assert "per-point times (field 'timestamp') in ns on a clock, a sweep of 100.0 ms starting 0.0 ms" in text, text[-3000:]
+        shift = 0
+    else:
+        assert "per-point times (field 'time') in s from the stamp, a sweep of 100.0 ms starting -100.0 ms" in text, text[-3000:]
+        shift = -100_000_000
+    # The odometry carries the time of the sweep's start.
+    assert odom, text[-3000:]
+    assert all(min(abs(o - ns - shift) for ns in sent) < 1000 for o in odom), (sorted(odom)[:3], sent[:3])

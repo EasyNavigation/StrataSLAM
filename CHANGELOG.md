@@ -57,6 +57,10 @@
   at 1x and 29 % at 4x (ADR-0123). The node now takes every message in a thread of its own and processes them in
   the order they came; what it still loses is counted and said. Its subscriptions are reliable when every publisher
   of the topic is, as `ros2 bag record` does.
+- A LiDAR's per-point times were taken as seconds from a float field and nanoseconds from an integer one, always
+  counted from the message's stamp: a driver writing nanoseconds in a float made the deskew move points by 10^8 s,
+  and a sweep stamped at its end was placed a sweep late (ADR-0125). The convention is now read from the times
+  themselves, said at the first scan, and times that fit none are not used.
 - `~/mark_floor_change` ignored `target_floor`: every mark opened a new floor above the current one, a ride
   back to a floor already mapped included, which then shared no loop with its first visit (ADR-0110). The floor named
   is now the floor reached; a floor that does not exist, or the current one, is refused (`success: false`). The new
