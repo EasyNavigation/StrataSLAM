@@ -66,6 +66,9 @@
 - `strataslam fuse` said nothing when it put a floor far from where the live map had placed it (ADR-0118): one of
   the two is wrong. It now warns when they differ by more than three times the fused pose's uncertainty (and more
   than 0.2 m in height or 0.5 m across).
+- `strataslam fuse` said two floors a storey apart "could be the same level" when one was reached by elevator
+  (ADR-0119): it compared the heights of their frame origins, and the frame of a floor reached by elevator begins in
+  the cabin, at the height of the floor left. It now compares their levels.
 - Two elevator rides with a stop of a few seconds between them, measured by the IMU: the second was dropped and the
   robot left on the floor of the stop (ADR-0112). It now measures from the first one's rest.
 - An elevator ride back down that the barometer read a few tenths of a metre short of the floor it had left opened

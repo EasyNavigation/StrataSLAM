@@ -2954,3 +2954,21 @@ transitions that reach the floor to tell. Nothing is changed in the result.
 **Tests.** `Fusion.AFloorFusedFarFromWhereTheLiveMapPlacedItIsSaid` (the live map placed a floor 1 m too high and
 the transitions put it right: a warning for that floor and none for the other; before, none).
 
+## ADR-0119 · Same-level candidates are judged by the levels' heights
+
+`fuse` lists two floors whose structure fits and whose heights are close as candidates for the same level, and warns
+the user to confirm it with `same_level` (which releases the height of the transitions between them). It compared
+the heights of the floors' frame origins. The frame of a floor reached by elevator begins in the cabin, at the
+height of the floor left: two real floors 3 m apart were listed, their origins 0.01-0.06 m apart (S05, three seeds;
+X02b, X04b; audit 2026-12-08, MULTI-11). Confirming it would have merged them.
+
+**Decision.** The height compared is between the levels, where the robot stands on each floor: the origins' plus
+the base's height on each floor in its frame (the median height of its keyframes, as for the floor height prior,
+ADR-0114). The warning for an ambiguous stacking also says when the structure slides along itself (ADR-0117)
+instead of naming a competitor it does not have.
+
+**Consequences.** A floor reached by elevator is no longer a candidate for the level it left. Floors whose frames
+begin on their level are judged as before.
+
+**Tests.** `Fusion.FloorsWhoseFrameOriginsAreCloseButNotTheirLevelsAreNoCandidates` (origins 0.1 m apart, levels
+3 m: no candidate, no warning; before, listed).

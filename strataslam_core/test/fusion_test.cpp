@@ -642,6 +642,27 @@ TEST(Fusion, FloorsWithCompatibleStructureAndCloseHeightsAreListedAsCandidates) 
   EXPECT_TRUE(far.value().same_level_candidates.empty());
 }
 
+// Floor 1 reached by elevator: its frame began in the cabin, 0.1 m above floor 0's origin, and its
+// keyframes stand 2.9 m up in it. The levels are 3 m apart: not a candidate for the same level
+// (audit MULTI-11: the frame origins, 0.1 m apart, made it one).
+TEST(Fusion, FloorsWhoseFrameOriginsAreCloseButNotTheirLevelsAreNoCandidates) {
+  MapData map = two_floors(0.1);
+  for (int k = 0; k < 5; ++k) {
+    KeyframeRecord kr;
+    kr.id = static_cast<KeyframeId>(10 + k);
+    kr.t = Vector3d(1.0 * k, 0.5, 2.9);
+    kr.q = Eigen::Quaterniond::Identity();
+    map.floors[1].keyframes.push_back(kr);
+  }
+  FusionOptions opt;
+  opt.floor_height_prior = std::nullopt;
+  const auto r = fuse(map, opt);
+  ASSERT_TRUE(r.ok());
+  EXPECT_TRUE(r.value().same_level_candidates.empty());
+  for (const auto& w : r.value().warnings)
+    EXPECT_EQ(w.find("could be the same level"), std::string::npos) << w;
+}
+
 TEST(Fusion, ADeclaredPairIsNotListedAgainAsACandidate) {
   FusionOptions opt;
   opt.floor_height_prior = std::nullopt;

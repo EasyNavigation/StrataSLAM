@@ -494,7 +494,10 @@ void add_stacking_constraints(FusionContext& c) {
         res.warnings.back() += why;
         continue;
       }
-      const double dz = chained.translation().z();
+      // The levels' heights, where the robot stands, not the frame origins': a floor reached by
+      // elevator has its origin in the cabin, at the height of the floor it left, and two real
+      // floors 3 m apart were said to be maybe one (audit MULTI-11).
+      const double dz = chained.translation().z() + base_height(map, b) - base_height(map, a);
       if (is_level_candidate(dz, m->score, opt) &&
           !declared_same_level.count({std::min(a, b), std::max(a, b)})) {
         res.same_level_candidates.push_back({a, b, dz, m->score, m->ambiguous});
@@ -505,9 +508,14 @@ void add_stacking_constraints(FusionContext& c) {
                                " m apart; confirm with `same_level` if they are");
       }
       if (m->ambiguous) {
-        res.warnings.push_back("stacking " + label + " not used: ambiguous: best score " +
-                               std::to_string(m->score) + " against " +
-                               std::to_string(m->runner_up) + " at another pose");
+        if (m->score < so.peak_ratio * m->runner_up)
+          res.warnings.push_back("stacking " + label + " not used: ambiguous: best score " +
+                                 std::to_string(m->score) + " against " +
+                                 std::to_string(m->runner_up) + " at another pose");
+        else
+          res.warnings.push_back("stacking " + label +
+                                 " not used: ambiguous: the structure fits as well slid along "
+                                 "itself (a corridor or a straight facade)");
         continue;
       }
       Constraint c;
