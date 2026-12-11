@@ -23,6 +23,8 @@
 - Autosave of a live run (ADR-0122): with `output.autosave_period_s` (0, never, by default) the map as it stands is
   saved every so many seconds, into one folder per run where the map is also saved when the node stops. A crash, an
   out-of-memory kill or a power cut loses at most that much of the run; before, it lost all of it.
+- `/diagnostics` (ADR-0123): per sensor, the messages the node received, dropped and never got (gaps in the stamps),
+  once a second; a loss is also said in the log and the counts are in the summary of a save.
 
 ### Changed
 
@@ -47,6 +49,11 @@
 
 ### Fixed
 
+- Live, every IMU sample, scan or frame that came while the node was busy (a keyframe, a loop closure, a save) beyond
+  the 5 its subscription queues held was dropped unseen: about 190 IMU samples and 5 scans per save, 1.7 % of the IMU
+  at 1x and 29 % at 4x (ADR-0123). The node now takes every message in a thread of its own and processes them in
+  the order they came; what it still loses is counted and said. Its subscriptions are reliable when every publisher
+  of the topic is, as `ros2 bag record` does.
 - `~/mark_floor_change` ignored `target_floor`: every mark opened a new floor above the current one, a ride
   back to a floor already mapped included, which then shared no loop with its first visit (ADR-0110). The floor named
   is now the floor reached; a floor that does not exist, or the current one, is refused (`success: false`). The new

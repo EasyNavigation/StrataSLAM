@@ -3046,3 +3046,36 @@ stops. Each autosave costs a pause of the processing and, while it is written, a
 10 s period, killed with SIGKILL after the bag: a valid map whose last keyframe is less than one period before the
 bag's end; before, no map); `Rules.NumericRanges` (the range) and `ProfileWriter.ReadsBackAsTheSameConfiguration`.
 
+## ADR-0123 · Live input is taken in a thread of its own and counted
+
+The node ran every callback in the container's one thread, with subscription queues of 5 (`SensorDataQoS`). While
+a scan, a keyframe, a loop closure or a save was processed, DDS kept the last 5 messages of each topic and dropped
+the rest, and the node neither knew nor said: a save lost about 190 IMU samples and 5 scans, the IMU lost 1.7 % at
+1x and 29 % at 4x (audit 2026-12-08, ROB-02 = PERF-04, FUS-09). There was no `/diagnostics` and no counter (ROB-14),
+and losses before the node (the transport) were silent too (PERF-05). An offline run reads the bag in order and
+lost nothing, so it did not predict a live one.
+
+**Decision.** Live, the sensor subscriptions (LiDAR, camera, IMU, barometer and its reference, external odometry and
+its TF) belong to a callback group spun by a thread of its own, which only counts each message and queues its
+processing. The executor of the node processes the queue in the order the messages came, every 2 ms for at most
+50 ms at a time, with the services and the timers; the SLAM's state stays in that one thread. The queue holds at
+most 100 scans and 60 camera frames (megabytes each); beyond, the oldest is dropped and counted, as the processing
+is then a whole queue behind. A gap in a sensor's stamps of more than 2.5 periods (its period followed from the
+stamps) counts the periods missing as missed before the node. `/diagnostics` has every sensor's received, dropped,
+missed, waiting and rate, once a second, WARN when something was lost in it; the log says each loss, and the
+summary of a save has the counts. The camera's synchronizer runs in the ingest thread; offline (`bag:=`) nothing
+changes. Every sensor topic is subscribed best effort, which matches any publisher, and, once a second, reliable
+when every publisher of the topic is (best effort again if one is not), as `ros2 bag record` does: on one machine a
+best-effort subscription lost 69 % of the scans a reliable publisher sent, which a reliable one received (PERF-05).
+
+**Consequences.** A busy node loses no input; it catches up after the pause. The DDS queues are deeper (50 for
+scans and frames, 1000 for the rest) for a moment when the ingest thread itself is late. Memory grows with the
+backlog, at most the queue's size. A reliable subscription makes a reliable publisher resend what was lost, as it
+does for any reliable subscriber it has. The switch to reliable is a new subscription, made once a publisher is seen
+(within a second): what that publisher sends in the moment between is lost, once, and `/diagnostics` counts it.
+
+**Tests.** `test_live_input.py::test_a_busy_node_loses_no_imu_and_counts_what_it_gets` (a 25 s bag played live with
+two `~/save_map` in the middle: every IMU sample of the bag reached the node, none dropped, all republished on
+`/strataslam/imu`, `/diagnostics` counts them, and the node's subscription to the bag's reliable `/imu` is
+reliable; before, each save lost the samples of its pause beyond 5, and the subscription stayed best effort).
+

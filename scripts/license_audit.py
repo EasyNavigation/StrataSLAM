@@ -40,7 +40,7 @@ FORBIDDEN_PATTERNS = re.compile(r"\b(A?GPL|non-?commercial|CC-BY-NC|proprietary)
 SKIP_DIRS = {".git", "build", "install", "log", "__pycache__", ".venv", "node_modules"}
 # Dependencies that are part of the project itself or of the ROS 2 toolchain, not third party.
 IGNORED_PREFIXES = ("strataslam_", "ament_", "rclcpp", "rclpy", "rcl_interfaces", "std_", "sensor_msgs", "nav_msgs",
-                    "geometry_msgs", "visualization_msgs", "tf2", "message_filters", "launch", "rosbag2", "rosidl",
+                    "geometry_msgs", "visualization_msgs", "diagnostic_msgs", "tf2", "message_filters", "launch", "rosbag2", "rosidl",
                     "builtin_interfaces", "cmake", "python_cmake_module", "ros2bag", "ament")  # ROS 2 platform packages
 
 # Compiler/OS runtime pieces, not distributed third-party code (OpenMP = libgomp, GPL + runtime exception).

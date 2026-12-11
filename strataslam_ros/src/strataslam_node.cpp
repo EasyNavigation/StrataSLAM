@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <ament_index_cpp/get_package_share_path.hpp>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -26,6 +28,7 @@
 #include <message_filters/subscriber.hpp>
 #include <message_filters/sync_policies/approximate_time.hpp>
 #include <message_filters/synchronizer.hpp>
+#include <mutex>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <optional>
@@ -56,6 +59,7 @@
 #include <visualization_msgs/msg/marker_array.hpp>
 
 #include "standard_views.hpp"
+#include "strataslam/common/logging.hpp"
 #include "strataslam/config/config_loader.hpp"
 #include "strataslam/frontend/depth_utils.hpp"
 #include "strataslam/frontend/feature_extractor.hpp"
@@ -86,11 +90,12 @@ struct TakesQos<Sub, std::void_t<decltype(std::declval<Sub&>().subscribe(
                          std::declval<const rclcpp::QoS&>()))>> : std::true_type {};
 
 template <typename Sub>
-void subscribe(Sub& sub, rclcpp::Node* node, const std::string& topic, const rclcpp::QoS& qos) {
+void subscribe(Sub& sub, rclcpp::Node* node, const std::string& topic, const rclcpp::QoS& qos,
+               const rclcpp::SubscriptionOptions& options) {
   if constexpr (TakesQos<Sub>::value)
-    sub.subscribe(node, topic, qos);
+    sub.subscribe(node, topic, qos, options);
   else
-    sub.subscribe(node, topic, qos.get_rmw_qos_profile());
+    sub.subscribe(node, topic, qos.get_rmw_qos_profile(), options);
 }
 
 /// Where the colour of a pixel is in an image of one of the colour encodings the camera takes:
@@ -357,7 +362,7 @@ class StrataslamNode : public rclcpp::Node {
         "strataslam/map_saved", rclcpp::QoS(1).transient_local().reliable());
 
     use_sim_time_ = get_parameter("use_sim_time").as_bool();
-    if (bag_path_.empty()) create_subscriptions();
+    if (bag_path_.empty()) start_ingest();
     save_srv_ = create_service<std_srvs::srv::Trigger>(
         "~/save_map", [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>,
                              std::shared_ptr<std_srvs::srv::Trigger::Response> res) {
@@ -435,6 +440,7 @@ class StrataslamNode : public rclcpp::Node {
   /// Ctrl+C online: the map of the run is saved as with a bag (`bag:=` saved it, a live run lost it
   /// silently; audit AUD-092), unless nothing new was mapped since the last ~/save_map.
   ~StrataslamNode() override {
+    stop_ingest();
     if (autosave_timer_) autosave_timer_->cancel();
     if (autosave_writer_.joinable()) autosave_writer_.join();
     if (!bag_path_.empty() || !slam_) return;
@@ -669,68 +675,348 @@ class StrataslamNode : public rclcpp::Node {
 
   // ---------------- subscriptions ----------------
 
+  // ---------------- live input (audit ROB-02, ROB-14, FUS-09; ADR-0123) ----------------
+  //
+  // The subscriptions run in a thread of their own that only takes each message and queues it; the
+  // node's executor processes the queue in the order the messages came, with the services and the
+  // timers, so the SLAM's state stays in one thread. A keyframe, a loop closure or a save that
+  // takes a second no longer makes DDS drop the IMU samples and scans that came meanwhile (its
+  // queues held 5). What is still lost is counted and said: by the node, the oldest scans or frames
+  // when the processing falls more than a queue behind; before the node, a gap in a sensor's stamps
+  // several periods long (the transport, the driver).
+
+  enum class Input : size_t {
+    Lidar,
+    Camera,
+    Imu,
+    Barometer,
+    BarometerReference,
+    ExternalOdometry,
+    ExternalOdometryTf,
+    Count
+  };
+  static constexpr size_t kInputs = static_cast<size_t>(Input::Count);
+  static const char* input_name(Input k) {
+    static const char* const names[kInputs] = {"lidar",
+                                               "camera",
+                                               "imu",
+                                               "barometer",
+                                               "barometer reference",
+                                               "external odometry",
+                                               "external odometry (tf)"};
+    return names[static_cast<size_t>(k)];
+  }
+  /// The most of one input waiting to be processed: the oldest is dropped beyond it. Scans and
+  /// frames weigh megabytes; the rest, a few hundred bytes.
+  static size_t max_queued(Input k) {
+    return k == Input::Lidar ? 100 : k == Input::Camera ? 60 : 100000;
+  }
+  struct InputStats {
+    uint64_t received = 0;  ///< messages that reached the node
+    uint64_t dropped = 0;   ///< by the node: the processing was too far behind
+    uint64_t missed = 0;    ///< before the node: gaps in the stamps, in periods
+    size_t queued = 0;
+    Timestamp last_stamp = 0;
+    double period_s = 0.0;  ///< the sensor's period, followed from its stamps
+    uint64_t reported_dropped = 0, reported_missed = 0, received_at_report = 0;
+  };
+
+  void start_ingest() {
+    ingest_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive,
+                                          /*automatically_add_to_executor_with_node=*/false);
+    create_subscriptions();
+    diagnostics_pub_ =
+        create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", rclcpp::QoS(10));
+    drain_timer_ = create_wall_timer(std::chrono::milliseconds(2), [this] { drain_ingest(); });
+    diagnostics_timer_ = create_wall_timer(std::chrono::seconds(1), [this] {
+      guard("diagnostics", [&] { publish_diagnostics(); });
+      guard("reliability", [&] { match_reliability(); });
+    });
+    ingest_executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
+    ingest_executor_->add_callback_group(ingest_group_, get_node_base_interface());
+    ingest_thread_ = std::thread([this] { ingest_executor_->spin(); });
+  }
+
+  /// When the node stops: no more input; what was received and not processed yet is said.
+  void stop_ingest() {
+    if (!ingest_executor_) return;
+    ingest_executor_->cancel();
+    if (ingest_thread_.joinable()) ingest_thread_.join();
+    if (drain_timer_) drain_timer_->cancel();
+    std::lock_guard<std::mutex> lock(ingest_mutex_);
+    if (!ingest_queue_.empty())
+      RCLCPP_WARN(get_logger(), "stopping: %zu message(s) received were not processed yet",
+                  ingest_queue_.size());
+    ingest_queue_.clear();
+  }
+
+  /// In the ingest thread: counts the message, follows its sensor's period, queues its processing.
+  void ingest(Input k, Timestamp stamp, std::function<void()> process) {
+    std::lock_guard<std::mutex> lock(ingest_mutex_);
+    InputStats& s = ingest_stats_[static_cast<size_t>(k)];
+    ++s.received;
+    if (stamp > 0 && s.last_stamp > 0 && stamp > s.last_stamp) {
+      const double dt = 1e-9 * static_cast<double>(stamp - s.last_stamp);
+      if (s.period_s > 0.0 && dt > 2.5 * s.period_s) {
+        s.missed += static_cast<uint64_t>(std::llround(dt / s.period_s)) - 1;
+        s.period_s += 0.01 * (dt - s.period_s);  // a sensor that slowed down is followed
+      } else {
+        s.period_s = s.period_s > 0.0 ? s.period_s + 0.05 * (dt - s.period_s) : dt;
+      }
+    }
+    if (stamp > 0 && (stamp > s.last_stamp || s.last_stamp - stamp > 10'000'000'000))
+      s.last_stamp = stamp;  // a jump back of more than 10 s: the source started again
+    if (s.queued >= max_queued(k)) {
+      const auto oldest = std::find_if(ingest_queue_.begin(), ingest_queue_.end(),
+                                       [k](const auto& e) { return e.first == k; });
+      if (oldest != ingest_queue_.end()) {
+        ingest_queue_.erase(oldest);
+        --s.queued;
+        ++s.dropped;
+      }
+    }
+    ingest_queue_.emplace_back(k, std::move(process));
+    ++s.queued;
+  }
+
+  /// In the executor: processes what came, in its order, for at most 50 ms at a time (the services
+  /// and the timers get their turn; the timer comes back at once if more is waiting).
+  void drain_ingest() {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+    while (std::chrono::steady_clock::now() < until) {
+      std::function<void()> process;
+      {
+        std::lock_guard<std::mutex> lock(ingest_mutex_);
+        if (ingest_queue_.empty()) return;
+        --ingest_stats_[static_cast<size_t>(ingest_queue_.front().first)].queued;
+        process = std::move(ingest_queue_.front().second);
+        ingest_queue_.pop_front();
+      }
+      process();
+    }
+  }
+
+  /// /diagnostics, once a second: every input's counts; a warning in the log when some were lost
+  /// since the last one.
+  void publish_diagnostics() {
+    diagnostic_msgs::msg::DiagnosticArray a;
+    a.header.stamp = now();
+    std::lock_guard<std::mutex> lock(ingest_mutex_);
+    for (size_t i = 0; i < kInputs; ++i) {
+      InputStats& s = ingest_stats_[i];
+      if (s.received == 0) continue;
+      const char* name = input_name(static_cast<Input>(i));
+      const uint64_t dropped = s.dropped - s.reported_dropped,
+                     missed = s.missed - s.reported_missed;
+      const uint64_t received = s.received - s.received_at_report;
+      diagnostic_msgs::msg::DiagnosticStatus st;
+      st.name = std::string(get_name()) + ": " + name;
+      st.hardware_id = get_fully_qualified_name();
+      st.level = dropped + missed > 0 ? diagnostic_msgs::msg::DiagnosticStatus::WARN
+                                      : diagnostic_msgs::msg::DiagnosticStatus::OK;
+      st.message = dropped + missed > 0 ? "messages lost in the last second" : "OK";
+      const auto kv = [&](const char* key, const std::string& value) {
+        diagnostic_msgs::msg::KeyValue v;
+        v.key = key;
+        v.value = value;
+        st.values.push_back(v);
+      };
+      kv("received", std::to_string(s.received));
+      kv("dropped by the node (processing behind)", std::to_string(s.dropped));
+      kv("missed before the node (gaps in the stamps)", std::to_string(s.missed));
+      kv("waiting to be processed", std::to_string(s.queued));
+      kv("rate (Hz)", strataslam::strprintf("%.1f", static_cast<double>(received)));
+      a.status.push_back(st);
+      if (dropped > 0)
+        RCLCPP_WARN(get_logger(),
+                    "%s: %lu message(s) dropped by the node in the last second, the processing was "
+                    "%zu behind (%lu since the start)",
+                    name, static_cast<unsigned long>(dropped), s.queued,
+                    static_cast<unsigned long>(s.dropped));
+      if (missed > 0)
+        RCLCPP_WARN(get_logger(),
+                    "%s: %lu message(s) never reached the node in the last second (gaps in the "
+                    "stamps; %lu since the start): the driver or the transport lost them; with a "
+                    "best-effort subscription, large messages can be lost on the way",
+                    name, static_cast<unsigned long>(missed), static_cast<unsigned long>(s.missed));
+      s.reported_dropped = s.dropped;
+      s.reported_missed = s.missed;
+      s.received_at_report = s.received;
+    }
+    if (!a.status.empty()) diagnostics_pub_->publish(a);
+  }
+
+  /// What reached the node and what was lost, for the summary of a save.
+  std::string input_summary() {
+    std::lock_guard<std::mutex> lock(ingest_mutex_);
+    std::string out;
+    for (size_t i = 0; i < kInputs; ++i) {
+      const InputStats& s = ingest_stats_[i];
+      if (s.received == 0) continue;
+      out += strataslam::strprintf(
+          "%s%s %lu received, %lu dropped, %lu missed", out.empty() ? "" : "; ",
+          input_name(static_cast<Input>(i)), static_cast<unsigned long>(s.received),
+          static_cast<unsigned long>(s.dropped), static_cast<unsigned long>(s.missed));
+    }
+    return out;
+  }
+
+  /// A sensor topic and how to subscribe to it with a reliability: best effort first (it matches
+  /// every publisher), reliable when every publisher of the topic is, as `ros2 bag record` does
+  /// (audit PERF-05: a reliable publisher's large messages were lost on the way to a best-effort
+  /// subscription, 69 % of the scans on one machine).
+  struct SensorTopic {
+    std::string topic;
+    std::function<void(const rclcpp::QoS&)> subscribe;
+    rclcpp::QoS qos;
+    bool reliable = false;
+  };
+
   void create_subscriptions() {
-    const auto qos = rclcpp::SensorDataQoS();
+    // Deep enough for what arrives while the ingest thread is busy for a moment; the backlog is
+    // kept by the node (ingest), not by DDS.
+    const auto qos = rclcpp::SensorDataQoS().keep_last(50);
+    const auto imu_qos = rclcpp::SensorDataQoS().keep_last(1000);
+    rclcpp::SubscriptionOptions opts;
+    opts.callback_group = ingest_group_;
     const auto& s = cfg_.sensors;
+    const auto add = [this](const std::string& topic, const rclcpp::QoS& q,
+                            std::function<void(const rclcpp::QoS&)> make) {
+      make(q);
+      sensor_topics_.push_back({topic, std::move(make), q, false});
+    };
     if (s.camera.enabled) {
-      subscribe(depth_sub_, this, s.camera.depth_topic, qos);
-      subscribe(info_sub_, this, s.camera.info_topic, qos);
+      add(s.camera.depth_topic, qos, [this, opts, t = s.camera.depth_topic](const rclcpp::QoS& q) {
+        subscribe(depth_sub_, this, t, q, opts);
+      });
+      add(s.camera.info_topic, qos, [this, opts, t = s.camera.info_topic](const rclcpp::QoS& q) {
+        subscribe(info_sub_, this, t, q, opts);
+      });
       if (!features_topic_.empty()) {
-        subscribe(feat_sub_, this, features_topic_, qos);
+        add(features_topic_, qos, [this, opts, t = features_topic_](const rclcpp::QoS& q) {
+          subscribe(feat_sub_, this, t, q, opts);
+        });
         feat_sync_ = std::make_unique<message_filters::Synchronizer<FeatPolicy>>(
             FeatPolicy(10), depth_sub_, feat_sub_, info_sub_);
-        feat_sync_->registerCallback(std::bind(&StrataslamNode::on_features_guarded, this,
+        feat_sync_->registerCallback(std::bind(&StrataslamNode::on_features_synced, this,
                                                std::placeholders::_1, std::placeholders::_2,
                                                std::placeholders::_3));
       } else {
-        subscribe(rgb_sub_, this, s.camera.rgb_topic, qos);
+        add(s.camera.rgb_topic, qos, [this, opts, t = s.camera.rgb_topic](const rclcpp::QoS& q) {
+          subscribe(rgb_sub_, this, t, q, opts);
+        });
         rgb_sync_ = std::make_unique<message_filters::Synchronizer<RgbPolicy>>(
             RgbPolicy(10), depth_sub_, rgb_sub_, info_sub_);
-        rgb_sync_->registerCallback(std::bind(&StrataslamNode::on_rgb_guarded, this,
+        rgb_sync_->registerCallback(std::bind(&StrataslamNode::on_rgb_synced, this,
                                               std::placeholders::_1, std::placeholders::_2,
                                               std::placeholders::_3));
       }
     }
     if (s.lidar.enabled && s.lidar.type == strataslam::LidarType::Planar)
-      scan_sub_ = create_subscription<sm::LaserScan>(s.lidar.topic, qos,
-                                                     [this](sm::LaserScan::ConstSharedPtr m) {
-                                                       check_sim_clock();
-                                                       guard("lidar", [&] { dispatch_scan(m); });
-                                                     });
+      add(s.lidar.topic, qos, [this, opts, t = s.lidar.topic](const rclcpp::QoS& q) {
+        scan_sub_ = create_subscription<sm::LaserScan>(
+            t, q,
+            [this](sm::LaserScan::ConstSharedPtr m) {
+              ingest(Input::Lidar, stamp_ns(m->header.stamp), [this, m] {
+                check_sim_clock();
+                guard("lidar", [&] { dispatch_scan(m); });
+              });
+            },
+            opts);
+      });
     else if (s.lidar.enabled)
-      lidar_sub_ = create_subscription<sm::PointCloud2>(
-          s.lidar.topic, qos, [this](sm::PointCloud2::ConstSharedPtr m) {
-            check_sim_clock();
-            guard("lidar", [&] { dispatch_cloud(m); });
-          });
+      add(s.lidar.topic, qos, [this, opts, t = s.lidar.topic](const rclcpp::QoS& q) {
+        lidar_sub_ = create_subscription<sm::PointCloud2>(
+            t, q,
+            [this](sm::PointCloud2::ConstSharedPtr m) {
+              ingest(Input::Lidar, stamp_ns(m->header.stamp), [this, m] {
+                check_sim_clock();
+                guard("lidar", [&] { dispatch_cloud(m); });
+              });
+            },
+            opts);
+      });
     if (s.imu.enabled)
-      imu_sub_ = create_subscription<sm::Imu>(s.imu.topic, qos, [this](sm::Imu::ConstSharedPtr m) {
-        check_sim_clock();
-        guard("imu", [&] { on_imu(*m); });
+      add(s.imu.topic, imu_qos, [this, opts, t = s.imu.topic](const rclcpp::QoS& q) {
+        imu_sub_ = create_subscription<sm::Imu>(
+            t, q,
+            [this](sm::Imu::ConstSharedPtr m) {
+              ingest(Input::Imu, stamp_ns(m->header.stamp), [this, m] {
+                check_sim_clock();
+                guard("imu", [&] { on_imu(*m); });
+              });
+            },
+            opts);
       });
     if (s.barometer.enabled)
-      baro_sub_ = create_subscription<sm::FluidPressure>(
-          s.barometer.topic, qos, [this](sm::FluidPressure::ConstSharedPtr m) {
-            check_sim_clock();
-            guard("barometer", [&] { on_baro(*m); });
-          });
+      add(s.barometer.topic, imu_qos, [this, opts, t = s.barometer.topic](const rclcpp::QoS& q) {
+        baro_sub_ = create_subscription<sm::FluidPressure>(
+            t, q,
+            [this](sm::FluidPressure::ConstSharedPtr m) {
+              ingest(Input::Barometer, stamp_ns(m->header.stamp), [this, m] {
+                check_sim_clock();
+                guard("barometer", [&] { on_baro(*m); });
+              });
+            },
+            opts);
+      });
     if (s.barometer.enabled && !s.barometer.reference_topic.empty())
-      baro_ref_sub_ = create_subscription<sm::FluidPressure>(
-          s.barometer.reference_topic, qos, [this](sm::FluidPressure::ConstSharedPtr m) {
-            check_sim_clock();
-            guard("barometer reference", [&] { on_baro_reference(*m); });
+      add(s.barometer.reference_topic, imu_qos,
+          [this, opts, t = s.barometer.reference_topic](const rclcpp::QoS& q) {
+            baro_ref_sub_ = create_subscription<sm::FluidPressure>(
+                t, q,
+                [this](sm::FluidPressure::ConstSharedPtr m) {
+                  ingest(Input::BarometerReference, stamp_ns(m->header.stamp), [this, m] {
+                    check_sim_clock();
+                    guard("barometer reference", [&] { on_baro_reference(*m); });
+                  });
+                },
+                opts);
           });
     if (s.external_odometry.enabled && !s.external_odometry.topic.empty())
-      ext_odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-          s.external_odometry.topic, qos, [this](nav_msgs::msg::Odometry::ConstSharedPtr m) {
-            check_sim_clock();
-            guard("external odometry", [&] { on_ext_odom(*m); });
+      add(s.external_odometry.topic, imu_qos,
+          [this, opts, t = s.external_odometry.topic](const rclcpp::QoS& q) {
+            ext_odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
+                t, q,
+                [this](nav_msgs::msg::Odometry::ConstSharedPtr m) {
+                  ingest(Input::ExternalOdometry, stamp_ns(m->header.stamp), [this, m] {
+                    check_sim_clock();
+                    guard("external odometry", [&] { on_ext_odom(*m); });
+                  });
+                },
+                opts);
           });
     if (s.external_odometry.enabled && !s.external_odometry.frame.empty())
       ext_tf_sub_ = create_subscription<tf2_msgs::msg::TFMessage>(
-          "/tf", rclcpp::QoS(100), [this](tf2_msgs::msg::TFMessage::ConstSharedPtr m) {
-            guard("external odometry", [&] { on_ext_tf(*m); });
-          });
+          "/tf", rclcpp::QoS(1000),
+          [this](tf2_msgs::msg::TFMessage::ConstSharedPtr m) {
+            // /tf mixes every transform at its own rate: no stamp to follow.
+            ingest(Input::ExternalOdometryTf, 0,
+                   [this, m] { guard("external odometry", [&] { on_ext_tf(*m); }); });
+          },
+          opts);
+  }
+
+  /// Once a second: every sensor topic subscribed reliable when all its publishers are, best effort
+  /// when one is not (a reliable subscription would not hear it). Said in the log when it changes.
+  void match_reliability() {
+    for (SensorTopic& st : sensor_topics_) {
+      const auto pubs = get_publishers_info_by_topic(st.topic);
+      if (pubs.empty()) continue;
+      const bool reliable = std::all_of(pubs.begin(), pubs.end(), [](const auto& i) {
+        return i.qos_profile().reliability() == rclcpp::ReliabilityPolicy::Reliable;
+      });
+      if (reliable == st.reliable) continue;
+      st.reliable = reliable;
+      rclcpp::QoS q = st.qos;
+      if (reliable) q.reliable();
+      st.subscribe(q);
+      RCLCPP_INFO(get_logger(),
+                  reliable ? "%s: every publisher is reliable: subscribed reliable, so that no "
+                             "message is lost on the way (as ros2 bag record does)"
+                           : "%s: a publisher is best effort: subscribed best effort",
+                  st.topic.c_str());
+    }
   }
 
   // message_filters takes a bound member function, not a lambda.
@@ -747,6 +1033,18 @@ class StrataslamNode : public rclcpp::Node {
     check_sim_clock();
     queue_frame(stamp_ns(depth->header.stamp),
                 [this, depth, rgb, info] { guard("camera", [&] { on_rgb(depth, rgb, info); }); });
+  }
+  // Live, in the ingest thread (the synchronizer's, once it has a frame): the frame waits its turn.
+  void on_features_synced(const sm::Image::ConstSharedPtr& depth,
+                          const strataslam_msgs::msg::FeatureFrame::ConstSharedPtr& feat,
+                          const sm::CameraInfo::ConstSharedPtr& info) {
+    ingest(Input::Camera, stamp_ns(depth->header.stamp),
+           [this, depth, feat, info] { on_features_guarded(depth, feat, info); });
+  }
+  void on_rgb_synced(const sm::Image::ConstSharedPtr& depth, const sm::Image::ConstSharedPtr& rgb,
+                     const sm::CameraInfo::ConstSharedPtr& info) {
+    ingest(Input::Camera, stamp_ns(depth->header.stamp),
+           [this, depth, rgb, info] { on_rgb_guarded(depth, rgb, info); });
   }
 
   /// With the external odometry as the tracking's prior, a camera frame (and a LiDAR scan, when the
@@ -2069,6 +2367,7 @@ class StrataslamNode : public rclcpp::Node {
         get_logger(),
         "save_map: %s (%zu keyframes, %zu loop closures accepted, lidar scans received: %zu)",
         res->message.c_str(), slam_->keyframes().size(), slam_->loops().size(), lidar_received_);
+    if (bag_path_.empty()) RCLCPP_INFO(get_logger(), "input: %s", input_summary().c_str());
     // At the end of a bag, with a viewer drawing the building: its floors as the fusion places
     // them, so that the viewer ends on the building aligned (the map's files keep the odometry's
     // placement, ADR-0064; output.fuse_on_save also writes the fusion).
@@ -2314,6 +2613,15 @@ class StrataslamNode : public rclcpp::Node {
   InfoSub info_sub_;
   FeatSub feat_sub_;
   std::unique_ptr<message_filters::Synchronizer<FeatPolicy>> feat_sync_;
+  rclcpp::CallbackGroup::SharedPtr ingest_group_;
+  rclcpp::executors::SingleThreadedExecutor::SharedPtr ingest_executor_;
+  std::thread ingest_thread_;
+  std::mutex ingest_mutex_;
+  std::deque<std::pair<Input, std::function<void()>>> ingest_queue_;  ///< guarded by ingest_mutex_
+  std::array<InputStats, kInputs> ingest_stats_{};                    ///< guarded by ingest_mutex_
+  rclcpp::TimerBase::SharedPtr drain_timer_, diagnostics_timer_;
+  std::vector<SensorTopic> sensor_topics_;  ///< the live sensor topics (match_reliability)
+  rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diagnostics_pub_;
   std::unique_ptr<message_filters::Synchronizer<RgbPolicy>> rgb_sync_;
   rclcpp::Subscription<sm::PointCloud2>::SharedPtr lidar_sub_;
   rclcpp::Subscription<sm::LaserScan>::SharedPtr scan_sub_;
