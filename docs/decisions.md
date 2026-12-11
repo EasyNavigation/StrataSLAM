@@ -2914,3 +2914,26 @@ position, as it should, and is not rejected for the lever arm. Near the origin n
 **Tests.** `Fusion.ATransitionsUncertaintyIsCarriedToTheFloorsOrigin` (stairs arriving 50 m from the origin: the
 floor's variance across is that of the transition plus 50^2 times its yaw's; before, without the yaw's).
 
+## ADR-0117 · A structure that fits as well slid along itself does not stack two floors
+
+The fusion stacks two floors by their structure (ADR-0088): the best translation and heading of one's walls on the
+other's, refused as ambiguous when another pose, apart from it, scores almost as well. Two straight walls slide
+along each other: every translation along them scores alike for as long as the shorter stretch fits in the longer,
+one hill and not two peaks, and the test saw no competitor. Of two walls 80 m long and 40 m of them, the answer was
+an end of that ridge, 20 m off, "not ambiguous", with 0.4 m of uncertainty; with floors joined only by the
+odometry's placement, `fuse` moved a floor 2-6 m along it (audit 2026-12-08, MAT-04).
+
+**Decision.** The translations of the best heading that score within 5 % of it and join it are measured: their
+spread along their longest axis, as the length of a uniform ridge (sqrt(12) times the standard deviation). Longer
+than `exclusion_m` (3 m, what "elsewhere" means for the competitors), the structure does not say where along it the
+floors stack: the match is ambiguous. With a prior from the transitions only the translations it allows count, so a
+corridor is still stacked where they put it (ADR-0088).
+
+**Consequences.** Floors whose common structure is a corridor or a straight facade are not stacked by it without a
+prior that narrows them; they keep what their transitions or placement say, and are still listed as level
+candidates. Structures with corners are not affected: their best translation is a peak.
+
+**Tests.** `FloorStacking.AStraightCorridorDoesNotSayWhereAlongIt` (two walls 80 m long and 40 m of them: refused
+as ambiguous, or flagged ambiguous when allowed; before, a pose 20 m off, not ambiguous);
+`FloorStacking.TheTransitionsRuleOutThePosesTheyExclude` (a corridor with a narrow prior is still stacked).
+

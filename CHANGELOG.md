@@ -59,6 +59,10 @@
 - `strataslam fuse` rejected right transitions that arrive far from the origin of the floor they reach (ADR-0116):
   the transition's uncertainty, between its keyframes, was used as it is between the floors' origins, where its yaw
   is a horizontal error of the lever arm. It is now carried there.
+- `strataslam fuse` stacked two floors whose common structure is a straight corridor at an arbitrary point along it
+  (ADR-0117): the corridor's stretch fits anywhere along the longer one, and one end of that ridge was taken as the
+  answer, "not ambiguous", up to 20 m off. A match that fits as well slid farther than `exclusion_m` is now
+  ambiguous, and no constraint.
 - Two elevator rides with a stop of a few seconds between them, measured by the IMU: the second was dropped and the
   robot left on the floor of the stop (ADR-0112). It now measures from the first one's rest.
 - An elevator ride back down that the barometer read a few tenths of a metre short of the floor it had left opened
