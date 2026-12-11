@@ -63,6 +63,9 @@
   (ADR-0117): the corridor's stretch fits anywhere along the longer one, and one end of that ridge was taken as the
   answer, "not ambiguous", up to 20 m off. A match that fits as well slid farther than `exclusion_m` is now
   ambiguous, and no constraint.
+- `strataslam fuse` said nothing when it put a floor far from where the live map had placed it (ADR-0118): one of
+  the two is wrong. It now warns when they differ by more than three times the fused pose's uncertainty (and more
+  than 0.2 m in height or 0.5 m across).
 - Two elevator rides with a stop of a few seconds between them, measured by the IMU: the second was dropped and the
   robot left on the floor of the stop (ADR-0112). It now measures from the first one's rest.
 - An elevator ride back down that the barometer read a few tenths of a metre short of the floor it had left opened

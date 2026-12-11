@@ -417,6 +417,28 @@ TEST(Fusion, AMeasuredLinkIsNotOverriddenByThePlacement) {
   for (const auto& c : r.value().constraints) EXPECT_NE(c.kind, "odometry_placement");
 }
 
+// The live map placed floor 2 a metre too high; the transitions put it right. The fused map says
+// so, and says nothing of floor 1, placed where the fusion puts it (audit ARQ-02: floors fused
+// 0.2 m from the live map's, without a word).
+TEST(Fusion, AFloorFusedFarFromWhereTheLiveMapPlacedItIsSaid) {
+  Synthetic s;
+  for (auto& f : s.map.floors) {
+    const Pose4& X = s.truth.at(f.metadata.id);
+    f.metadata.placement =
+        Eigen::Vector4d(X.theta(), X.translation().x(), X.translation().y(), X.translation().z());
+  }
+  (*s.map.floors[2].metadata.placement)(3) += 1.0;
+  const auto r = fuse(s.map, FusionOptions{});
+  ASSERT_TRUE(r.ok());
+  int floor1 = 0, floor2 = 0;
+  for (const auto& w : r.value().warnings) {
+    floor1 += w.find("floor 1 fused") != std::string::npos;
+    floor2 += w.find("floor 2 fused") != std::string::npos;
+  }
+  EXPECT_EQ(floor1, 0);
+  EXPECT_EQ(floor2, 1);
+}
+
 TEST(Fusion, ReportAndOutputsAreWritten) {
   const Synthetic s;
   FusionOptions opt;

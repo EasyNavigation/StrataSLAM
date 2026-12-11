@@ -2937,3 +2937,20 @@ candidates. Structures with corners are not affected: their best translation is 
 as ambiguous, or flagged ambiguous when allowed; before, a pose 20 m off, not ambiguous);
 `FloorStacking.TheTransitionsRuleOutThePosesTheyExclude` (a corridor with a narrow prior is still stacked).
 
+## ADR-0118 · The fusion says when it moves a floor away from the live map's placement
+
+The live map places every floor as it goes (ADR-0064); `fuse` places them again from all the constraints. When the
+two differ, one of them is wrong: a transition measured short, a ride the barometer misread, a stacking. On S11 the
+fused map left two floors 0.19 and 0.23 m low and its report said nothing (audit 2026-12-08, ARQ-02).
+
+**Decision.** For every floor the live map placed, the fused pose relative to the root floor is compared with the
+live one. Farther apart than three times the fused pose's standard deviation, and more than 0.2 m in height or
+0.5 m across (closer, the two agree for any use of the map, however certain the fusion is), the report warns and
+names the floor.
+
+**Consequences.** A fused map that disagrees with the live view says so; which of the two is right is for the
+transitions that reach the floor to tell. Nothing is changed in the result.
+
+**Tests.** `Fusion.AFloorFusedFarFromWhereTheLiveMapPlacedItIsSaid` (the live map placed a floor 1 m too high and
+the transitions put it right: a warning for that floor and none for the other; before, none).
+

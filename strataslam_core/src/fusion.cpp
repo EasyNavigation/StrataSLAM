@@ -17,6 +17,7 @@
 #include <set>
 #include <sstream>
 
+#include "strataslam/common/logging.hpp"
 #include "strataslam/fusion/factors4.hpp"
 #include "strataslam/fusion/registration4.hpp"
 
@@ -652,6 +653,32 @@ void collect_results(FusionContext& c, const FusionGraph& g, const gtsam::Values
                                " deg): add anchors or a cross-floor match");
       }
     }
+    // Where the live map placed each floor against where the fusion puts it: farther apart than
+    // the fusion's uncertainty, one of the two is wrong, and the fused map said nothing (audit
+    // ARQ-02: two floors fused 0.19 and 0.23 m low, no warning). Below kQuiet the two agree for
+    // any use of the map, however small the uncertainty.
+    constexpr double kQuietZ = 0.2, kQuietXY = 0.5, kSigmas = 3.0;
+    std::map<FloorId, Pose4> live;
+    for (const auto& f : c.map.floors)
+      if (f.metadata.placement)
+        live[f.metadata.id] = Pose4((*f.metadata.placement)(0), f.metadata.placement->tail<3>());
+    if (live.count(root))
+      for (FloorId f : floors) {
+        if (f == root || !live.count(f) || !res.covariance.count(f)) continue;
+        const Pose4 was = live.at(root).inverse() * live.at(f);
+        const Eigen::Vector3d d = res.floor_to_map.at(f).translation() - was.translation();
+        const Eigen::Matrix4d& c4 = res.covariance.at(f);
+        const double sz = std::sqrt(std::max(0.0, c4(3, 3))),
+                     sxy = std::sqrt(std::max(0.0, c4(1, 1) + c4(2, 2)));
+        const double dxy = d.head<2>().norm();
+        if ((std::abs(d.z()) > kQuietZ && std::abs(d.z()) > kSigmas * sz) ||
+            (dxy > kQuietXY && dxy > kSigmas * sxy))
+          res.warnings.push_back(strprintf(
+              "floor %d fused %.2f m across and %.2f m up from where the live map placed it, "
+              "beyond 3 sigma of the fused pose (%.2f m across, %.2f m up): one of the two is "
+              "wrong; check the transitions that reach it",
+              static_cast<int>(f), dxy, d.z(), sxy, sz));
+      }
   } catch (const std::exception&) {
     res.warnings.push_back("marginal covariances unavailable (under-constrained graph)");
   }
