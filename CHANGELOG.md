@@ -44,6 +44,9 @@
 
 ### Fixed
 
+- An elevator ride back down that the barometer read a few tenths of a metre short of the floor it had left opened
+  a level of its own (ADR-0109). A ride the barometer measures was taken as exact; on recorded rides it is 0.01-0.60 m
+  off. It now adds 0.3 m to the uncertainty of the level it reaches, as an IMU-measured ride adds its share.
 - In a tall building climbed by the stairs, an elevator ride down could put the robot on the floor below the one it
   reached, and draw the two floors as one (ADR-0108). Each level's height carried the stairs' errors unseen. A climb
   the odometry measures now has an uncertainty (7 %), and an arrival that could be either of two levels is a level

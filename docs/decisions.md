@@ -2775,3 +2775,28 @@ seeds 1001-1020): 320 runs identical.
 **Tests.** `FloorManager.ARideDownFromStairsMeasuredShortIsNeverPutOnAnotherFloor` (eight floors by stairs 0.25 m
 short a flight, then an IMU-measured ride down to each floor below: its floor or a level of its own; before, floors 2
 and 1 were put on the floor below).
+
+## ADR-0109 · A ride the barometer measures is known within a few tenths of a metre
+
+A level reached by a ride the barometer measured carried no uncertainty of its own (ADR-0108 gave one to the rides an
+IMU measures and to the climbs the odometry measures): an arrival matched an existing level within the tolerance
+only. On the Summit XL's recordings the barometer reads a ride 0.01-0.60 m off (13 rides between floors 3.92 and
+7.84 m apart, RMS 0.24 m, not growing with the ride: the 7.8 m one is 0.07 m off), the doors and the shaft's draught
+moving the pressure while the cabin moves. In one recording (E3) the ride up read 4.52 m and the ride back down
+3.84 m: the arrival, 0.68 m over the floor it had left, was over the 0.6 m tolerance. The place check of ADR-0073 put
+it back on floor 0 until ADR-0104: its keyframes are the cabin's, which looks the same on every floor, and the
+registration that matched them is now refused as one that fits as well elsewhere. The floor was mapped as a third
+level, its loops with floor 0 lost.
+
+**Decision.** A ride the barometer measures adds `kBaroRideM` = 0.3 m (one standard deviation, the worst recorded
+ride at two) to the uncertainty of the level it reaches, as an IMU-measured ride adds its share of the ride: the
+arrival matches a level within twice the combined uncertainty (ADR-0108), and is a level of its own when that
+uncertainty cannot tell two apart.
+
+**Consequences.** The recording (E3): two levels again, the ride back down on floor 0 by its height (no place check
+involved), fused height at the marks 0.145 m RMS (0.447 m with the third level; 0.153 m before ADR-0104). The other
+elevator recordings (E1, E2, E4: their arrivals within the tolerance) are unchanged, as are the simulated scenarios
+(seeds 1001-1020: 320 runs identical; S05, the barometer's, rides once).
+
+**Tests.** `FloorManager.ARideBackDownTheBarometerReadsAFewTenthsOffIsTheFloorItLeft` (the recording's two rides: back
+on floor 0, two levels; before, a third level 0.68 m over floor 0).

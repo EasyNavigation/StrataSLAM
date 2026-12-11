@@ -161,6 +161,32 @@ TEST(FloorManager, ARideTheOdometryDriftedThroughIsStillAnElevatorAtTheBarometer
   EXPECT_NEAR(odom_dz + e->reset_dz, e->delta_z, 0.3);  // the frontend at the ride's height
 }
 
+// A recorded ride up and back down measured by the barometer (Summit E3): 4.52 m up, 3.84 m down,
+// 0.68 m short of the floor it left. A ride the barometer measures was taken as exact: the arrival
+// over the tolerance opened a level of its own. The barometer reads a ride within a few tenths of a
+// metre (the doors, the shaft's draught), whatever its length.
+TEST(FloorManager, ARideBackDownTheBarometerReadsAFewTenthsOffIsTheFloorItLeft) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  Rig r(c);
+  r.use_baro = true;
+  r.stand(3);
+  const auto ride = [&r](double from, double to) {
+    for (int i = 0; i < 100; ++i) {  // 10 s, the odometry seeing a still cabin
+      r.baro = from + (to - from) * (0.5 - 0.5 * std::cos(M_PI * i / 99.0));
+      r.step(r.pos, r.baro);
+    }
+    r.baro = to;
+    r.stand(10);
+  };
+  ride(0.0, 4.52);
+  ASSERT_EQ(r.mgr.floor(), 1);
+  r.walk(10);
+  ride(4.52, 0.68);
+  EXPECT_EQ(r.mgr.floor(), 0) << "a level of its own 0.68 m over floor 0";
+  EXPECT_EQ(r.mgr.num_floors(), 2u);
+}
+
 // The odometry "climbs" 20 m over 100 m driven on one floor (a 3D LiDAR whose tilt drifted without
 // an IMU) while the barometer stays on the floor: drift, not stairs; the robot stays on its floor
 // and its altitude follows the barometer. Real stairs, the barometer a little off, still climb.

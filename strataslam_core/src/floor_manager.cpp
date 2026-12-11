@@ -391,8 +391,14 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
   // fifth of a storey (ADR-0073), the simulator's LiDAR odometry measures them 6-8 % short (audit
   // MULTI-06); a level reached by stairs after stairs is known to the sum of them.
   constexpr double kOdomClimbRelError = 0.07;
+  // A ride the barometer measures is read within a few tenths of a metre, whatever its length: the
+  // doors and the shaft's draught move the pressure as the cabin moves (13 recorded rides 3.9-7.8
+  // m long: 0.01-0.60 m off, RMS 0.24 m). Taken as exact, a ride back down read 0.68 m short of
+  // the floor it had left opened a level of its own (ADR-0109).
+  constexpr double kBaroRideM = 0.3;
   double sigma = level_sigma_.at(static_cast<size_t>(from));
   if (elevator_imu) sigma = std::hypot(sigma, kImuRideRelError * dz);
+  if (elevator_baro) sigma = std::hypot(sigma, kBaroRideM);
   if (!elevator) sigma = std::hypot(sigma, kOdomClimbRelError * dz);
   const size_t n_levels = levels_.size();
   const FloorId to =
