@@ -32,10 +32,13 @@ def ros_domain(monkeypatch):  # type: ignore[no-untyped-def]
 
 
 def run_node(tmp_path: Path, wheel_odometry: bool, localizer: bool = False, publish_tf: bool = True,
-             discard: bool = False, building: dict[str, list] | None = None) -> set[tuple[str, str]]:
+             discard: bool = False, building: dict[str, list] | None = None, wheel_from: int = 0,
+             odom: dict[str, list[int]] | None = None) -> set[tuple[str, str]]:
     """Runs the node on 30 identical scans; returns the (parent, child) pairs the node published on /tf. `localizer`:
     another node also publishes map -> odom, as AMCL does. `building`: filled with what came on /strataslam/map_cloud
-    and /strataslam/markers (the outputs in the map frame)."""
+    and /strataslam/markers (the outputs in the map frame). `wheel_from`: the scan the wheels' odometry starts at
+    (stamped 50 ms before it). `odom`: filled with the stamps (ns) of odom -> base_link the node sent (`node`) and the
+    wheels sent (`wheels`)."""
     profile = tmp_path / "profile.yaml"
     text = PROFILE.format(map_dir=tmp_path / "map")
     if not publish_tf:
@@ -46,7 +49,17 @@ def run_node(tmp_path: Path, wheel_odometry: bool, localizer: bool = False, publ
     pub = node.create_publisher(PointCloud2, "/points", qos_profile_sensor_data)
     tf_pub = node.create_publisher(TFMessage, "/tf", 100)
     seen: set[tuple[str, str]] = set()
-    node.create_subscription(TFMessage, "/tf", lambda m: seen.update((t.header.frame_id, t.child_frame_id) for t in m.transforms), 100)
+    wheels: list[int] = []
+    from_node: list[int] = []
+
+    def on_tf(m: TFMessage) -> None:
+        for tf in m.transforms:
+            seen.add((tf.header.frame_id, tf.child_frame_id))
+            ns = tf.header.stamp.sec * 10**9 + tf.header.stamp.nanosec
+            if (tf.header.frame_id, tf.child_frame_id) == ("odom", "base_link") and ns not in wheels:
+                from_node.append(ns)
+
+    node.create_subscription(TFMessage, "/tf", on_tf, 100)
     if building is not None:
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         building.update(map_cloud=[], markers=[])
@@ -65,9 +78,12 @@ def run_node(tmp_path: Path, wheel_odometry: bool, localizer: bool = False, publ
             t += 0.1
             stamp = node.get_clock().now().to_msg()
             stamp.sec, stamp.nanosec = int(t), int((t % 1) * 1e9)
-            if wheel_odometry:  # the robot's wheels: odom -> base_link, published before every scan
+            if wheel_odometry and i >= wheel_from:  # the robot's wheels: odom -> base_link, before every scan
                 w = TransformStamped()
                 w.header.stamp = stamp
+                if wheel_from:
+                    w.header.stamp.sec, w.header.stamp.nanosec = int(t - 0.05), int(((t - 0.05) % 1) * 1e9)
+                wheels.append(w.header.stamp.sec * 10**9 + w.header.stamp.nanosec)
                 w.header.frame_id, w.child_frame_id = "odom", "base_link"
                 w.transform.rotation.w = 1.0
                 transforms = [w]
@@ -98,6 +114,8 @@ def run_node(tmp_path: Path, wheel_odometry: bool, localizer: bool = False, publ
         except subprocess.TimeoutExpired:
             proc.kill()
         node.destroy_node()
+    if odom is not None:
+        odom.update(node=from_node, wheels=wheels)
     if wheel_odometry:
         seen.discard(("odom", "base_link"))  # ours; whether the node also sent it is checked from its log below
     if localizer:
@@ -142,6 +160,20 @@ def test_with_a_robot_odometry_the_node_publishes_the_correction_on_top_of_it(ro
     assert ("floor_0", "strataslam_odom") in seen, seen
     assert ("map", "floor_0") in seen, seen
     assert "also has the parent" not in text
+
+
+def test_a_robot_odometry_that_starts_late_takes_odom_to_base(ros_domain, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    # Audit ROB-11: the node decided at its first scan that it published odom -> base_link, and went on publishing it
+    # beside the wheels' once they came: base_link had two parents. Now it hands odom -> base_link to them.
+    odom: dict[str, list[int]] = {}
+    seen = run_node(tmp_path, wheel_odometry=True, wheel_from=15, odom=odom)
+    text = (tmp_path / "node.log").read_text()
+    assert "publishing it (and floor_<k> -> odom) from the SLAM odometry" in text, text[-2000:]
+    assert "another node publishes odom -> base_link" in text, text[-2000:]
+    assert odom["node"] and odom["wheels"], odom
+    # The node stops within a few scans of the first wheel transform, and publishes the correction on top of it.
+    assert max(odom["node"]) < min(odom["wheels"]) + 600_000_000, (max(odom["node"]) - min(odom["wheels"])) / 1e9
+    assert ("floor_0", "strataslam_odom") in seen, seen
 
 
 def test_a_localizer_that_also_publishes_map_to_odom_is_reported(ros_domain, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]

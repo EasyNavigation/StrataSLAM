@@ -49,6 +49,9 @@
 
 ### Fixed
 
+- A robot's odometry that started after the node's first pose left `odom -> base` with two publishers, the node's and
+  the robot's, and the base jumped between them (ADR-0124). The node sees a transform from `odom` it did not send
+  and leaves `odom -> base` to the robot from then on, with the correction on top of it.
 - Live, every IMU sample, scan or frame that came while the node was busy (a keyframe, a loop closure, a save) beyond
   the 5 its subscription queues held was dropped unseen: about 190 IMU samples and 5 scans per save, 1.7 % of the IMU
   at 1x and 29 % at 4x (ADR-0123). The node now takes every message in a thread of its own and processes them in

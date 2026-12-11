@@ -76,7 +76,9 @@ and nothing starts.
   (heading and position), so it changes with each (ADR-0075). If nothing else
   publishes `odom -> base_frame`, the node does, from its odometry; if the robot does (wheel odometry, as the Summit and
   the Tiago), the node publishes `floor_<k> -> odom` as the correction on top of it, and its own odometry
-  (`/strataslam/odometry`) is in a sibling frame `strataslam_odom`. The start-up log says which.
+  (`/strataslam/odometry`) is in a sibling frame `strataslam_odom`. The start-up log says which. A robot's odometry
+  that starts after the node decided (live) is seen on `/tf`: the node leaves `odom -> base_frame` to it from then on,
+  publishes the correction on top of it, and says so (ADR-0124).
   **With another localizer** that owns `map -> odom` (AMCL, a navigation stack's localizer), `odom` would have two
   parents: the node warns, and `output.publish_tf: false` in the profile makes it publish only its own branch
   `floor_<k> -> strataslam_odom` (as `publish_tf` in RTAB-Map or `publish_to_tf` in Cartographer). That branch is not

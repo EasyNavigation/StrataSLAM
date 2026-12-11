@@ -55,6 +55,7 @@
 #include <tf2_ros/transform_listener.hpp>
 #include <thread>
 #include <type_traits>
+#include <unordered_set>
 #include <utility>
 #include <visualization_msgs/msg/marker_array.hpp>
 
@@ -986,6 +987,12 @@ class StrataslamNode : public rclcpp::Node {
                 },
                 opts);
           });
+    // Who publishes odom -> base is decided at the first pose; a robot's odometry that starts later
+    // is seen here, by a transform from odom that the node did not send (audit ROB-11).
+    if (cfg_.output.publish_tf)
+      odom_watch_sub_ = create_subscription<tf2_msgs::msg::TFMessage>(
+          "/tf", rclcpp::QoS(100),
+          [this](tf2_msgs::msg::TFMessage::ConstSharedPtr m) { watch_odom_tf(*m); }, opts);
     if (s.external_odometry.enabled && !s.external_odometry.frame.empty())
       ext_tf_sub_ = create_subscription<tf2_msgs::msg::TFMessage>(
           "/tf", rclcpp::QoS(1000),
@@ -1016,6 +1023,22 @@ class StrataslamNode : public rclcpp::Node {
                              "message is lost on the way (as ros2 bag record does)"
                            : "%s: a publisher is best effort: subscribed best effort",
                   st.topic.c_str());
+    }
+  }
+
+  /// In the ingest thread: a transform from robot.odom_frame that is not one the node sent (its
+  /// odom -> base at a stamp it published) means that another node publishes the robot's odometry.
+  void watch_odom_tf(const tf2_msgs::msg::TFMessage& m) {
+    if (foreign_odom_tf_) return;
+    for (const auto& tf : m.transforms) {
+      if (tf.header.frame_id != cfg_.robot.odom_frame) continue;
+      std::lock_guard<std::mutex> lock(ingest_mutex_);
+      if (tf.child_frame_id == cfg_.robot.base_frame &&
+          own_odom_stamps_.count(stamp_ns(tf.header.stamp)))
+        continue;
+      foreign_odom_child_ = tf.child_frame_id;
+      foreign_odom_tf_ = true;
+      return;
     }
   }
 
@@ -1826,6 +1849,23 @@ class StrataslamNode : public rclcpp::Node {
                   "and %s are left to other nodes",
                   cfg_.robot.map_frame.c_str(), cfg_.robot.odom_frame.c_str());
     }
+    // The node decided it publishes odom -> base, and a robot's odometry came later: two parents
+    // for the base, and the tree jumps between them. The robot's odometry keeps it; the node goes
+    // over to the correction on top of it, as when the robot's came first (audit ROB-11).
+    if (tf_tree && robot_odom_tf_ && !*robot_odom_tf_ && foreign_odom_tf_) {
+      robot_odom_tf_ = true;
+      std::string child;
+      {
+        std::lock_guard<std::mutex> lock(ingest_mutex_);
+        child = foreign_odom_child_;
+      }
+      RCLCPP_WARN(get_logger(),
+                  "TF: another node publishes %s -> %s (the robot's odometry started after the "
+                  "SLAM): %s -> %s is left to it; publishing floor_<k> -> %s as the correction on "
+                  "top of it, the SLAM odometry in strataslam_odom",
+                  cfg_.robot.odom_frame.c_str(), child.c_str(), cfg_.robot.odom_frame.c_str(),
+                  cfg_.robot.base_frame.c_str(), cfg_.robot.odom_frame.c_str());
+    }
     const bool robot_odom = tf_tree && robot_publishes_odom();
     const std::string slam_odom_frame =
         (robot_odom || !tf_tree) ? std::string("strataslam_odom") : cfg_.robot.odom_frame;
@@ -1897,6 +1937,15 @@ class StrataslamNode : public rclcpp::Node {
         tb.child_frame_id = cfg_.robot.base_frame;
         tb.transform = to_transform(*pose);
         out.push_back(tb);
+        if (odom_watch_sub_) {  // before it is sent: the watch must know it as the node's
+          std::lock_guard<std::mutex> lock(ingest_mutex_);
+          if (own_odom_stamps_.insert(stamp_ns_value).second)
+            own_odom_order_.push_back(stamp_ns_value);
+          if (own_odom_order_.size() > 2000) {
+            own_odom_stamps_.erase(own_odom_order_.front());
+            own_odom_order_.pop_front();
+          }
+        }
       } else if (pose && robot_odom) {
         // floor -> odom(robot) = (floor -> base, from the SLAM) * (odom(robot) -> base)^-1, at this
         // stamp if TF has it.
@@ -2620,7 +2669,12 @@ class StrataslamNode : public rclcpp::Node {
   std::deque<std::pair<Input, std::function<void()>>> ingest_queue_;  ///< guarded by ingest_mutex_
   std::array<InputStats, kInputs> ingest_stats_{};                    ///< guarded by ingest_mutex_
   rclcpp::TimerBase::SharedPtr drain_timer_, diagnostics_timer_;
-  std::vector<SensorTopic> sensor_topics_;  ///< the live sensor topics (match_reliability)
+  rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr odom_watch_sub_;
+  std::vector<SensorTopic> sensor_topics_;         ///< the live sensor topics (match_reliability)
+  std::unordered_set<Timestamp> own_odom_stamps_;  ///< guarded by ingest_mutex_: odom -> base sent
+  std::deque<Timestamp> own_odom_order_;           ///< guarded by ingest_mutex_: the same, in order
+  std::string foreign_odom_child_;                 ///< guarded by ingest_mutex_
+  std::atomic<bool> foreign_odom_tf_{false};
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diagnostics_pub_;
   std::unique_ptr<message_filters::Synchronizer<RgbPolicy>> rgb_sync_;
   rclcpp::Subscription<sm::PointCloud2>::SharedPtr lidar_sub_;

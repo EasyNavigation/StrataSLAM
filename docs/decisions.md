@@ -3079,3 +3079,25 @@ two `~/save_map` in the middle: every IMU sample of the bag reached the node, no
 `/strataslam/imu`, `/diagnostics` counts them, and the node's subscription to the bag's reliable `/imu` is
 reliable; before, each save lost the samples of its pause beyond 5, and the subscription stayed best effort).
 
+## ADR-0124 · A robot's odometry that comes late takes odom -> base
+
+Who publishes `odom -> base` was decided once, at the first pose: the robot if TF already had its odometry then, the
+node otherwise. A robot whose odometry started a moment after the node (a driver slower to come up, a launch in
+another order) was left with two publishers of `odom -> base`, the node's from the SLAM and the robot's from its
+wheels; the base jumped between them in every TF consumer (audit 2026-12-08, ROB-11).
+
+**Decision.** Live, while the node publishes `odom -> base`, it watches `/tf` in its ingest thread (ADR-0123) for a
+transform from `robot.odom_frame` it did not send: another child of `odom`, or `odom -> base` at a stamp the node
+never published (it keeps the last 2000 it did). At the next pose it hands `odom -> base` over to that node, as if
+its odometry had been there from the start: it publishes `floor_<k> -> odom` as the correction on top of it and its
+own odometry in `strataslam_odom`, and says so. It does not go back.
+
+**Consequences.** The tree has one parent for the base whatever started first. The correction changes frame once,
+at the hand-over: a consumer of `strataslam_odom` sees it appear then. A node that publishes a transform from `odom`
+to an unrelated frame would also make the node hand over; nothing does that in REP-105.
+
+**Tests.** `test_tf_tree.py::test_a_robot_odometry_that_starts_late_takes_odom_to_base` (wheels from the 15th of 30
+scans: the node starts publishing `odom -> base_link`, says that another node publishes it, stops within 0.6 s of the
+first wheel transform and publishes `floor_0 -> strataslam_odom`; before, it published `odom -> base_link` to the
+end).
+
