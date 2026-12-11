@@ -3166,3 +3166,19 @@ colour image.
 
 **Tests.** `test_color_encodings.py::test_a_camera_whose_images_do_not_fit_together_is_said` (distortion, a colour
 image twice the depth's size, a depth half its camera_info's: each said in the log; before, none was).
+
+## ADR-0128 · The IMU kept for the floor manager is bounded
+
+The IMU samples since the last floor update were kept for the floor manager's vertical acceleration. In `mode:
+single` or `planar` the floor manager is never fed, so they were never taken and grew by 39 MB an hour. With floors,
+a LiDAR or camera down for an hour kept the whole hour (audit 2026-12-08, ROB-09).
+
+**Decision.** The samples are kept only when the floor manager takes them (`multifloor` in `floors` mode and
+`imu.floor_changes`), and 10 minutes at most. Without frames for that long, a ride's acceleration is long over.
+
+**Consequences.** Memory does not grow with the IMU. Maps do not change: nothing read the samples in `single` and
+`planar`, and no frame comes 10 minutes after the last in a run that maps.
+
+**Tests.** `SlamSystemRobustness.AnHourOfImuDoesNotPileUp`: an hour of IMU after 20 scans grows the heap by less than
+2 MB in `single` and less than 12 MB with floors. Before, it grew by about 40 MB in both.
+

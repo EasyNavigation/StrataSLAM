@@ -86,7 +86,10 @@ struct SlamSystem::Impl {
   std::deque<std::pair<Eigen::Vector3d, Eigen::Vector3d>> vel_recent;
   Timestamp vel_stamp = 0;
   Eigen::Vector3d win_w_x_v = Eigen::Vector3d::Zero(), win_up = Eigen::Vector3d::Zero();
-  std::vector<ImuSample> imu_since_update;
+  // The IMU since the floor manager last took it (take_vertical_accel). Kept only where it takes
+  // them, and 10 min at most: in `mode: single|planar` it never does and the samples grew by 39 MB
+  // an hour (audit ROB-09).
+  std::deque<ImuSample> imu_since_update;
   // A LiDAR with a camera: the frames of the last half second, for each keyframe's image (its
   // keypoints, the colours of its scan, a planar scanner's depth: ADR-0068), the one nearest to it
   // in time (ADR-0081). The newest frame is not it: a camera's stamps may run ahead of the
@@ -417,7 +420,13 @@ struct SlamSystem::Impl {
     m.accel *= imu_sign * imu_scale;
     imu_buf.push_back(m);
     while (imu_buf.size() > 600) imu_buf.pop_front();
-    imu_since_update.push_back(m);
+    if (cfg.multifloor.enabled && cfg.sensors.imu.floor_changes) {
+      // Without frames for that long (a sensor down) a ride's acceleration is long over.
+      constexpr Timestamp kKeepSinceUpdate = 600'000'000'000;
+      imu_since_update.push_back(m);
+      while (m.stamp - imu_since_update.front().stamp > kKeepSinceUpdate)
+        imu_since_update.pop_front();
+    }
     const Eigen::Matrix3d R = ext.T_base_imu.rotation().matrix();
     if (track_gravity) gravity.add(m.stamp, R * m.accel, R * m.gyro);
     integrate_gyro(m.stamp, R * m.gyro);

@@ -1,8 +1,10 @@
 // One bad sample must cost that sample, not the session (ADR-0100): non-finite or impossible sensor
 // values, repeated stamps, malformed frames and a factor graph update that fails.
 #include <gtest/gtest.h>
+#include <malloc.h>
 
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
@@ -218,13 +220,16 @@ struct Drive {
   int exceptions = 0;
   bool baro = true;
   double baro_unit = 1.0;  // the barometer's pressures in Pa x baro_unit^-1 (0.01: hPa)
-  Drive() {
+  /// `tweak`: a change to the profile before the system is made.
+  explicit Drive(const std::function<void(Config&)>& tweak = {}) {
     const auto r = load_profile_file(std::string(STRATASLAM_PROFILE_DIR) +
                                      "/ground_lidar_camera_imu_baro.yaml");
     EXPECT_TRUE(r.ok());
+    Config c = *r.config;
+    if (tweak) tweak(c);
     Extrinsics e;
     e.T_base_camera = Extrinsics::ForwardCamera();
-    s = std::make_unique<SlamSystem>(*r.config, e, SystemTuning{});
+    s = std::make_unique<SlamSystem>(c, e, SystemTuning{});
   }
   void imu_until(Timestamp until) {
     for (; last_imu + kImuDt <= until; last_imu += kImuDt) {
@@ -308,6 +313,26 @@ TEST(SlamSystemRobustness, AnImpossibleImuSampleIsDropped) {
   d.s->add_imu(m);
   d.scans(25);
   d.expect_like_clean(clean_drive());
+}
+
+// An hour of IMU with no frame to take it: in `mode: single` the samples were kept for the floor
+// manager, which never took them (39 MB an hour, audit ROB-09); with floors, a sensor down for that
+// long kept them all.
+TEST(SlamSystemRobustness, AnHourOfImuDoesNotPileUp) {
+  for (const bool floors : {false, true}) {
+    SCOPED_TRACE(floors ? "floors" : "single");
+    Drive d([&](Config& c) {
+      c.multifloor.mode = floors ? LevelMode::Floors : LevelMode::Single;
+      c.multifloor.enabled = floors;
+    });
+    d.baro = false;
+    d.scans(20);
+    const size_t before = mallinfo2().uordblks;
+    d.imu_until(d.t + 3600LL * 1'000'000'000);
+    const double grown_mb = (static_cast<double>(mallinfo2().uordblks) - before) / 1e6;
+    // 720 000 samples of 56 bytes are 40 MB; ten minutes of them, 7 MB.
+    EXPECT_LT(grown_mb, floors ? 12.0 : 2.0);
+  }
 }
 
 // A barometer that reads NaN, 0 Pa or a negative pressure: before, the height was NaN for the rest

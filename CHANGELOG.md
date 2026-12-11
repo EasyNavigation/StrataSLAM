@@ -50,6 +50,8 @@
 
 ### Fixed
 
+- In `mode: single` or `planar`, the IMU samples kept for the floor manager were never taken and grew by 39 MB an hour
+  (ADR-0128). They are kept only where the floor manager takes them, and 10 minutes at most.
 - A robot's odometry that started after the node's first pose left `odom -> base` with two publishers, the node's and
   the robot's, and the base jumped between them (ADR-0124). The node sees a transform from `odom` it did not send
   and leaves `odom -> base` to the robot from then on, with the correction on top of it.
