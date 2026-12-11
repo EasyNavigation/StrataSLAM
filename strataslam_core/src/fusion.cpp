@@ -79,6 +79,20 @@ const KeyframeRecord* find_keyframe(const MapData& m, FloorId floor, KeyframeId 
   return nullptr;
 }
 
+/// Where the base stands on a floor, in the floor's frame: the median height of its keyframes,
+/// most of which are on the level (those of a cabin before it reached it are few), or 0 without
+/// keyframes.
+double base_height(const MapData& m, FloorId floor) {
+  std::vector<double> z;
+  for (const auto& f : m.floors)
+    if (f.metadata.id == floor)
+      for (const auto& k : f.keyframes) z.push_back(k.t.z());
+  if (z.empty()) return 0.0;
+  const auto mid = z.begin() + static_cast<std::ptrdiff_t>(z.size() / 2);
+  std::nth_element(z.begin(), mid, z.end());
+  return *mid;
+}
+
 gtsam::SharedNoiseModel model_from_cov(const Eigen::Matrix4d& cov) {
   return gtsam::noiseModel::Gaussian::Covariance(cov);
 }
@@ -322,7 +336,11 @@ void add_height_constraints(FusionContext& c) {
       h.label = "floors " + std::to_string(a) + "," + std::to_string(b);
       h.a = a;
       h.b = b;
-      h.dz = n * *opt.floor_height_prior;
+      // The prior is between the levels, where the robot stands, not between the frame origins: a
+      // floor's frame is where its first keyframe was, in a cabin that had not reached the level
+      // yet, and the prior between the origins put the floor 2.9 m off and outvoted the
+      // barometer's right height (audit MULTI-04).
+      h.dz = n * *opt.floor_height_prior + base_height(c.map, a) - base_height(c.map, b);
       h.sigma = opt.floor_height_sigma;
       cons.push_back(h);
       height_constrained.insert({a, b});

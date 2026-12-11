@@ -2862,3 +2862,23 @@ ride's rest as its own: the bias does not change in seconds.
 
 **Tests.** `FloorManager.ARideThatFollowsAnotherAfterAShortStopIsMeasured` (two 3 m rides, up and up or up and down,
 stops of 1.5, 2, 3 and 4 s: the robot 6 m up or back at 0 m, on a level there; before, left 3 m up).
+
+## ADR-0114 · The floor height prior of the fusion holds between the levels
+
+`strataslam fuse --floor-height-prior P` adds, between floors adjacent in height, a prior that they are a whole
+number of P apart. It held between the floors' frame origins. A floor's frame is where its first keyframe was: on a
+floor reached by elevator, in the cabin, which may not have reached the level yet (ADR-0098 keeps those keyframes on
+the floor they arrive at). On S05 the floor reached by elevator was put 2.9 m from its place and the barometer's
+right height was rejected as the outlier, in three runs out of three (audit 2026-12-08, MULTI-04).
+
+**Decision.** The prior holds between the levels: the height the base stands at on each floor, in the floor's frame,
+is the median height of its keyframes (most are on the level; a cabin's are a few). Between frame origins it is
+`n P + h_a - h_b`, as the barometric height of a ride is applied between its keyframes.
+
+**Consequences.** With floors whose frames begin on their level nothing changes. A map fused with
+`--floor-height-prior` whose floors were reached by elevator fuses differently: the floors stay where the barometer
+or the IMU put them.
+
+**Tests.** `Fusion.TheFloorHeightPriorHoldsBetweenTheLevelsNotTheFrameOrigins` (a floor whose frame begins 2.9 m
+under its level: it stays where the barometer puts it and every constraint is accepted; before, 2.9 m off).
+

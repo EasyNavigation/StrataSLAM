@@ -51,6 +51,9 @@
 - A transition was closed by force 120 s after it opened: a wait on a stair landing closed it half-way as no floor
   change, and the two floors were mapped as one (ADR-0111). The limit now counts from the last time the height settled
   or moved.
+- `strataslam fuse --floor-height-prior` put a floor reached by elevator 2.9 m off and rejected the barometer's right
+  height (ADR-0114): the prior held between the floors' frame origins, and a floor's frame begins where its first
+  keyframe was, in a cabin still below the level. It now holds between the levels, where the robot stands.
 - Two elevator rides with a stop of a few seconds between them, measured by the IMU: the second was dropped and the
   robot left on the floor of the stop (ADR-0112). It now measures from the first one's rest.
 - An elevator ride back down that the barometer read a few tenths of a metre short of the floor it had left opened

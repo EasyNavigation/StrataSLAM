@@ -254,6 +254,46 @@ TEST(Fusion, GncRejectsAFalseFiveMeterConstraintAmongThreeCorrectOnes) {
   EXPECT_EQ(rejected, 1);
 }
 
+// A floor reached by elevator whose frame began in the cabin before it reached the level: its first
+// keyframe at the frame's origin, the rest 2.9 m up, on the level. The floor height prior holds
+// between the levels: the floor stays where the barometer put it, 0.1 m above the first one's
+// frame (audit MULTI-04: the prior between the frame origins put it 2.9 m off and the barometer's
+// height was rejected).
+TEST(Fusion, TheFloorHeightPriorHoldsBetweenTheLevelsNotTheFrameOrigins) {
+  MapData map;
+  const double origin1 = 0.1, level1 = 2.9;  // floor 1's frame origin and its level in that frame
+  for (int f = 0; f < 2; ++f) {
+    FloorData fd;
+    fd.metadata.id = f;
+    fd.metadata.altitude_m = 3.0 * f;
+    for (int k = 0; k < 6; ++k) {
+      KeyframeRecord kr;
+      kr.id = static_cast<KeyframeId>(10 * f + k);
+      kr.t = Vector3d(1.0 * k, 0.5 * k, f == 1 && k > 0 ? level1 : 0.0);
+      kr.q = Eigen::Quaterniond::Identity();
+      fd.keyframes.push_back(kr);
+    }
+    map.floors.push_back(fd);
+  }
+  TransitionRecord t;
+  t.type = TransitionType::Elevator;
+  t.from = 0;
+  t.to = 1;
+  t.kf_before = 5;  // (5, 2.5, 0) on floor 0
+  t.kf_after = 11;  // (1, 0.5, 2.9) in floor 1's frame: (1, 0.5, 3.0) in the map
+  t.relative = std::array<double, 4>{0.0, 1.0 - 5.0, 0.5 - 2.5, origin1 + level1};
+  t.continuous_tracking = true;
+  t.delta_z = origin1 + level1;  // the barometer: the base 3.0 m up
+  t.covariance = Eigen::Matrix4d::Identity() * 1e-4;
+  map.transitions.push_back(t);
+  FusionOptions opt;
+  opt.floor_height_prior = 3.0;
+  const auto r = fuse(map, opt);
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_NEAR(r.value().floor_to_map.at(1).translation().z(), origin1, 0.05);
+  for (const auto& c : r.value().constraints) EXPECT_TRUE(c.accepted) << c.kind << " " << c.label;
+}
+
 TEST(Fusion, AFloorWithoutConstraintsIsReportedNotInvented) {
   Synthetic s;
   s.map.transitions.clear();
