@@ -885,6 +885,15 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
   const Observability obs = planar ? Observability() : observability(*sp.first);
   q.translation_facing = obs.translation_facing.minCoeff();
   q.rotation_facing = obs.rotation_facing.minCoeff();
+  if (!planar) {
+    // The base's z axis in the LiDAR frame: the points facing it hold a ground robot's height.
+    const Eigen::Vector3d up_l = s.T_base_lidar.rotation().matrix().row(2).transpose();
+    q.up_facing = 0;
+    for (size_t i = 0; i < sp.first->size(); ++i) {
+      const Eigen::Vector3d n = sp.first->normal(i).head<3>();
+      if (n.allFinite() && std::abs(n.dot(up_l)) > 0.5) q.up_facing += 1;
+    }
+  }
   q.state = q.fitness < s.cfg.min_fitness                   ? TrackingState::Lost
             : q.min_eigenvalue < s.cfg.degeneracy_threshold ? TrackingState::Degraded
                                                             : TrackingState::Good;
@@ -995,7 +1004,20 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     for (int k : weak_t) add(3, obs.translation_axes.col(k));
     res.unobserved = W;
   }
-  const gtsam::Pose3 new_base = T_ol * T_lidar_base;
+  gtsam::Pose3 new_base = T_ol * T_lidar_base;
+  if (s.cfg.ground_contact && q.up_facing < s.cfg.vertical_facing) {
+    // A ground robot's wheels do not move its base along the base's own z axis (ADR-0131): with
+    // its floor and ceiling barely seen, that part of the registration's motion is taken out,
+    // along the axis halfway between the poses (on a ramp the base is tilted, and the climb is its
+    // forward motion).
+    const Eigen::Vector3d axis =
+        (s.T_odom_base.rotation().matrix().col(2) + new_base.rotation().matrix().col(2))
+            .normalized();
+    const Eigen::Vector3d d = new_base.translation() - s.T_odom_base.translation();
+    new_base = gtsam::Pose3(new_base.rotation(),
+                            Eigen::Vector3d(s.T_odom_base.translation() + d - axis * axis.dot(d)));
+    T_ol = new_base * s.T_base_lidar;
+  }
   res.delta = s.T_odom_base.between(new_base);
   s.recent.push_back(new_base);
   if (s.recent.size() > 4) s.recent.pop_front();

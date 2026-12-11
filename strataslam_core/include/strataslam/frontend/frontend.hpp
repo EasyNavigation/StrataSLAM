@@ -27,6 +27,9 @@ struct TrackingQuality {
   /// a few (the normals' noise), a round room's turn none; a wall or a pillar in view, tens or
   /// more.
   double translation_facing = 1e9, rotation_facing = 1e9;
+  /// LiDAR: how many points of the scan face the base's z axis within 60 deg (|n . z| > 0.5): the
+  /// floor and the ceiling a ground robot's height is registered on (ADR-0131).
+  double up_facing = 1e9;
 };
 
 /// One synchronized input for a frontend. Pointers are valid during `process` only.

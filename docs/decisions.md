@@ -3221,3 +3221,44 @@ digit: the preparation is deterministic and the registration does not change it.
 **Tests.** `LoopAmbiguity.APreparedPairRegistersAsItsClouds`: in a corridor with pilasters, two starts give the same
 pose, inliers and residual, and the same rival, from the prepared pair as from the clouds. A side with fewer than 50
 points is still refused.
+
+## ADR-0131 · A ground robot's base does not move along its own vertical axis
+
+In an elevator cabin the Summit stood still before its first ride. Its scans saw the cabin's walls and little that
+faced the vertical: the Hessian's smallest eigenvalue sat at the degeneracy threshold, with 20 to 30 points facing.
+In one scan each, a registration called Good put the base 0.48 m and then 0.60 m higher. The keyframes kept the jump,
+the ride started from it, and the two floors above inherited it: E4's second and third floors stood 0.75 m too
+high. ADR-0061's bound acts only on Degraded scans, and these were not (audit 2026-12-08, ORQ-02; trace in the
+maintainer notes). Moving the scan's stamp by 10 ms moved E4's error between 0.29 and 0.61 m: the jump landed
+differently, and it was always there.
+
+**Decision.** For `robot.platform: ground`, when fewer than 200 points of a scan face the base's own z axis
+(`vertical_facing`; its floor and ceiling barely seen), the frontend takes the part of the scan's motion along
+that axis out. The wheels cannot move the base that way. The axis is halfway between the previous pose's and the
+new pose's. On a ramp the base is tilted, so the climb is its forward motion and stays. The rule applies to Good
+scans too: a bound of a few centimetres per scan was not enough, because the registration falls into the same
+false minimum from each start and would climb by the bound every scan. With the floor in view the registration's
+height stands. A first version applied the rule to every scan, and on E4's ground floor after the last ride, with
+the base tilted about 2° wrong after a re-levelling, the height climbed 1.7 m in 43 s of driving. The floor manager
+took it for a ramp and opened a level that was not there. The registration on the floor is what corrects such a tilt.
+
+**Consequences.** In a cabin the LiDAR odometry stays at the height it entered with, as it should: it measures
+against the cabin, and the ride is the floor manager's (ADR-0070). A ground robot on a lift whose walls the LiDAR
+does not see moving with it (an open platform) sees its floor, and the rule does not act. In E4 the rule acted in
+the three cabin stays and in two short stretches at the start and the end; on open floor a scan had 489 points
+facing up (median), in the cabin 20 to 100. E4's height error at the marks fell from 0.61 m to 0.11 m (0.37 to
+0.05 m fused), with its three levels. Against the same build without the rule: E1 0.13 to 0.06 m (0.12 to 0.04 fused); R1, R2 and NUFR-M3F's
+ISEC building (six rides, none false) unchanged. E2 went from 0.19 to 0.29 m (0.09 to 0.13 fused) and E3 from 0.31
+to 0.46 m (0.13 to 0.20). In both the barometer reads the ride up 0.4 to 0.6 m longer than the storey (4.30 and
+4.52 m for 3.92; the ride down within 0.1 m), with the rule as without it, and the cabin drift the rule removes had
+taken part of that back. Neither reading is stable: moving the LiDAR's stamps by 5 ms either way moves E2 between
+0.10 and 0.29 m without the rule and between 0.28 and 0.33 m with it, and E3 between 0.31 and 2.01 m without it (its
+second floor merged into the first once in three) and between 0.46 and 0.56 m with it. In the simulator nothing
+changes (297 of 320 runs pass either way): its ground robots see their floor.
+
+**Tests.** `LidarFrontend.AGroundRobotsBaseDoesNotRiseAlongItsOwnAxis`: a second scan of a shaft, its floor out of
+view, that the registration places 0.2 m higher. Without the rule the base rises 0.2 m; with it, it stays within
+1 mm, and x and y are the registration's. `LidarFrontend.AGroundRobotOnARampClimbsWithItsForwardMotion`: 0.3 m
+forward on a 5° slope rises 0.026 m with the rule.
+`LidarFrontend.AGroundRobotSeeingItsFloorKeepsTheRegistrationsHeight`: in a room, its floor in view, a 0.05 m rise
+the registration sees stands.

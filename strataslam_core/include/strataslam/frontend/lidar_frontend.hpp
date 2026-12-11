@@ -34,12 +34,25 @@ struct LidarFrontendConfig {
   /// repeated structure, such as the next flight of a stairwell, and the velocity model would then
   /// carry the slide on; no robot or person moves its sensor at 3 g. 0 = no bound.
   double max_acceleration = 30.0;
+  /// A scan observes the base's vertical when at least this many of its points face the base's z
+  /// axis within 60 deg (`TrackingQuality::up_facing`): its floor and ceiling. Below it, a ground
+  /// robot's height is held (ADR-0131). A floor in view gives 400 to 900; an elevator cabin or a
+  /// stair landing 20 to 100.
+  double vertical_facing = 200;
   /// A translation or rotation fewer points than this observe (TrackingQuality's
   /// `translation_facing`, `rotation_facing`) is not observed: the scan's motion along it is the
   /// prediction's, the robot's odometry or the gyroscope when there is one (ADR-0103). A
   /// featureless corridor's axis has 2-8 (its walls' normals tilted by their noise), a round room's
   /// turn none; an end wall 15 m away, a pillar, 40 or more.
   int min_facing_points = 20;
+  /// A ground robot (`robot.platform: ground`): its wheels do not move its base along the base's
+  /// own z axis. When a scan does not observe the vertical (`vertical_facing`), the registration's
+  /// motion along that axis is taken out (ADR-0131): in an elevator cabin a registration called
+  /// Good put a standing robot 0.5 m higher in one scan. With the floor in view the
+  /// registration's height stands: it corrects what a tilt a degree off adds as the robot drives
+  /// (1.7 m in 43 s with the rule on every scan). On a ramp the base is tilted, and its height
+  /// follows its forward motion.
+  bool ground_contact = false;
   /// s. With nothing but the constant-velocity model to carry an unobserved direction, it is
   /// carried this long; then the scan is `Lost` (no pose), and the session restarts where it was.
   double unobserved_carry_s = 1.0;

@@ -981,3 +981,79 @@ TEST(LidarFrontend, ASweepTakenInMotionIsDeskewedToItsStart) {
   EXPECT_GT(off, 5 * on);
   std::cout << "deskew on " << on << " m, off " << off << " m\n";
 }
+
+namespace {
+
+/// A stairwell shaft 12 m tall: with `ends`, its floor and ceiling in view; else its walls and a
+/// box on one of them, the vertical held by the box's top alone.
+std::vector<Vector3f> shaft(bool ends) {
+  auto pts =
+      sample_room({-1.5, -1.2, -6}, {1.5, 1.2, 6}, 60, 11, {{{0.5, -1.0, 0.6}, {1.5, 1.0, 0.9}}});
+  if (!ends)
+    pts.erase(std::remove_if(pts.begin(), pts.end(),
+                             [](const Vector3f& p) { return std::abs(p.z()) > 5.9F; }),
+              pts.end());
+  return pts;
+}
+
+}  // namespace
+
+namespace {
+
+/// The base pose the frontend gives to a second scan of `scene`, the first taken from `first` and
+/// the second from `second` (world poses of the sensor = base), with `ground_contact` on or off.
+gtsam::Pose3 second_pose(const std::vector<Vector3f>& scene, const gtsam::Pose3& first,
+                         const gtsam::Pose3& second, bool ground_contact) {
+  LidarFrontendConfig c;
+  c.ground_contact = ground_contact;
+  c.min_facing_points = 5;  // the shaft's box: its top alone holds the vertical, registered
+  LidarFrontend fe{c};
+  fe.reset(first);
+  LidarScan scan;
+  SensorFrame f;
+  f.lidar = &scan;
+  scan.points = transform_points(scene, first.inverse().matrix());
+  scan.stamp = f.stamp = 1'000'000'000LL;
+  EXPECT_TRUE(fe.process(f).valid);
+  scan.points = transform_points(scene, second.inverse().matrix());
+  scan.stamp = f.stamp = 1'100'000'000LL;
+  const FrontendResult r = fe.process(f);
+  EXPECT_TRUE(r.valid);
+  return r.T_odom_base;
+}
+
+}  // namespace
+
+// A ground robot's wheels do not move its base along the base's own z axis (ORQ-02, ADR-0131): in
+// an elevator cabin, with the vertical barely observed, a registration called Good put a standing
+// Summit 0.48 m and then 0.60 m higher in one scan each. Here the scans of a shaft, its floor out
+// of view, say the sensor rose 0.2 m.
+TEST(LidarFrontend, AGroundRobotsBaseDoesNotRiseAlongItsOwnAxis) {
+  const gtsam::Pose3 risen(gtsam::Rot3(), gtsam::Point3(0.1, 0.0, 0.2));
+  const gtsam::Pose3 free = second_pose(shaft(false), gtsam::Pose3(), risen, false);
+  ASSERT_NEAR(free.z(), 0.2, 0.05);  // without the rule the registration's rise stands
+  const gtsam::Pose3 held = second_pose(shaft(false), gtsam::Pose3(), risen, true);
+  EXPECT_NEAR(held.z(), 0.0, 1e-3);
+  EXPECT_NEAR(held.x(), free.x(), 1e-3);
+  EXPECT_NEAR(held.y(), free.y(), 1e-3);
+}
+
+// On a ramp the base is tilted and its height follows its forward motion: 0.3 m up a 5 deg slope
+// rises 0.026 m, with the rule as without it.
+TEST(LidarFrontend, AGroundRobotOnARampClimbsWithItsForwardMotion) {
+  const gtsam::Rot3 up_slope = gtsam::Rot3::Pitch(-5.0 * M_PI / 180.0);  // nose up
+  const gtsam::Pose3 first(up_slope, gtsam::Point3(0.0, 0.0, 0.5));
+  const gtsam::Pose3 second = first * gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0.3, 0.0, 0.0));
+  const gtsam::Pose3 held = second_pose(shaft(false), first, second, true);
+  EXPECT_NEAR(held.z() - first.z(), 0.3 * std::sin(5.0 * M_PI / 180.0), 0.005);
+  EXPECT_NEAR(held.translation().x() - first.x(), 0.3 * std::cos(5.0 * M_PI / 180.0), 0.01);
+}
+
+// With its floor in view the registration's height stands: it is what corrects the height a tilt
+// a degree off adds as the robot drives (in a recorded run, 1.7 m in 43 s with the rule on every
+// scan, and a level that was not there).
+TEST(LidarFrontend, AGroundRobotSeeingItsFloorKeepsTheRegistrationsHeight) {
+  const gtsam::Pose3 risen(gtsam::Rot3(), gtsam::Point3(0.1, 0.0, 0.05));
+  const gtsam::Pose3 held = second_pose(room(), gtsam::Pose3(), risen, true);
+  EXPECT_NEAR(held.z(), 0.05, 0.01);
+}

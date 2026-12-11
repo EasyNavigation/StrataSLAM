@@ -273,6 +273,7 @@ struct SlamSystem::Impl {
     lc.keyframe_rotation_deg = cfg.output.keyframe_rotation_deg;
     lc.threads = threads;
     lc.deskew = cfg.sensors.lidar.deskew != DeskewMode::False;
+    lc.ground_contact = cfg.robot.platform == Platform::Ground;
     if (cfg.sensors.lidar.type == LidarType::Planar) {
       // A planar scanner (ADR-0066): a few hundred points a sweep, a few metres to the walls, all
       // of them in one plane. Its sampling is that of an indoor map (5 cm, the scanner's own
@@ -2783,10 +2784,11 @@ void SlamSystem::add_lidar(const LidarScan& given) {
         LogLevel::Debug,
         strprintf(
             "scan t=%.2f pts=%zu valid=%d inl=%d fit=%.3f eig=%.4f facing_t=%.0f facing_r=%.0f "
-            "state=%d yaw=%.2f z=%.3f",
+            "up=%.0f state=%d yaw=%.2f z=%.3f",
             scan.stamp * 1e-9, scan.points.size(), r.valid, r.quality.inliers, r.quality.fitness,
             r.quality.min_eigenvalue, r.quality.translation_facing, r.quality.rotation_facing,
-            int(r.quality.state), r.valid ? r.T_odom_base.rotation().yaw() * 180.0 / M_PI : 0.0,
+            r.quality.up_facing, int(r.quality.state),
+            r.valid ? r.T_odom_base.rotation().yaw() * 180.0 / M_PI : 0.0,
             r.valid ? r.T_odom_base.z() : 0.0));
   if (!r.valid) {
     s.handle_lost(scan.stamp);
