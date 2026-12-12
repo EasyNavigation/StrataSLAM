@@ -97,8 +97,11 @@ another localizer owns `map -> odom` (AMCL), set `output.publish_tf: false` in t
 ([TF](docs/user/mapping.md#reference)).
 
 What the node publishes: `/strataslam/odometry`, `/strataslam/path`, `/strataslam/floor_state` (current floor and
-transitions), `/strataslam/floor_cloud` (the current floor's cloud, for RViz) and `/strataslam/map_saved` (where
-the last map was saved); services `~/save_map`,
+transitions), `/strataslam/floor_cloud` (the current floor's cloud), `/strataslam/map_cloud`,
+`/strataslam/transitions`, `/strataslam/markers`, `/strataslam/robot` and `/strataslam/level` (the whole building,
+for RViz2, Foxglove or PlotJuggler: `rviz:=true` opens RViz2 with the package's configuration, and a PlotJuggler 4
+layout comes with it: [other viewers](docs/user/mapping.md#other-viewers-rviz2-foxglove-plotjuggler)) and
+`/strataslam/map_saved` (where the last map was saved); services `~/save_map`,
 `~/new_session` and `~/mark_floor_change`. `viewer:=true` needs `rerun-sdk`
 ([live view](docs/user/mapping.md)). Each run is saved under `~/strataslam_maps/<date>_<time>/`; afterwards:
 
@@ -147,6 +150,11 @@ scripts/check_before_push.sh --install-hook
 Sanitizers: `-DSTRATASLAM_ENABLE_SANITIZERS=ON`. Coverage: `-DSTRATASLAM_ENABLE_COVERAGE=ON` then
 `scripts/check_coverage.py`. Lint: `run-clang-tidy -p build` (`.clang-tidy`). Benchmarks:
 `build/strataslam_sim/strataslam_benchmarks`.
+
+## Contributing
+
+Pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says what one needs before it is merged: every commit
+signed off (DCO) and every CI check green.
 
 ## Results
 

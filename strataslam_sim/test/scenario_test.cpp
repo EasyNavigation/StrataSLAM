@@ -16,6 +16,8 @@
 #include "strataslam/fusion/fusion.hpp"
 #include "strataslam/mapping/voxel_grid.hpp"
 #include "strataslam_sim/scenarios.hpp"
+#include "strataslam_sim/simulator.hpp"
+#include "strataslam_sim/trajectory.hpp"
 
 using namespace strataslam_sim;
 
@@ -59,6 +61,28 @@ TEST(Scenario, S14_CameraBlackoutWithWheelOdometry) { check("S14"); }
 TEST(Scenario, S15_ElevatorUpStairsDown) { check("S15"); }
 TEST(Scenario, S16_IdenticalFloorsRamp) { check("S16"); }
 TEST(Scenario, S17_IdenticalFloorsGentleRamp) { check("S17"); }
+
+// A LiDAR whose clock is 50 ms late against its IMU (audit FUS-15: the ATE doubled, without a
+// word): its `time_offset` puts its scans back on the IMU's clock, and the run is as good as one
+// without the offset.
+TEST(Scenario, ALidarClockOffsetIsTakenOutByItsTimeOffset) {
+  const auto ate = [](const ScenarioSpec& spec) {
+    for (const auto& [key, value] : run_scenario(spec).report.values)
+      if (key == "ate_rmse_m") return value;
+    ADD_FAILURE() << "no ate_rmse_m";
+    return 0.0;
+  };
+  ScenarioSpec spec = make_scenario("S02");
+  spec.slam.sensors.imu.enabled = true;  // the gyroscope turns the LiDAR's prediction
+  spec.slam.sensors.imu.topic = "/imu";
+  const double on_time = ate(spec);
+  spec.sim.lidar_clock_offset_s = 0.05;
+  const double late = ate(spec);
+  spec.slam.sensors.lidar.time_offset = -0.05;
+  const double corrected = ate(spec);
+  EXPECT_GT(late, 1.3 * on_time) << on_time;
+  EXPECT_NEAR(corrected, on_time, 0.1 * on_time) << late;
+}
 
 TEST(Scenario, S02_MapSurvivesDiskRoundTrip) {
   const ScenarioSpec spec = make_scenario("S02");
@@ -168,6 +192,82 @@ TEST(Scenario, TheSavedBuildingIsContinuousAcrossTheStairs) {
   EXPECT_GE(checked, 1u);
 }
 
+TEST(Scenario, TheRobotPublishedInTheMapIsMeasuredAtEveryFloorChange) {
+  // ADR-0137: after each frame, the robot as the node publishes it in map (map -> floor_<k> -> odom
+  // -> base); its jumps without moving are reported, those where the floor changed apart.
+  const ScenarioResult r = run_scenario(make_scenario("S03"));
+  size_t changes = 0;
+  for (const auto& t : r.transitions) changes += t.from != t.to;
+  ASSERT_GE(changes, 1u);
+  EXPECT_GT(r.output.outputs, 100u);
+  EXPECT_GE(r.output.floor_changes, 1u);
+  EXPECT_LE(r.output.floor_changes, changes);
+  EXPECT_GE(r.output.max_m, r.output.p99_m);
+  for (const char* key : {"output_jump_max_m", "output_jump_p99_m", "output_jump_max_yaw_deg",
+                          "output_floor_change_jump_m", "output_floor_change_jump_vertical_m"}) {
+    bool found = false;
+    for (const auto& [k, v] : r.report.values) found = found || k == key;
+    EXPECT_TRUE(found) << key;
+  }
+}
+
+TEST(Scenario, ARideTheOdometryDidNotSeeIsCountedOnce) {
+  // An elevator whose height a sensor measured (barometer, IMU), the tracking lost in the cabin:
+  // the transition's keyframe after the ride stands, in the saved building, as high over the one
+  // before as the ride measured. With that ride the only link between two floors, the floors'
+  // fusion places the upper one where the map's own placement has it. Closed on a keyframe taken
+  // in the cabin before the climb (ADR-0098), the transition counted the climb twice: S05's upper
+  // floor was fused 2.95 m over its level. (S15 adds three flights of stairs, each measured 0.2 m
+  // short of its 3 m: there the fusion and the map's placement differ by those, not by the ride.)
+  using strataslam::Pose4;
+  for (const char* id : {"S05", "S06", "S15"}) {
+    const ScenarioResult r = run_scenario(make_scenario(id));
+    std::map<strataslam::FloorId, const strataslam::FloorData*> floor;
+    for (const auto& f : r.map.floors) {
+      ASSERT_TRUE(f.metadata.placement) << id << " " << f.metadata.id;
+      floor[f.metadata.id] = &f;
+    }
+    const auto pose4 = [](const Eigen::Vector4d& v) { return Pose4(v(0), v.tail<3>()); };
+    const auto height = [&](strataslam::FloorId f,
+                            strataslam::KeyframeId k) -> std::optional<double> {
+      for (const auto& kf : floor.at(f)->keyframes)
+        if (kf.id == k)
+          return (pose4(*floor.at(f)->metadata.placement) * strataslam::keyframe_pose4(kf))
+              .translation()
+              .z();
+      return std::nullopt;
+    };
+    size_t rides = 0;
+    for (const auto& t : r.map.transitions) {
+      if (t.type != strataslam::TransitionType::Elevator || !t.delta_z || t.from == t.to ||
+          !floor.count(t.from) || !floor.count(t.to))
+        continue;
+      const auto before = height(t.from, t.kf_before), after = height(t.to, t.kf_after);
+      ASSERT_TRUE(before && after) << id;
+      EXPECT_NEAR(*after - *before, *t.delta_z, 0.3) << id << " " << t.from << "->" << t.to;
+      ++rides;
+    }
+    EXPECT_GE(rides, 1u) << id;
+    if (r.map.floors.size() != 2) continue;
+    const auto fused = strataslam::fuse(r.map, strataslam::FusionOptions());
+    ASSERT_TRUE(fused) << id;
+    for (const auto& [f, T] : fused.value().floor_to_map) {
+      // The median keyframe's height, as the fusion and as the map place the floor.
+      std::vector<double> by_fusion, by_map;
+      for (const auto& kf : floor.at(f)->keyframes) {
+        const Pose4 k = strataslam::keyframe_pose4(kf);
+        by_fusion.push_back((T * k).translation().z());
+        by_map.push_back((pose4(*floor.at(f)->metadata.placement) * k).translation().z());
+      }
+      std::nth_element(by_fusion.begin(), by_fusion.begin() + by_fusion.size() / 2,
+                       by_fusion.end());
+      std::nth_element(by_map.begin(), by_map.begin() + by_map.size() / 2, by_map.end());
+      EXPECT_NEAR(by_fusion[by_fusion.size() / 2], by_map[by_map.size() / 2], 0.5)
+          << id << " floor " << f;
+    }
+  }
+}
+
 TEST(Scenario, DeterministicSingleThread) {
   const ScenarioResult a = run_with_threads(1), b = run_with_threads(1);
   EXPECT_EQ(max_translation_diff(a, b), 0.0);
@@ -243,4 +343,253 @@ TEST(Scenario, LidarLoopCandidatesNeverComeFromAnotherFloor) {
   EXPECT_EQ(r.map.floors.size(), 2u);
   EXPECT_GT(r.loops.size(), 0u);
   for (const auto& l : r.loops) EXPECT_EQ(l.from_floor, l.to_floor);
+}
+
+// Floors built alike, climbed by the stairs with a LiDAR alone (no IMU, no barometer: a floor
+// change during a loss goes unseen), the LiDAR blind while walking floor 1 or floor 2 (audit
+// PIPE-01, its L3B1 and L3B). The lost session was placed on the first floor its place verified on,
+// floor 0 first: the rest of the walk drawn in floor 0's map, 18 loops across floors (ADR-0105).
+// Blind for 4 s on floor 1, less than a floor change takes, the session is on the floor it left:
+// placed there or kept there. Blind for 10 s on floor 2 it may have changed floors; its place
+// verifies on floors 0 and 1, which does not tell them apart: it is left unplaced, and becomes a
+// floor of its own, merged with none.
+TEST(Scenario, ALidarLossOnFloorsBuiltAlikeIsNotPlacedOnAnotherFloor) {
+  struct Case {
+    int blind_floor;
+    double blind_s;
+  };
+  for (const Case c : {Case{1, 4.0}, Case{2, 10.0}}) {
+    const int blind_floor = c.blind_floor;
+    ScenarioSpec spec = make_scenario("S02");
+    BuildingConfig bc;
+    bc.seed = 42;
+    bc.num_floors = 3;
+    bc.identical_floors = true;
+    bc.with_elevator = false;
+    spec.building = std::make_shared<Building>(bc);
+    TrajectoryConfig tc;
+    tc.seed = 42;
+    TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
+    tb.walk({{29, 3}, {29, 19}, {3, 19}, {3, 3}, {11.0, 3}, {11.0, 0.8}}).stairs(0, true);
+    const double t1 = tb.build().duration();
+    tb.walk({{13.2, 3}, {29, 3}, {29, 19}, {3, 19}, {3, 3}, {11.0, 3}, {11.0, 0.8}})
+        .stairs(1, true);
+    const double t2 = tb.build().duration();
+    tb.walk({{13.2, 3}, {29, 3}, {29, 19}, {3, 19}, {3, 3}, {13.2, 3}});
+    spec.trajectory = std::make_shared<Trajectory>(tb.build());
+    // 40 s into the floor: its north side, walked on the floors below but not yet on this one.
+    const double t = blind_floor == 1 ? t1 : t2;
+    spec.sim.lidar_blackouts = {{t + 40.0, t + 40.0 + c.blind_s}};
+    spec.sim.camera = false;
+    spec.sim.imu = false;
+    spec.sim.lidar = true;
+    spec.sim.lidar_beams = 32;  // a 16-beam sensor loses height in the stairwell (ADR-0015)
+    spec.slam.sensors.camera.enabled = false;
+    spec.slam.sensors.imu.enabled = false;
+    spec.slam.sensors.barometer.enabled = false;
+    spec.slam.sensors.lidar.enabled = true;
+    spec.slam.multifloor.enabled = true;
+    spec.slam.multifloor.floor_height_prior = 3.0;
+    const ScenarioResult r = run_scenario(spec);
+    const Simulator sim(spec.building, spec.trajectory, spec.sim);
+    // Each floor of the map holds keyframes of one floor of the building (and of its stairs).
+    for (const auto& f : r.map.floors) {
+      std::set<int> levels;
+      for (const auto& k : f.keyframes)
+        if (const int l = sim.true_floor(k.stamp_ns); l >= 0) levels.insert(l);
+      EXPECT_LE(levels.size(), 1u) << "blind " << c.blind_s << " s on floor " << blind_floor
+                                   << ": map floor " << f.metadata.id << " holds several";
+    }
+    std::map<strataslam::KeyframeId, int> level;
+    for (const auto& k : r.keyframes) level[k.id] = sim.true_floor(k.stamp);
+    for (const auto& l : r.loops) {
+      if (level.at(l.from) >= 0 && level.at(l.to) >= 0) {
+        EXPECT_EQ(level.at(l.from), level.at(l.to)) << "blind on floor " << blind_floor;
+      }
+    }
+    if (c.blind_s < spec.tuning.min_floor_change_s) {
+      EXPECT_EQ(r.map.floors.size(), 3u) << "blind on floor " << blind_floor;
+    } else {
+      EXPECT_EQ(r.map.floors.size(), 4u) << "a floor of its own";
+    }
+  }
+}
+
+// The same floors built alike, climbed with a 16-beam LiDAR alone and no loss (audit PIPE-04, its
+// L3). On each stair landing the registration loses the height, its z jumping metres a second, and
+// out on the floor above it may take that floor for the copy of it it had just left: back at the
+// height it left, the transition was no floor change, two floors were drawn as one, and loops
+// joined them a storey off. A transition back at its height by jumps no body makes leaves the floor
+// unknown: without a height sensor, a floor of its own (ADR-0106). One level per floor of the map,
+// no loop across levels.
+TEST(Scenario, StairsWhoseHeightA16BeamLidarLosesDoNotDrawTwoFloorsAsOne) {
+  ScenarioSpec spec = make_scenario("S02");
+  BuildingConfig bc;
+  bc.seed = 1;
+  bc.num_floors = 3;
+  bc.identical_floors = true;
+  bc.with_elevator = false;
+  spec.building = std::make_shared<Building>(bc);
+  TrajectoryConfig tc;
+  tc.seed = 1;
+  TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
+  tb.walk({{29, 3}, {29, 19}, {3, 19}, {3, 3}, {11.0, 3}, {11.0, 0.8}}).stairs(0, true);
+  tb.walk({{13.2, 3}, {29, 3}, {29, 19}, {3, 19}, {3, 3}, {11.0, 3}, {11.0, 0.8}}).stairs(1, true);
+  tb.walk({{13.2, 3}, {29, 3}, {29, 19}, {3, 19}, {3, 3}, {13.2, 3}});
+  spec.trajectory = std::make_shared<Trajectory>(tb.build());
+  spec.sim.seed = 1;  // the audit's walk (its L3, seed 1)
+  spec.sim.camera = false;
+  spec.sim.imu = false;
+  spec.sim.lidar = true;
+  spec.sim.lidar_beams = 16;
+  spec.slam.sensors.camera.enabled = false;
+  spec.slam.sensors.imu.enabled = false;
+  spec.slam.sensors.barometer.enabled = false;
+  spec.slam.sensors.lidar.enabled = true;
+  spec.slam.multifloor.enabled = true;
+  spec.slam.multifloor.floor_height_prior = 3.0;
+  const ScenarioResult r = run_scenario(spec);
+  const Simulator sim(spec.building, spec.trajectory, spec.sim);
+  std::set<int> walked;
+  for (const auto& f : r.map.floors) {
+    std::set<int> levels;
+    for (const auto& k : f.keyframes)
+      if (const int l = sim.true_floor(k.stamp_ns); l >= 0) levels.insert(l);
+    EXPECT_LE(levels.size(), 1u) << "map floor " << f.metadata.id << " holds several";
+    walked.insert(levels.begin(), levels.end());
+  }
+  EXPECT_EQ(walked.size(), 3u);
+  std::map<strataslam::KeyframeId, int> level;
+  for (const auto& k : r.keyframes) level[k.id] = sim.true_floor(k.stamp);
+  for (const auto& l : r.loops) {
+    if (level.at(l.from) >= 0 && level.at(l.to) >= 0) {
+      EXPECT_EQ(level.at(l.from), level.at(l.to));
+    }
+  }
+}
+
+// An elevator ride with a camera and a barometer, there and back (audit MULTI-18, its X02b). The
+// camera is lost in the cabin before each ride; the keyframes taken in it before the ride up stay
+// on the floor reached, under its level, where the cabin was. Back in the cabin upstairs, the
+// session lost there was relocalized onto them: a loop between the cabin downstairs and the cabin
+// upstairs, a storey off, and a floor height measured by the barometer turned false in the fusion.
+// A cabin looks the same on every floor: its keyframes are no place. No loop between keyframes a
+// storey apart.
+TEST(Scenario, AnElevatorCabinIsNoPlaceToRelocalizeOn) {
+  ScenarioSpec spec = make_scenario("S05");
+  BuildingConfig bc;
+  bc.seed = 5001;
+  bc.num_floors = 2;
+  bc.identical_floors = true;
+  bc.with_stairs = false;
+  spec.building = std::make_shared<Building>(bc);
+  TrajectoryConfig tc;
+  tc.seed = 5001;
+  TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
+  const std::vector<Eigen::Vector2d> ring{{21.6, 0.5}, {21.6, 3}, {29, 3},  {29, 19},
+                                          {3, 19},     {3, 3},    {21.6, 3}};
+  tb.walk({{29, 3}, {29, 19}, {3, 19}, {3, 3}, {21.6, 3}});
+  tb.walk_facing({{21.6, 0.5}, {21.6, -1.1}}, M_PI / 2).elevator(0, 1);
+  tb.walk(ring);
+  tb.walk_facing({{21.6, 0.5}, {21.6, -1.1}}, M_PI / 2).elevator(1, 0);
+  tb.walk(ring);
+  spec.trajectory = std::make_shared<Trajectory>(tb.build());
+  spec.sim.seed = 5001;  // the audit's walk
+  const ScenarioResult r = run_scenario(spec);
+  const Simulator sim(spec.building, spec.trajectory, spec.sim);
+  std::map<strataslam::KeyframeId, double> z;
+  for (const auto& k : r.keyframes) z[k.id] = sim.gt_pose(k.stamp).z();
+  for (const auto& l : r.loops)
+    EXPECT_LT(std::abs(z.at(l.from) - z.at(l.to)), 0.5) << "loop " << l.from << "-" << l.to;
+}
+
+// A floor the live map placed wrong fails the criteria (audit TEST-01): the ATE aligns each floor
+// on its own and gave 0.034 m for a floor 3 m off, turned 90 degrees or one level up. The live
+// placement is measured in the frame of the lowest floor, against the building.
+TEST(Scenario, AFloorPlacedWrongFailsTheCriteria) {
+  const ScenarioSpec spec = make_scenario("S05");
+  const ScenarioResult r = run_scenario(spec);
+  ASSERT_TRUE(r.passed()) << r.failures.front();
+  ASSERT_EQ(r.map.floors.size(), 2u);
+  struct Shift {
+    const char* what;
+    double theta, x, y, z;
+  };
+  const std::vector<Shift> shifts = {
+      {"x +3 m", 0, 3, 0, 0},         {"y +5 m", 0, 0, 5, 0},
+      {"z +1.2 m", 0, 0, 0, 1.2},     {"yaw 90 deg", M_PI / 2, 0, 0, 0},
+      {"one level up", 0, 0, 0, 3.0}, {"x +3, y +5, z +1.2, yaw 90", M_PI / 2, 3, 5, 1.2},
+      {"x +1.5 m", 0, 1.5, 0, 0},     {"yaw 8 deg", 8 * M_PI / 180, 0, 0, 0},
+      {"z +0.7 m", 0, 0, 0, 0.7}};
+  for (const Shift& s : shifts) {
+    ScenarioResult bad = r;
+    auto& upper = bad.map.floors[0].metadata.id == 0 ? bad.map.floors[1] : bad.map.floors[0];
+    ASSERT_TRUE(upper.metadata.placement.has_value());
+    *upper.metadata.placement += Eigen::Vector4d(s.theta, s.x, s.y, s.z);
+    assess_scenario(spec, bad);
+    EXPECT_FALSE(bad.passed()) << s.what;
+    bool named = false;
+    for (const auto& f : bad.failures) named = named || f.find("placement") != std::string::npos;
+    EXPECT_TRUE(named) << s.what;
+  }
+  // The same result, untouched, still passes when assessed again.
+  ScenarioResult same = r;
+  assess_scenario(spec, same);
+  EXPECT_TRUE(same.passed());
+}
+
+// Saving the map during the run left the run changed (audit ROB-01, MULTI-16): a save in an
+// elevator or on the stairs closed the floor change there, and the rest of the run went on from it
+// (a ghost floor, a floor at the wrong height, keyframes out of the map). A map saved during the
+// run is a copy (ADR-0101): saving every few seconds through an elevator (S07), the stairs (S11)
+// and the sessions of S15 leaves the run and its final map the same, to the last bit.
+TEST(Scenario, SavingTheMapDuringTheRunChangesNothing) {
+  for (const std::string id : {"S07", "S11", "S15"}) {
+    SCOPED_TRACE(id);
+    ScenarioSpec plain = make_scenario(id);
+    plain.slam.runtime.threads = 1;
+    ScenarioSpec saving = plain;
+    saving.save_every_s = 5.0;
+    const ScenarioResult a = run_scenario(plain);
+    const ScenarioResult b = run_scenario(saving);
+    EXPECT_GT(b.saves, 10u);
+    ASSERT_EQ(a.keyframes.size(), b.keyframes.size());
+    for (size_t i = 0; i < a.keyframes.size(); ++i)
+      EXPECT_EQ(a.keyframes[i].floor, b.keyframes[i].floor) << "keyframe " << a.keyframes[i].id;
+    EXPECT_EQ(a.transitions, b.transitions);
+    ASSERT_EQ(a.map.floors.size(), b.map.floors.size());
+    for (size_t f = 0; f < a.map.floors.size(); ++f) {
+      EXPECT_EQ(a.map.floors[f].keyframes, b.map.floors[f].keyframes) << "floor " << f;
+      EXPECT_EQ(a.map.floors[f].metadata.placement, b.map.floors[f].metadata.placement);
+    }
+  }
+}
+
+// ADR-0135 (audit PERF-02): a route driven again adds no keyframes. Before, each lap of S02's ring
+// (84 m) added as many as the first, and the memory and the loop search grew with the time driven.
+// The laps after the first are anchored on the first's keyframes, and the map is as good.
+TEST(Scenario, ARouteDrivenAgainAddsNoKeyframes) {
+  ScenarioSpec spec = make_scenario("S02");
+  const ScenarioResult once = run_scenario(spec);
+  TrajectoryConfig tc;
+  tc.seed = spec.sim.seed;
+  TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
+  for (int lap = 0; lap < 4; ++lap) tb.walk({{29, 3}, {29, 19}, {3, 19}, {3, 3}});
+  tb.walk({{16, 3}});
+  spec.trajectory = std::make_shared<Trajectory>(tb.build());
+  const ScenarioResult four = run_scenario(spec);
+  std::cout << "keyframes: " << once.keyframes.size() << " one lap, " << four.keyframes.size()
+            << " four laps; loops " << once.loops.size() << ", " << four.loops.size() << std::endl;
+  for (const auto& [key, value] : four.report.values) std::cout << key << " " << value << "\n";
+  ASSERT_TRUE(once.passed());
+  EXPECT_LE(static_cast<double>(four.keyframes.size()), 1.2 * once.keyframes.size())
+      << once.keyframes.size() << " keyframes for one lap";
+  for (const auto& f : four.failures) ADD_FAILURE() << f;
+  // The route driven again is in the saved trajectory, placed by the keyframes it was anchored on.
+  ASSERT_EQ(four.map.floors.size(), 1u);
+  const auto& fl = four.map.floors[0];
+  EXPECT_GT(fl.keyframes.size() + fl.revisits.size(), 3 * once.keyframes.size());
+  std::set<strataslam::KeyframeId> ids;
+  for (const auto& k : fl.keyframes) ids.insert(k.id);
+  for (const auto& r : fl.revisits) EXPECT_TRUE(ids.count(r.anchor)) << r.anchor;
 }

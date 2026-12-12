@@ -2,6 +2,9 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <memory>
+
 using namespace strataslam;
 using Eigen::Vector3d;
 
@@ -167,4 +170,73 @@ TEST(Colorize, ADecimatedFrameColoursAsTheFullOne) {
   EXPECT_EQ(a, b);
   EXPECT_TRUE(a[0] && a[1]);
   EXPECT_EQ(decimate_frame(f, 1).rgb.data, f.rgb.data);
+}
+
+namespace {
+/// A frame of `w` x `h` pixels (colour and depth): 7 bytes a pixel.
+std::shared_ptr<const RgbdFrame> frame_of(int w, int h) {
+  auto f = std::make_shared<RgbdFrame>();
+  f->K.width = f->rgb.width = f->depth.width = w;
+  f->K.height = f->rgb.height = f->depth.height = h;
+  f->rgb.data.assign(static_cast<size_t>(w) * h * 3, 0);
+  f->depth.meters.assign(static_cast<size_t>(w) * h, 1.0f);
+  return f;
+}
+gtsam::Pose3 at(double x, double yaw_deg = 0.0) {
+  return gtsam::Pose3(gtsam::Rot3::Yaw(yaw_deg * M_PI / 180.0), gtsam::Point3(x, 0, 0));
+}
+}  // namespace
+
+// ADR-0134: the images kept for colouring stay within their budget; without one they grew by an
+// image per keyframe until the map was saved (2.2 MB a keyframe at 640x480).
+TEST(ColorImageStore, StaysWithinItsBudgetDroppingTheOldest) {
+  const size_t one = ColorImageStore::bytes_of(*frame_of(100, 100));
+  ColorImageStore store(3 * one);
+  for (KeyframeId id = 0; id < 5; ++id) store.add(id, 0, 0, at(2.0 * id), frame_of(100, 100));
+  EXPECT_EQ(store.size(), 3u);
+  EXPECT_LE(store.bytes(), store.budget());
+  EXPECT_EQ(store.find(0), nullptr);
+  EXPECT_EQ(store.find(1), nullptr);
+  for (KeyframeId id = 2; id < 5; ++id) EXPECT_NE(store.find(id), nullptr) << id;
+}
+
+TEST(ColorImageStore, AnImageANewerOneRepeatsGoesBeforeTheOldest) {
+  const size_t one = ColorImageStore::bytes_of(*frame_of(100, 100));
+  ColorImageStore store(3 * one);
+  store.add(0, 0, 0, at(0.0), frame_of(100, 100));
+  store.add(1, 0, 0, at(5.0), frame_of(100, 100));
+  // 0.3 m and 10 degrees from keyframe 1: the same view.
+  store.add(2, 0, 0, at(5.3, 10.0), frame_of(100, 100));
+  const auto dropped = store.add(3, 0, 0, at(9.0), frame_of(100, 100));
+  EXPECT_EQ(dropped, std::vector<KeyframeId>{1});
+  EXPECT_NE(store.find(0), nullptr);
+  EXPECT_EQ(store.find(1), nullptr);
+}
+
+TEST(ColorImageStore, ATurnedCameraOrAnotherFloorIsNotTheSameView) {
+  const size_t one = ColorImageStore::bytes_of(*frame_of(100, 100));
+  ColorImageStore store(3 * one);
+  store.add(0, 0, 0, at(0.0), frame_of(100, 100));
+  store.add(1, 0, 0, at(5.0), frame_of(100, 100));
+  store.add(2, 0, 0, at(5.0, 90.0), frame_of(100, 100));  // turned: another view
+  store.add(3, 0, 1, at(0.1), frame_of(100, 100));        // above keyframe 0, another floor
+  // Nothing repeated: the oldest goes.
+  EXPECT_EQ(store.find(0), nullptr);
+  EXPECT_NE(store.find(1), nullptr);
+  EXPECT_EQ(store.size(), 3u);
+}
+
+TEST(ColorImageStore, AnImageOverTheWholeBudgetIsNotKept) {
+  ColorImageStore store(1000);
+  EXPECT_EQ(store.add(7, 0, 0, at(0.0), frame_of(100, 100)), std::vector<KeyframeId>{7});
+  EXPECT_TRUE(store.empty());
+  EXPECT_EQ(store.bytes(), 0u);
+  EXPECT_TRUE(store.add(8, 0, 0, at(0.0), nullptr).empty());
+  // The same keyframe again replaces its image.
+  ColorImageStore big(1u << 20);
+  big.add(1, 0, 0, at(0.0), frame_of(10, 10));
+  big.add(1, 0, 0, at(0.0), frame_of(20, 20));
+  EXPECT_EQ(big.size(), 1u);
+  EXPECT_EQ(big.find(1)->rgb.width, 20);
+  EXPECT_EQ(big.bytes(), ColorImageStore::bytes_of(*frame_of(20, 20)));
 }

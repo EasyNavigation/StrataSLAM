@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <ament_index_cpp/get_package_share_path.hpp>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -13,10 +14,12 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <future>
+#include <geometry_msgs/msg/point_stamped.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <initializer_list>
 #include <iomanip>
@@ -25,6 +28,7 @@
 #include <message_filters/subscriber.hpp>
 #include <message_filters/sync_policies/approximate_time.hpp>
 #include <message_filters/synchronizer.hpp>
+#include <mutex>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <optional>
@@ -51,18 +55,25 @@
 #include <tf2_ros/transform_listener.hpp>
 #include <thread>
 #include <type_traits>
+#include <unordered_set>
 #include <utility>
+#include <visualization_msgs/msg/marker_array.hpp>
 
+#include "standard_views.hpp"
+#include "strataslam/common/logging.hpp"
 #include "strataslam/config/config_loader.hpp"
 #include "strataslam/frontend/depth_utils.hpp"
 #include "strataslam/frontend/feature_extractor.hpp"
 #include "strataslam/fusion/fusion.hpp"
 #include "strataslam/io/map_io.hpp"
+#include "strataslam/pipeline/live_output.hpp"
 #include "strataslam/pipeline/slam_system.hpp"
+#include "strataslam/sensors/input_checks.hpp"
 #include "strataslam_msgs/msg/camera_view.hpp"
 #include "strataslam_msgs/msg/feature_frame.hpp"
 #include "strataslam_msgs/msg/floor_state.hpp"
 #include "strataslam_msgs/msg/instance.hpp"
+#include "strataslam_msgs/msg/transition.hpp"
 #include "strataslam_msgs/srv/mark_floor_change.hpp"
 
 namespace strataslam_ros {
@@ -82,11 +93,12 @@ struct TakesQos<Sub, std::void_t<decltype(std::declval<Sub&>().subscribe(
                          std::declval<const rclcpp::QoS&>()))>> : std::true_type {};
 
 template <typename Sub>
-void subscribe(Sub& sub, rclcpp::Node* node, const std::string& topic, const rclcpp::QoS& qos) {
+void subscribe(Sub& sub, rclcpp::Node* node, const std::string& topic, const rclcpp::QoS& qos,
+               const rclcpp::SubscriptionOptions& options) {
   if constexpr (TakesQos<Sub>::value)
-    sub.subscribe(node, topic, qos);
+    sub.subscribe(node, topic, qos, options);
   else
-    sub.subscribe(node, topic, qos.get_rmw_qos_profile());
+    sub.subscribe(node, topic, qos.get_rmw_qos_profile(), options);
 }
 
 /// Where the colour of a pixel is in an image of one of the colour encodings the camera takes:
@@ -318,16 +330,46 @@ class StrataslamNode : public rclcpp::Node {
                                                          rclcpp::SensorDataQoS().keep_last(1));
     camera_view_pub_ = create_publisher<strataslam_msgs::msg::CameraView>(
         "strataslam/camera_view", rclcpp::SensorDataQoS().keep_last(1));
+    // The same camera view as two plain images, for any image viewer: the keypoints painted by
+    // their use, and the depth used (16UC1, millimetres). Reliable, so that a viewer's default
+    // subscription matches.
+    keypoints_image_pub_ =
+        create_publisher<sm::Image>("strataslam/camera/keypoints_image", rclcpp::QoS(1));
+    depth_used_pub_ = create_publisher<sm::Image>("strataslam/camera/depth_used", rclcpp::QoS(1));
+    // The building for any viewer (latched): the transitions as the map records them, one message
+    // each; every floor's path and the transitions as markers; and every floor's cloud as one, with
+    // the floor of each point.
+    transition_pub_ = create_publisher<strataslam_msgs::msg::Transition>(
+        "strataslam/transitions", rclcpp::QoS(100).transient_local().reliable());
+    markers_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(
+        "strataslam/markers", rclcpp::QoS(1).transient_local().reliable());
+    map_cloud_pub_ = create_publisher<sm::PointCloud2>("strataslam/map_cloud",
+                                                       rclcpp::QoS(1).transient_local().reliable());
+    // The same building with the camera's colours (fusion.colorize_cloud), only while one listens.
+    map_cloud_camera_pub_ = create_publisher<sm::PointCloud2>(
+        "strataslam/map_cloud_camera", rclcpp::QoS(1).transient_local().reliable());
+    // The robot (ball, pole and arrowhead, in map) and the building's paths and transitions lifted
+    // above it for a top view (latched): what a viewer needs to show where the robot is, seen from
+    // above or not.
+    // The level line for a plot (strataslam_msgs/LevelLine) and the IMU the SLAM uses, as it came
+    // (also from a bag read offline, which no topic carries): for a viewer, only while one listens.
+    level_pub_ = create_publisher<strataslam_msgs::msg::LevelLine>("strataslam/level",
+                                                                   rclcpp::QoS(10).reliable());
+    imu_pub_ = create_publisher<sm::Imu>("strataslam/imu", rclcpp::SensorDataQoS());
+    robot_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(
+        "strataslam/robot", rclcpp::QoS(1).transient_local().reliable());
+    top_view_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(
+        "strataslam/top_view", rclcpp::QoS(1).transient_local().reliable());
     // Where the last map was saved (latched): the live view shows its fused building from there.
     map_saved_pub_ = create_publisher<std_msgs::msg::String>(
         "strataslam/map_saved", rclcpp::QoS(1).transient_local().reliable());
 
     use_sim_time_ = get_parameter("use_sim_time").as_bool();
-    if (bag_path_.empty()) create_subscriptions();
+    if (bag_path_.empty()) start_ingest();
     save_srv_ = create_service<std_srvs::srv::Trigger>(
         "~/save_map", [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>,
                              std::shared_ptr<std_srvs::srv::Trigger::Response> res) {
-          if (!guard("save_map", [&] { on_save_map(res); })) {
+          if (!guard("save_map", [&] { on_save_map(res, /*end_of_run=*/false); })) {
             res->success = false;
             res->message = "internal error (see the node log)";
           }
@@ -388,25 +430,38 @@ class StrataslamNode : public rclcpp::Node {
       });
     } else {
       announce_instance();
+      // Live: the map as it stands is saved every output.autosave_period_s, so that a crash loses
+      // at most that much of the run (audit ROB-08). A bag is saved at its end and can be run
+      // again.
+      if (cfg_.output.autosave_period_s > 0.0)
+        autosave_timer_ =
+            create_wall_timer(std::chrono::duration<double>(cfg_.output.autosave_period_s),
+                              [this] { guard("autosave", [&] { autosave(); }); });
     }
   }
 
   /// Ctrl+C online: the map of the run is saved as with a bag (`bag:=` saved it, a live run lost it
   /// silently; audit AUD-092), unless nothing new was mapped since the last ~/save_map.
   ~StrataslamNode() override {
+    stop_ingest();
+    if (autosave_timer_) autosave_timer_->cancel();
+    if (autosave_writer_.joinable()) autosave_writer_.join();
     if (!bag_path_.empty() || !slam_) return;
     const size_t kfs = slam_->keyframes().size();
     if (kfs == 0 || kfs == keyframes_at_last_save_) return;
     if (discard_on_stop_) {
       RCLCPP_WARN(get_logger(), "stopping: %zu keyframe(s) not saved, the map was discarded",
                   kfs - keyframes_at_last_save_);
+      if (!autosave_dir_.empty())
+        RCLCPP_WARN(get_logger(), "the map autosaved during the run stays in %s",
+                    autosave_dir_.c_str());
       return;
     }
     RCLCPP_WARN(get_logger(), "stopping with %zu keyframe(s) not saved: saving the map",
                 kfs - keyframes_at_last_save_);
     try {
       auto res = std::make_shared<std_srvs::srv::Trigger::Response>();
-      on_save_map(res);
+      on_save_map(res, /*end_of_run=*/true);
     } catch (const std::exception& e) {
       RCLCPP_ERROR(get_logger(), "could not save the map: %s", e.what());
     }
@@ -570,6 +625,22 @@ class StrataslamNode : public rclcpp::Node {
     if (slam_) return true;
     if (cfg_.sensors.camera.enabled && camera_frame.empty()) return false;
     if (cfg_.sensors.lidar.enabled && lidar_frame.empty()) return false;
+    // An enabled IMU is waited for: its frame comes with its first message, and the extrinsics are
+    // fixed when the pipeline starts. Started before it, the pipeline took the IMU as mounted like
+    // the base, in silence, and kept that (audit FUS-04).
+    if (cfg_.sensors.imu.enabled && !imu_seen_) {
+      RCLCPP_WARN_THROTTLE(
+          get_logger(), *get_clock(), 5000,
+          "waiting for the IMU on %s (sensors.imu.enabled): the pipeline starts with "
+          "its first message; disable it in the profile to run without it",
+          cfg_.sensors.imu.topic.c_str());
+      return false;
+    }
+    if (cfg_.sensors.imu.enabled && imu_frame.empty())
+      RCLCPP_WARN(get_logger(),
+                  "the IMU's messages carry no frame_id: it is taken as mounted like %s. If it is "
+                  "not, set the driver's frame_id and publish its TF",
+                  cfg_.robot.base_frame.c_str());
     strataslam::Extrinsics ext;
     if (cfg_.sensors.camera.enabled && !lookup(camera_frame, &ext.T_base_camera)) return false;
     if (cfg_.sensors.lidar.enabled && !lookup(lidar_frame, &ext.T_base_lidar)) return false;
@@ -607,68 +678,370 @@ class StrataslamNode : public rclcpp::Node {
 
   // ---------------- subscriptions ----------------
 
+  // ---------------- live input (audit ROB-02, ROB-14, FUS-09; ADR-0123) ----------------
+  //
+  // The subscriptions run in a thread of their own that only takes each message and queues it; the
+  // node's executor processes the queue in the order the messages came, with the services and the
+  // timers, so the SLAM's state stays in one thread. A keyframe, a loop closure or a save that
+  // takes a second no longer makes DDS drop the IMU samples and scans that came meanwhile (its
+  // queues held 5). What is still lost is counted and said: by the node, the oldest scans or frames
+  // when the processing falls more than a queue behind; before the node, a gap in a sensor's stamps
+  // several periods long (the transport, the driver).
+
+  enum class Input : size_t {
+    Lidar,
+    Camera,
+    Imu,
+    Barometer,
+    BarometerReference,
+    ExternalOdometry,
+    ExternalOdometryTf,
+    Count
+  };
+  static constexpr size_t kInputs = static_cast<size_t>(Input::Count);
+  static const char* input_name(Input k) {
+    static const char* const names[kInputs] = {"lidar",
+                                               "camera",
+                                               "imu",
+                                               "barometer",
+                                               "barometer reference",
+                                               "external odometry",
+                                               "external odometry (tf)"};
+    return names[static_cast<size_t>(k)];
+  }
+  /// The most of one input waiting to be processed: the oldest is dropped beyond it. Scans and
+  /// frames weigh megabytes; the rest, a few hundred bytes.
+  static size_t max_queued(Input k) {
+    return k == Input::Lidar ? 100 : k == Input::Camera ? 60 : 100000;
+  }
+  struct InputStats {
+    uint64_t received = 0;  ///< messages that reached the node
+    uint64_t dropped = 0;   ///< by the node: the processing was too far behind
+    uint64_t missed = 0;    ///< before the node: gaps in the stamps, in periods
+    size_t queued = 0;
+    Timestamp last_stamp = 0;
+    double period_s = 0.0;  ///< the sensor's period, followed from its stamps
+    uint64_t reported_dropped = 0, reported_missed = 0, received_at_report = 0;
+  };
+
+  void start_ingest() {
+    ingest_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive,
+                                          /*automatically_add_to_executor_with_node=*/false);
+    create_subscriptions();
+    diagnostics_pub_ =
+        create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", rclcpp::QoS(10));
+    drain_timer_ = create_wall_timer(std::chrono::milliseconds(2), [this] { drain_ingest(); });
+    diagnostics_timer_ = create_wall_timer(std::chrono::seconds(1), [this] {
+      guard("diagnostics", [&] { publish_diagnostics(); });
+      guard("reliability", [&] { match_reliability(); });
+    });
+    ingest_executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
+    ingest_executor_->add_callback_group(ingest_group_, get_node_base_interface());
+    ingest_thread_ = std::thread([this] { ingest_executor_->spin(); });
+  }
+
+  /// When the node stops: no more input; what was received and not processed yet is said.
+  void stop_ingest() {
+    if (!ingest_executor_) return;
+    ingest_executor_->cancel();
+    if (ingest_thread_.joinable()) ingest_thread_.join();
+    if (drain_timer_) drain_timer_->cancel();
+    std::lock_guard<std::mutex> lock(ingest_mutex_);
+    if (!ingest_queue_.empty())
+      RCLCPP_WARN(get_logger(), "stopping: %zu message(s) received were not processed yet",
+                  ingest_queue_.size());
+    ingest_queue_.clear();
+  }
+
+  /// In the ingest thread: counts the message, follows its sensor's period, queues its processing.
+  void ingest(Input k, Timestamp stamp, std::function<void()> process) {
+    std::lock_guard<std::mutex> lock(ingest_mutex_);
+    InputStats& s = ingest_stats_[static_cast<size_t>(k)];
+    ++s.received;
+    if (stamp > 0 && s.last_stamp > 0 && stamp > s.last_stamp) {
+      const double dt = 1e-9 * static_cast<double>(stamp - s.last_stamp);
+      if (s.period_s > 0.0 && dt > 2.5 * s.period_s) {
+        s.missed += static_cast<uint64_t>(std::llround(dt / s.period_s)) - 1;
+        s.period_s += 0.01 * (dt - s.period_s);  // a sensor that slowed down is followed
+      } else {
+        s.period_s = s.period_s > 0.0 ? s.period_s + 0.05 * (dt - s.period_s) : dt;
+      }
+    }
+    if (stamp > 0 && (stamp > s.last_stamp || s.last_stamp - stamp > 10'000'000'000))
+      s.last_stamp = stamp;  // a jump back of more than 10 s: the source started again
+    if (s.queued >= max_queued(k)) {
+      const auto oldest = std::find_if(ingest_queue_.begin(), ingest_queue_.end(),
+                                       [k](const auto& e) { return e.first == k; });
+      if (oldest != ingest_queue_.end()) {
+        ingest_queue_.erase(oldest);
+        --s.queued;
+        ++s.dropped;
+      }
+    }
+    ingest_queue_.emplace_back(k, std::move(process));
+    ++s.queued;
+  }
+
+  /// In the executor: processes what came, in its order, for at most 50 ms at a time (the services
+  /// and the timers get their turn; the timer comes back at once if more is waiting).
+  void drain_ingest() {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+    while (std::chrono::steady_clock::now() < until) {
+      std::function<void()> process;
+      {
+        std::lock_guard<std::mutex> lock(ingest_mutex_);
+        if (ingest_queue_.empty()) return;
+        --ingest_stats_[static_cast<size_t>(ingest_queue_.front().first)].queued;
+        process = std::move(ingest_queue_.front().second);
+        ingest_queue_.pop_front();
+      }
+      process();
+    }
+  }
+
+  /// /diagnostics, once a second: every input's counts; a warning in the log when some were lost
+  /// since the last one.
+  void publish_diagnostics() {
+    diagnostic_msgs::msg::DiagnosticArray a;
+    a.header.stamp = now();
+    std::lock_guard<std::mutex> lock(ingest_mutex_);
+    for (size_t i = 0; i < kInputs; ++i) {
+      InputStats& s = ingest_stats_[i];
+      if (s.received == 0) continue;
+      const char* name = input_name(static_cast<Input>(i));
+      const uint64_t dropped = s.dropped - s.reported_dropped,
+                     missed = s.missed - s.reported_missed;
+      const uint64_t received = s.received - s.received_at_report;
+      diagnostic_msgs::msg::DiagnosticStatus st;
+      st.name = std::string(get_name()) + ": " + name;
+      st.hardware_id = get_fully_qualified_name();
+      st.level = dropped + missed > 0 ? diagnostic_msgs::msg::DiagnosticStatus::WARN
+                                      : diagnostic_msgs::msg::DiagnosticStatus::OK;
+      st.message = dropped + missed > 0 ? "messages lost in the last second" : "OK";
+      const auto kv = [&](const char* key, const std::string& value) {
+        diagnostic_msgs::msg::KeyValue v;
+        v.key = key;
+        v.value = value;
+        st.values.push_back(v);
+      };
+      kv("received", std::to_string(s.received));
+      kv("dropped by the node (processing behind)", std::to_string(s.dropped));
+      kv("missed before the node (gaps in the stamps)", std::to_string(s.missed));
+      kv("waiting to be processed", std::to_string(s.queued));
+      kv("rate (Hz)", strataslam::strprintf("%.1f", static_cast<double>(received)));
+      a.status.push_back(st);
+      if (dropped > 0)
+        RCLCPP_WARN(get_logger(),
+                    "%s: %lu message(s) dropped by the node in the last second, the processing was "
+                    "%zu behind (%lu since the start)",
+                    name, static_cast<unsigned long>(dropped), s.queued,
+                    static_cast<unsigned long>(s.dropped));
+      if (missed > 0)
+        RCLCPP_WARN(get_logger(),
+                    "%s: %lu message(s) never reached the node in the last second (gaps in the "
+                    "stamps; %lu since the start): the driver or the transport lost them; with a "
+                    "best-effort subscription, large messages can be lost on the way",
+                    name, static_cast<unsigned long>(missed), static_cast<unsigned long>(s.missed));
+      s.reported_dropped = s.dropped;
+      s.reported_missed = s.missed;
+      s.received_at_report = s.received;
+    }
+    if (!a.status.empty()) diagnostics_pub_->publish(a);
+  }
+
+  /// What reached the node and what was lost, for the summary of a save.
+  std::string input_summary() {
+    std::lock_guard<std::mutex> lock(ingest_mutex_);
+    std::string out;
+    for (size_t i = 0; i < kInputs; ++i) {
+      const InputStats& s = ingest_stats_[i];
+      if (s.received == 0) continue;
+      out += strataslam::strprintf(
+          "%s%s %lu received, %lu dropped, %lu missed", out.empty() ? "" : "; ",
+          input_name(static_cast<Input>(i)), static_cast<unsigned long>(s.received),
+          static_cast<unsigned long>(s.dropped), static_cast<unsigned long>(s.missed));
+    }
+    return out;
+  }
+
+  /// A sensor topic and how to subscribe to it with a reliability: best effort first (it matches
+  /// every publisher), reliable when every publisher of the topic is, as `ros2 bag record` does
+  /// (audit PERF-05: a reliable publisher's large messages were lost on the way to a best-effort
+  /// subscription, 69 % of the scans on one machine).
+  struct SensorTopic {
+    std::string topic;
+    std::function<void(const rclcpp::QoS&)> subscribe;
+    rclcpp::QoS qos;
+    bool reliable = false;
+  };
+
   void create_subscriptions() {
-    const auto qos = rclcpp::SensorDataQoS();
+    // Deep enough for what arrives while the ingest thread is busy for a moment; the backlog is
+    // kept by the node (ingest), not by DDS.
+    const auto qos = rclcpp::SensorDataQoS().keep_last(50);
+    const auto imu_qos = rclcpp::SensorDataQoS().keep_last(1000);
+    rclcpp::SubscriptionOptions opts;
+    opts.callback_group = ingest_group_;
     const auto& s = cfg_.sensors;
+    const auto add = [this](const std::string& topic, const rclcpp::QoS& q,
+                            std::function<void(const rclcpp::QoS&)> make) {
+      make(q);
+      sensor_topics_.push_back({topic, std::move(make), q, false});
+    };
     if (s.camera.enabled) {
-      subscribe(depth_sub_, this, s.camera.depth_topic, qos);
-      subscribe(info_sub_, this, s.camera.info_topic, qos);
+      add(s.camera.depth_topic, qos, [this, opts, t = s.camera.depth_topic](const rclcpp::QoS& q) {
+        subscribe(depth_sub_, this, t, q, opts);
+      });
+      add(s.camera.info_topic, qos, [this, opts, t = s.camera.info_topic](const rclcpp::QoS& q) {
+        subscribe(info_sub_, this, t, q, opts);
+      });
       if (!features_topic_.empty()) {
-        subscribe(feat_sub_, this, features_topic_, qos);
+        add(features_topic_, qos, [this, opts, t = features_topic_](const rclcpp::QoS& q) {
+          subscribe(feat_sub_, this, t, q, opts);
+        });
         feat_sync_ = std::make_unique<message_filters::Synchronizer<FeatPolicy>>(
             FeatPolicy(10), depth_sub_, feat_sub_, info_sub_);
-        feat_sync_->registerCallback(std::bind(&StrataslamNode::on_features_guarded, this,
+        feat_sync_->registerCallback(std::bind(&StrataslamNode::on_features_synced, this,
                                                std::placeholders::_1, std::placeholders::_2,
                                                std::placeholders::_3));
       } else {
-        subscribe(rgb_sub_, this, s.camera.rgb_topic, qos);
+        add(s.camera.rgb_topic, qos, [this, opts, t = s.camera.rgb_topic](const rclcpp::QoS& q) {
+          subscribe(rgb_sub_, this, t, q, opts);
+        });
         rgb_sync_ = std::make_unique<message_filters::Synchronizer<RgbPolicy>>(
             RgbPolicy(10), depth_sub_, rgb_sub_, info_sub_);
-        rgb_sync_->registerCallback(std::bind(&StrataslamNode::on_rgb_guarded, this,
+        rgb_sync_->registerCallback(std::bind(&StrataslamNode::on_rgb_synced, this,
                                               std::placeholders::_1, std::placeholders::_2,
                                               std::placeholders::_3));
       }
     }
     if (s.lidar.enabled && s.lidar.type == strataslam::LidarType::Planar)
-      scan_sub_ = create_subscription<sm::LaserScan>(s.lidar.topic, qos,
-                                                     [this](sm::LaserScan::ConstSharedPtr m) {
-                                                       check_sim_clock();
-                                                       guard("lidar", [&] { dispatch_scan(m); });
-                                                     });
+      add(s.lidar.topic, qos, [this, opts, t = s.lidar.topic](const rclcpp::QoS& q) {
+        scan_sub_ = create_subscription<sm::LaserScan>(
+            t, q,
+            [this](sm::LaserScan::ConstSharedPtr m) {
+              ingest(Input::Lidar, stamp_ns(m->header.stamp), [this, m] {
+                check_sim_clock();
+                guard("lidar", [&] { dispatch_scan(m); });
+              });
+            },
+            opts);
+      });
     else if (s.lidar.enabled)
-      lidar_sub_ = create_subscription<sm::PointCloud2>(
-          s.lidar.topic, qos, [this](sm::PointCloud2::ConstSharedPtr m) {
-            check_sim_clock();
-            guard("lidar", [&] { dispatch_cloud(m); });
-          });
+      add(s.lidar.topic, qos, [this, opts, t = s.lidar.topic](const rclcpp::QoS& q) {
+        lidar_sub_ = create_subscription<sm::PointCloud2>(
+            t, q,
+            [this](sm::PointCloud2::ConstSharedPtr m) {
+              ingest(Input::Lidar, stamp_ns(m->header.stamp), [this, m] {
+                check_sim_clock();
+                guard("lidar", [&] { dispatch_cloud(m); });
+              });
+            },
+            opts);
+      });
     if (s.imu.enabled)
-      imu_sub_ = create_subscription<sm::Imu>(s.imu.topic, qos, [this](sm::Imu::ConstSharedPtr m) {
-        check_sim_clock();
-        guard("imu", [&] { on_imu(*m); });
+      add(s.imu.topic, imu_qos, [this, opts, t = s.imu.topic](const rclcpp::QoS& q) {
+        imu_sub_ = create_subscription<sm::Imu>(
+            t, q,
+            [this](sm::Imu::ConstSharedPtr m) {
+              ingest(Input::Imu, stamp_ns(m->header.stamp), [this, m] {
+                check_sim_clock();
+                guard("imu", [&] { on_imu(*m); });
+              });
+            },
+            opts);
       });
     if (s.barometer.enabled)
-      baro_sub_ = create_subscription<sm::FluidPressure>(
-          s.barometer.topic, qos, [this](sm::FluidPressure::ConstSharedPtr m) {
-            check_sim_clock();
-            guard("barometer", [&] { on_baro(*m); });
-          });
+      add(s.barometer.topic, imu_qos, [this, opts, t = s.barometer.topic](const rclcpp::QoS& q) {
+        baro_sub_ = create_subscription<sm::FluidPressure>(
+            t, q,
+            [this](sm::FluidPressure::ConstSharedPtr m) {
+              ingest(Input::Barometer, stamp_ns(m->header.stamp), [this, m] {
+                check_sim_clock();
+                guard("barometer", [&] { on_baro(*m); });
+              });
+            },
+            opts);
+      });
     if (s.barometer.enabled && !s.barometer.reference_topic.empty())
-      baro_ref_sub_ = create_subscription<sm::FluidPressure>(
-          s.barometer.reference_topic, qos, [this](sm::FluidPressure::ConstSharedPtr m) {
-            check_sim_clock();
-            guard("barometer reference", [&] { on_baro_reference(*m); });
+      add(s.barometer.reference_topic, imu_qos,
+          [this, opts, t = s.barometer.reference_topic](const rclcpp::QoS& q) {
+            baro_ref_sub_ = create_subscription<sm::FluidPressure>(
+                t, q,
+                [this](sm::FluidPressure::ConstSharedPtr m) {
+                  ingest(Input::BarometerReference, stamp_ns(m->header.stamp), [this, m] {
+                    check_sim_clock();
+                    guard("barometer reference", [&] { on_baro_reference(*m); });
+                  });
+                },
+                opts);
           });
     if (s.external_odometry.enabled && !s.external_odometry.topic.empty())
-      ext_odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-          s.external_odometry.topic, qos, [this](nav_msgs::msg::Odometry::ConstSharedPtr m) {
-            check_sim_clock();
-            guard("external odometry", [&] { on_ext_odom(*m); });
+      add(s.external_odometry.topic, imu_qos,
+          [this, opts, t = s.external_odometry.topic](const rclcpp::QoS& q) {
+            ext_odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
+                t, q,
+                [this](nav_msgs::msg::Odometry::ConstSharedPtr m) {
+                  ingest(Input::ExternalOdometry, stamp_ns(m->header.stamp), [this, m] {
+                    check_sim_clock();
+                    guard("external odometry", [&] { on_ext_odom(*m); });
+                  });
+                },
+                opts);
           });
+    // Who publishes odom -> base is decided at the first pose; a robot's odometry that starts later
+    // is seen here, by a transform from odom that the node did not send (audit ROB-11).
+    if (cfg_.output.publish_tf)
+      odom_watch_sub_ = create_subscription<tf2_msgs::msg::TFMessage>(
+          "/tf", rclcpp::QoS(100),
+          [this](tf2_msgs::msg::TFMessage::ConstSharedPtr m) { watch_odom_tf(*m); }, opts);
     if (s.external_odometry.enabled && !s.external_odometry.frame.empty())
       ext_tf_sub_ = create_subscription<tf2_msgs::msg::TFMessage>(
-          "/tf", rclcpp::QoS(100), [this](tf2_msgs::msg::TFMessage::ConstSharedPtr m) {
-            guard("external odometry", [&] { on_ext_tf(*m); });
-          });
+          "/tf", rclcpp::QoS(1000),
+          [this](tf2_msgs::msg::TFMessage::ConstSharedPtr m) {
+            // /tf mixes every transform at its own rate: no stamp to follow.
+            ingest(Input::ExternalOdometryTf, 0,
+                   [this, m] { guard("external odometry", [&] { on_ext_tf(*m); }); });
+          },
+          opts);
+  }
+
+  /// Once a second: every sensor topic subscribed reliable when all its publishers are, best effort
+  /// when one is not (a reliable subscription would not hear it). Said in the log when it changes.
+  void match_reliability() {
+    for (SensorTopic& st : sensor_topics_) {
+      const auto pubs = get_publishers_info_by_topic(st.topic);
+      if (pubs.empty()) continue;
+      const bool reliable = std::all_of(pubs.begin(), pubs.end(), [](const auto& i) {
+        return i.qos_profile().reliability() == rclcpp::ReliabilityPolicy::Reliable;
+      });
+      if (reliable == st.reliable) continue;
+      st.reliable = reliable;
+      rclcpp::QoS q = st.qos;
+      if (reliable) q.reliable();
+      st.subscribe(q);
+      RCLCPP_INFO(get_logger(),
+                  reliable ? "%s: every publisher is reliable: subscribed reliable, so that no "
+                             "message is lost on the way (as ros2 bag record does)"
+                           : "%s: a publisher is best effort: subscribed best effort",
+                  st.topic.c_str());
+    }
+  }
+
+  /// In the ingest thread: a transform from robot.odom_frame that is not one the node sent (its
+  /// odom -> base at a stamp it published) means that another node publishes the robot's odometry.
+  void watch_odom_tf(const tf2_msgs::msg::TFMessage& m) {
+    if (foreign_odom_tf_) return;
+    for (const auto& tf : m.transforms) {
+      if (tf.header.frame_id != cfg_.robot.odom_frame) continue;
+      std::lock_guard<std::mutex> lock(ingest_mutex_);
+      if (tf.child_frame_id == cfg_.robot.base_frame &&
+          own_odom_stamps_.count(stamp_ns(tf.header.stamp)))
+        continue;
+      foreign_odom_child_ = tf.child_frame_id;
+      foreign_odom_tf_ = true;
+      return;
+    }
   }
 
   // message_filters takes a bound member function, not a lambda.
@@ -685,6 +1058,40 @@ class StrataslamNode : public rclcpp::Node {
     check_sim_clock();
     queue_frame(stamp_ns(depth->header.stamp),
                 [this, depth, rgb, info] { guard("camera", [&] { on_rgb(depth, rgb, info); }); });
+  }
+  /// A colour image (or feature frame) and a depth image are one frame within this: below half
+  /// the period of a 15-30 Hz camera. A bag pairs within it; live, the synchronizer pairs the
+  /// closest it has, however far apart, and a pair beyond it is dropped (ADR-0138).
+  static constexpr Timestamp kPairTolerance = 25'000'000;  // ns
+  /// Live: whether a colour image and a depth image the synchronizer paired are one frame. A pair
+  /// apart (one stream dropping frames, two clocks) is dropped and said every 5 s: before, its
+  /// keypoints were lifted with the depth of another instant (audit 2026-12-08, FUS sync).
+  bool one_frame(Timestamp colour, Timestamp depth, const char* what) {
+    const Timestamp apart = std::llabs(colour - depth);
+    if (apart <= kPairTolerance) return true;
+    ++camera_pairs_apart_;
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+                         "camera: %s and depth %.0f ms apart (more than %.0f): frames dropped (%zu "
+                         "so far); check that both streams come at the camera's rate and from one "
+                         "clock",
+                         what, apart * 1e-6, kPairTolerance * 1e-6, camera_pairs_apart_);
+    return false;
+  }
+  // Live, in the ingest thread (the synchronizer's, once it has a frame): the frame waits its turn.
+  void on_features_synced(const sm::Image::ConstSharedPtr& depth,
+                          const strataslam_msgs::msg::FeatureFrame::ConstSharedPtr& feat,
+                          const sm::CameraInfo::ConstSharedPtr& info) {
+    if (!one_frame(stamp_ns(feat->header.stamp), stamp_ns(depth->header.stamp), "feature frame"))
+      return;
+    ingest(Input::Camera, stamp_ns(depth->header.stamp),
+           [this, depth, feat, info] { on_features_guarded(depth, feat, info); });
+  }
+  void on_rgb_synced(const sm::Image::ConstSharedPtr& depth, const sm::Image::ConstSharedPtr& rgb,
+                     const sm::CameraInfo::ConstSharedPtr& info) {
+    if (!one_frame(stamp_ns(rgb->header.stamp), stamp_ns(depth->header.stamp), "colour image"))
+      return;
+    ingest(Input::Camera, stamp_ns(depth->header.stamp),
+           [this, depth, rgb, info] { on_rgb_guarded(depth, rgb, info); });
   }
 
   /// With the external odometry as the tracking's prior, a camera frame (and a LiDAR scan, when the
@@ -865,14 +1272,17 @@ class StrataslamNode : public rclcpp::Node {
     // With a viewer (launch argument viewer:=true) the bag starts once it listens, so it sees every
     // pose.
     if (wait_for_viewer_s_ > 0.0) {
-      RCLCPP_INFO(get_logger(), "waiting up to %.0f s for a viewer on /strataslam/odometry",
+      RCLCPP_INFO(get_logger(),
+                  "waiting up to %.0f s for a viewer (the live view, RViz2, PlotJuggler...) on the "
+                  "node's topics",
                   wait_for_viewer_s_);
       const auto deadline =
           std::chrono::steady_clock::now() + std::chrono::duration<double>(wait_for_viewer_s_);
-      while (rclcpp::ok() && odom_pub_->get_subscription_count() == 0 &&
-             std::chrono::steady_clock::now() < deadline) {
+      while (rclcpp::ok() && !viewer_listens() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
       }
+      // A viewer subscribes to its topics one after the other: the rest of them, before the bag.
+      if (viewer_listens()) std::this_thread::sleep_for(std::chrono::seconds(1));
     }
     rosbag2_cpp::Reader reader;
     reader.open(bag_path_);
@@ -891,8 +1301,6 @@ class StrataslamNode : public rclcpp::Node {
     // Camera: each colour image (or feature frame) is paired with the depth image of the closest
     // stamp within kPairTolerance, and with the latest camera_info; a pair is processed as soon as
     // both are read, in bag order. Deterministic, unlike the time-window policy of message_filters.
-    constexpr Timestamp kPairTolerance =
-        25'000'000;  // ns: below half the period of a 15-30 Hz camera
     const bool use_features = !features_topic_.empty();
     std::deque<sm::Image::SharedPtr> depth_q, rgb_q;
     std::deque<strataslam_msgs::msg::FeatureFrame::SharedPtr> feat_q;
@@ -1017,7 +1425,7 @@ class StrataslamNode : public rclcpp::Node {
       return;
     }
     auto res = std::make_shared<std_srvs::srv::Trigger::Response>();
-    on_save_map(res);
+    on_save_map(res, /*end_of_run=*/true);
     if (!res->success) RCLCPP_ERROR(get_logger(), "no map saved: %s", res->message.c_str());
     if (!interrupted && slam_) guard("final view", [&] { publish_final_view(); });
   }
@@ -1032,14 +1440,27 @@ class StrataslamNode : public rclcpp::Node {
         path.empty() ? static_cast<Timestamp>(now().nanoseconds()) : path.back().first;
     publish_state(t);
     publish_path(rclcpp::Time(t, RCL_ROS_TIME));
-    publish_cloud(true);
+    publish_transitions(/*final=*/true);
+    publish_cloud(
+        true);  // first: the building's top, that the markers and the robot are drawn above
+    publish_markers(/*force=*/true);
+    publish_robot(/*force=*/true);
     const auto timeout = std::chrono::seconds(10);  // a cloud of 100 MB to a viewer on this machine
     if (path_pub_->get_subscription_count() > 0) path_pub_->wait_for_all_acked(timeout);
     if (cloud_pub_->get_subscription_count() > 0) cloud_pub_->wait_for_all_acked(timeout);
+    if (transition_pub_->get_subscription_count() > 0) transition_pub_->wait_for_all_acked(timeout);
+    if (markers_pub_->get_subscription_count() > 0) markers_pub_->wait_for_all_acked(timeout);
+    if (map_cloud_pub_->get_subscription_count() > 0) map_cloud_pub_->wait_for_all_acked(timeout);
+    if (map_cloud_camera_pub_->get_subscription_count() > 0)
+      map_cloud_camera_pub_->wait_for_all_acked(timeout);
+    if (top_view_pub_->get_subscription_count() > 0) top_view_pub_->wait_for_all_acked(timeout);
+    if (robot_pub_->get_subscription_count() > 0) robot_pub_->wait_for_all_acked(timeout);
   }
 
   void on_imu(const sm::Imu& m) {
+    if (imu_pub_->get_subscription_count() > 0) imu_pub_->publish(m);
     imu_frame_pending_ = m.header.frame_id;
+    imu_seen_ = true;
     strataslam::ImuSample s;
     s.stamp = stamp_ns(m.header.stamp);
     s.accel =
@@ -1112,13 +1533,34 @@ class StrataslamNode : public rclcpp::Node {
           cfg_.sensors.camera.info_topic.c_str(), f->K.fx);
       return false;
     }
+    // The image is taken as rectified (audit FUS-11): a camera_info with distortion is a raw
+    // image's, whose rays are off by tens of pixels at its edges.
+    if (!distortion_warned_ &&
+        std::any_of(info.d.begin(), info.d.end(), [](double d) { return std::abs(d) > 1e-6; })) {
+      distortion_warned_ = true;
+      std::string d;
+      for (size_t i = 0; i < std::min<size_t>(info.d.size(), 5); ++i)
+        d += (i ? ", " : "") + strataslam::strprintf("%g", info.d[i]);
+      RCLCPP_WARN(get_logger(),
+                  "camera_info on %s has distortion (%s: %s): the images are taken as rectified; "
+                  "use the camera's rectified topics (image_rect, aligned depth), or the "
+                  "features are off at the edges",
+                  cfg_.sensors.camera.info_topic.c_str(), info.distortion_model.c_str(), d.c_str());
+    }
     if (!depth_to_meters(depth, &f->depth)) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
                            "unsupported depth encoding '%s' (need 16UC1 or 32FC1)",
                            depth.encoding.c_str());
       return false;
     }
-    return f->K.fx > 0 && f->depth.width == f->K.width && f->depth.height == f->K.height;
+    if (f->depth.width != f->K.width || f->depth.height != f->K.height) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+                           "depth %dx%d and camera_info %dx%d: frames dropped (the depth must be "
+                           "registered to the camera whose camera_info is given)",
+                           f->depth.width, f->depth.height, f->K.width, f->K.height);
+      return false;
+    }
+    return true;
   }
 
   void on_features(const sm::Image::ConstSharedPtr& depth,
@@ -1148,6 +1590,16 @@ class StrataslamNode : public rclcpp::Node {
     if (!ensure_system(depth->header.frame_id, lidar_frame_pending_, imu_frame_pending_)) return;
     strataslam::RgbdFrame f;
     if (!fill_frame(*depth, *info, &f)) return;
+    // A keypoint's depth is read at its own pixel: colour and depth of one size, one aligned to the
+    // other (audit FUS-11: a larger colour image read the depth at pixels not its own).
+    if (static_cast<int>(rgb->width) != f.depth.width ||
+        static_cast<int>(rgb->height) != f.depth.height) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+                           "colour image %ux%u and depth %dx%d: frames dropped (use the depth "
+                           "aligned to the colour image, at its resolution)",
+                           rgb->width, rgb->height, f.depth.width, f.depth.height);
+      return;
+    }
     strataslam::GrayImage g;
     g.width = static_cast<int>(rgb->width);
     g.height = static_cast<int>(rgb->height);
@@ -1213,7 +1665,10 @@ class StrataslamNode : public rclcpp::Node {
     constexpr auto kViewPeriod = std::chrono::milliseconds(200);
     constexpr int kViewWidth = 320;
     const auto now = std::chrono::steady_clock::now();
-    if (camera_view_pub_->get_subscription_count() == 0 || now < next_camera_view_) return;
+    const bool want_view = camera_view_pub_->get_subscription_count() > 0;
+    const bool want_keypoints = keypoints_image_pub_->get_subscription_count() > 0;
+    const bool want_depth = depth_used_pub_->get_subscription_count() > 0;
+    if ((!want_view && !want_keypoints && !want_depth) || now < next_camera_view_) return;
     next_camera_view_ = now + kViewPeriod;
     const int step = std::max(1, (f.depth.width + kViewWidth - 1) / kViewWidth);
     CameraView v;
@@ -1268,7 +1723,12 @@ class StrataslamNode : public rclcpp::Node {
       }
       v.use.push_back(kind);
     }
-    camera_view_pub_->publish(v);
+    if (want_keypoints) keypoints_image_pub_->publish(views::keypoints_image(v));
+    if (want_depth) {
+      v.depth.header = v.header;
+      depth_used_pub_->publish(v.depth);
+    }
+    if (want_view) camera_view_pub_->publish(v);
   }
 
   /// The points a sensor sees now, moved to the odometry frame with the pose just estimated: at
@@ -1282,7 +1742,7 @@ class StrataslamNode : public rclcpp::Node {
     const auto now = std::chrono::steady_clock::now();
     if (pts.empty() || pub.get_subscription_count() == 0 || now < next) return;
     const auto pose = slam_->current_pose_odom();
-    if (!pose) return;
+    if (!pose || !pose->matrix().allFinite()) return;
     next = now + kLivePeriod;
     const gtsam::Pose3 T_odom_sensor = *pose * T_base_sensor;
     const Eigen::Matrix3f R = T_odom_sensor.rotation().matrix().cast<float>();
@@ -1295,6 +1755,9 @@ class StrataslamNode : public rclcpp::Node {
   }
 
   size_t lidar_received_ = 0;
+  bool distortion_warned_ = false;   ///< a camera_info with distortion was said
+  bool lidar_times_logged_ = false;  ///< the per-point times' convention was said
+  std::string lidar_times_problem_;  ///< the last reason the per-point times were not used
   size_t lidar_malformed_ =
       0;  ///< PointCloud2 messages dropped because their layout is inconsistent
   void on_lidar(const sm::PointCloud2& m) {
@@ -1323,6 +1786,8 @@ class StrataslamNode : public rclcpp::Node {
     strataslam::LidarScan scan;
     scan.stamp = stamp_ns(m.header.stamp);
     const size_t n = static_cast<size_t>(m.width) * m.height;
+    const bool integer_times =
+        ft && ft->datatype != sm::PointField::FLOAT32 && ft->datatype != sm::PointField::FLOAT64;
     const size_t row = m.height > 1 ? m.row_step : static_cast<size_t>(m.width) * m.point_step;
     scan.points.reserve(n);
     std::vector<double> times;
@@ -1333,12 +1798,37 @@ class StrataslamNode : public rclcpp::Node {
                                static_cast<float>(read_field(p, *fz)));
       if (!pt.allFinite()) continue;
       scan.points.push_back(pt);
-      if (ft)
-        times.push_back(read_field(p, *ft) * (ft->datatype == sm::PointField::UINT32 ? 1e-9 : 1.0));
+      if (ft) times.push_back(read_field(p, *ft));
     }
     if (ft && !times.empty()) {
-      const double t0 = *std::min_element(times.begin(), times.end());
-      for (double t : times) scan.time_offsets_s.push_back(static_cast<float>(t - t0));
+      // The driver's convention, from the times themselves (audit FUS-10): their unit, and whether
+      // they count from the stamp (before it, for a sweep stamped at its end) or on a clock.
+      auto st = strataslam::sweep_times(times, integer_times, scan.stamp);
+      if (!st.problem.empty()) {
+        if (st.problem != lidar_times_problem_)
+          RCLCPP_WARN(get_logger(),
+                      "%s: the per-point times (field '%s') are not used, the sweep is not "
+                      "deskewed: %s",
+                      cfg_.sensors.lidar.topic.c_str(), ft->name.c_str(), st.problem.c_str());
+        lidar_times_problem_ = st.problem;
+      } else {
+        if (!lidar_times_logged_ && !st.offsets_s.empty() && st.offsets_s.size() == times.size()) {
+          lidar_times_logged_ = true;
+          const double sweep_ms = 1e3 * *std::max_element(st.offsets_s.begin(), st.offsets_s.end());
+          RCLCPP_INFO(get_logger(),
+                      "%s: per-point times (field '%s') in %s %s, a sweep of %.1f ms starting "
+                      "%.1f ms from the message's stamp",
+                      cfg_.sensors.lidar.topic.c_str(), ft->name.c_str(),
+                      st.unit_s == 1.0    ? "s"
+                      : st.unit_s == 1e-6 ? "us"
+                                          : "ns",
+                      st.absolute ? "on a clock" : "from the stamp", sweep_ms,
+                      1e-6 * static_cast<double>(st.start - scan.stamp));
+        }
+        lidar_times_problem_.clear();
+        scan.stamp = st.start;
+        scan.time_offsets_s = std::move(st.offsets_s);
+      }
     }
     slam_->add_lidar(scan);
     publish_state(scan.stamp);
@@ -1419,7 +1909,18 @@ class StrataslamNode : public rclcpp::Node {
 
   void publish_state(Timestamp stamp_ns_value) {
     const rclcpp::Time stamp(stamp_ns_value, RCL_ROS_TIME);
-    const auto pose = slam_->current_pose_odom();
+    last_stamp_ = stamp_ns_value;
+    // A pose that is not finite is never published (ADR-0100): the core refuses the inputs that
+    // made one, so this is the last guard, and it says so.
+    const auto finite_or_none = [&](std::optional<gtsam::Pose3> p, const char* what) {
+      if (p && !p->matrix().allFinite()) {
+        RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000,
+                              "%s is not finite: not published (a bug: please report it)", what);
+        p.reset();
+      }
+      return p;
+    };
+    const auto pose = finite_or_none(slam_->current_pose_odom(), "the odometry pose");
     const auto st = slam_->floor_status();
     // output.publish_tf: false leaves map and odom to another node (a localizer that owns map ->
     // odom): the SLAM keeps only its own branch floor_<k> -> strataslam_odom.
@@ -1430,6 +1931,23 @@ class StrataslamNode : public rclcpp::Node {
                   "output.publish_tf is false: publishing only floor_<k> -> strataslam_odom; %s "
                   "and %s are left to other nodes",
                   cfg_.robot.map_frame.c_str(), cfg_.robot.odom_frame.c_str());
+    }
+    // The node decided it publishes odom -> base, and a robot's odometry came later: two parents
+    // for the base, and the tree jumps between them. The robot's odometry keeps it; the node goes
+    // over to the correction on top of it, as when the robot's came first (audit ROB-11).
+    if (tf_tree && robot_odom_tf_ && !*robot_odom_tf_ && foreign_odom_tf_) {
+      robot_odom_tf_ = true;
+      std::string child;
+      {
+        std::lock_guard<std::mutex> lock(ingest_mutex_);
+        child = foreign_odom_child_;
+      }
+      RCLCPP_WARN(get_logger(),
+                  "TF: another node publishes %s -> %s (the robot's odometry started after the "
+                  "SLAM): %s -> %s is left to it; publishing floor_<k> -> %s as the correction on "
+                  "top of it, the SLAM odometry in strataslam_odom",
+                  cfg_.robot.odom_frame.c_str(), child.c_str(), cfg_.robot.odom_frame.c_str(),
+                  cfg_.robot.base_frame.c_str(), cfg_.robot.odom_frame.c_str());
     }
     const bool robot_odom = tf_tree && robot_publishes_odom();
     const std::string slam_odom_frame =
@@ -1447,7 +1965,7 @@ class StrataslamNode : public rclcpp::Node {
       o.pose.pose.orientation = t.rotation;
       odom_pub_->publish(o);
     }
-    if (const auto fo = slam_->floor_from_odom()) {
+    if (const auto fo = finite_or_none(slam_->floor_from_odom(), "the floor's correction")) {
       const int cur = std::max<int>(
           0, static_cast<int>(slam_->floor_status().floor < 0 ? last_floor_
                                                               : slam_->floor_status().floor));
@@ -1465,18 +1983,18 @@ class StrataslamNode : public rclcpp::Node {
       // on without a jump (ADR-0075). The floors' anchors would carry the odometry's drift since
       // the start (1.4 m of height on a Summit XL recording). `strataslam fuse` refines it
       // offline.
-      if (map_from_floor_.empty()) {
-        map_from_floor_[cur] = gtsam::Pose3();
-      } else if (!map_from_floor_.count(cur) && map_from_floor_.count(placed_floor_) &&
-                 corrected_floor_odom_.count(placed_floor_)) {
-        if (const auto anchor = slam_->floor_anchor_from_odom())
-          map_from_floor_[cur] = map_from_floor_.at(placed_floor_) *
-                                 corrected_floor_odom_.at(placed_floor_) * anchor->inverse();
+      placement_.update(cur, *fo, [&] { return slam_->floor_anchor_from_odom(); });
+      const auto& map_from_floor = placement_.map_from_floor();
+      if (pose) {
+        continuity_.add(stamp_ns_value, cur, placement_.map_from_odom(cur), *pose);
+        last_robot_ = std::make_pair(cur, (*fo) * (*pose));
+        publish_robot(/*force=*/false);
+        if (map_from_floor.count(cur))
+          publish_level(st.floor, st.num_floors, (map_from_floor.at(cur) * last_robot_->second).z(),
+                        stamp);
       }
-      if (map_from_floor_.count(cur)) placed_floor_ = cur;
-      corrected_floor_odom_[cur] = *fo;
       if (tf_tree) {
-        for (const auto& [k, T_map_floor] : map_from_floor_) {
+        for (const auto& [k, T_map_floor] : map_from_floor) {
           geometry_msgs::msg::TransformStamped tm;
           tm.header.stamp = stamp;
           tm.header.frame_id = cfg_.robot.map_frame;
@@ -1495,6 +2013,15 @@ class StrataslamNode : public rclcpp::Node {
         tb.child_frame_id = cfg_.robot.base_frame;
         tb.transform = to_transform(*pose);
         out.push_back(tb);
+        if (odom_watch_sub_) {  // before it is sent: the watch must know it as the node's
+          std::lock_guard<std::mutex> lock(ingest_mutex_);
+          if (own_odom_stamps_.insert(stamp_ns_value).second)
+            own_odom_order_.push_back(stamp_ns_value);
+          if (own_odom_order_.size() > 2000) {
+            own_odom_stamps_.erase(own_odom_order_.front());
+            own_odom_order_.pop_front();
+          }
+        }
       } else if (pose && robot_odom) {
         // floor -> odom(robot) = (floor -> base, from the SLAM) * (odom(robot) -> base)^-1, at this
         // stamp if TF has it.
@@ -1552,8 +2079,124 @@ class StrataslamNode : public rclcpp::Node {
     if (kfs != last_kf_count_) {
       last_kf_count_ = kfs;
       publish_path(stamp);
+      publish_transitions(/*final=*/false);
+      publish_markers(/*force=*/false);
       check_same_level(false);
     }
+  }
+
+  /// The frame every floor is placed in (`map`), when this node owns it: with output.publish_tf
+  /// false it is another node's, and the building's outputs (markers, the whole map's cloud) have
+  /// no frame to go in.
+  bool owns_map_frame() const { return cfg_.output.publish_tf; }
+
+  /// A keyframe's floor, stamp and optimized position in that floor's frame.
+  struct KeyframePoint {
+    int floor = 0;
+    Timestamp stamp = 0;
+    gtsam::Point3 position;
+  };
+  /// None while the keyframe is in no floor's graph.
+  std::optional<KeyframePoint> keyframe_point(strataslam::KeyframeId id) const {
+    const auto& backend = slam_->backend();
+    if (!backend.has_keyframe(id)) return std::nullopt;
+    const auto floor = backend.floor_of(id);
+    const auto floors = backend.floors();
+    if (std::find(floors.begin(), floors.end(), floor) == floors.end() ||
+        !backend.floor(floor).has(id))
+      return std::nullopt;
+    const auto& graph = backend.floor(floor);
+    return KeyframePoint{floor, graph.node(id).stamp, graph.pose(id).translation()};
+  }
+
+  static geometry_msgs::msg::PointStamped point_stamped(const KeyframePoint& k) {
+    geometry_msgs::msg::PointStamped out;
+    out.header.stamp = rclcpp::Time(k.stamp, RCL_ROS_TIME);
+    out.header.frame_id = "floor_" + std::to_string(k.floor);
+    out.point.x = k.position.x();
+    out.point.y = k.position.y();
+    out.point.z = k.position.z();
+    return out;
+  }
+
+  /// The transitions the map recorded since the last call, one message each (strataslam_msgs/
+  /// Transition): a viewer draws them without reading the log. A transition whose arrival keyframe
+  /// is not in its floor's graph yet waits for it, except at the end of the run (`final`).
+  void publish_transitions(bool final) {
+    const auto& all = slam_->transitions();
+    for (; transitions_published_ < all.size(); ++transitions_published_) {
+      const auto& t = all[transitions_published_];
+      const auto arrival = keyframe_point(t.kf_after);
+      if (!arrival && !final) return;
+      strataslam_msgs::msg::Transition m;
+      m.header.stamp = rclcpp::Time(arrival ? arrival->stamp : last_stamp_, RCL_ROS_TIME);
+      if (owns_map_frame()) m.header.frame_id = cfg_.robot.map_frame;
+      m.index = static_cast<uint32_t>(transitions_published_);
+      m.type = strataslam::to_string(t.type);
+      m.from_floor = t.from;
+      m.to_floor = t.to;
+      m.has_delta_z = t.delta_z.has_value();
+      m.delta_z = t.delta_z.value_or(0.0);
+      m.continuous_tracking = t.continuous_tracking;
+      if (arrival) {
+        m.arrival = point_stamped(*arrival);
+      } else {
+        m.arrival.header.stamp = m.header.stamp;
+        m.arrival.header.frame_id = "floor_" + std::to_string(t.to);
+      }
+      const auto departure = keyframe_point(t.kf_before);
+      m.departure = departure ? point_stamped(*departure) : m.arrival;
+      transition_pub_->publish(m);
+    }
+  }
+
+  /// Every floor's path and the transitions as markers, in the map frame (visualization_msgs/
+  /// MarkerArray, latched): what RViz2 or Foxglove draw of the building. Rebuilt from the optimized
+  /// keyframes, so at most once a second (wall clock) and only when someone listens.
+  void publish_markers(bool force) {
+    constexpr auto kMarkersPeriod = std::chrono::seconds(1);
+    const auto now = std::chrono::steady_clock::now();
+    const bool want_markers = markers_pub_->get_subscription_count() > 0;
+    const bool want_top = top_view_pub_->get_subscription_count() > 0;
+    if (!owns_map_frame() || (!want_markers && !want_top) || (!force && now < next_markers_))
+      return;
+    next_markers_ = now + kMarkersPeriod;
+    const auto& placement = view_placement();
+    const auto in_map =
+        [&](const std::optional<KeyframePoint>& k) -> std::optional<Eigen::Vector3d> {
+      const auto placed = k ? placement.find(k->floor) : placement.end();
+      if (placed == placement.end()) return std::nullopt;
+      return placed->second.transformFrom(k->position);
+    };
+    std::map<int, views::PathPoints> paths;
+    for (const auto& [floor, T_map_floor] : placement)
+      for (const auto& [t, pose] : slam_->floor_path(floor)) {
+        const Eigen::Vector3d p = T_map_floor.transformFrom(pose.translation());
+        paths[floor].push_back({t, p});
+        paths_top_z_ = std::max(paths_top_z_.value_or(p.z()), p.z());
+        paths_min_ = paths_min_ ? paths_min_->cwiseMin(p.head<2>()) : Eigen::Vector2d(p.head<2>());
+        paths_max_ = paths_max_ ? paths_max_->cwiseMax(p.head<2>()) : Eigen::Vector2d(p.head<2>());
+      }
+    std::vector<views::TransitionMark> marks;
+    for (const auto& t : slam_->transitions()) {
+      const auto after = keyframe_point(t.kf_after);
+      const auto arrival = in_map(after);
+      if (!arrival) continue;  // its floor is not placed yet
+      const auto departure = in_map(keyframe_point(t.kf_before));
+      views::TransitionMark mark{strataslam::to_string(t.type), t.from,  t.to, t.delta_z,
+                                 departure.value_or(*arrival),  *arrival};
+      if (departure)
+        mark.arrival =
+            views::drawn_arrival(*departure, *arrival, after->stamp, t.delta_z, paths[t.to]);
+      marks.push_back(mark);
+    }
+    const rclcpp::Time stamp(last_stamp_, RCL_ROS_TIME);
+    if (want_markers)
+      markers_pub_->publish(views::building_markers(marks, paths, cfg_.robot.map_frame, stamp));
+    if (want_top)
+      top_view_pub_->publish(views::top_view_markers(marks, paths, view_top_z(),
+                                                     cfg_.robot.map_frame, stamp,
+                                                     view_mark_m() / views::kRobotMarkM));
   }
 
   void publish_path(const rclcpp::Time& stamp) {
@@ -1582,35 +2225,73 @@ class StrataslamNode : public rclcpp::Node {
     // and the viewer's machine froze under the messages.
     constexpr double kCloudShare = 0.1;
     const auto start = std::chrono::steady_clock::now();
-    if (!slam_ || slam_->keyframes().empty() || cloud_pub_->get_subscription_count() == 0 ||
+    const bool want_floor = cloud_pub_->get_subscription_count() > 0;
+    const bool want_camera =
+        owns_map_frame() && map_cloud_camera_pub_->get_subscription_count() > 0;
+    const bool want_map =
+        (owns_map_frame() && map_cloud_pub_->get_subscription_count() > 0) || want_camera;
+    if (!want_map)
+      map_views_.clear();  // nobody draws the building: its floors' clouds are not kept
+    if (!slam_ || slam_->keyframes().empty() || (!want_floor && !want_map) ||
         (!force && start < cloud_not_before_))
       return;
+    // The time of the data, as the path and the transforms carry it: a viewer places the cloud with
+    // the transform of that instant (with the wall clock, a bag processed offline had its cloud
+    // years after its transforms).
+    const rclcpp::Time stamp(last_stamp_, RCL_ROS_TIME);
     // With colorize_cloud, the cloud carries the colours each keyframe's own image gave it (an
     // `rgb` field, PCL's packing): the viewer's tab "3D: colour" (ADR-0069).
     const std::string frame = "floor_" + std::to_string(last_floor_);
-    // A view's cloud, not the map's: no more points than a viewer draws of a floor (the live
-    // view keeps 1.5 million), built from no more than it needs. Every point of a 1 km drive (KITTI
-    // 06: 9 million at the map's 0.1 m, 2.3 s to build) refreshed the cloud every 25 s under the
-    // budget above, so a loop closure showed in the path long before in the cloud. The voxel
-    // grows with the floor; the saved map keeps the profile's.
-    constexpr size_t kViewPoints = 1'500'000, kViewInput = 3'000'000;
-    double& voxel = view_voxel_[last_floor_];
-    voxel = std::max(voxel, cfg_.output.voxel_size);
-    size_t n = 0;
-    if (cfg_.fusion.colorize_cloud) {
-      const auto pc = slam_->floor_cloud_colored(last_floor_, voxel, kViewInput);
-      n = pc.points.size();
-      if (n) cloud_pub_->publish(xyzrgb_cloud(pc, frame, now()));
-    } else {
-      const auto pts = slam_->floor_cloud(last_floor_, voxel, kViewInput);
-      n = pts.size();
-      if (n) cloud_pub_->publish(xyz_cloud(pts, frame, now()));
+    auto current = view_cloud(last_floor_);
+    if (want_floor && !current.cloud.points.empty())
+      cloud_pub_->publish(xyzrgb_cloud(current.cloud, frame, stamp));
+    if (want_map) {
+      // The other floors change only while the robot is on them (and when the map is optimized as a
+      // whole, at the end: `force`): each is rebuilt when its keyframes changed since its cloud.
+      map_views_[last_floor_] = std::move(current);
+      for (const auto floor : slam_->backend().floors()) {
+        if (floor == last_floor_) continue;
+        const auto cached = map_views_.find(floor);
+        if (force || cached == map_views_.end() ||
+            cached->second.keyframes != slam_->backend().floor(floor).size())
+          map_views_[floor] = view_cloud(floor);
+      }
+      constexpr size_t kMapPoints = 1'500'000;  // as a floor's view: what a viewer draws
+      auto building =
+          views::map_cloud(map_views_, view_placement(), kMapPoints, cfg_.robot.map_frame, stamp);
+      if (const auto top = views::high_z(building)) cloud_top_z_ = *top;
+      map_cloud_pub_->publish(std::move(building));
+      if (want_camera)
+        map_cloud_camera_pub_->publish(views::map_cloud(map_views_, view_placement(), kMapPoints,
+                                                        cfg_.robot.map_frame, stamp, true));
     }
-    // A surface's points go with the square of the voxel: the next cloud within the bound.
-    if (n > kViewPoints) voxel *= 1.05 * std::sqrt(static_cast<double>(n) / kViewPoints);
     const auto spent = std::chrono::steady_clock::now() - start;
     cloud_not_before_ = start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                     spent * (1.0 / kCloudShare));
+  }
+
+  /// A floor's cloud for a viewer, in the floor's frame, with the keyframes it was built from.
+  /// A view's cloud, not the map's: no more points than a viewer draws of a floor (the live
+  /// view keeps 1.5 million), built from no more than it needs. Every point of a 1 km drive (KITTI
+  /// 06: 9 million at the map's 0.1 m, 2.3 s to build) refreshed the cloud every 25 s under the
+  /// budget of publish_cloud, so a loop closure showed in the path long before in the cloud. The
+  /// voxel grows with the floor; the saved map keeps the profile's.
+  views::FloorView view_cloud(int floor) {
+    constexpr size_t kViewPoints = 1'500'000, kViewInput = 3'000'000;
+    double& voxel = view_voxel_[floor];
+    voxel = std::max(voxel, cfg_.output.voxel_size);
+    views::FloorView view;
+    const auto floors = slam_->backend().floors();
+    if (std::find(floors.begin(), floors.end(), floor) != floors.end())
+      view.keyframes = slam_->backend().floor(floor).size();
+    if (cfg_.fusion.colorize_cloud)
+      view.cloud = slam_->floor_cloud_colored(floor, voxel, kViewInput);
+    else
+      view.cloud.points = slam_->floor_cloud(floor, voxel, kViewInput);
+    // A surface's points go with the square of the voxel: the next cloud within the bound.
+    const size_t n = view.cloud.points.size();
+    if (n > kViewPoints) voxel *= 1.05 * std::sqrt(static_cast<double>(n) / kViewPoints);
+    return view;
   }
 
   // ---------------- same-level candidates ----------------
@@ -1754,23 +2435,87 @@ class StrataslamNode : public rclcpp::Node {
 
   // ---------------- services ----------------
 
-  void on_save_map(std::shared_ptr<std_srvs::srv::Trigger::Response> res) {
+  /// output.autosave_period_s: the map as it stands (`snapshot`, the run untouched), written by a
+  /// thread of its own so that the processing only waits for the copy. Nothing when nothing was
+  /// mapped since the last one, while the previous one is still being written, or once the map was
+  /// discarded. Always to the same folder, replaced whole (ADR-0120).
+  void autosave() {
+    if (!slam_ || discard_on_stop_ || autosave_busy_) return;
+    const size_t kfs = slam_->keyframes().size();
+    if (kfs == 0 || kfs == keyframes_at_autosave_) return;
+    if (autosave_dir_.empty()) autosave_dir_ = expand_map_dir(cfg_.output.map_dir);
+    if (autosave_writer_.joinable()) autosave_writer_.join();
+    auto map = std::make_shared<const strataslam::MapData>(slam_->snapshot(profile_text_));
+    keyframes_at_autosave_ = kfs;
+    autosave_busy_ = true;
+    autosave_writer_ = std::thread([this, map, dir = autosave_dir_, kfs] {
+      try {
+        const auto w = strataslam::write_map(dir, *map);
+        if (w)
+          RCLCPP_INFO(get_logger(), "autosave: %s (%zu keyframes)", dir.c_str(), kfs);
+        else
+          RCLCPP_ERROR(get_logger(), "autosave failed: %s", w.error().message.c_str());
+      } catch (const std::exception& e) {
+        RCLCPP_ERROR(get_logger(), "autosave failed: %s", e.what());
+      }
+      autosave_busy_ = false;
+    });
+  }
+
+  /// `end_of_run`: the run is over (Ctrl+C, the end of a bag), what is still open is decided and
+  /// the map closed (`finalize`). Otherwise (~/save_map during the run) the map as it stands is
+  /// saved and the run goes on untouched (ADR-0101): an open transition stays open.
+  void on_save_map(std::shared_ptr<std_srvs::srv::Trigger::Response> res, bool end_of_run) {
     if (!slam_) {
       res->success = false;
       res->message = "the pipeline has not started yet";
       return;
     }
-    const std::string dir = expand_map_dir(cfg_.output.map_dir);
-    const strataslam::MapData map = slam_->finalize(profile_text_);
+    // The map of the run's end goes where the autosaves went: one folder per run, not a stale
+    // autosave beside it. Never two writers of one folder at once (map_dir without {time}).
+    if (autosave_writer_.joinable()) autosave_writer_.join();
+    const std::string dir =
+        end_of_run && !autosave_dir_.empty() ? autosave_dir_ : expand_map_dir(cfg_.output.map_dir);
+    const strataslam::MapData map =
+        end_of_run ? slam_->finalize(profile_text_) : slam_->snapshot(profile_text_);
+    const size_t undecided = end_of_run ? 0 : slam_->undecided_keyframes();
+    if (undecided > 0)
+      RCLCPP_WARN(get_logger(),
+                  "save_map: %zu keyframe(s) of a floor change still open are not in this map; "
+                  "the map saved at the end of the run will have them",
+                  undecided);
     const auto w = strataslam::write_map(dir, map);
     res->success = static_cast<bool>(w);
     res->message = w ? dir : w.error().message;
     if (w) keyframes_at_last_save_ = slam_->keyframes().size();
+    // The jumps of the robot as published in map (ADR-0137): beside the map, for a scorer.
+    if (w) {
+      std::ofstream jumps(std::filesystem::path(dir) / "output_jumps.csv");
+      jumps << continuity_.csv();
+      if (!jumps)
+        RCLCPP_WARN(get_logger(), "save_map: could not write %s/output_jumps.csv", dir.c_str());
+    }
+    if (end_of_run) {
+      const auto c = continuity_.stats();
+      RCLCPP_INFO(
+          get_logger(),
+          "output continuity: the robot published in %s jumped by up to %.2f m (p99 %.3f m, "
+          "%.1f deg) on a floor and %.2f m (%.2f m vertical) at %zu floor change(s), over "
+          "%zu outputs",
+          cfg_.robot.map_frame.c_str(), c.max_m, c.p99_m, c.max_yaw_deg, c.floor_change_max_m,
+          c.floor_change_max_vertical_m, c.floor_changes, c.outputs);
+    }
     RCLCPP_INFO(
         get_logger(),
         "save_map: %s (%zu keyframes, %zu loop closures accepted, lidar scans received: %zu)",
         res->message.c_str(), slam_->keyframes().size(), slam_->loops().size(), lidar_received_);
-    if (w && cfg_.output.fuse_on_save) fuse_saved_map(dir, map);
+    if (bag_path_.empty()) RCLCPP_INFO(get_logger(), "input: %s", input_summary().c_str());
+    // At the end of a bag, with a viewer drawing the building: its floors as the fusion places
+    // them, so that the viewer ends on the building aligned (the map's files keep the odometry's
+    // placement, ADR-0064; output.fuse_on_save also writes the fusion).
+    const bool fused_view = !bag_path_.empty() && building_view_listens() && map.floors.size() > 1;
+    if ((w && cfg_.output.fuse_on_save) || fused_view)
+      fuse_saved_map(dir, map, /*write=*/w && cfg_.output.fuse_on_save, fused_view);
     if (w) {
       std_msgs::msg::String saved;
       saved.data = dir;
@@ -1789,16 +2534,105 @@ class StrataslamNode : public rclcpp::Node {
   /// output.fuse_on_save: the floors fused into one building in `<dir>/fused/`, as `strataslam
   /// fuse` would (ADR-0087). What the fusion could not use is said: a rejected transition or an
   /// ambiguous stacking is where the building it shows may be wrong.
-  void fuse_saved_map(const std::string& dir, const strataslam::MapData& map) {
-    const auto fused = strataslam::fuse_and_write(dir, map);
+  /// With `write`, the fusion also goes to `<dir>/fused/`; with `view`, the building's views
+  /// (markers, top view, cloud, robot) place the floors as it does from then on (view_placement).
+  void fuse_saved_map(const std::string& dir, const strataslam::MapData& map, bool write,
+                      bool view) {
+    const auto fused = write ? strataslam::fuse_and_write(dir, map)
+                             : strataslam::fuse(map, strataslam::FusionOptions());
     if (!fused) {
       RCLCPP_WARN(get_logger(), "save_map: the floors were not fused: %s",
                   fused.error().message.c_str());
       return;
     }
-    RCLCPP_INFO(get_logger(), "save_map: %zu floor(s) fused into %s/fused", map.floors.size(),
-                dir.c_str());
+    if (write)
+      RCLCPP_INFO(get_logger(), "save_map: %zu floor(s) fused into %s/fused", map.floors.size(),
+                  dir.c_str());
     for (const auto& w : fused.value().warnings) RCLCPP_WARN(get_logger(), "fusion: %s", w.c_str());
+    if (!view) return;
+    if (!fused.value().finite()) {
+      RCLCPP_WARN(get_logger(), "the fusion is not finite: the building is shown as placed live");
+      return;
+    }
+    for (const auto& [floor, T] : fused.value().floor_to_map)
+      fused_from_floor_[static_cast<int>(floor)] =
+          gtsam::Pose3(gtsam::Rot3(T.rotation()), T.translation());
+    RCLCPP_INFO(get_logger(),
+                "the building is shown with its %zu floors placed by the fusion (strataslam fuse); "
+                "the TF tree keeps the live placement",
+                fused_from_floor_.size());
+  }
+
+  /// Where the building's views place each floor: as the fusion did at the end of a bag (with a
+  /// viewer), and otherwise live, as the TF tree does (placement_).
+  const std::map<int, gtsam::Pose3>& view_placement() const {
+    return fused_from_floor_.empty() ? placement_.map_from_floor() : fused_from_floor_;
+  }
+
+  /// A viewer listens to the building (its cloud, markers, top view or the robot).
+  bool building_view_listens() const {
+    return owns_map_frame() && (map_cloud_pub_->get_subscription_count() > 0 ||
+                                markers_pub_->get_subscription_count() > 0 ||
+                                top_view_pub_->get_subscription_count() > 0 ||
+                                robot_pub_->get_subscription_count() > 0);
+  }
+
+  /// A viewer listens to any of the node's outputs: the live view (odometry), RViz2 or
+  /// PlotJuggler (the building, the floor state).
+  bool viewer_listens() const {
+    return odom_pub_->get_subscription_count() > 0 || state_pub_->get_subscription_count() > 0 ||
+           cloud_pub_->get_subscription_count() > 0 || building_view_listens();
+  }
+
+  /// The building's top for the views: above every floor's cloud (most of its points, see
+  /// views::high_z) and at least above the highest keyframe; without a cloud, a storey above it.
+  double view_top_z() const {
+    constexpr double kStoreyM = 2.5;
+    if (!paths_top_z_) return cloud_top_z_.value_or(0.0);
+    return std::max(cloud_top_z_.value_or(*paths_top_z_ + kStoreyM), *paths_top_z_ + 0.5);
+  }
+
+  /// A sample of the level line (views::level_line): the robot's height in the map frame, placed
+  /// live; at most twenty times a second (wall clock), and whenever it changes floor.
+  void publish_level(int floor, size_t floors_found, double height, const rclcpp::Time& stamp) {
+    constexpr auto kLevelPeriod = std::chrono::milliseconds(50);
+    if (!owns_map_frame() || level_pub_->get_subscription_count() == 0) return;
+    const auto now = std::chrono::steady_clock::now();
+    floor = std::max(floor, -1);
+    if (level_floor_ && *level_floor_ == floor && now < next_level_) return;
+    next_level_ = now + kLevelPeriod;
+    std::optional<double> baro;
+    if (const auto h = slam_->baro_height()) {
+      if (!baro_offset_) baro_offset_ = height - *h;
+      baro = *h + *baro_offset_;
+    }
+    level_pub_->publish(views::level_line(floor, height, level_floor_, floors_found, baro,
+                                          cfg_.robot.map_frame, stamp));
+    level_floor_ = floor;
+  }
+
+  /// The robot's arrowhead's length for the building travelled so far (views::robot_mark_m).
+  double view_mark_m() const {
+    if (!paths_min_ || !paths_max_) return views::kRobotMarkM;
+    return views::robot_mark_m((*paths_max_ - *paths_min_).maxCoeff());
+  }
+
+  /// The robot's marker (views::robot_markers) where the SLAM last put it: at most ten times a
+  /// second (wall clock), only when someone listens.
+  void publish_robot(bool force) {
+    constexpr auto kRobotPeriod = std::chrono::milliseconds(100);
+    const auto now = std::chrono::steady_clock::now();
+    if (!owns_map_frame() || !last_robot_ || robot_pub_->get_subscription_count() == 0 ||
+        (!force && now < next_robot_))
+      return;
+    const auto placed = view_placement().find(last_robot_->first);
+    if (placed == view_placement().end()) return;
+    next_robot_ = now + kRobotPeriod;
+    const gtsam::Pose3 in_map = placed->second * last_robot_->second;
+    const Eigen::Vector3d forward = in_map.rotation().matrix().col(0);
+    robot_pub_->publish(views::robot_markers(
+        in_map.translation(), Eigen::Vector2d(forward.x(), forward.y()), view_top_z(),
+        cfg_.robot.map_frame, rclcpp::Time(last_stamp_, RCL_ROS_TIME), view_mark_m()));
   }
 
   void on_mark_floor_change(const strataslam_msgs::srv::MarkFloorChange::Request& req,
@@ -1815,7 +2649,12 @@ class StrataslamNode : public rclcpp::Node {
       res.message = "unknown transition type '" + req.transition_type + "'";
       return;
     }
-    slam_->mark_floor_change(type);
+    if (const auto r = slam_->mark_floor_change(type, req.target_floor, req.below); !r) {
+      res.success = false;
+      res.message = r.error().message;
+      res.floor = slam_->floor_status().floor;
+      return;
+    }
     res.success = true;
     res.floor = slam_->floor_status().floor;
     res.message = "floor change recorded";
@@ -1839,10 +2678,9 @@ class StrataslamNode : public rclcpp::Node {
   rclcpp::Subscription<strataslam_msgs::msg::Instance>::SharedPtr instance_sub_;
   bool refused_ = false;
   std::optional<bool> robot_odom_tf_;
-  std::map<int, gtsam::Pose3>
-      map_from_floor_;  ///< T_map_floor of every floor, fixed when it appears
-  std::map<int, gtsam::Pose3> corrected_floor_odom_;  ///< latest T_floor_odom (with the correction)
-  int placed_floor_ = 0;  ///< the latest floor with a placement: where a new floor is placed from
+  strataslam::LiveFloorPlacement placement_;  ///< `map -> floor_<k>` (ADR-0075)
+  strataslam::OutputContinuity continuity_;   ///< the published robot's jumps (ADR-0137)
+  size_t camera_pairs_apart_ = 0;             ///< live colour/depth pairs dropped (ADR-0138)
   bool tf_mode_logged_ = false, odom_conflict_warned_ = false;
   size_t keyframes_at_last_save_ =
       0;  ///< keyframes of the pipeline when the map was last saved  ///< the robot publishes odom
@@ -1874,6 +2712,7 @@ class StrataslamNode : public rclcpp::Node {
   std::deque<strataslam::BaroSample> baro_backlog_;
   std::string camera_frame_, lidar_frame_, imu_frame_;
   std::string camera_frame_pending_, lidar_frame_pending_, imu_frame_pending_;
+  bool imu_seen_ = false;  ///< an IMU message arrived (its frame_id, maybe empty, is pending)
   int last_floor_ = 0, last_state_floor_ = -2;
   bool last_pending_ = false;
   size_t last_num_floors_ = 0, last_kf_count_ = 0, state_counter_ = 0;
@@ -1886,10 +2725,49 @@ class StrataslamNode : public rclcpp::Node {
   rclcpp::Publisher<strataslam_msgs::msg::FloorState>::SharedPtr state_pub_;
   rclcpp::Publisher<sm::PointCloud2>::SharedPtr cloud_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr map_saved_pub_;
+  rclcpp::Publisher<sm::Image>::SharedPtr keypoints_image_pub_, depth_used_pub_;
+  rclcpp::Publisher<strataslam_msgs::msg::Transition>::SharedPtr transition_pub_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr markers_pub_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr robot_pub_;
+  rclcpp::Publisher<sm::PointCloud2>::SharedPtr map_cloud_camera_pub_;
+  rclcpp::Publisher<strataslam_msgs::msg::LevelLine>::SharedPtr level_pub_;
+  rclcpp::Publisher<sm::Imu>::SharedPtr imu_pub_;
+  std::optional<int> level_floor_;  ///< the floor of the last sample of the level line (-1: none)
+  std::optional<double>
+      baro_offset_;  ///< robot height minus barometric height, at its first reading
+  std::chrono::steady_clock::time_point next_level_{};  ///< see publish_level
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr top_view_pub_;
+  /// The floors as the fusion placed them, for the views at the end of a bag (view_placement).
+  std::map<int, gtsam::Pose3> fused_from_floor_;
+  /// Where the robot last was: its floor and its pose in that floor's frame.
+  std::optional<std::pair<int, gtsam::Pose3>> last_robot_;
+  std::chrono::steady_clock::time_point next_robot_{};  ///< see publish_robot
+  std::optional<double> cloud_top_z_;  ///< the building's top in its last cloud (views::high_z)
+  std::optional<double> paths_top_z_;  ///< the highest keyframe, in the map frame
+  std::optional<Eigen::Vector2d> paths_min_, paths_max_;  ///< the keyframes' horizontal extent
+  rclcpp::Publisher<sm::PointCloud2>::SharedPtr map_cloud_pub_;
+  Timestamp last_stamp_ = 0;          ///< data time of the latest state published
+  size_t transitions_published_ = 0;  ///< transitions of the map already sent (publish_transitions)
+  std::chrono::steady_clock::time_point next_markers_{};  ///< see publish_markers
+  std::map<int, views::FloorView> map_views_;  ///< every floor's view cloud (see publish_cloud)
   DepthSub depth_sub_, rgb_sub_;
   InfoSub info_sub_;
   FeatSub feat_sub_;
   std::unique_ptr<message_filters::Synchronizer<FeatPolicy>> feat_sync_;
+  rclcpp::CallbackGroup::SharedPtr ingest_group_;
+  rclcpp::executors::SingleThreadedExecutor::SharedPtr ingest_executor_;
+  std::thread ingest_thread_;
+  std::mutex ingest_mutex_;
+  std::deque<std::pair<Input, std::function<void()>>> ingest_queue_;  ///< guarded by ingest_mutex_
+  std::array<InputStats, kInputs> ingest_stats_{};                    ///< guarded by ingest_mutex_
+  rclcpp::TimerBase::SharedPtr drain_timer_, diagnostics_timer_;
+  rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr odom_watch_sub_;
+  std::vector<SensorTopic> sensor_topics_;         ///< the live sensor topics (match_reliability)
+  std::unordered_set<Timestamp> own_odom_stamps_;  ///< guarded by ingest_mutex_: odom -> base sent
+  std::deque<Timestamp> own_odom_order_;           ///< guarded by ingest_mutex_: the same, in order
+  std::string foreign_odom_child_;                 ///< guarded by ingest_mutex_
+  std::atomic<bool> foreign_odom_tf_{false};
+  rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diagnostics_pub_;
   std::unique_ptr<message_filters::Synchronizer<RgbPolicy>> rgb_sync_;
   rclcpp::Subscription<sm::PointCloud2>::SharedPtr lidar_sub_;
   rclcpp::Subscription<sm::LaserScan>::SharedPtr scan_sub_;
@@ -1906,6 +2784,11 @@ class StrataslamNode : public rclcpp::Node {
   std::optional<Timestamp> first_unodometered_;  ///< first frame without external odometry
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr save_srv_, session_srv_, discard_srv_;
   std::atomic<bool> discard_on_stop_{false};  ///< ~/discard_map: no save when the node stops
+  rclcpp::TimerBase::SharedPtr autosave_timer_;
+  std::string autosave_dir_;  ///< where this run autosaves, named by the first autosave
+  size_t keyframes_at_autosave_ = 0;
+  std::thread autosave_writer_;
+  std::atomic<bool> autosave_busy_{false};
   rclcpp::Service<strataslam_msgs::srv::MarkFloorChange>::SharedPtr mark_srv_;
   rclcpp::TimerBase::SharedPtr cloud_timer_;
 };

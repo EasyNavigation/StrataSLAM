@@ -14,6 +14,7 @@ sensors:
   # A sensor section that is present is enabled unless it says `enabled: false`; an absent one is off.
   camera:
     enabled: true
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     # RealSense D435i with realsense2_camera 4.x, launched with the aligned depth on:
     #   ros2 launch realsense2_camera rs_launch.py camera_namespace:=/ align_depth.enable:=true
     # (the driver's defaults put the topics under /camera/camera/ and leave the aligned depth off). For another RGB-D
@@ -27,6 +28,7 @@ sensors:
     max_features: 1000
   lidar:
     enabled: false
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     # topic: /points  # sensor_msgs/PointCloud2
     # type: 3d  # 3d | 2d (a planar scanner, sensor_msgs/LaserScan: ground robots)
     # min_range: 0.5  # m
@@ -34,6 +36,7 @@ sensors:
     # deskew: auto  # auto | true | false (auto: when the points carry their time)
   imu:
     enabled: false  # an IMU (the robot's or the camera's) bounds the camera's roll and pitch by gravity
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     # topic: /imu  # sensor_msgs/Imu
     # floor_changes: true  # false: the IMU gives gravity only, not elevators (a vibrating robot base)
     # accel_bias: auto  # the accelerometer's offset: auto (measured against the floors a LiDAR sees and applied, ADR-0074) | false | [x, y, z] m/s^2 in the IMU frame (ADR-0072)
@@ -44,12 +47,14 @@ sensors:
     #   gyro_random_walk: 2.0e-5  # rad/s^2/sqrt(Hz)
   barometer:
     enabled: false
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     # topic: /pressure  # sensor_msgs/FluidPressure
     # reference_topic: /pressure_base  # a fixed base station: differential altitude, weather cancelled
     # temperature_k: 288.15
     # settle_time_s: 2.0  # low-pass filter settling time
   external_odometry:
     enabled: true  # false if the robot has no odometry of its own
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     # The wheel odometry: it predicts each camera frame and carries the pose through a tracking loss (a blank wall, a
     # dark room), which then opens no new session. Give a topic or a frame, not both.
     # topic: /odom  # nav_msgs/Odometry
@@ -63,6 +68,8 @@ fusion:
   # colorize_views: 8  # at save, a LiDAR point its keyframe's image missed is coloured from up to this many images
   #   around (0: its own image only); time at save, never the trajectory
   # colorize_image_scale: 1.0  # scale of the keyframes' images kept for that: 0.5 takes a quarter of the memory
+  # colorize_memory_mb: 1024  # memory for those images: over it, an image a newer one repeats goes first,
+  #   then the oldest
   vocabulary: default  # camera loop closures: `default` is the one shipped (TUM RGB-D offices); your own:
   #   `strataslam vocab train`, then its path (relative to this file). A forward camera recognises a place only when
   #   it sees it again facing the same way (docs/user/troubleshooting.md)
@@ -83,6 +90,8 @@ output:
   #   localizer such as AMCL): then only floor_<k> -> strataslam_odom
   # fuse_on_save: false  # true: when the map is saved its floors are also fused into one building
   #   (<map>/fused/, as `strataslam fuse <map>`), which the live view shows in a tab of its own
+  # autosave_period_s: 0  # live runs: the map as it stands is also saved every so many seconds (10 or
+  #   more), so that a crash loses at most that much of the run; 0: never
 
 runtime:
   # seed: 42

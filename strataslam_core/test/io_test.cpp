@@ -2,7 +2,9 @@
 
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <random>
+#include <stdexcept>
 
 #include "strataslam/common/version.hpp"
 #include "strataslam/io/map_io.hpp"
@@ -132,6 +134,151 @@ TEST(MapIo, FullRoundTripIsExact) {
   EXPECT_TRUE(r.value() == original);
 }
 
+namespace {
+/// Hidden directories a write left beside `dir`.
+int leftovers(const fs::path& parent) {
+  int n = 0;
+  for (const auto& e : fs::directory_iterator(parent))
+    n += e.path().filename().string().rfind('.', 0) == 0;
+  return n;
+}
+}  // namespace
+
+// A map saved where another was replaces it whole: none of the other's floors, clouds or fusion
+// stays to be read as part of it (audit ARQ-01), and a file of the user's there is kept.
+TEST(MapIo, ASavedMapReplacesTheOneInItsDirectoryWhole) {
+  TempDir dir;
+  const fs::path map_dir = dir.path() / "map";
+  ASSERT_TRUE(write_map(map_dir.string(), make_map(7)).ok());
+  fs::create_directories(map_dir / "fused");
+  std::ofstream(map_dir / "fused" / "floor_transforms.yaml") << "stale\n";
+  std::ofstream(map_dir / "anchors.yaml") << "anchors: []\n";
+  MapData smaller = make_map(8);
+  smaller.floors.pop_back();
+  smaller.transitions.clear();
+  const auto w = write_map(map_dir.string(), smaller);
+  ASSERT_TRUE(w.ok()) << w.error().message;
+  const auto r = read_map(map_dir.string());
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_TRUE(r.value() == smaller);
+  EXPECT_FALSE(fs::exists(map_dir / "floor_001"));
+  EXPECT_FALSE(fs::exists(map_dir / "fused"));
+  EXPECT_TRUE(fs::exists(map_dir / "anchors.yaml"));
+  EXPECT_EQ(leftovers(dir.path()), 0);
+}
+
+// A write that fails before the new map is in place (a run killed while it writes) leaves the map
+// saved before as it was.
+TEST(MapIo, AMapWhoseWritingFailsLeavesTheOneBefore) {
+  TempDir dir;
+  const fs::path map_dir = dir.path() / "map";
+  const MapData before = make_map(7);
+  ASSERT_TRUE(write_map(map_dir.string(), before).ok());
+  detail::write_map_before_swap = [] { throw std::runtime_error("killed"); };
+  const auto w = write_map(map_dir.string(), make_map(8));
+  detail::write_map_before_swap = nullptr;
+  EXPECT_FALSE(w.ok());
+  const auto r = read_map(map_dir.string());
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_TRUE(r.value() == before);
+  EXPECT_EQ(leftovers(dir.path()), 0);
+  // What a killed run leaves behind is cleared by the next write.
+  fs::create_directories(dir.path() / ".map.writing-1-0" / "floor_000");
+  ASSERT_TRUE(write_map(map_dir.string(), make_map(8)).ok());
+  EXPECT_EQ(leftovers(dir.path()), 0);
+}
+
+// A directory that holds something else is not a map to replace.
+TEST(MapIo, ADirectoryThatHoldsNoMapIsNotOverwritten) {
+  TempDir dir;
+  std::ofstream(dir.path() / "notes.txt") << "mine\n";
+  const auto w = write_map(dir.str(), make_map(7));
+  ASSERT_FALSE(w.ok());
+  EXPECT_NE(w.error().message.find("not a map"), std::string::npos) << w.error().message;
+  EXPECT_TRUE(fs::exists(dir.path() / "notes.txt"));
+  EXPECT_FALSE(fs::exists(dir.path() / "manifest.yaml"));
+}
+
+namespace {
+std::vector<std::string> lines_of(const fs::path& p) {
+  std::ifstream in(p);
+  std::vector<std::string> out;
+  for (std::string l; std::getline(in, l);) out.push_back(l);
+  return out;
+}
+void write_lines(const fs::path& p, const std::vector<std::string>& lines) {
+  std::ofstream out(p);
+  for (const auto& l : lines) out << l << "\n";
+}
+}  // namespace
+
+// A map damaged after it was written (a copy cut short, two saves mixed, an edit) is refused with
+// the file named, not read as a valid map the tools then use (audit ROB-07).
+TEST(MapIo, AMapWhoseFilesDisagreeIsRefused) {
+  const MapData original = make_map(7);
+  const auto damaged = [&](const std::function<void(const fs::path&)>& damage) {
+    TempDir dir;
+    const fs::path m = dir.path() / "map";
+    EXPECT_TRUE(write_map(m.string(), original).ok());
+    damage(m);
+    const auto r = read_map(m.string());
+    return r.ok() ? std::string() : r.error().message;
+  };
+  const fs::path kfs = fs::path("floor_001") / "keyframes.csv";
+  // A row lost: the manifest counts the floor's keyframes.
+  std::string why = damaged([&](const fs::path& m) {
+    auto l = lines_of(m / kfs);
+    l.pop_back();
+    write_lines(m / kfs, l);
+  });
+  EXPECT_NE(why.find("keyframes.csv has 4"), std::string::npos) << why;
+  // A cloud of a keyframe that is not there (left by another map).
+  why = damaged([](const fs::path& m) {
+    fs::copy_file(m / "floor_001" / "clouds" / "100.pcd", m / "floor_001" / "clouds" / "999.pcd");
+  });
+  EXPECT_NE(why.find("999.pcd: keyframe 999 is not in keyframes.csv"), std::string::npos) << why;
+  // A keyframe twice.
+  why = damaged([&](const fs::path& m) {
+    auto l = lines_of(m / kfs);
+    l[2] = l[1];
+    write_lines(m / kfs, l);
+  });
+  EXPECT_NE(why.find("listed twice"), std::string::npos) << why;
+  // A pose that is not a number: x of the first keyframe.
+  why = damaged([&](const fs::path& m) {
+    auto l = lines_of(m / kfs);
+    size_t at = 0;
+    for (int c = 0; c < 3; ++c) at = l[1].find(',', at) + 1;  // id, stamp, session
+    l[1].replace(at, l[1].find(',', at) - at, "nan");
+    write_lines(m / kfs, l);
+  });
+  EXPECT_NE(why.find("not a finite number"), std::string::npos) << why;
+  // A quaternion that is no rotation.
+  why = damaged([&](const fs::path& m) {
+    auto l = lines_of(m / kfs);
+    l[1] = l[1].substr(0, l[1].rfind(',')) + ",3";
+    write_lines(m / kfs, l);
+  });
+  EXPECT_NE(why.find("no unit quaternion"), std::string::npos) << why;
+  // An edge to a keyframe the floor does not have.
+  why = damaged([](const fs::path& m) {
+    const fs::path e = m / "floor_001" / "edges.csv";
+    auto l = lines_of(e);
+    l[1].replace(l[1].find(",100,"), 5, ",777,");
+    write_lines(e, l);
+  });
+  EXPECT_NE(why.find("keyframe 777"), std::string::npos) << why;
+  // A transition's height that is not a number.
+  why = damaged([](const fs::path& m) {
+    std::ifstream in(m / "transitions.yaml");
+    std::string t((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const size_t at = t.find("delta_z: ");
+    t.replace(at + 9, t.find('\n', at) - at - 9, ".nan");
+    std::ofstream(m / "transitions.yaml") << t;
+  });
+  EXPECT_NE(why.find("finite"), std::string::npos) << why;
+}
+
 TEST(MapIo, LayoutMatchesSpec) {
   TempDir dir;
   ASSERT_TRUE(write_map(dir.str(), make_map(1)).ok());
@@ -160,6 +307,26 @@ TEST(MapIo, MapsSavedBeforeTheRenameStillLoad) {
   const auto r = read_map(dir.str());
   ASSERT_TRUE(r.ok()) << r.error().message;
   EXPECT_TRUE(r.value() == original);
+}
+
+// The calibration the run used goes with the map (ADR-0102, audit FUS-12), and comes back; a map
+// without it, from before, reads with none; saved again without one, the old file goes.
+TEST(MapIo, TheCalibrationTheRunUsedIsSavedWithTheMap) {
+  TempDir dir;
+  MapData original = make_map(2);
+  original.calibration_yaml = "extrinsics:\n  base_imu: {xyz: [0, 0, 0.2], rpy_deg: [0, 0, 90]}\n";
+  ASSERT_TRUE(write_map(dir.str(), original).ok());
+  EXPECT_TRUE(fs::exists(dir.path() / "calibration.yaml"));
+  const auto r = read_map(dir.str());
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_EQ(r.value().calibration_yaml, original.calibration_yaml);
+  EXPECT_TRUE(r.value() == original);
+  original.calibration_yaml.clear();
+  ASSERT_TRUE(write_map(dir.str(), original).ok());
+  EXPECT_FALSE(fs::exists(dir.path() / "calibration.yaml"));
+  const auto old = read_map(dir.str());
+  ASSERT_TRUE(old.ok()) << old.error().message;
+  EXPECT_TRUE(old.value().calibration_yaml.empty());
 }
 
 TEST(MapIo, KeyframeCloudsWithoutAFrameAreThoseOfOlderMapsInTheSensorFrame) {
@@ -427,4 +594,33 @@ TEST(MapIo, DepthCloudsAreKeptBesideTheKeyframeClouds) {
   ASSERT_TRUE(r.ok()) << r.error().message;
   EXPECT_TRUE(r.value() == m);
   EXPECT_EQ(r.value().floors[0].depth_clouds.at(0).colors.size(), 300u);
+}
+
+// ADR-0135: the scans anchored on a keyframe instead of added keep the trajectory whole. Written
+// only when there are any; one anchored on a keyframe the floor does not have is an error.
+TEST(MapIo, TheRouteDrivenAgainIsSavedBesideTheKeyframes) {
+  TempDir dir;
+  MapData m = make_map(5);
+  ASSERT_TRUE(write_map(dir.str() + "/without", m).ok());
+  EXPECT_FALSE(fs::exists(dir.path() / "without" / "floor_000" / "revisits.csv"));
+  const KeyframeId anchor = m.floors[0].keyframes.front().id;
+  RevisitRecord r;
+  r.stamp_ns = 1'234'567'890'123LL;
+  r.anchor = anchor;
+  r.t = Eigen::Vector3d(1.25, -0.5, 0.123456789012);
+  r.q = Eigen::Quaterniond(Eigen::AngleAxisd(0.3, Eigen::Vector3d::UnitZ()));
+  m.floors[0].revisits = {r, r};
+  m.floors[0].revisits[1].stamp_ns += 100'000'000;
+  ASSERT_TRUE(write_map(dir.str() + "/with", m).ok());
+  EXPECT_TRUE(fs::exists(dir.path() / "with" / "floor_000" / "revisits.csv"));
+  const auto back = read_map(dir.str() + "/with");
+  ASSERT_TRUE(back.ok()) << back.error().message;
+  EXPECT_TRUE(back.value() == m);
+  m.floors[0].revisits[1].anchor = 999'999;
+  ASSERT_TRUE(write_map(dir.str() + "/unknown", m).ok());
+  const auto bad = read_map(dir.str() + "/unknown");
+  ASSERT_FALSE(bad.ok());
+  EXPECT_NE(bad.error().message.find("revisits.csv: keyframe 999999 is not in keyframes.csv"),
+            std::string::npos)
+      << bad.error().message;
 }

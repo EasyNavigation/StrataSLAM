@@ -55,6 +55,18 @@ METRICS: dict[str, list[tuple[str, bool]]] = {
             ("cross_floor_candidates", True)],
 }
 
+# Measured in every scenario (ADR-0099): loops far from the true relative pose, and how far the robot
+# published in map jumps without moving (ADR-0137); and, with more than one floor, where the live map places
+# its floors against the building and the jump where the floor changes.
+COMMON = [("false_loops", True), ("loop_err_worst_m", True), ("output_jump_max_m", True), ("output_jump_p99_m", True)]
+MULTIFLOOR = [("placement_err_m", True), ("placement_rot_deg", True), ("placement_height_err_m", True),
+              ("output_floor_change_jump_m", True)]
+SINGLE_FLOOR = {"S01", "S02", "S10", "S12", "S14"}
+
+
+def metrics_of(scenario: str) -> list[tuple[str, bool]]:
+    return METRICS.get(scenario, []) + COMMON + ([] if scenario in SINGLE_FLOOR else MULTIFLOOR)
+
 
 def parse_seeds(text: str) -> list[int]:
     seeds: list[int] = []
@@ -86,7 +98,7 @@ def table(rows: list[dict[str, object]]) -> str:
         rs = by[s]
         passed = sum(1 for r in rs if r["passed"])
         first = True
-        for metric, worst_is_max in METRICS.get(s, []):
+        for metric, worst_is_max in metrics_of(s):
             v = [float(r["values"][metric]) for r in rs if metric in r["values"]]  # type: ignore[index, operator]
             v = [x for x in v if math.isfinite(x)]
             if not v:

@@ -198,6 +198,50 @@ bool same_hill(const Search& s, const Peak& x, const Peak& y) {
   return false;
 }
 
+/// How far the translations of `p`'s heading that score as well as it, and join it, spread: the
+/// standard deviation (m) along their longest axis. A peak's are the cells around it; two straight
+/// walls slide along each other, and their translations score alike for as long as the shorter
+/// stretch fits in the longer (audit MAT-04: a corridor's 40 m of them, one taken as the answer).
+/// Only the translations `keep` allows count (those a prior allows).
+template <class Keep>
+double ridge_sd(const Search& s, const Peak& p, Keep keep) {
+  if (p.slice < 0) return 0.0;
+  constexpr double kAsWell = 0.95;  // of the peak's score
+  const Slice& sl = s.slices[static_cast<size_t>(p.slice)];
+  const cv::Mat& r = sl.resp;
+  const float level = static_cast<float>(kAsWell * p.score);
+  cv::Mat seen = cv::Mat::zeros(r.size(), CV_8U);
+  std::vector<cv::Point> todo{{p.u, p.v}};
+  seen.at<uchar>(p.v, p.u) = 1;
+  double n = 0;
+  Eigen::Vector2d sum = Eigen::Vector2d::Zero();
+  Eigen::Matrix2d sq = Eigen::Matrix2d::Zero();
+  while (!todo.empty()) {
+    const cv::Point q = todo.back();
+    todo.pop_back();
+    const Eigen::Vector2d x =
+        s.a_origin + Eigen::Vector2d((sl.x0 + q.x) * s.cell, (sl.y0 + q.y) * s.cell) - sl.b_origin;
+    if (keep(x)) {
+      n += 1;
+      sum += x;
+      sq += x * x.transpose();
+    }
+    for (int dv = -1; dv <= 1; ++dv)
+      for (int du = -1; du <= 1; ++du) {
+        const int u = q.x + du, v = q.y + dv;
+        if (u < 0 || v < 0 || u >= r.cols || v >= r.rows) continue;
+        if (seen.at<uchar>(v, u) || r.at<float>(v, u) < level) continue;
+        seen.at<uchar>(v, u) = 1;
+        todo.push_back({u, v});
+      }
+  }
+  if (n < 2) return 0.0;
+  const Eigen::Vector2d mean = sum / n;
+  const Eigen::Matrix2d cov = sq / n - mean * mean.transpose();
+  return std::sqrt(
+      std::max(0.0, Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d>(cov).eigenvalues()(1)));
+}
+
 }  // namespace
 
 std::optional<StackingMatch> match_floor_structure(const PointCloud& a_cloud,
@@ -276,10 +320,23 @@ std::optional<StackingMatch> match_floor_structure(const PointCloud& a_cloud,
     (allowed ? runner : ruled_out) = c->score;
     if (runner > 0 && (!prior_decides || ruled_out > 0)) break;
   }
-  const bool ambiguous = runner > 0 && best.score < o.peak_ratio * runner;
+  bool ambiguous = runner > 0 && best.score < o.peak_ratio * runner;
   if (ambiguous && !o.allow_ambiguous)
     return fail("ambiguous: best score " + std::to_string(best.score) + " against " +
                 std::to_string(runner) + " at another pose");
+  // A ridge rather than a peak: the structure scores as well slid farther than exclusion_m (a
+  // uniform ridge of length L spreads L / sqrt(12)), along a direction it does not observe.
+  const double ridge = std::sqrt(12.0) * ridge_sd(coarse, best, [&](const Eigen::Vector2d& t) {
+                         Peak c = best;
+                         c.t = t;
+                         return !prior_decides || within_prior(c);
+                       });
+  if (ridge > o.exclusion_m) {
+    ambiguous = true;
+    if (!o.allow_ambiguous)
+      return fail("ambiguous: the structure fits as well slid " + std::to_string(ridge) +
+                  " m along itself");
+  }
   // Refinement on a finer raster around the coarse optimum.
   const double fine = o.cell * 0.5;
   Search refined =

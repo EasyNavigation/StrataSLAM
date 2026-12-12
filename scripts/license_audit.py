@@ -40,7 +40,7 @@ FORBIDDEN_PATTERNS = re.compile(r"\b(A?GPL|non-?commercial|CC-BY-NC|proprietary)
 SKIP_DIRS = {".git", "build", "install", "log", "__pycache__", ".venv", "node_modules"}
 # Dependencies that are part of the project itself or of the ROS 2 toolchain, not third party.
 IGNORED_PREFIXES = ("strataslam_", "ament_", "rclcpp", "rclpy", "rcl_interfaces", "std_", "sensor_msgs", "nav_msgs",
-                    "geometry_msgs", "tf2", "message_filters", "launch", "rosbag2", "rosidl",
+                    "geometry_msgs", "visualization_msgs", "diagnostic_msgs", "tf2", "message_filters", "launch", "rosbag2", "rosidl",
                     "builtin_interfaces", "cmake", "python_cmake_module", "ros2bag", "ament")  # ROS 2 platform packages
 
 # Compiler/OS runtime pieces, not distributed third-party code (OpenMP = libgomp, GPL + runtime exception).
@@ -59,6 +59,7 @@ class Entry:
     ids: set[str]
     license: str
     status: str
+    source: str = ""
 
 
 def parse_registry(path: Path) -> list[Entry]:
@@ -73,7 +74,7 @@ def parse_registry(path: Path) -> list[Entry]:
         cells = [c.strip() for c in row.strip().strip("|").split("|")]
         rec = dict(zip(header, cells))
         entries.append(Entry(rec["name"], {i.strip() for i in rec["ids"].split(",") if i.strip()},
-                             rec["license"], rec["status"].lower()))
+                             rec["license"], rec["status"].lower(), rec.get("source", "").lower()))
     return entries
 
 
@@ -179,6 +180,9 @@ def ldd_problems(entries: list[Entry], libs: set[str]) -> list[str]:
         if not any(fnmatch.fnmatch(lib, i) for e in entries for i in e.ids):
             problems.append(f"unregistered linked library '{lib}'")
     for e in entries:
+        # A Python package another one installs (`pip`) is imported, never loaded by the built libraries.
+        if e.status == "transitive" and e.source == "pip":
+            continue
         if e.status == "transitive" and not any(fnmatch.fnmatch(lib, i) for lib in libs for i in e.ids):
             problems.append(f"{e.name}: marked transitive but not loaded by the checked artifacts")
     return problems

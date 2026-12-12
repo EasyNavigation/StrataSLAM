@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <iostream>
 #include <optional>
 #include <random>
 
@@ -629,7 +630,33 @@ RgbdFrame camera_view(double x, double y, double heading, Timestamp stamp) {
 /// of the sweeps (they come first, as on the TIAGo), or with `lag_steps` > 0 that many sweeps
 /// behind, each image arriving with the sweep it lags (a ZED's 130-150 ms of latency). Returns the
 /// saved map.
-MapData planar_run(int views, double image_scale, PointCloud* live = nullptr, int lag_steps = 0) {
+/// The frame at `n` times its size in each direction (each pixel n x n times), the intrinsics to
+/// match.
+RgbdFrame upscaled(const RgbdFrame& f, int n) {
+  if (n <= 1) return f;
+  RgbdFrame o;
+  o.stamp = f.stamp;
+  o.K = f.K;
+  o.K.width = o.rgb.width = o.depth.width = f.K.width * n;
+  o.K.height = o.rgb.height = o.depth.height = f.K.height * n;
+  o.K.fx = f.K.fx * n;
+  o.K.fy = f.K.fy * n;
+  o.K.cx = (f.K.cx + 0.5) * n - 0.5;
+  o.K.cy = (f.K.cy + 0.5) * n - 0.5;
+  o.rgb.data.resize(static_cast<size_t>(o.K.width) * o.K.height * 3);
+  o.depth.meters.resize(static_cast<size_t>(o.K.width) * o.K.height);
+  for (int v = 0; v < o.K.height; ++v)
+    for (int u = 0; u < o.K.width; ++u) {
+      const size_t i = static_cast<size_t>(v) * o.K.width + u,
+                   j = static_cast<size_t>(v / n) * f.K.width + u / n;
+      o.depth.meters[i] = f.depth.meters[j];
+      for (int c = 0; c < 3; ++c) o.rgb.data[3 * i + c] = f.rgb.data[3 * j + c];
+    }
+  return o;
+}
+
+MapData planar_run(int views, double image_scale, PointCloud* live = nullptr, int lag_steps = 0,
+                   int memory_mb = 1024, int upscale = 1) {
   Config cfg;
   cfg.robot.platform = Platform::Ground;
   cfg.sensors.lidar.enabled = true;
@@ -641,6 +668,7 @@ MapData planar_run(int views, double image_scale, PointCloud* live = nullptr, in
   cfg.fusion.colorize_cloud = true;
   cfg.fusion.colorize_views = views;
   cfg.fusion.colorize_image_scale = image_scale;
+  cfg.fusion.colorize_memory_mb = memory_mb;
   cfg.multifloor.mode = LevelMode::Planar;
   Extrinsics ext;
   ext.T_base_lidar = gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0, 0, kScannerHeight));
@@ -662,9 +690,9 @@ MapData planar_run(int views, double image_scale, PointCloud* live = nullptr, in
     }
     const Timestamp t = 1'000'000'000LL + k * 100'000'000LL;
     if (lag_steps == 0) {
-      slam.add_rgbd(camera_view(x, y, th, t + 40'000'000LL));
+      slam.add_rgbd(upscaled(camera_view(x, y, th, t + 40'000'000LL), upscale));
     } else {
-      late.push_back(camera_view(x, y, th, t));
+      late.push_back(upscaled(camera_view(x, y, th, t), upscale));
       if (late.size() > static_cast<size_t>(lag_steps)) {
         slam.add_rgbd(late.front());
         late.pop_front();
@@ -868,4 +896,292 @@ TEST(LidarFrontend, TheWheelsVetoADegradedRegistrationNotAGoodOne) {
   ASSERT_TRUE(g.valid);
   EXPECT_EQ(g.quality.state, TrackingState::Good);
   EXPECT_NEAR(g.T_odom_base.translation().y(), 0.0, 0.02) << "good: the LiDAR's";
+}
+
+// ---------------- LiDAR loop acceptance (ADR-0057) ----------------
+
+TEST(LidarLoop, AcceptanceNeedsFitnessGeometryAndAResidualWithinItsBound) {
+  SystemTuning t;  // fitness 0.55, residual 0.12 m, or 4 x the scan's own reference residual
+  TrackingQuality good;
+  good.fitness = 0.8;
+  int asked = 0;
+  const auto ref = [&](std::optional<double> r) {
+    return [&asked, r]() -> std::optional<double> {
+      ++asked;
+      return r;
+    };
+  };
+  EXPECT_TRUE(lidar_loop_accepted(good, 0.05, t, ref(std::nullopt)));
+  EXPECT_EQ(asked, 0);  // within the fixed bound: no reference registration
+  TrackingQuality thin = good;
+  thin.fitness = 0.5;
+  EXPECT_FALSE(lidar_loop_accepted(thin, 0.05, t, ref(0.1)));
+  TrackingQuality degraded = good;
+  degraded.state = TrackingState::Degraded;  // a corridor slides along itself
+  EXPECT_FALSE(lidar_loop_accepted(degraded, 0.05, t, ref(0.1)));
+  // Above the fixed bound: the scan's own residual decides; without one, rejected.
+  EXPECT_FALSE(lidar_loop_accepted(good, 0.2, t, ref(std::nullopt)));
+  EXPECT_TRUE(lidar_loop_accepted(good, 0.2, t, ref(0.06)));   // 0.2 <= 4 x 0.06
+  EXPECT_FALSE(lidar_loop_accepted(good, 0.3, t, ref(0.06)));  // 0.3 > 0.24
+  EXPECT_FALSE(lidar_loop_accepted(good, 0.2, t, ref(0.02)));  // 4 x ref below the fixed bound
+  EXPECT_FALSE(lidar_loop_accepted(good, 0.2, t, {}));
+}
+
+// The registrations a loop candidate leads to: the same room seen again is accepted; a different
+// place, or a corridor (it fits slid along itself), is not.
+TEST(LidarLoop, ARevisitIsAcceptedADifferentPlaceOrACorridorIsNot) {
+  LidarFrontendConfig cfg;
+  cfg.scan_voxel = 0.15;
+  cfg.max_correspondence = 1.0;
+  const SystemTuning t;
+  const auto none = [] { return std::optional<double>(); };
+  const auto again = sample_room({-4, -3, 0}, {4, 3, 3}, 60, 5,
+                                 {{{1, 0.5, 0}, {2, 1.5, 1.2}},
+                                  {{-3, -2, 0}, {-2.2, -1.2, 2.0}},
+                                  {{-1, 1.8, 0}, {0.2, 2.6, 0.7}}});
+  const gtsam::Pose3 moved(gtsam::Rot3::Yaw(0.2), Vector3d(0.4, -0.3, 0));
+  const auto revisit = LidarFrontend::register_clouds(
+      room(), transform_points(again, moved.inverse().matrix()), gtsam::Pose3(), cfg);
+  EXPECT_TRUE(lidar_loop_accepted(revisit.quality, revisit.mean_error, t, none));
+  // Another room of the same size with its furniture elsewhere.
+  const auto other = sample_room({-4, -3, 0}, {4, 3, 3}, 60, 6,
+                                 {{{-2, 0.5, 0}, {-0.5, 2.5, 1.5}},
+                                  {{2, -2.5, 0}, {3.5, -0.5, 2.2}},
+                                  {{0.5, 1.0, 0}, {1.5, 2.8, 0.9}}});
+  const auto different = LidarFrontend::register_clouds(room(), other, gtsam::Pose3(), cfg);
+  EXPECT_FALSE(lidar_loop_accepted(different.quality, different.mean_error, t, none))
+      << "fitness " << different.quality.fitness << " residual " << different.mean_error;
+  const auto corridor = sample_room({-20, -1, 0}, {20, 1, 2.5}, 60, 3);
+  const auto slid = transform_points(sample_room({-20, -1, 0}, {20, 1, 2.5}, 60, 4),
+                                     gtsam::Pose3(gtsam::Rot3(), Vector3d(-3, 0, 0)).matrix());
+  const auto along = LidarFrontend::register_clouds(corridor, slid, gtsam::Pose3(), cfg);
+  EXPECT_FALSE(lidar_loop_accepted(along.quality, along.mean_error, t, none));
+}
+
+// ---------------- deskew ----------------
+
+namespace {
+
+/// Error (m) of the pose the frontend gives the last of `n` sweeps of a room, taken by a spinning
+/// LiDAR moving at 2 m/s and turning at 0.6 rad/s: each point is measured when the beam passes its
+/// azimuth during the 0.1 s sweep, the wheels' odometry reports the pose at each sweep's start. The
+/// first sweep is one instant (nothing to deskew it with yet).
+double error_after_moving_sweeps(bool deskew, int n = 8) {
+  LidarFrontendConfig cfg;
+  cfg.deskew = deskew;
+  LidarFrontend fe{cfg};
+  const auto world = room();
+  gtsam::Vector6 xi;
+  xi << 0, 0, 0.6, 2.0, 0, 0;  // body twist: rotation, then translation (rad/s, m/s)
+  const auto pose_at = [&](double t) { return gtsam::Pose3::Expmap(xi * t); };
+  constexpr double kSweep = 0.1;
+  FrontendResult r;
+  double t0 = 0;
+  for (int k = 0; k < n; ++k) {
+    t0 = k * kSweep;
+    LidarScan scan;
+    SensorFrame f;
+    f.lidar = &scan;
+    scan.stamp = f.stamp = 1'000'000'000LL + static_cast<Timestamp>(k) * 100'000'000LL;
+    for (const auto& pw : world) {
+      const Vector3d w = pw.cast<double>();
+      const Vector3d at_start = pose_at(t0).transformTo(w);
+      const double tau =
+          k == 0 ? 0.0 : (std::atan2(at_start.y(), at_start.x()) + M_PI) / (2 * M_PI) * kSweep;
+      scan.points.push_back(pose_at(t0 + tau).transformTo(w).cast<float>());
+      if (k > 0) scan.time_offsets_s.push_back(static_cast<float>(tau));
+    }
+    const OdomMeasurement o{f.stamp, pose_at(t0)};
+    f.odom = &o;
+    r = fe.process(f);
+    EXPECT_TRUE(r.valid) << k;
+  }
+  return (r.T_odom_base.translation() - pose_at(t0).translation()).norm();
+}
+
+}  // namespace
+
+TEST(LidarFrontend, ASweepTakenInMotionIsDeskewedToItsStart) {
+  const double on = error_after_moving_sweeps(true);
+  const double off = error_after_moving_sweeps(false);
+  EXPECT_LT(on, 0.01);
+  EXPECT_GT(off, 5 * on);
+  std::cout << "deskew on " << on << " m, off " << off << " m\n";
+}
+
+namespace {
+
+/// A stairwell shaft 12 m tall: with `ends`, its floor and ceiling in view; else its walls and a
+/// box on one of them, the vertical held by the box's top alone.
+std::vector<Vector3f> shaft(bool ends) {
+  auto pts =
+      sample_room({-1.5, -1.2, -6}, {1.5, 1.2, 6}, 60, 11, {{{0.5, -1.0, 0.6}, {1.5, 1.0, 0.9}}});
+  if (!ends)
+    pts.erase(std::remove_if(pts.begin(), pts.end(),
+                             [](const Vector3f& p) { return std::abs(p.z()) > 5.9F; }),
+              pts.end());
+  return pts;
+}
+
+/// The height the frontend gives a sensor going up the shaft at 0.5 m/s, 0.05 m a scan: ten scans
+/// with the ledges in view, then five with the walls and the small box alone, which the scans show
+/// where they were at the tenth (a registration weak along the vertical stopped there).
+/// `vertical_accel`: the IMU's (0: the climb goes on), or none.
+double height_after_a_weak_stretch(std::optional<double> vertical_accel, TrackingState* state,
+                                   double carry_s = 3.0) {
+  LidarFrontendConfig cfg;
+  cfg.vertical_facing = 100;  // the shaft's ends: 140 points face the vertical, its box 20
+  cfg.imu_vertical_carry_s = carry_s;
+  LidarFrontend fe{cfg};
+  LidarScan scan;
+  SensorFrame f;
+  f.lidar = &scan;
+  f.vertical_accel = vertical_accel;
+  const auto good = shaft(true), weak = shaft(false);
+  FrontendResult r;
+  for (int i = 0; i < 15; ++i) {
+    const double z = 0.05 * std::min(i, 9);
+    scan.points = transform_points(i < 10 ? good : weak,
+                                   gtsam::Pose3(gtsam::Rot3(), Vector3d(0, 0, -z)).matrix());
+    scan.stamp = f.stamp = 1'000'000'000LL + i * 100'000'000LL;
+    r = fe.process(f);
+    EXPECT_TRUE(r.valid);
+  }
+  *state = r.quality.state;
+  return r.T_odom_base.z();
+}
+
+}  // namespace
+
+// ORQ-02 (ADR-0132): on a stair landing the registration, weak along the vertical, slid 1 m in 20
+// scans, each step within ADR-0061's bound. With the IMU's vertical acceleration, a scan that does
+// not observe the vertical takes the height of the scans that did, carried by the accelerometer.
+TEST(LidarFrontend, AWeakVerticalTakesItsHeightFromTheImu) {
+  TrackingState state;
+  const double free = height_after_a_weak_stretch(std::nullopt, &state);
+  ASSERT_EQ(state, TrackingState::Degraded);
+  ASSERT_NEAR(free, 0.45, 0.05);  // without the IMU the registration's stop stands (0.42)
+  const double held = height_after_a_weak_stretch(0.0, &state);
+  EXPECT_NEAR(held, 0.70, 0.03);  // the IMU says the climb went on
+}
+
+// Past `imu_vertical_carry_s` after the last scan that observed the vertical, the height is the
+// registration's again: an accelerometer offset grows quadratically with time.
+TEST(LidarFrontend, PastTheCarryTheHeightIsTheRegistrationsAgain) {
+  TrackingState state;
+  const double free = height_after_a_weak_stretch(std::nullopt, &state);
+  const double back = height_after_a_weak_stretch(0.0, &state, 0.25);
+  EXPECT_NEAR(back, free, 0.05);
+}
+
+// In an elevator cabin the scan barely observes the vertical and the IMU feels the ride: the
+// registration's height drifted 0.1 to 0.3 m over a ride, and the next floor was placed that much
+// off. The cabin moves with the base: its height is held (ADR-0132), its horizontal motion is the
+// registration's.
+TEST(LidarFrontend, InACabinThatDoesNotObserveTheVerticalTheHeightIsHeld) {
+  // Its floor and ceiling within the minimum range: the walls, a handrail and a light's top.
+  std::vector<Vector3f> walls =
+      sample_room({-0.8, -0.7, -1.2}, {0.8, 0.7, 1.2}, 400, 3,
+                  {{{0.7, -0.5, -0.3}, {0.8, 0.5, -0.25}}, {{-0.5, -0.4, 0.9}, {0.5, 0.4, 1.0}}});
+  walls.erase(std::remove_if(walls.begin(), walls.end(),
+                             [](const Vector3f& p) { return std::abs(p.z()) > 1.15f; }),
+              walls.end());
+  const gtsam::Pose3 moved(gtsam::Rot3(), gtsam::Point3(0.1, 0.0, 0.1));
+  const auto after = [&](bool hold) {
+    LidarFrontendConfig c;
+    c.scan_voxel = 0.2;       // a cabin's walls alone
+    c.min_facing_points = 5;  // the light holds the vertical, registered
+    c.confined_holds_height = hold;
+    LidarFrontend fe{c};
+    LidarScan scan;
+    SensorFrame f;
+    f.lidar = &scan;
+    scan.points = walls;
+    scan.stamp = f.stamp = 1'000'000'000LL;
+    EXPECT_TRUE(fe.process(f).valid);
+    scan.points = transform_points(walls, moved.inverse().matrix());
+    scan.stamp = f.stamp = 1'100'000'000LL;
+    f.gyro_delta = gtsam::Rot3();  // in a cabin the rotation is the gyroscope's
+    const FrontendResult r = fe.process(f);
+    EXPECT_TRUE(r.valid);
+    EXPECT_TRUE(r.confined);
+    return r.T_odom_base;
+  };
+  const gtsam::Pose3 free = after(false);
+  ASSERT_NEAR(free.z(), 0.1, 0.03);  // without the hold the registration's rise stands
+  const gtsam::Pose3 held = after(true);
+  EXPECT_NEAR(held.z(), 0.0, 1e-6);
+  EXPECT_NEAR(held.x(), free.x(), 1e-6);
+  EXPECT_NEAR(held.y(), free.y(), 1e-6);
+}
+
+namespace {
+
+/// The base pose the frontend gives to a second scan of `scene`, the first taken from `first` and
+/// the second from `second` (world poses of the sensor = base), with `ground_contact` on or off.
+gtsam::Pose3 second_pose(const std::vector<Vector3f>& scene, const gtsam::Pose3& first,
+                         const gtsam::Pose3& second, bool ground_contact) {
+  LidarFrontendConfig c;
+  c.ground_contact = ground_contact;
+  c.min_facing_points = 5;  // the shaft's box: its top alone holds the vertical, registered
+  LidarFrontend fe{c};
+  fe.reset(first);
+  LidarScan scan;
+  SensorFrame f;
+  f.lidar = &scan;
+  scan.points = transform_points(scene, first.inverse().matrix());
+  scan.stamp = f.stamp = 1'000'000'000LL;
+  EXPECT_TRUE(fe.process(f).valid);
+  scan.points = transform_points(scene, second.inverse().matrix());
+  scan.stamp = f.stamp = 1'100'000'000LL;
+  const FrontendResult r = fe.process(f);
+  EXPECT_TRUE(r.valid);
+  return r.T_odom_base;
+}
+
+}  // namespace
+
+// A ground robot's wheels do not move its base along the base's own z axis (ORQ-02, ADR-0131): in
+// an elevator cabin, with the vertical barely observed, a registration called Good put a standing
+// Summit 0.48 m and then 0.60 m higher in one scan each. Here the scans of a shaft, its floor out
+// of view, say the sensor rose 0.2 m.
+TEST(LidarFrontend, AGroundRobotsBaseDoesNotRiseAlongItsOwnAxis) {
+  const gtsam::Pose3 risen(gtsam::Rot3(), gtsam::Point3(0.1, 0.0, 0.2));
+  const gtsam::Pose3 free = second_pose(shaft(false), gtsam::Pose3(), risen, false);
+  ASSERT_NEAR(free.z(), 0.2, 0.05);  // without the rule the registration's rise stands
+  const gtsam::Pose3 held = second_pose(shaft(false), gtsam::Pose3(), risen, true);
+  EXPECT_NEAR(held.z(), 0.0, 1e-3);
+  EXPECT_NEAR(held.x(), free.x(), 1e-3);
+  EXPECT_NEAR(held.y(), free.y(), 1e-3);
+}
+
+// On a ramp the base is tilted and its height follows its forward motion: 0.3 m up a 5 deg slope
+// rises 0.026 m, with the rule as without it.
+TEST(LidarFrontend, AGroundRobotOnARampClimbsWithItsForwardMotion) {
+  const gtsam::Rot3 up_slope = gtsam::Rot3::Pitch(-5.0 * M_PI / 180.0);  // nose up
+  const gtsam::Pose3 first(up_slope, gtsam::Point3(0.0, 0.0, 0.5));
+  const gtsam::Pose3 second = first * gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0.3, 0.0, 0.0));
+  const gtsam::Pose3 held = second_pose(shaft(false), first, second, true);
+  EXPECT_NEAR(held.z() - first.z(), 0.3 * std::sin(5.0 * M_PI / 180.0), 0.005);
+  EXPECT_NEAR(held.translation().x() - first.x(), 0.3 * std::cos(5.0 * M_PI / 180.0), 0.01);
+}
+
+// With its floor in view the registration's height stands: it is what corrects the height a tilt
+// a degree off adds as the robot drives (in a recorded run, 1.7 m in 43 s with the rule on every
+// scan, and a level that was not there).
+TEST(LidarFrontend, AGroundRobotSeeingItsFloorKeepsTheRegistrationsHeight) {
+  const gtsam::Pose3 risen(gtsam::Rot3(), gtsam::Point3(0.1, 0.0, 0.05));
+  const gtsam::Pose3 held = second_pose(room(), gtsam::Pose3(), risen, true);
+  EXPECT_NEAR(held.z(), 0.05, 0.01);
+}
+
+TEST(PlanarScanWithCamera, TheImagesKeptForColouringStayWithinTheirMemory) {
+  // 640x480 images, 2.2 MB each: within 1024 MB all are kept and colour as at 64x48; within 1 MB
+  // none is (each alone is over it), and the map has its own images' colours only (ADR-0134).
+  // Before, the budget did not exist and every image was kept.
+  const double own = coloured_share(planar_run(0, 1.0, nullptr, 0, 1024, 10).floors[0].clouds);
+  const double kept = coloured_share(planar_run(8, 1.0, nullptr, 0, 1024, 10).floors[0].clouds);
+  const double none = coloured_share(planar_run(8, 1.0, nullptr, 0, 1, 10).floors[0].clouds);
+  EXPECT_GT(kept, own + 0.05);
+  EXPECT_DOUBLE_EQ(none, own);
 }

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
@@ -123,6 +124,56 @@ double surface(double x) {
   return -kDrop;
 }
 
+/// A corridor along x, 3 m wide and high, closed at x = -112 and 2, whose bays repeat every 30 m
+/// from -100 to -10: the same fins at the same places of each (offices along a corridor). A scan
+/// anywhere between -88 and -22 looks the same 30 m along.
+std::vector<Vector3d> corridor_of_like_bays() {
+  std::vector<Vector3d> w;
+  std::mt19937 rng(5);
+  constexpr double a = -112, b = 2;
+  face(w, rng, {a, -1.5, 0}, {b - a, 0, 0}, {0, 3, 0}, kDensity);  // floor
+  face(w, rng, {a, -1.5, 3}, {b - a, 0, 0}, {0, 3, 0}, kDensity);  // ceiling
+  face(w, rng, {a, -1.5, 0}, {b - a, 0, 0}, {0, 0, 3}, kDensity);  // walls
+  face(w, rng, {a, 1.5, 0}, {b - a, 0, 0}, {0, 0, 3}, kDensity);
+  face(w, rng, {a, -1.5, 0}, {0, 3, 0}, {0, 0, 3}, kDensity);  // ends
+  face(w, rng, {b, -1.5, 0}, {0, 3, 0}, {0, 0, 3}, kDensity);
+  // Fins out of the walls (door frames, columns), at no regular spacing within a bay.
+  struct Fin {
+    double x, side, depth;  // `side` +-1: the wall it stands out of
+  };
+  const std::vector<Fin> bay{{1, -1, 0.9},  {2, 1, 0.8},    {4, 1, 1.1},    {5.5, -1, 0.6},
+                             {9, 1, 0.5},   {11, -1, 1.0},  {13.5, 1, 1.2}, {16.5, 1, 0.7},
+                             {19, -1, 0.5}, {21.5, 1, 0.9}, {24, 1, 1.0},   {27.5, -1, 0.8}};
+  for (double x0 = -100; x0 < -10; x0 += 30)
+    for (const Fin& f : bay)
+      for (const double dx : {0.0, 0.3}) {
+        face(w, rng, {x0 + f.x + dx, f.side * 1.5, 0}, {0, -f.side * f.depth, 0}, {0, 0, 3},
+             6 * kDensity);
+      }
+  return w;
+}
+
+/// A corridor along x, 3 m wide and high, closed at x = -80 and 2, with fins out of its walls at
+/// random places: no stretch of it looks like another.
+std::vector<Vector3d> corridor_unlike() {
+  std::vector<Vector3d> w;
+  std::mt19937 rng(7);
+  constexpr double a = -80, b = 2;
+  face(w, rng, {a, -1.5, 0}, {b - a, 0, 0}, {0, 3, 0}, kDensity);  // floor
+  face(w, rng, {a, -1.5, 3}, {b - a, 0, 0}, {0, 3, 0}, kDensity);  // ceiling
+  face(w, rng, {a, -1.5, 0}, {b - a, 0, 0}, {0, 0, 3}, kDensity);  // walls
+  face(w, rng, {a, 1.5, 0}, {b - a, 0, 0}, {0, 0, 3}, kDensity);
+  face(w, rng, {a, -1.5, 0}, {0, 3, 0}, {0, 0, 3}, kDensity);  // ends
+  face(w, rng, {b, -1.5, 0}, {0, 3, 0}, {0, 0, 3}, kDensity);
+  std::uniform_real_distribution<double> gap(1.0, 4.0), depth(0.4, 1.2), side(0, 1);
+  for (double x = a + 2; x < b - 2; x += gap(rng)) {
+    const double sd = side(rng) < 0.5 ? -1.0 : 1.0, d = depth(rng);
+    for (const double dx : {0.0, 0.3})
+      face(w, rng, {x + dx, sd * 1.5, 0}, {0, -sd * d, 0}, {0, 0, 3}, 6 * kDensity);
+  }
+  return w;
+}
+
 struct Walk {
   std::shared_ptr<Messages> messages = std::make_shared<Messages>();
   std::unique_ptr<SlamSystem> slam;
@@ -139,10 +190,11 @@ struct Walk {
   /// `same_room`: room B is room A turned round (the place of floor 0), or another room. `imu`,
   /// `baro`: the profile declares an IMU that measures floor changes, a barometer, sending while
   /// `imu_sends`, `baro_sends`.
-  explicit Walk(bool same_room = true, bool imu = false, bool baro = false)
+  explicit Walk(bool same_room = true, bool imu = false, bool baro = false,
+                Platform platform = Platform::Handheld)
       : world(building(same_room)) {
     Config cfg;
-    cfg.robot.platform = Platform::Handheld;
+    cfg.robot.platform = platform;
     cfg.sensors.lidar.enabled = true;
     cfg.sensors.imu.enabled = imu;
     cfg.sensors.barometer.enabled = baro;
@@ -228,6 +280,16 @@ struct Walk {
     stand(6);
     walk_to(kFootB);
   }
+  /// Up and down room B, some 16 m: without a prior a floor reached by a climb walked is walked on
+  /// before its transition ends (ADR-0136).
+  void about_room_b() {
+    walk_to(kRoomB + 7);
+    turn_round();
+    walk_to(kRoomB + 2);
+    turn_round();
+    walk_to(kRoomB + 6);
+    stand(8);
+  }
 };
 
 }  // namespace
@@ -235,8 +297,7 @@ struct Walk {
 TEST(FloorRevisit, AFloorReachedAgainByLongerStairsIsPutBackOnItByThePlace) {
   Walk w;
   w.to_the_foot_of_ramp_b();
-  w.walk_to(kRoomB + 3);
-  w.stand(8);
+  w.about_room_b();
   ASSERT_EQ(w.slam->transitions().size(), 2u);
   EXPECT_EQ(w.slam->transitions()[0].to, 1);
   EXPECT_NEAR(*w.slam->transitions()[0].delta_z, 3.0, 0.3);
@@ -272,8 +333,7 @@ TEST(FloorRevisit, AtTheEndOfTheRunTheOpenTransitionReachesTheFloorItsPlaceIsOn)
 TEST(FloorRevisit, ANewLevelNearAFloorStaysWhenItsPlaceIsAnother) {
   Walk w(/*same_room=*/false);
   w.to_the_foot_of_ramp_b();
-  w.walk_to(kRoomB + 3);
-  w.stand(8);
+  w.about_room_b();
   ASSERT_EQ(w.slam->transitions().size(), 2u);
   EXPECT_TRUE(w.messages->said("from floor 0: not seen as the same place"));
   EXPECT_FALSE(w.messages->said("reached again"));
@@ -282,7 +342,8 @@ TEST(FloorRevisit, ANewLevelNearAFloorStaysWhenItsPlaceIsAnother) {
 }
 
 // The TF floor_<k> -> odom carries the graph's correction: the robot drawn from its odometry stands
-// on its latest optimized keyframe. The floor's anchor (the odometry when the floor was opened)
+// on its latest optimized keyframe, or where the keyframe its chain was anchored on puts it
+// (ADR-0135). The floor's anchor (the odometry when the floor was opened)
 // leaves it off by the drift the loop closures corrected; with a 3 cm range noise the scans drift,
 // and walking up and down room A closes loops. A Summit XL elevator recording was 4.5 m off with
 // the anchor, in the live view as in RViz. The correction is level: the keyframe's own roll and
@@ -306,18 +367,55 @@ TEST(FloorRevisit, TheFloorToOdometryTransformCarriesTheCorrectionOfTheGraph) {
   const auto anchor = w.slam->floor_anchor_from_odom();
   ASSERT_TRUE(corrected && anchor);
   const auto path = w.slam->floor_path(0);
-  const auto& kfs = w.slam->keyframes();
   ASSERT_FALSE(path.empty());
-  ASSERT_EQ(kfs.back().stamp, path.back().first);
-  const gtsam::Pose3 drawn = *corrected * kfs.back().T_odom_base;
-  const gtsam::Pose3 anchored = *anchor * kfs.back().T_odom_base;
-  // The loops moved the latest keyframe (1.7 mm here): the anchor misses it, the TF does not.
-  EXPECT_GT((anchored.translation() - path.back().second.translation()).norm(), 5e-4);
-  EXPECT_LT((drawn.translation() - path.back().second.translation()).norm(), 1e-6);
+  // Walked again, room A adds no keyframes: the chain is anchored on the first pass's (ADR-0135),
+  // and the TF follows the anchor, where the registration put the odometry.
+  ASSERT_GT(w.slam->revisit_keyframes_skipped(), 0u);
+  const auto odom = w.slam->current_pose_odom();
+  ASSERT_TRUE(odom);
+  const gtsam::Pose3 drawn = *corrected * *odom;
+  const gtsam::Pose3 anchored = *anchor * *odom;
+  // Against the truth, from the first keyframe (where the walk started, standing).
+  const gtsam::Pose3 start(gtsam::Rot3::Yaw(M_PI), gtsam::Point3(-0.5, 0, 0));
+  const gtsam::Pose3 now(gtsam::Rot3::Yaw(w.yaw), gtsam::Point3(w.x, 0, 0));
+  const Eigen::Vector3d truth = start.between(now).translation();
+  const auto off = [&](const gtsam::Pose3& p) {
+    const Eigen::Vector3d d = path.front().second.between(p).translation() - truth;
+    return Eigen::Vector2d(d.x(), d.y()).norm();
+  };
+  // The loops and the anchor corrected the drift: the anchor of the floor misses it, the TF not.
+  EXPECT_LT(off(drawn), 0.02);
+  EXPECT_GT((anchored.translation() - drawn.translation()).norm(), 5e-4);
   // Heading and position only: the keyframe's roll and pitch would tilt the whole odometry frame.
   EXPECT_LT(
       (corrected->rotation().matrix() * Eigen::Vector3d::UnitZ() - Eigen::Vector3d::UnitZ()).norm(),
       1e-9);
+}
+
+// ADR-0135: a loss that starts while the chain is anchored on the first pass's keyframes first adds
+// the keyframe the revisit did not add: a loss (as a floor change) starts from the last keyframe of
+// the floor, its pose and its time, and the anchor's are the first pass's, 10 s and more before.
+TEST(FloorRevisit, ALossWhileAnchoredStartsFromWhereTheRobotWas) {
+  Walk w;
+  w.stand(2);
+  w.walk_to(-7);
+  w.turn_round();
+  w.walk_to(-0.5);
+  w.turn_round();
+  w.walk_to(-6);
+  const size_t kfs = w.slam->keyframes().size(), skipped = w.slam->revisit_keyframes_skipped();
+  ASSERT_GT(skipped, 0u);
+  const auto here = w.slam->current_pose_odom();
+  ASSERT_TRUE(here);
+  LidarScan s;  // too few points to register: lost
+  s.stamp = 1'000'000'000LL + static_cast<Timestamp>(std::llround(w.t * 1e9));
+  for (int k = 0; k < 5; ++k) s.points.push_back(Eigen::Vector3f(1.0f + k, 0.5f, 0.2f));
+  w.slam->add_lidar(s);
+  ASSERT_EQ(w.slam->keyframes().size(), kfs + 1);
+  EXPECT_EQ(w.slam->revisit_keyframes_skipped(), skipped - 1);
+  const auto& added = w.slam->keyframes().back();
+  EXPECT_LT((added.T_odom_base.translation() - here->translation()).norm(), 0.3);
+  EXPECT_GT(added.stamp, s.stamp - 1'000'000'000LL);
 }
 
 // A hand-held sensor picked up from the floor (0.3 m to 1.3 m above it in 0.7 s) opens a
@@ -368,6 +466,162 @@ TEST(FloorRevisit, AViewsFloorCloudIsBuiltFromFewerPointsAndCoversTheSameFloor) 
   EXPECT_LT((hi_f - hi_v).norm(), 1.0f);
 }
 
+// Without a height sensor a tracking loss may be a floor change nobody saw (an elevator ride), so
+// relocalization looked at every floor and a failure to relocalize opened a new floor. A floor
+// change takes longer than the shortest ride: the doors close, it rides a floor, they open. A
+// session blind for 3 s (the LiDAR covered while walking a floor, audit PIPE-01) is on the floor it
+// left, as with a height sensor, and kept there (ADR-0105); blind for 8 s it may have ridden: a new
+// floor.
+TEST(FloorRevisit, ASessionBlindForLessThanAFloorChangeTakesIsKeptOnItsFloor) {
+  for (const double blind : {3.0, 8.0}) {
+    Walk w;
+    w.stand(2);
+    w.walk_to(-7);
+    w.turn_round();
+    w.walk_to(-1);
+    w.x = 3 * kFar;  // the LiDAR sees nothing: the odometry is lost
+    w.stand(blind);
+    w.x = kFar - 1;  // and found again in a hall it never saw
+    w.stand(3);
+    w.walk_to(kFar - 9);
+    w.slam->finalize();
+    SCOPED_TRACE(blind);
+    if (blind < SystemTuning().min_floor_change_s) {
+      EXPECT_TRUE(w.messages->said("too short for a floor change: session kept on its floor"));
+      EXPECT_EQ(w.slam->floor_status().num_floors, 1u);
+    } else {
+      EXPECT_TRUE(w.messages->said("opened a new floor (unobservable change)"));
+      EXPECT_EQ(w.slam->floor_status().num_floors, 2u);
+    }
+  }
+}
+
+// Kept on its floor after 3 s blind, the session was placed by the first place of the floor that
+// verified: in a corridor whose bays repeat every 30 m, the bay where the walk began, 30 m back
+// (audit PIPE-01: a corridor's bay 16 m along, a ring building's side across it). Its own keyframe
+// before the loss is never a candidate of the place recognition (the most recent places are not).
+// Blind for 3 s it cannot be farther than it could walk meanwhile (ADR-0105): found again where it
+// was lost, its keyframe before the loss places it there; found again 3 m on, that keyframe does
+// not verify from the odometry's guess, and the bay 30 m back is out of reach: the session stays
+// where the odometry put it, 3 m short.
+// One test per case, so that each fits the hour a test has in the coverage build (-O0).
+namespace {
+void blind_for_a_few_seconds(double walked) {
+  Walk w;
+  w.world = corridor_of_like_bays();
+  w.x = -25;
+  w.stand(2);
+  w.walk_to(-55);  // the place of the bay before where the walk began
+  const Timestamp lost = 1'000'000'000LL + static_cast<Timestamp>(std::llround(w.t * 1e9));
+  w.x = 3 * kFar;  // the LiDAR sees nothing: the odometry is lost
+  w.stand(3);
+  w.x = -55 - walked;  // found again
+  const Timestamp back = 1'000'000'000LL + static_cast<Timestamp>(std::llround(w.t * 1e9));
+  w.stand(3);
+  w.walk_to(-60 - walked);
+  w.slam->finalize();
+  EXPECT_EQ(w.slam->floor_status().num_floors, 1u);
+  const auto path = w.slam->floor_path(0);
+  std::optional<gtsam::Pose3> before, after;
+  for (const auto& [stamp, pose] : path) {
+    if (stamp < lost) before = pose;
+    if (stamp >= back && !after) after = pose;
+  }
+  ASSERT_TRUE(before && after);
+  const double moved = (after->translation() - before->translation()).norm();
+  if (walked == 0.0) {
+    EXPECT_TRUE(w.messages->said("relocalized: session placed on its floor"));
+    EXPECT_LT(moved, 1.0);  // the keyframe before the loss within the last step of the walk
+  } else {
+    EXPECT_LT(moved, walked + 1.0);  // not in the bay 30 m back (27 m)
+  }
+}
+}  // namespace
+
+TEST(FloorRevisit, ASessionBlindForAFewSecondsIsPlacedWhereItCouldHaveGone) {
+  blind_for_a_few_seconds(0.0);
+}
+
+TEST(FloorRevisit, ASessionBlindForAFewSecondsFoundFartherOnIsNotPlacedInTheBayBack) {
+  blind_for_a_few_seconds(3.0);
+}
+
+// A ride in a cabin the odometry tracks still (its walls move with the sensor) makes no keyframe,
+// and may end in a short loss at its doors: a camera's, lost 1.8 s after a ride it tracked as
+// standing, was kept on the floor it left, the two floors drawn as one (S07). The time that counts
+// is from the last keyframe before the loss (ADR-0105). The cabin is played by the end of room A:
+// to the odometry a ride is walls standing still around the sensor, here for 10 s.
+TEST(FloorRevisit, ARideTrackedStillInTheCabinIsNotTakenForAShortLoss) {
+  Walk w;
+  w.stand(2);
+  w.walk_to(-7);
+  w.turn_round();
+  w.walk_to(-1);
+  w.stand(10);     // the doors close, it rides, tracked still
+  w.x = 3 * kFar;  // the doors open: lost for 3 s
+  w.stand(3);
+  w.x = kFar - 1;  // out, in a hall it never saw
+  w.stand(3);
+  w.walk_to(kFar - 9);
+  w.slam->finalize();
+  EXPECT_FALSE(w.messages->said("too short for a floor change"));
+  EXPECT_TRUE(w.messages->said("opened a new floor (unobservable change)"));
+  EXPECT_EQ(w.slam->floor_status().num_floors, 2u);
+}
+
+// A 16-ring LiDAR on a stair landing lost the height: it jumped 7-15 m/s, and out on the floor
+// above the registration took it for the copy of it it had just left, back at the height it left.
+// The transition closed as no floor change, and two floors built alike were drawn as one, 26 loops
+// a storey off (audit PIPE-04). Here a ground robot's odometry climbs 0.6 m as a body climbs and
+// jumps back down a second later, faster than a body goes down (under a hand-held sensor its floor
+// would tell a lift): its floor is unknown, and so is a place of one floor (the only floor in the
+// map verifies), so it opens one of its own, driven on or back. A jump up and one back down are no
+// floor change: the odometry's height is where it was.
+namespace {
+void height_lost(bool back, bool climbed) {
+  Walk w(/*same_room=*/true, /*imu=*/false, /*baro=*/false, Platform::Ground);
+  w.world = corridor_unlike();
+  w.x = -1;
+  w.stand(2);
+  w.walk_to(-10);
+  if (climbed)
+    w.lift_to(1.8);  // the odometry climbs 0.6 m at 1.5 m/s
+  else
+    w.carry = 1.8;  // or jumps up 0.6 m
+  w.stand(1);
+  w.carry = 1.2;  // and jumps back down
+  w.stand(1);
+  if (back) {
+    w.turn_round();
+    w.walk_to(-1);
+  } else {
+    w.walk_to(-35);
+  }
+  w.slam->finalize();
+  EXPECT_EQ(w.messages->said("the odometry lost the height of a floor change"), climbed);
+  EXPECT_EQ(w.slam->height_lost_transitions(), climbed ? 1u : 0u);
+  EXPECT_EQ(w.messages->said("the floor change's height was lost: opened a new floor"), climbed);
+  EXPECT_FALSE(w.messages->said("relocalized"));
+  EXPECT_EQ(w.slam->floor_status().num_floors, climbed ? 2u : 1u);
+}
+}  // namespace
+
+TEST(FloorRevisit, AFloorChangeWhoseHeightTheOdometryLostOpensAFloorOfItsOwn) {
+  height_lost(/*back=*/false, /*climbed=*/true);
+}
+
+TEST(FloorRevisit, AFloorChangeWhoseHeightWasLostOpensAFloorOfItsOwnDrivenBack) {
+  height_lost(/*back=*/true, /*climbed=*/true);
+}
+
+TEST(FloorRevisit, AHeightJumpedUpAndBackIsNoFloorChange) {
+  height_lost(/*back=*/false, /*climbed=*/false);
+}
+
+TEST(FloorRevisit, AHeightJumpedUpAndBackIsNoFloorChangeDrivenBack) {
+  height_lost(/*back=*/true, /*climbed=*/false);
+}
+
 // A hand-held rig: its camera and IMU stopped 20 s before an elevator ride, and the
 // session lost in the cabin was kept on the floor it left, as a height sensor that saw no change
 // keeps it. A sensor that fell silent sees none, and says so: the loss is an unobservable change,
@@ -386,7 +640,7 @@ TEST(FloorRevisit, ASessionLostAfterAHeightSensorFellSilentIsNotKeptOnItsFloor) 
       sends = still_sends;
       w.stand(3);
       w.x = 3 * kFar;  // a cabin the LiDAR sees nothing of: the odometry is lost
-      w.stand(3);
+      w.stand(8);      // the doors close, it rides, they open
       w.x = kFar - 1;  // and out of it, in a room it never saw
       w.stand(3);
       w.walk_to(kFar - 9);
@@ -405,4 +659,24 @@ TEST(FloorRevisit, ASessionLostAfterAHeightSensorFellSilentIsNotKeptOnItsFloor) 
       }
     }
   }
+}
+
+// The operator names the floor reached (audit MULTI-07): the mark back to floor 0 opened a third
+// floor, never joined to the first visit. A floor that does not exist, or the current one, is
+// refused and changes nothing.
+TEST(FloorRevisit, AManualMarkTakesTheRobotToTheFloorItNames) {
+  Walk w;
+  w.stand(3);
+  ASSERT_TRUE(w.slam->mark_floor_change(TransitionType::Elevator).ok());
+  EXPECT_EQ(w.slam->current_floor(), 1);
+  w.stand(3);
+  EXPECT_FALSE(w.slam->mark_floor_change(TransitionType::Elevator, 5).ok());
+  EXPECT_FALSE(w.slam->mark_floor_change(TransitionType::Elevator, 1).ok());
+  EXPECT_EQ(w.slam->current_floor(), 1);
+  ASSERT_TRUE(w.slam->mark_floor_change(TransitionType::Elevator, 0).ok());
+  w.stand(3);
+  EXPECT_EQ(w.slam->current_floor(), 0);
+  EXPECT_EQ(w.slam->floor_status().num_floors, 2u);
+  ASSERT_FALSE(w.slam->keyframes().empty());
+  EXPECT_EQ(w.slam->keyframes().back().floor, 0);
 }

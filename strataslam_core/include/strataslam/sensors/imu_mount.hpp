@@ -3,8 +3,10 @@
 #include <gtsam/geometry/Rot3.h>
 
 #include <Eigen/Core>
+#include <cmath>
 #include <deque>
 #include <optional>
+#include <vector>
 
 #include "strataslam/common/types.hpp"
 #include "strataslam/sensors/measurements.hpp"
@@ -35,6 +37,25 @@ class ImuMount {
     double motion_energy = 0;  ///< sum of the base's horizontal acceleration squared, (m/s^2)^2
     double explained = 0;      ///< part of it the accelerometer explains with that heading
     double yaw_deg = 0;        ///< the heading correction the accelerations ask for
+    /// The gyroscope's bias (IMU frame, rad/s), estimated with the rotation: a bias integrated over
+    /// turns mostly one way reads as a tilt of the mounting (audit FUS-02: 0.01 rad/s, 20 deg).
+    Eigen::Vector3d gyro_bias = Eigen::Vector3d::Zero();
+    /// What the gyroscope leaves unexplained of the odometry's turns, as a part of them (0: all
+    /// explained), with this mounting (before the heading) and with the TF's: the TF is wrong only
+    /// if it leaves clearly more (`tf_fits()`).
+    double residual = 0, residual_tf = 0;
+    double turns_deg = 0;  ///< angle between the TF and the mounting the turns give (no heading)
+    /// The TF explains the turns about as well as the learned mounting: a difference between them
+    /// is what the turns cannot resolve, not an error of the TF.
+    bool tf_fits() const;
+    /// What the accelerometer leaves unexplained of the base's horizontal acceleration, as a part
+    /// of it, at the heading the accelerations ask for and at the TF's: the heading is learned only
+    /// if the TF's leaves clearly more (`heading_tf_fits()`). A gyroscope's bias that the
+    /// odometry took in bends the accelerations by tens of degrees, but they then follow the
+    /// accelerometer at no heading well (audit: 0.02 rad/s, 22 deg).
+    double heading_residual = 0, heading_residual_tf = 0;
+    /// The TF's heading explains the accelerations about as well as the one they ask for.
+    bool heading_tf_fits() const;
   };
 
   /// `R_base_imu_tf`: the mounting the TF gives (the prior for what the motion does not show).
@@ -97,11 +118,19 @@ class ImuMount {
   size_t n_windows_ = 0;
   Eigen::Matrix3d B_ = Eigen::Matrix3d::Zero();  // sum of rotvec_base * rotvec_imu^T
   double energy_ = 0;                            // sum of |rotvec_base|^2
-  double turned_ = 0;                            // sum of |rotvec_base|
+  // For the gyroscope's bias, b * dt in every turn's gyro integral: sums of rotvec_base * dt,
+  // rotvec_imu * dt, dt^2 and |rotvec_imu|^2.
+  Eigen::Vector3d S_ = Eigen::Vector3d::Zero(), Q_ = Eigen::Vector3d::Zero();
+  double D_ = 0, imu_energy_ = 0;
+  double turned_ = 0;  // sum of |rotvec_base|
   Eigen::Vector3d up_sum_ = Eigen::Vector3d::Zero();
   // The heading: sums of (mean specific force, IMU) * accel_base^T and up_base * accel_base^T, and
   // of |accel_base|^2 in the horizontal.
   Eigen::Matrix3d A_ = Eigen::Matrix3d::Zero(), C_ = Eigen::Matrix3d::Zero();
+  // Second moments of the specific force and of up over the motion windows, for what the
+  // accelerometer's horizontal force (gravity removed) adds up to once the mounting is known.
+  Eigen::Matrix3d FF_ = Eigen::Matrix3d::Zero(), FU_ = Eigen::Matrix3d::Zero(),
+                  UU_ = Eigen::Matrix3d::Zero();
   double motion_energy_ = 0;
 };
 
@@ -216,6 +245,27 @@ class TiltOffset {
   double max_;
   std::deque<Sample> samples_;
   Eigen::Vector3d offset_ = Eigen::Vector3d::Zero();
+};
+
+/// The accelerometer's noise along up, measured on the data: the spread of the gravity-free
+/// vertical specific force within each short run of samples (between two scans, where the body's
+/// own acceleration barely changes) gives its noise density, vibration included. A ride measured
+/// by the IMU alone integrates it twice: `ride_sigma(T)` is the height that noise leaves on a ride
+/// of `T` seconds (one sigma). A white noise of 1 m/s^2 at 200 Hz left floors 0.6 m off and, at
+/// 2 m/s^2, merged two floors, with nothing said (audit FUS-14).
+class VerticalNoise {
+ public:
+  /// The vertical specific forces (m/s^2) of one run of samples `dt_s` apart.
+  void add(const std::vector<double>& az, double dt_s);
+  /// Noise density (m/s^2/sqrt(Hz)): the median over the runs, once there are `min_runs`.
+  std::optional<double> density(size_t min_runs = 300) const;
+  /// One sigma of height on a ride of `seconds` measured with that noise alone (m).
+  static double ride_sigma(double density, double seconds) {
+    return density * std::pow(seconds, 1.5) / std::sqrt(3.0);
+  }
+
+ private:
+  std::deque<double> runs_;  ///< density^2 of each run, the last ones
 };
 
 }  // namespace strataslam

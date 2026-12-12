@@ -111,7 +111,9 @@ and per-recording numbers and scores stay with the evaluation, outside this repo
   stayed within 0.25 m.
 - **Decision:** `pin_degenerate` is off. `Degraded` still (a) widens the odometry covariance of the
   keyframe by `degraded_scale` in the backend and (b) vetoes LiDAR loop closures. Along the weak direction the
-  registration is bounded by a physical acceleration instead (ADR-0061).
+  registration is bounded by a physical acceleration instead (ADR-0061). Where no surface faces a direction at
+  all, it does take the prediction's motion along it, and the loss is said when only the constant velocity carries it
+  (ADR-0103).
 
 ## ADR-0013 · Relocalization policy after a tracking loss
 
@@ -138,6 +140,7 @@ and per-recording numbers and scores stay with the evaluation, outside this repo
   defaults to 0.10 m. The prior is the user's statement that floors are about `floor_height_prior`
   apart; it corrects such a bias, while the barometer (0.05 m) or good odometry still dominate it.
   A profile with `floor_height_prior: null` gets no height prior and keeps the raw bias.
+- ADR-0133 keeps the 0.10 m sigma until the stairwell bias is fixed, and warns when a storey is off the prior.
 
 ## ADR-0016 · S11 is evaluated with structural anchors; the figures without them are reported
 
@@ -1139,7 +1142,7 @@ the node published the floor cloud as x y z, and the viewer coloured it by floor
   needs under a third of it and runs faster, with the own images' colours only.
 
   The defaults keep the colours as they were; a long run is where the memory matters (the images grow with the
-  keyframes).
+  keyframes). ADR-0134 bounds them with `fusion.colorize_memory_mb`.
 - **Not done.** A doctor check of the LiDAR-depth agreement (the median distance of the LiDAR's points to the depth
   image), which would have told the misalignment above before mapping.
 
@@ -2059,3 +2062,1460 @@ as before (306 of 320 pass, the same failures).
 **Tests.** `floor_manager_test.cpp`: a 3.9 m barometer ride through which the odometry drifts down at 0.2 m/s closes
 as an elevator at the barometer's height, restarts the frontend, and the odometry's height plus the restart's equals
 the ride's.
+
+## ADR-0096 · The building is published for any ROS viewer
+
+The live view (`viewer:=true`, Rerun) drew the whole building from what only it could read. The node published the
+cloud and the path of the current floor alone; the viewer kept every floor it had seen. The transitions were read
+from the node's log with a regular expression (`floor transition ended: elevator 0->1 dz=...`), so the text of a log
+line was an interface. The camera's image and keypoints went in a message of our own (`CameraView`). RViz2, Foxglove
+or PlotJuggler, which a robot's operator already has open, showed one floor and its path. And the floor's cloud
+carried the wall clock while the path, the odometry and the transforms carried the data's time: on a recording
+processed offline the cloud was days after its transforms.
+
+**Decision.** The node publishes the building in standard types, in its own TF tree:
+
+- **`/strataslam/transitions`** (`strataslam_msgs/Transition`, latched, the last 100). One message per transition
+  the map records (`SlamSystem::transitions`, what `transitions.yaml` will hold), sent when its first keyframe on the
+  floor reached is in that floor's graph: type, floors, the measured height when there is one, and the keyframes
+  before and after it as points in their floors' frames. The live view marks the transitions from it.
+- **`/strataslam/markers`** (`visualization_msgs/MarkerArray`, latched), in `map`: every floor's optimized path
+  twice, each in its namespace, for a viewer to draw the one that suits it: `path`, a white line, the live view's
+  colour for it (in the floor's colour it did not show on the floor's cloud), and `path_band`, a flat white band with
+  black borders in the path's plane (triangles). The line alone did not show in PlotJuggler: its background is white
+  and it draws every line one pixel wide, whatever the marker's width. The shipped RViz2 configuration hides the
+  band. Per transition, an arrow from its departure to its arrival with a label in the arrow's colour. The array starts
+  with a `DELETEALL`, so each one replaces the one before. Rebuilt at most once a second, while someone listens.
+- **`/strataslam/map_cloud`** (`PointCloud2`, latched), in `map`: every floor's view cloud placed with
+  `map -> floor_<k>`, with a `floor` field and an `rgb` field. `rgb` is the camera's colour when the profile colours
+  the cloud, and otherwise the floor's colour: a viewer that draws `rgb` shows each floor in its colour with nothing
+  to set, and `floor` is there to colour or filter by. The current floor's cloud is the one already built for
+  `/strataslam/floor_cloud`; another floor's is rebuilt only when its keyframes changed since its last cloud, and all
+  of them after the final optimization. Built while someone listens, within the time share the floor cloud already
+  had, and thinned evenly to 1.5 million points.
+- **`/strataslam/camera/keypoints_image`** and **`/strataslam/camera/depth_used`** (`sensor_msgs/Image`): the camera
+  view's image with each keypoint painted in the colour of its use, and its depth. `CameraView` stays for the live
+  view, which shows a keypoint's class under the mouse.
+- **`/strataslam/floor_cloud` carries the data's time**, that of the latest state published.
+- **`config/strataslam.rviz`** is installed with the package.
+
+**Where an arrow ends.** The map records the first keyframe on the floor reached. In a ride the odometry did not
+see, with the tracking lost in the cabin, that keyframe can be one taken in the cabin, still at the height it left
+(a simulated ride: the first two keyframes of the floor reached lay 2.9 m under it). The arrow then ends at the first
+keyframe after it on that floor that is at least half the measured height from the departure. The message keeps the
+keyframe the map records.
+
+**Without the map frame.** With `output.publish_tf: false` the `map` frame is another node's (ADR-0075), so the
+markers and the map's cloud, which are in it, are not published. The transitions are: their ends are in `floor_<k>`.
+
+**What it does not change.** The pipeline: the node only publishes more. The map of a recorded elevator run of the
+Summit XL (two floors, 2781 keyframes) is identical, file by file, to the one of the release before. The floors'
+placement is still the live estimate (ADR-0075); the fused building is `strataslam fuse`'s.
+
+**Left out.** A topic per floor, to hide one floor in a viewer: `floor` filters a cloud in Foxglove and
+PlotJuggler, and the live view has its layers. Layouts for Foxglove and PlotJuggler: a PlotJuggler layout names the
+recording it was made on, and none was tried in Foxglove.
+
+**Evidence.** The recorded run above, its viewer topics recorded and played back: RViz2 with the shipped
+configuration draws both floors in their colours, the paths in white (from above too, through the building drawn
+see-through), the two rides as arrows with their labels and the robot; PlotJuggler 4 draws the same cloud by `rgb`
+and by `floor`, and the paths as white bands with black borders, on its white background and on the cloud; the live
+view marks both rides from the topic, as it did from the log.
+
+**Tests.** `test_standard_views.cpp` (the message builders): the map's cloud with its fields, placement, colours
+with and without a camera, thinning and a floor not placed yet; the markers with a second visit of a floor not
+joined to the first; the arrow's end in a cabin; the keypoints' image in colour, in grey, without an image and at
+the image's edge. `test_standard_topics.py` runs the node on a simulated bag of two identical floors and an elevator:
+the transition as a message, the markers, the map's cloud with both floors, the floor's cloud at the data's time and
+the two images. `test_tf_tree.py`: the map's cloud and the markers in `map`, and neither with `publish_tf: false`.
+`test_color_encodings.py`: the plain image has the camera's colours in every encoding, and greys from a mono camera.
+`test_viewer.py` and `test_live_view.py`: the live view marks a transition from the message, with or without a
+measured height, and no longer from the log.
+
+## ADR-0097 · RViz2 and PlotJuggler show what the live view shows
+
+ADR-0096 published the building in standard types, but RViz2 and PlotJuggler still fell short of the live view. A
+PlotJuggler layout had to be composed by hand and named the recording it was made on. The paths under a floor's
+ceiling did not show from above, and nothing marked the robot. A transition was one arrow from end to end: seen from
+above, a ride looked like a move along the floor. The floors were placed as the odometry entered them until the end,
+while the live view opened the fused building once the map was saved. A bag read with `bag:=` ran before a viewer
+started apart could listen. And the level line coloured by floor, the barometer and the IMU were the live view's alone.
+
+**Decision.** The node publishes what a view needs, and the package ships the views:
+
+- **`/strataslam/robot`** (`MarkerArray`, latched): the live view's robot, a ball where it is, a pole to above the
+  building's top (99 % of the building cloud's points under it, or a storey above the highest keyframe), and there an
+  arrowhead pointing where it faces with a dark outline. Seen from above it covers everything under it. Its length is
+  4 % of the building's side, and at least 1.5 m (the live view's share), so it shows with the whole building in view.
+  At most ten times a second, while someone listens.
+- **`/strataslam/top_view`** (`MarkerArray`, latched): the paths and transitions of `/strataslam/markers` lifted to
+  that top, for a view from above. Its transitions are flat there, and drawn at the robot's scale.
+- **A transition goes up or down, then across**: an arrow from where it left straight to the height it reached, a
+  line from there to where it arrived, a ball at each end and the label above. The arrow is given by two points: given
+  by a pose and a length, PlotJuggler 4.2 widened its shaft with its length.
+- **`/strataslam/level`** (`strataslam_msgs/LevelLine`): the live view's level line. The robot's height in the series
+  of the floor it is on (`floors[k]`, one per floor found), in `transition` while it changes floor, NaN in the others.
+  The sample where it changes series is in both, so the line goes on. The barometer's height is offset to the robot's
+  at its first reading. Plotted as they are, the series draw each floor in its colour. A plot cannot derive them
+  itself: PlotJuggler does not restore a series a script derives, when a layout opens before the stream sends data.
+  It then drops the layout's whole plot tab. With one series per floor found, the legend lists the floors found.
+- **`/strataslam/imu`** (`sensor_msgs/Imu`): the IMU the SLAM uses, as it came, while someone listens. With `bag:=`
+  the node reads the bag itself and no topic carries it otherwise.
+- **`/strataslam/map_cloud`'s `rgb` is always the floor's colour**, the live view's default. The camera's colours
+  (`fusion.colorize_cloud`) go to **`/strataslam/map_cloud_camera`**, built only while someone listens. PlotJuggler
+  colours a cloud by RGB only from the field `rgb`, and RViz2 likewise. With the camera's colours in it the building
+  was grey wherever no image saw it, and the floors could not be told apart.
+- **At the end of a bag, the building is shown fused.** With a viewer on the building, the node fuses the floors once
+  the map is saved, in memory (`fuse`; written only with `output.fuse_on_save`). It then publishes the cloud, the
+  markers, the top view and the robot once more as the fusion places the floors (`view_placement`). The TF tree keeps
+  the live placement: a localizer or a navigation stack on `map` sees no jump, and the map's files keep the odometry's
+  (ADR-0064). Only at the end of a bag: a map saved in the middle of a live run leaves the views live.
+- **The node waits for any viewer.** With `wait_for_viewer_s` the bag starts once anyone listens to the odometry, the
+  floor state, a cloud or the building, then a second more (a viewer subscribes to its topics one by one). It waited
+  for the live view's odometry only.
+- **Launch.** `rviz:=true` opens RViz2 with the package's configuration and waits for it. When the SLAM ends the
+  window stays; closing it ends the launch, and closing it while the SLAM runs leaves the SLAM running.
+  `wait_for_viewer:=true` waits up to 60 s for a viewer started apart.
+- **`config/strataslam.pj4.xml`**, PlotJuggler 4's layout, written by `scripts/make_pj4_layout.py`. It is bound to the
+  ROS 2 Topic Subscriber with the node's topics, so opening it starts the stream with no dialog: PlotJuggler
+  subscribes to a topic only once a view shows it. One tab, as the live view: the 3D building with its paths,
+  transitions, the scan, the camera's depth and the robot; a top view; the level line; the IMU; the log; the camera's
+  two images. The RViz2 configuration gains the robot, the top view (off, for its saved view **Top**), the camera's
+  colours (off) and the camera's images in panels.
+
+**Left out.** RViz2 draws no plot nor log: the level line and the IMU are in PlotJuggler's layout. PlotJuggler 4.2
+keeps no name of its own for a curve (a layout's `name` is dropped), so its legend shows each curve's path. A
+namespace is not in the shipped configurations, which name `/strataslam/...`.
+
+**Evidence.** The Summit XL's elevator run, public (LiDAR, IMU, barometer) and with its camera, read with `bag:=`:
+- PlotJuggler opened with the layout before the launch subscribed to every topic, and the bag started then. It drew
+  the building by floor, the path from above, the robot, the scan, the level line by floor with both rides in cyan
+  and the barometer, the IMU, the log and the two images. It ended on the two floors aligned by the fusion.
+- RViz2 with `rviz:=true` drew the same 3D, the two rides as vertical arrows with their labels, the camera's images
+  in panels, and the fused building at the end.
+- The fusion rejected one ride's constraint as an outlier and said so in the log, as `strataslam fuse` does.
+
+**Tests.** `test_standard_views.cpp`:
+- a transition up, down, flat and arriving aside;
+- the top view lifted and scaled;
+- the robot with and without a heading, and above or under the top;
+- the mark's size, and the cloud's top without stray points;
+- the level line's series, its joins, a floor not counted yet and a lost state;
+- the map's cloud by floor and with the camera's colours.
+
+`test_standard_topics.py` on the simulated two-floor building checks:
+- the transition's vertical arrow;
+- the building fused at the end, with the log line;
+- the robot's pole above the cloud;
+- the top view at one height above it;
+- the level line by floor, joined at the ride;
+- the IMU as it came, with gravity in it.
+
+`test_viewer_configs.py`: the layout is its generator's; it subscribes to every topic it draws; every topic of both
+configurations is one the node publishes. `test_viewer.py`: closing RViz2 ends the launch only after the SLAM.
+
+## ADR-0098 · A ride the odometry did not see is closed on the keyframe after it
+
+In a ride the odometry did not see, the tracking is lost in the cabin. An elevator's camera faces closed doors and the
+LiDAR a box, and a session opens with its floor pending. Its keyframes are taken in the cabin, before the ride or
+during it, as high as the odometry left them. When the ride ends, the frontend restarts raised by the height the
+barometer or the IMU measured (ADR-0086). The pending keyframes go to the floor reached, and the transition was closed
+on the first of them. Its relative pose (`transition_relative`) takes the measured height in place of the
+odometry's, because the odometry did not see it. So it put that keyframe a whole ride over the keyframe before the
+ride, although it was taken at the bottom. The floor's own frame, which starts at that keyframe, put the keyframes
+after the restart a ride higher still. The climb was counted twice:
+- `strataslam fuse` placed the floor reached a ride over its level, with no warning. On the simulated S05 (two floors
+  3 m apart, a barometer) the upper floor stood at 5.9 m; on the node's run of it, at 5.7 m.
+- Each keyframe of the floor in its own frame was right; the live placement (`map -> floor_<k>`, ADR-0075) and the
+  scenarios' metrics, which read it, were right too.
+- The live view drew the arrow of such a ride ending in the cabin (ADR-0096: "the first two keyframes of the floor
+  reached lay 2.9 m under it").
+
+**Decision.** When the arrival's restart raised the odometry by a measured height, the pending keyframes still join
+the floor reached, where their own frame has them. The transition, and the floor's level (the keyframe a later visit
+is levelled on, `level_kf`), wait for the first keyframe after the restart: the arrival, at the height the ride
+measured. A ride the odometry tracked, and a ride without a session pending, are closed as before.
+
+**Evidence.** S05 and S06, before and after:
+- the keyframe after the ride stands 0.02 m over the one before (a 2.95 m ride), then as high as the ride measured;
+- the fused upper floor stands 2.95 m over its level, then where the map's own placement has it.
+
+S15 (an elevator up three floors, then stairs down) is the same before and after: it has no session pending at the
+ride's end. Its fusion and its map's placement differ by up to 0.9 m on the upper floors for another reason: each
+flight of its stairs is measured 0.2 m short of its 3 m, and the fusion follows those measurements. That is left for
+its own decision.
+
+**Tests.** `scenario_test.cpp`, `ARideTheOdometryDidNotSeeIsCountedOnce`, on S05, S06 and S15:
+- every elevator's keyframe after the ride stands, in the saved building, `delta_z` over the one before;
+- with one ride between two floors, the fusion places the upper floor where the map does.
+
+It fails on the code before: in S05 the arrival keyframe stood 0.02 m over the departure, against 2.95 m.
+
+## ADR-0099 · The scenarios judge where the floors are and whether a loop is right
+
+The scenarios' acceptance (ADR-0035) judged a building by its keyframes floor by floor. The ATE aligns each floor
+on its own, so it absorbs where the floor stands: an audit (TEST-01) moved one floor of a passing map 3 m, 5 m,
+1.2 m up, a whole level up or 90 degrees round, and the ATE stayed 0.034 m. The collapse rate reads the floor labels
+of a loop's ends, so a loop in the wrong place within one floor counted as right (TEST-02). And the LiDAR loop's
+acceptance, the loop's weight against the odometry, its robust kernel, the stacking's heading in the fusion and the
+deskew could each be removed without any test failing (mutants M12, M13, M14, M16 and M17).
+
+**Decision.** Every scenario now measures, against the simulator's ground truth:
+- **the live placement**: each floor's frame where the map puts it (`metadata.placement`, in the frame of the lowest
+  floor) against where it stands in the building (the floor's keyframes aligned in 4 DoF to their true positions;
+  by their headings when they stand within a metre of each other, as a flight up an atrium does). Reported as
+  `placement_err_m`, `placement_rot_deg` and `placement_height_err_m`, the worst floor;
+- **false loops**: a loop whose measured relative pose is more than 1 m or 10 degrees from the true one
+  (`false_loops`, and the worst loop's error);
+- **the levels**: how many the trajectory stands on (`true_levels`).
+
+And every scenario requires: one floor per level, no false loop, and, with more than one floor, the live placement
+within 1 m, 5 degrees and 0.5 m in height. Over 20 seeds of every multi-floor scenario the right placements turned
+by 0.6 +- 0.5 degrees (worst 3.0, S06) and stood 0.2 +- 0.2 m off (worst 0.7 m and 0.7 m in height, S15's
+stairs), the wrong ones 89 degrees round and 12 m away or more; the worst right loop was 0.54 m and 4.3 degrees (a
+camera's loop, S06). The bounds sit between, under the misplacements the audit showed passing. A map that declares a ride
+Unknown (S07: no sensor saw it) is not judged on its live placement: the fusion places those floors, and S07 judges
+the fusion. S15 keeps 0.75 m in height, its own floor-height bound, while its stairs are measured 0.2 m short a
+flight (audit ORQ-02).
+
+Unit tests cover the five mutants:
+- `lidar_loop_accepted` (the LiDAR loop's acceptance, taken out of `verify_lidar` so it can be tested) needs the
+  fitness, a geometry that is not degenerate and a residual within its bound; a room seen again is accepted, a
+  different room and a corridor slid along itself are not;
+- a small loop error is shared by the covariances (0.79 of it moves the chain, within 3 %), and the Cauchy kernel
+  holds a gross one to under a tenth;
+- the fusion corrects by the structure a transition's heading that is 0.1 rad off and loose, to half a degree;
+- a spinning LiDAR moving at 2 m/s and turning at 0.6 rad/s is deskewed: 0.003 m of error, 0.084 m without.
+
+`strataslam eval` checks the loops of a real map the same way when its ground truth is of the base frame: each
+loop's measurement (`edges.csv`) against the true relative pose of its ends, reported as `false_loops`,
+`loops_checked` and the worst loop's error, with the same bounds. Its ATE already placed every floor where the map
+put it and aligned the building once.
+
+**Consequences.** The new criteria fail runs that passed before, as they should. Over seeds 1001-1020 (320 runs)
+292 pass. No run has a false loop, and every one has one floor per level. Of the 28 failures:
+- 16 are a floor first opened in a new session, after the tracking was lost on a ramp, that the live map places
+  about 90 degrees round and 12 to 46 m away (S08 1001, 1009, 1010, 1018, 1020; S13 1005, 1006, 1011, 1013; S16 1001,
+  1010; S17 1003, 1005, 1006, 1011, 1013), and one floor placed 1.5 m low after an elevator (S11 1005). The ATE and
+  the old criteria passed them: it is a defect of the live placement (audit ORQ-03), for C-04 and C-07;
+- 11 failed the old criteria already: S07's fused translation over its 0.10 m (7 seeds), S17's floor height
+  (1010, 1012, 1015) and S15 1010, a level 3 m off.
+
+The audit asked that S07, S13, S15 and S17 pass or fail with a margin of 2 sigma over 20 seeds. The new metrics do:
+the right and the wrong placements of S13 and S17 stand 4 sigma or more from their bounds. Four checks do not, and
+they measure the SLAM, not the metric: S15's placement height (0.46 +- 0.17 m against 0.75 m, the stairs measured
+short), S07's fused translation (0.06 +- 0.02 m passing and 0.13 +- 0.03 m failing against 0.10 m), S17's floor
+height (failing from 0.26 to 1.16 m) and S13's (one seed at 0.251 against 0.25 m). They are judged again after C-04
+and C-07; the bounds are not loosened to hide them. The nightly baseline (`docs/seeds_baseline.json`) records the
+pass rates of this run, so that a fix can only raise them: S08 0.75, S13 0.80, S16 0.90 and S17 0.60 hold the
+misplaced floors above.
+
+**Tests.** `scenario_test.cpp`, `AFloorPlacedWrongFailsTheCriteria`: S05 passes; its upper floor moved by each of
+the audit's perturbations (3 m, 5 m, 1.2 m up, 90 degrees, a level up, all of them) and by 1.5 m, 8 degrees and
+0.7 m in height fails, and the same result untouched still passes. The five mutants were each checked against the
+unit tests: each is killed by its own test, and the code without a mutant passes them all. `test_evaluation.py`
+and `test_cli_tools.py` check the loop test of `strataslam eval`: a loop 3 m off or turned the other way is false, a
+right one is not, and a loop between the wrong places of one floor is counted.
+
+## ADR-0100 · A bad sample costs that sample, not the session
+
+An audit (2026-12-08: FUS-13, ROB-03, ROB-05, ROB-17, FUS-07) fed the pipeline one bad input in the middle of a
+clean drive. One NaN IMU sample left the learned mounting and the pose NaN for good, the keyframes stopped and the
+floor state still said "on_floor". One barometer reading of 0 Pa, NaN or a negative pressure left the filtered
+height NaN; every keyframe after it threw inside ISAM2 and so did `finalize`: no map of the whole session. An
+update ISAM2 threw on left the floor graph half changed (the node, its edge and its factor recorded, ISAM2 without
+them), and every later update of that floor threw as well. A NaN loop passed the Mahalanobis gate (`m2 > chi2` is
+false for NaN). A camera frame whose depth or colour was shorter than its width and height said was read past its
+end. And an IMU or a barometer that stopped left its last gravity and height in use for the rest of the session.
+
+**Decision.**
+- **Inputs are checked where they enter `SlamSystem`**, and a refused one is dropped and counted by cause
+  (`SlamSystem::input_rejections()`, a warning at the first, tenth, hundredth... of each):
+  - IMU: finite, |accel| < 1000 m/s^2 (100 g) and |gyro| < 100 rad/s, far beyond any sensor's range;
+  - barometer (rover and base station): finite and within 30-120 kPa (9 km up to beyond any sea-level record) in
+    the sensor's unit, found from its first sample (see the amendment below);
+  - odometry: a finite pose;
+  - camera: depth and colour of the size they say, intrinsics and keypoints finite;
+  - LiDAR: the points that are not finite are taken out of the scan, with their time offsets;
+  - every stream: a stamp after the previous one received (repeated or backward stamps are dropped; the previous
+    is the last received, kept or not, so a single stamp that jumps costs one more sample, not the stream). The
+    odometry keeps its rule: after the last pose kept, which its interpolation needs.
+- **A frontend pose that is not finite is a tracking loss**, not a pose.
+- **`BaroFilter` ignores a pressure that is not plausible** itself, so that no caller can poison it.
+- **Every change to a floor graph is one step.** `FloorGraph` checks a keyframe's pose, its odometry step and its
+  noise before changing anything; a non-finite barometric height difference drops its own factor only; a gravity or
+  plane direction that is zero or not finite is refused; a loop that is not finite is refused, and the gate is
+  written `!(m2 <= chi2)`. The update itself goes through `commit`: if ISAM2 throws, or returns a pose that is not
+  finite, the graph and the estimate are put back and ISAM2 is rebuilt from them. `add_keyframe`, `add_gravity`,
+  `add_plane` and `optimize_batch` return a `Result`; a batch optimization that fails keeps the incremental
+  estimate. The backend removes a refused keyframe from its registry (and a floor graph made for it), and
+  `SlamSystem` does not make it: its id goes to the next one. A refused gravity prior is logged, its keyframe kept.
+- **Gravity and height are used while fresh.** At each frame the pipeline notes whether the IMU and the barometer
+  sent since the previous one, on the frame's clock (a sensor's own clock may be another). The IMU's gravity bounds
+  the frontend's attitude and becomes a keyframe's attitude prior only within 1 s of its last sample; the
+  barometer's height goes to a keyframe and to the floor manager only within 2 s. Before, a barometer that stopped
+  before an elevator left the manager reading no change of height through the ride.
+- **The node publishes no pose that is not finite** (the odometry and the floor's correction), with an error
+  message; after the checks above it cannot happen, so the message asks for a report. The counters reach
+  `/diagnostics` with C-14.
+
+**Consequences.** The audit's hostile inputs (`robustness_test.cpp`, its harness ported) now cost only themselves:
+the pose stays finite, the keyframes and the final pose are those of the clean drive (within 2 cm), and the map is
+written. Clean data is unchanged: the 20 seeds of every scenario
+(320 runs, one thread) give the same values as before this change, to the last bit, and the same 292 pass.
+
+**Tests.** `robustness_test.cpp`, 21 tests: the floor graph (a NaN odometry step, barometric step, loop, keyframe; a
+zero gravity vector; an update the solver refuses, rolled back), the barometer filter (an impossible pressure), the
+system (NaN and impossible IMU samples, impossible pressures, a camera frame whose sizes do not match, stamps that do
+not advance, non-finite LiDAR points, a barometer that stops, the counters by cause), the backend (a keyframe the
+graph refuses leaves no trace; one refused on its way from a transition to a floor stays on no floor
+and the others go on) and the checks themselves (`InputChecks.*`). On the code before this change, without
+the counters and the new API, 10 of them fail; the camera, stamp and LiDAR-point cases fail only on their counters:
+the old code read past the buffer or kept the point without a sign that tests can see (only a sanitizer would).
+
+**Amendment (same release).** As first written the check refused a pressure in hPa, taking sensor_msgs/FluidPressure
+at its word (Pa). Drivers do not: the ZED 2's barometer publishes 9.48 for 94.8 kPa (units of 1e4 Pa). Every sample
+of the Summit's recordings was refused, the barometer was lost, and their elevator rides were measured by the IMU
+alone (3.50 m for 3.92 m on E2, where the barometer gave 4.31 and 3.91). A height is a ratio of pressures: any unit
+measures it once known. The unit is now the power of ten that makes the sensor's first finite, positive sample
+30-120 kPa (`pressure_unit_scale`; the range spans less than a factor of ten, so at most one does), kept for the
+run (base station apart); later samples must be plausible in it. A unit other than Pa is said once, and
+`strataslam doctor` says it instead of failing. Limit: a first sample that is broken yet plausible in some unit
+(0.5, read as 50 kPa) fixes the wrong one, and the barometer is then refused for the run, said by the count of
+refusals. Tests: `InputChecks.APressureInADecimalUnitHasThePowerOfTenToPascals`,
+`BaroFilterRobustness.APressureInAnotherDecimalUnitMeasuresTheSameHeight` and
+`SlamSystemRobustness.ABarometerInAnotherUnitIsRead` (both fail as first written: no height).
+
+## ADR-0101 · A map saved during the run is a copy
+
+`~/save_map` called `finalize()`, the end of the run: it decided whatever was still open (a floor change the
+odometry was measuring, a session not relocalized yet) and optimized every floor in batch on the live graphs. An
+audit (2026-12-08: ROB-01, MULTI-16) saved during runs: a save in the elevator cabin left a ghost floor of one
+keyframe and the floor reached at 6.0 m instead of 3 m; a save on the stairs closed the change there and the rest
+was mapped on the floor left (one floor, 28 false loops); saves every 60 s in S15 left 114 keyframes out of the map
+and floor 0 twice. Whoever saves during the run (an operator, an autosave, C-09) changed the run.
+
+**Decision.**
+- **Two operations.** `SlamSystem::snapshot()` is the map as it stands, and is `const`: every floor is optimized
+  in batch on a copy (`FloorGraph::batch_poses()`, the same Levenberg-Marquardt as `optimize_batch` on the stored
+  graph and estimate, which stay as they are). `finalize()` is the end of the run, as before: it decides what is
+  open, optimizes the live floors and writes the map from them; called once, when the run is over.
+- **What is undecided stays out, and stays open.** A transition not finished and a session not relocalized are not
+  closed by a save: their keyframes are on no floor yet and are not in the saved map
+  (`undecided_keyframes()` counts them; the node says how many). The map saved at the end of the run has them.
+  The cabin's keyframes of a ride that ended are on no floor too, but for good (they never join a floor), so they
+  are not counted: "on no floor" and "undecided" are not the same.
+- **The node** saves with `snapshot()` on `~/save_map` and with `finalize()` when the run ends (Ctrl+C, the end of a
+  bag).
+- `finalize()` writes the same map as before, bit for bit: it builds the map from the live estimates after its own
+  optimization, as it did (the 20 seeds of every scenario, 320 runs, give the same values as before, to
+  the last bit).
+
+**Consequences.** Saving is free of side effects: the audit's acceptance (saving at every phase of S07, S11 and
+S15 gives the same final map, bit for bit) holds: a save every 5 s through the three runs leaves every keyframe on
+the same floor, the same transitions and the same map. A map saved mid-ride holds the floor left,
+optimized, and not the ride. Autosave (C-09) can call it.
+
+**Tests.** `MapSnapshot.SavingDuringTheRunLeavesTheRunAsWithoutSaving` (two rides, a save every 2 s, some in the
+cabin: the final map equals the one without saves, bit for bit; with the old save, `finalize()`, it fails with 4
+floors instead of 2), `MapSnapshot.ARideStillOpenStaysOutOfTheSavedMapAndOpen` (a save in the cabin: one floor, no
+transition, the cabin's keyframes left out and counted; the ride then ends on the floor above, nothing undecided),
+`FloorGraphBatch.BatchPosesAreTheBatchOptimizationsAndLeaveTheGraphAsItWas`, and
+`Scenario.SavingTheMapDuringTheRunChangesNothing` (S07, S11, S15, a save every 5 s, over 10 saves each: the
+same keyframe floors, transitions, keyframes and placements as without saves; with the old save, `finalize()`, it
+fails on S07 already: 298 keyframes on another floor, other transitions and another number of floors).
+
+## ADR-0102 · The IMU's calibration is checked before it is trusted, and said
+
+The IMU's mounting was learned from the motion (ADR-0058): the gyroscope's turns against the odometry's (Wahba), and
+the heading about the vertical from the accelerations. An audit (2026-12-08: FUS-01, FUS-02, FUS-04, FUS-12, FUS-14,
+ORQ-01) found it trusted too easily. A TF 5 deg off read 2.5 deg off and was "confirmed" (anything within 10 deg
+was), and S06 got a false floor. A gyroscope's bias of 0.01-0.02 rad/s, integrated over turns mostly one way, read
+as a tilt of the mounting, and a ground robot learned its IMU 26.8 deg off. On a recorded run (NUFR-M3F ISEC, the
+Ouster's IMU) a right factory TF was replaced by a mounting 10 deg off from the turns, then 48.5 deg off with the
+heading, and the map got 4 false transitions, 7 floors for 5 and a closure of -13.7 m. The node started without
+the IMU when its first message came after the first scan, and took an empty `frame_id` silently. A vibrating IMU
+measured rides with no warning. An IMU whose gravity disagreed with the LiDAR's floors was blamed on the
+accelerometer even when a TF was off. Nothing in the map said which calibration the run had used.
+
+**Decision.**
+- **The gyroscope's bias is estimated with the mounting.** Each turn's gyro integral is `R^T r + b dt`; the
+  least-squares `R` and `b` together are Wahba's problem on the sums less their bias part, `B - S Q^T / D`, and
+  `b = (Q - R^T S) / D` (closed form, as Procrustes with a translation). The TF is a prior weighted on all the
+  turning, so turns at one rate, where a bias and a tilt read the same, keep the TF's tilt.
+- **The TF is replaced only if it explains the motion clearly worse.** The residual of the turns with the learned
+  mounting and with the TF's, as a part of the turns: the TF is wrong only if it leaves more than twice the
+  residual plus 3% (`Estimate::tf_fits()`). The same holds for the heading: the residual of the IMU's specific
+  force, turned by a heading, against the base's (gravity along its up plus its acceleration), at the heading the
+  accelerations ask for and at the TF's (`heading_tf_fits()`, twice plus 5%). The whole specific force is turned, not
+  only the motion's part: a slope driven with the IMU half around leaves twice its gravity in the horizontal, which
+  shows the heading. A gyroscope's bias the odometry took in tilts its up by a couple of degrees, and the
+  accelerations then ask for a heading 20-30 deg off that explains them no better than the TF's.
+- **"Confirmed" only within 1 deg of the TF.** Clean simulated runs measure at most 0.5 deg; on a walk the turns see
+  only part of a TF's error (5 deg read 2.5, 3 deg read 1.5). Between 1 and 10 deg, or above 10 when the TF still
+  fits, a WARN gives what the turns see and both residuals, keeps the TF, and asks to check it.
+- **What makes the IMU's gravity disagree with the floors** (check_accel_bias) is named by the turns: if they put
+  the IMU at least 1 deg (and a third of the disagreement) off the LiDAR too, a TF is off, the LiDAR's or the IMU's;
+  if not, an accelerometer offset is more likely. The offset is applied as before (`accel_bias: auto`).
+- **A vibrating IMU is said.** The vertical acceleration's noise density is measured on runs of samples (median of
+  `var * dt`); if a 10 s ride's height error from it (`density * T^1.5 / sqrt(3)`) passes a quarter of the smallest
+  floor change, a WARN gives it next to the profile's. Report only: nothing changes in the run.
+- **The node waits for the IMU** when `sensors.imu.enabled` (a throttled WARN while it does), and warns once when its
+  messages carry no `frame_id` (taken as mounted like the base).
+- **The map keeps the calibration the run used**: `calibration.yaml` (manifest key `calibration`) with the
+  extrinsics as given, and the IMU's mounting (learned, the TF's, or not trusted), accelerometer sign, scale and
+  offset, the gyroscope's bias, the angle the turns put it from the TF, and its vertical noise density.
+
+**Consequences.** On the audit harness (29 cases: S02, S06, S11 with IMU rotations of 1-12 deg, gyroscope biases
+of 0.005-0.03 rad/s, a LiDAR 2 deg off, vibration) floors and ATE are the same in 27 cases. The two with a bias of
+0.02 rad/s keep the TF (confirmed 0.3 deg from it), where they learned 26.8 and 35.8 deg wrong; S11's worst floor
+height error goes from 2.75 to 2.18 m (its false floor stays: the bias tilts the odometry itself). TFs 2 deg off or
+more are said, not "confirmed"; 1 deg off is confirmed (read 0.6-1.0). On NUFR-M3F ISEC (6 elevator rides, 5 floors) the Ouster's IMU is confirmed 0.4 deg from its TF:
+6/6 rides, 0 false transitions (were 4), 5 floors (7), closure +0.12 m (-13.66), ends on the floor it started on.
+The VN-100 is unchanged; the ZED is unchanged but for a closure of 1.10 m (1.05). Their TFs read 1.2 and 1.5 deg
+off, with the accelerometer's gravity 1.4 and 1.3 deg off the floors: they are now said, not "confirmed".
+
+**Tests.** `ImuMount.AGyroBiasOnTurnsOneWayIsNotTakenForATilt` (fails without the bias: 1.2 and 2.4 deg),
+`TheTfIsWrongOnlyIfItLeavesClearlyMoreOfTheTurnsUnexplained`, `TurnsAtOneRateOnlyKeepTheTfsTilt`,
+`AnOdometryTiltedOffGravityIsNotTakenForAHeading` (fails without the heading residual: the heading is learned some 30 deg off),
+`TheMountingIsConfirmedOnlyWithinADegreeOfTheTf` (a TF 1.5 deg off: fails at 2 deg),
+`ALidarOffItsTfIsNotBlamedOnTheAccelerometer`, `VerticalNoise.MeasuresTheNoiseDensityOnRunsOfSamples`,
+`AVibratingImuIsSaidAndACleanOneIsNot`, `MapIo.TheCalibrationTheRunUsedIsSavedWithTheMap`, and the node's
+`test_imu_start.py` (it waits for a late IMU; an empty `frame_id` is said).
+
+## ADR-0103 · What the scans do not observe comes from elsewhere, or the loss is said
+
+The LiDAR odometry flagged degeneracy (`Degraded`, ADR-0012) but gave it no consequence beyond an isotropic x10 on the
+keyframe's odometry sigma. An audit (2026-12-08: MAT-01, MAT-02, MAT-06, PIPE-02) drove a featureless corridor
+longer than the sensor's range: once its end wall was out of range the registration froze at 12.8 m while the robot
+drove on to 53 m, with a "valid" pose, and with perfect wheel odometry as the prior too, below 1.25 m/s (the veto
+was 0.10 m + 20 % of the step). A round room turning in place held the heading at 0 while the robot turned 860 deg,
+`Good`. The x10 loosened the five directions a corridor measures well as much as its axis, and every keyframe of a
+corridor with pillars in view, tracked to 2 cm, was `Degraded`.
+
+The Hessian of the registration cannot tell these cases apart: GICP's regularized covariances give a direction
+seen only along planes about 1e-3 of the best one's information, and the edges of what the sensor sees, which move
+with it, add more (the frozen corridor's ratio was 0.0025-0.003, a corridor with pillars every 6 m 0.006). Nor can
+the point-to-plane information alone: the noise of the normals, a few degrees, gives every wall point
+(n . d)^2 ~ 0.007, as much as a wall 15 m away spread over a corridor's points.
+
+**Decision.**
+- **Observed = faced by surfaces.** For each scan, the directions of its translation and of its rotation, each with
+  the other marginalized out (Schur complements of sum J J^T, J = [p x n; n], the rotation's against its reach
+  sum |a x p|^2), and for each how many points lie on a surface facing it within 60 deg (|n . d| > 0.5; for a
+  rotation, the motion a x p it gives the point). Fewer than `min_facing_points` (20): not observed. The frozen
+  corridor has 2-8 (its normals' noise), the round room's turn none; an end wall 15 m away 41-50, pillars 48-154.
+  `TrackingQuality::translation_facing` / `rotation_facing`.
+- **Along what is not observed, the prediction.** The registration's motion along it is a false minimum; it takes
+  the prediction's: the robot's odometry, the gyroscope for a turn, else the constant velocity. The scan is then
+  `Degraded`.
+- **Carried by nothing but the constant velocity, for one second** (`unobserved_carry_s`); then the scan is `Lost`
+  (no pose), and the session restarts where it was (ADR-0013). It does not restart in the corridor: a frontend
+  lost this way starts again only on a scan that observes every direction (with the wheels or, for the turn, the
+  gyroscope, at once).
+- **The odometry step's covariance follows what was not observed.** Each scan reports, in the base frame, the
+  directions no surface faced; between keyframes their mean projector is accumulated in the odometry frame and
+  given to the backend in the keyframe's frame (`KeyframeInput::unobserved`). The step's variance along a direction
+  all scans missed is `degraded_scale`^2 times the nominal, a part of them that part of it, the rest nominal. A step
+  whose scans faced every direction, or a camera's, keeps the rule of ADR-0012: x10 all round if its keyframe is
+  `Degraded`. Shaping those too, along the Hessian's weakest translation, was tried and rejected: on the Summit's
+  recordings the fused heights at the marks got worse on four of six (R2 0.19 -> 0.49 m); a Hessian weak by GICP's
+  regularization says too little about the direction to tighten the other five.
+
+ADR-0012 stands: the constant velocity is not pinned in a weak direction the scans observe (a stairwell's turn);
+only where no surface faces it.
+
+**Consequences.** Along a featureless corridor with the wheels, within 2 % of the distance at 0.5-1.5 m/s (it
+froze: 1.8 m off after 15 m at 0.5 m/s, 16.8 m after 30 m at 1 m/s); without them, the loss is said a second after the end wall leaves
+the range, where a "valid" pose was 1 m off and growing. On real recordings few scans lack a facing surface: on
+NUFR-M3F ISEC 51 of 15397, all in the elevator cabins (their walls inside the 0.8 m minimum range), each among
+observed ones; the six rides and the map score as before to the last digit. On the Summit's recordings (barometer
+read, ADR-0100; tens of scans unfaced per run) the fused heights at the marks are 0.080, 0.021, 0.153, 0.084, 0.378
+and 0.190 m on E1, E2, E3, E4, R1 and R2 (0.062, 0.082, 0.154, 0.280, 0.378, 0.190 before); the horizontal
+metrics depend on where the marks were pressed and move both ways. Seeds 1001-1020 of the 16 scenarios: 292 of 320
+pass, as before. S15 passes 20 of 20 (19), its worst ATE 0.17 m (0.87); S11's mean ATE is 0.103 m (0.114) with 18
+of 20 (19): two seeds of its two-way floor placement trade places, and one fails a 4-DoF bound by 8 mm (0.108 m
+against 0.10) with a lower ATE. The others score as before to the last digit.
+
+**Tests.** `LidarDegeneracy.AlongAFeaturelessCorridorTheWheelsCarryTheUnobservedAxis` (20 m at 1.0 and 1.5
+m/s, below and above the old veto's 1.25 m/s: within 2 % of the distance; before: 6.8 m off at 1 m/s), `AlongAFeaturelessCorridorWithoutWheelsTheLossIsDeclared`
+(before: a "valid" pose more than 1 m off from 13.8 m on, never `Lost`), `PillarsInViewKeepTheCorridorObserved` (no
+false alarm), `InARoundRoomTheTurnIsTheGyroscopesOrTheLossIsDeclared` (before: 23 deg off with the gyroscope),
+`AStepAlongAnUnobservedCorridorIsUncertainAlongItOnly` (before: inflated all round).
+
+## ADR-0104 · A loop whose scan fits as well elsewhere is refused
+
+A LiDAR loop or relocalization was accepted on the registration of the scan against the candidate's submap alone:
+enough of the scan within 1.5 m of it (fitness), a geometry that is not `Degraded`, and a small residual (ADR-0057).
+None of these says whether the solution is the only one. An audit (2026-12-08, PIPE-03) registered scans of a
+corridor with pilasters every 4 m to the candidate 4, 8 and 12 m away, or turned round: each was accepted at the
+alias, fitness 0.98-0.99, residual 2 cm. End to end, a session relocalized after a blackout 17-64 m off and turned
+180 deg, and without a blackout one loop left the path 4.15 m off, all without a warning.
+
+**Decision.** Once a registration passes those tests, `LidarFrontend::rival_solution` looks for another solution
+(`SystemTuning::loop_rival`): it registers the scan again, 10 iterations each, from seeds 2, 4, 6 and 8 m along
+the submap's longer horizontal axis each way, 2 and 4 m along the other, and turned by 90, 180 and 270 deg about the
+best solution.
+One that converges at least 1 m or 15 deg from the best is a rival when it fits as well, by two tests, each blind
+where the other sees:
+- **The residual where the two overlap.** Of the scan's points within 0.5 m of the submap, at least 55 % (a loop's
+  own `loop_min_fitness`), with a residual at most 6 times the best's (or 3 cm above it). With the registration's
+  1.5 m reach the points of a scan shifted along a corridor past the candidate's find partners a metre off, and their
+  residual hid the alias's fit: 0.13 against 0.015. A right solution of a scan taken elsewhere leaves 1-6 times the
+  residual of one from the same spot; a wrong one, where the place differs, 10-100 times. What fits the residual
+  but not the place is a solution slid along large planes: a room's floor, ceiling and walls fit 1.65 m off.
+- **What the candidate saw through.** The submap is drawn as a range image from its origin: each point a disc a
+  voxel across on its own plane (its normal), drawn into the 1 deg bins it covers, the nearest kept with the point
+  it stands for. A point of the scan is judged against the plane of the surface its bin sees: more than 0.5 m in
+  front of it, on the candidate's side, it lies where the candidate saw through and contradicts it; within 0.5 m it
+  agrees; behind it, or in an empty bin, it says nothing. Of the points the image agrees with or contradicts, a
+  rival contradicts at most 4 % more than the best. A right solution of a repeated place contradicts as much as the
+  best, within 3 % in nine cases of ten (462 of them, 16 rings); a wrong one in a furnished room, 7.5 % or more
+  above it (its end and its furniture in the candidate's free space).
+  Only a point the candidate saw as a patch stands for a surface: its neighbours within two voxels spread across
+  the view in both directions, the narrower spread at least a quarter of the wider. The points of one ring (a floor
+  or a wall far along a corridor) lie on a line of the view, and the voxels of a corridor's far section on a plane
+  facing it; their normals point anywhere across the view, and their discs stood across the corridor, 5 m nearer
+  than its floor further on. With a 16-ring LiDAR they contradicted the right solutions of the audit's corridor
+  6-12 %, the best under 1 %, and a session lost there was relocalized on a copy of it.
+  Drawing points as round discs instead of on their plane stretched a floor seen at a grazing angle past the
+  LiDAR's lowest ring, and comparing the range of the bin's centre ray instead of the plane misjudged a wall seen
+  at a grazing angle, metres of range across a bin.
+
+A rival refuses the loop or the relocalization (`SlamSystem::ambiguous_loops_refused`, and the `LOOPS` debug channel
+logs it). The search runs only for a registration that passed: at most 15 more registrations, and the range image
+only once a candidate passes the residual test. On a full 32 x 900 scan it takes 15-20 ms where a rival is found at
+once and some 190 ms where none is (Release); keyframe clouds are sparser.
+Three things keep that cost to the loops it could refuse. The backend's consistency test of the loop
+(`Backend::loop_consistent`, the Mahalanobis gate `add_loop` applies) runs before the search instead of after it:
+an inconsistent loop is refused without one, the same loops as before are accepted, and `add_loop` does not
+compute the marginals again. The seeds register every fourth point of the scan (`RivalSearch::seed_stride`), the
+tight registration all of them; and a seed that converges back to the best solution is not registered again.
+
+**Consequences.** The audit's end to end (PIPE-03, 16 rings): without a blackout the path ends 0.03 m off, 4.15 m
+before; its corridor repeats wholly, and its 8 loops, one at a copy, are all refused now. After a 4 s blackout at
+55, 62 or 70 s the lost session is no longer placed on a copy (63.9, 19.7 and 4.1 m off before, at worst) and
+stays a floor of its own: a session lost where the place repeats is joined to the map only where it differs. RING5
+(seed 1): its 158 loops, none bad, as before. Seeds 1001-1020 of the 16 scenarios: 292 of 320 pass, as before;
+S11 accepts one loop fewer in 11 of 20 seeds (an alias now refused) and moves by millimetres in the rest, S15 two
+fewer in one (its worst floor 0.077 m, 0.087 before) and by less than a millimetre in four; the other fourteen
+score as before to the last digit. The search made cheaper (the gate first, a quarter of the points for the seeds)
+left the scenarios with LiDAR or loops (S01, S02, S10-S12, S15) as they were in 118 of their 120 seeds, and moved
+two by 2 mm or less; the slowest test it made (a hand-held rig revisiting a room) takes 1.5 s, 2.9 s before and
+0.9 s without the search.
+
+**Tests.** `LoopAmbiguity.PilastersEveryFourMetresHaveARival` (the scans 4, 8 and 12 m on, and turned round: each
+registers to the alias and passes the fit, as the audit found; each has a rival),
+`LoopAmbiguity.WithSixteenRingsSeeingFarTheAliasContradictsAsMuchAsTheBest` (the audit's LiDAR, 16 rings seeing 40
+m, and its 0.4 m pilasters: the alias is a rival with half the margin, 2 %; drawing every point against the bin's
+centre ray, it needed 3.5-4 %),
+`LoopAmbiguity.AFurnishedRoomHasNoRival` (revisits 1-2 m away, turned up to 57 deg: registered to the truth, no
+rival), `LoopAmbiguity.ASessionLostInARepeatedCorridorIsNotPlacedOnAnotherCopy` (end to end: a session lost and
+found again 12 m past what it saw; before, relocalized on a copy of the place, "relocalized" said; now refused, and
+the session opens a floor of its own).
+
+## ADR-0105 · A lost session is placed on another floor only when it could have changed floors, and only on one
+
+Without a height sensor (no barometer, no IMU measuring floor changes, or one that fell silent) a tracking loss
+may be a floor change nobody saw, an elevator ride, so relocalization looked at every floor: the first floor
+where a candidate verified, in the order of their ids, took the session; and a session not relocalized opened a
+new floor. An audit (2026-12-08, PIPE-01) walked three floors built alike with a LiDAR alone and covered it for 4 s
+on floor 2, on a side it had walked on floors 0 and 1 but not yet on 2: the session was placed on floor 0, and the
+rest of floor 2 was drawn in floor 0's map (142 keyframes, 18 loops across floors, ATE 2.44 m against 0.19 m
+without the blackout), the log saying "relocalized".
+
+**Decision.**
+- **A floor change takes time.** A session blind for less than `SystemTuning::min_floor_change_s` (6 s) is on
+  the floor it left, as with a height sensor: relocalization looks at that floor alone, and if it finds no place
+  the session is kept there ("blind 4.0 s, too short for a floor change"). The shortest floor change is an
+  elevator's: its doors close, it rides a floor, they open, 8-10 s (the simulator's, 10 s); a flight of stairs
+  takes longer. Blind is from the last keyframe before the loss (or the last good frame, if later) to the first
+  keyframe after it, the longest of the session's losses. A keyframe needs motion: a ride in a cabin the odometry
+  tracks still (its walls move with the sensor) makes none, and may end in a short loss at its doors. Timed from
+  the last good frame, the camera of S07 (no height sensor) was blind 1.8 s after its ride, and both floors were
+  drawn as one: S07 passed in none of its 20 seeds (13 without the rule).
+- **One floor, or none.** Otherwise every floor is a candidate, and each floor's first verified candidate is kept.
+  A place that verifies on one floor places the session there; on two floors or more it does not tell them apart:
+  the session is left unplaced (a warning names the floors, `SlamSystem::ambiguous_relocalizations` counts it) and,
+  without a place of one floor, it becomes a floor of its own, merged with none.
+- **Where it could have gone.** Kept on its floor, the session is also near where it was lost. Its keyframe before
+  the loss, which the place recognition never offers (its 20 most recent places are not candidates), is tried
+  first, registered from where the odometry puts the session. Any place that verifies is refused when it would
+  move the session's start farther from where it was lost than `blind_speed_factor` (2) times the body's speed
+  (the faster of its last 3 s before the loss and of the session since) over all the time blind, plus
+  `blind_reach_margin` (2 m) and 5 % of the way since. The same audit's walk on the building with a ring
+  corridor, blind 4 s, was relocalized on a bay 16 m along the corridor, and on floor 1 on the side across the
+  ring, turned half round (15 loops 16-30 m off followed it): both copies fit as well, and the second is beyond
+  the reach of the rival search (ADR-0104), whose seeds go 8 m. Neither is where a body walking 1 m/s could be.
+- The log said "blind 0.0 s" of every session kept on its floor: it read the time after the session was cleared.
+
+**Consequences.** The audit's walks with a 32-ring LiDAR: blind on floor 2 (seed 1), no loop across floors (18
+before), its floor 2 ATE 2.03 m, which is the restart's (it leaves out the way walked blind); seed 3 is no longer
+relocalized 16 m along the corridor (ATE 5.71 to 0.17 m); blind on floor 1, the session is no longer placed
+turned round on the other side of the ring, and its wrong loops go from 15 to 2 (ATE 14.0 to 10.4 m): the two left
+are within its floor, 90 deg off, accepted after the session was kept, a loop the graph cannot check without a
+gyroscope (the bridge's 70 deg for 4 s blind). With 16 rings the stairs merge two floors before any loss, as before
+(the odometry loses the climb, audit PIPE-04). Seeds 1001-1020 of the scenarios with losses, elevators or floors
+built alike (S05-S07, S11, S12, S14-S17): as before to the last digit. A long loss on floors built alike where
+only one other floor has walked the place is still placed there: only a height sensor tells the floors apart.
+
+**Tests.** `FloorRevisit.ASessionBlindForLessThanAFloorChangeTakesIsKeptOnItsFloor` (blind 3 s: kept on its floor,
+one floor; before, a new floor; blind 8 s: a new floor), `Scenario.ALidarLossOnFloorsBuiltAlikeIsNotPlacedOnAnotherFloor`
+(the audit's walk, LiDAR blind 4 s on floor 1, 10 s on floor 2: every floor of the map holds one floor of the
+building, no loop between two; 3 and 4 floors). `FloorRevisit.ASessionLostAfterAHeightSensorFellSilentIsNotKeptOnItsFloor`
+now rides 8 s in the cabin (3 s before: shorter than any ride). `FloorRevisit.ASessionBlindForAFewSecondsIsPlacedWhereItCouldHaveGone` (a corridor whose bays
+repeat every 30 m, blind 3 s at the copy of where the walk began: found again there, placed by its keyframe before
+the loss; found 3 m on, kept where the odometry puts it; before, both placed in the bay 30 m back). `FloorRevisit.ARideTrackedStillInTheCabinIsNotTakenForAShortLoss` (tracked still for 10 s, then blind 3 s,
+out in a hall never seen: a new floor; timed from the last good frame, kept on its floor).
+
+## ADR-0106 · A floor change whose height the odometry lost is no evidence of the floor kept
+
+Without a height sensor, a floor change is the odometry's height: a transition that ends back at the height it
+left is no floor change, and its keyframes join the floor it left. An audit (2026-12-08, PIPE-04) walked three
+floors built alike by their stairs with a 16-ring LiDAR alone: on each stair landing the registration lost the
+height (Degraded, its z jumping 7-15 m/s between scans), and out on the floor above it took that floor for the
+copy of it it had just left. On the second stairs it came back to the height it left: the transition ended as no
+floor change, floor 2 was drawn in floor 1's map, and 26 loops joined them a storey off, without a warning.
+
+**Decision.**
+- **A height no body climbs is lost.** Between two samples of a transition whose odometry sees the vertical, a
+  change of height faster than `FloorManagerConfig::max_body_vz` (2 m/s; stairs are climbed under 1 m/s, and a
+  hand-held rig is lifted about as fast) is not motion: it is a jump. A transition that ends back at the height it
+  left with its jumps adding up to `depart_dz` or more came back by jumps, not by a way down the odometry
+  followed: its height is lost (`FloorEvent::height_lost`). Jumps that cancel (up and back) leave the height where
+  it was: no floor change, as before. Not for an aerial platform.
+- **Its floor is unknown, and so is a place that would tell it.** With no height sensor live, the climb's
+  keyframes up to its last jump stay on the floor it left; those from it on, on the floor above until the
+  transition settled (25 keyframes of the audit's walk), and the session that follows are a floor of their own,
+  at the first keyframe after the transition, merged with none and chained to the floor left by no odometry; the
+  log says it (`SlamSystem::height_lost_transitions`). It is not relocalized: floors built alike look the same at the same
+  spot, and the floor left, the only one in the map when it happens on the first stairs, verifies. Placed by its
+  place, the audit's walks put floor 2, and in two of three seeds floor 1 too, on floor 0 (25-42 loops a storey
+  off).
+- **Ambiguous once, ambiguous for good.** A lost session whose place verifies on two floors or more is a floor of
+  its own at once. It waited for a place that verified on one floor only: on floors built alike that says only that
+  the other floor's candidate was not found that time, and the audit's walk, ambiguous between floors 0 and 1 for a
+  few keyframes, was then placed on floor 1, a storey off, with 25 loops after it.
+
+**Consequences.** The audit's walks with a 16-ring LiDAR alone: no loop across floors (L3, seeds 1 and 2: 33 and
+36 before; with a 4 s blackout on floor 2, seeds 1-3: 25, 41 and 36; on floor 1: 14), three floors, each holding one
+level (four in one seed, whose second stairs lost the height too: a floor of its own), 70-72 keyframes of the
+stairs on a floor (the 32-ring walks': 72-74; 354-559 before), the worst floor's ATE of L3 0.29 and 0.30 m (1.48
+and 1.51 before). With 32 rings nothing changes. One loop 4.1 m off within a floor remains in the walks with a
+blackout (none in those without, nor with 32 rings): it follows the session kept on its floor after the loss,
+still open. The simulated scenarios (S01-S17, seeds 1001-1020): 292 of 320 pass, as before; 318 runs identical, two
+differ in the fourth decimal of a floor's placement.
+
+**Tests.** `FloorRevisit.AFloorChangeWhoseHeightTheOdometryLostOpensAFloorOfItsOwn` (a ground robot's odometry
+climbs 0.6 m at 1.5 m/s and jumps back down a second later: driven on or back, a floor of its own; before, kept on
+its floor, one floor; jumped up and back down instead: one floor, no warning);
+`Scenario.StairsWhoseHeightA16BeamLidarLosesDoNotDrawTwoFloorsAsOne` (the audit's walk up three floors built alike,
+16 beams, seed 1: one level per floor of the map, no loop across levels; before, floors 1 and 2 drawn as one, with
+loops across them).
+
+## ADR-0107 · An elevator's cabin is no place
+
+In a ride the odometry did not see, the keyframes taken in the cabin, before the ride or during it, go to the floor
+reached, under its level, where the cabin was (ADR-0098). They also became places of that floor: candidates of its
+loop closures and of the relocalization of its sessions. A cabin looks the same on every floor. An audit (2026-12-08,
+MULTI-18) rode an elevator up and back with a camera and a barometer (S05's building and ride, then a walk round the
+floor and the ride down): the camera is lost in the cabin before each ride, and the session lost in the cabin
+upstairs, kept on its floor by the barometer, was relocalized onto a keyframe of the cabin downstairs. A loop joined
+the two cabins a storey apart (1.6 m between the two keyframes' true heights in the simulation), and `strataslam fuse`
+received two contradictory measures of the floor's height: by default it rejected the ride down's (14.6 sigma), with
+`--floor-height-prior` the ride up's, which was right, and the floor stood 2.9 m off.
+
+**Decision.** The keyframes of a pending session that the end of a ride the odometry did not see assigns to the
+floor reached (`open_tr.dz_from_sensor`) join its graph as before, but not its place databases (Scan Context, bag of
+words): no loop closure or relocalization finds them. Keyframes taken in a cabin the odometry tracks through the
+ride (an IMU measuring it) are transit keyframes, placed by height, as before.
+
+**Consequences.** The audit's ride: no loop between the two cabins, and no relocalization in the cabin upstairs (one
+visual loop more, within the floor). The simulated scenarios with rides and losses (S05-S07, S11, S12, S14-S17,
+seeds 1001-1020): 180 runs identical; none rides back down.
+
+**Tests.** `Scenario.AnElevatorCabinIsNoPlaceToRelocalizeOn` (the audit's ride, seed 5001: no loop between keyframes
+more than 0.5 m apart in true height; before, the loop between the two cabins).
+
+## ADR-0108 · A floor change's arrival that could be either of two levels is a level of its own
+
+Each level's height is fixed by the first transition that reached it, from the level it left (ADR-0073): stairs
+measured by the odometry and rides measured by the barometer or the IMU, each with its own error. A floor reached
+again is the nearest level within a fixed tolerance (0.4 of the prior, 1.2 m for 3 m floors), or within twice the
+uncertainty of the level and of the arrival when that is larger; only rides the IMU measures had any (5 % of the
+ride). Stairs after stairs added their errors unseen. An audit (2026-12-08, MULTI-06) climbed eight floors built
+alike by the stairs (the simulator's LiDAR odometry measures each flight 6-8 % short: the top level 1.5 m low) and
+rode the elevator down six floors, which the IMU measured 5.6 % long: the arrival, 0.48 m over floor 0, was put on
+floor 0 instead of floor 1, and 37 loops joined the two floors. The manager's own probe: stairs 0.25 m short a flight,
+eight floors up, then a ride down to floor 1 or floor 2 arrived on the floor below.
+
+**Decision.**
+- **A climb the odometry measures has an uncertainty too:** 7 % of it (`kOdomClimbRelError`; stairs measured by the
+  odometry differ by a fifth of a storey, ADR-0073; the simulator's, 6-8 %). A level's uncertainty is that of the
+  level it was reached from and of the transition, as for IMU rides.
+- **An arrival that could be either of two levels is neither.** The nearest level within the tolerance is the
+  arrival's only while the arrival is known well enough to tell that level from the others: twice the uncertainty
+  of the arrival and of the level under half the way to each other level. Otherwise it is a level of its own
+  (`FloorEvent::level_ambiguous`), merged with none and not revised by the place (floors built alike look the same),
+  with a warning naming both levels. Where the arrival lands does not decide: the audit's, 0.48 m over floor 0 and
+  known within 1 m, looked surer of floor 0 than a ride of 9 m and three flights down (S15) of the floor it did
+  reach, landing farther from it but known within about half a metre; a first rule, ambiguous when twice the
+  uncertainty reached the half-way height, opened a fifth floor for S15's four. Without a model of the odometry's
+  bias no rule tells which of the two it is; one level more is mapped, two are never drawn as one.
+- The levels are not refined when a floor is reached again: the offline fusion (`strataslam fuse`) estimates them
+  from every transition. A level reached again keeps the uncertainty it had.
+
+**Consequences.** The audit's eight floors (seed 5001): no loop across floors (37 before), every map floor one
+level, the worst floor's ATE 0.33 m (1.47 before), nine floors for eight: floor 1 reached by the ride is a level of
+its own. Its six floors (the ride down to floor 1 arrived 0.99 m from it, under the 1.2 m tolerance by 0.21 m): seven
+floors for six, as uncertain an arrival as the eight floors', where the 0.21 m margin was luck; no loop across
+floors either way. Two floors by the stairs up and down twice: two floors, no loop across them. A long ride the IMU measures (5 %: past
+about 15 m) to a floor known only through it now opens a level of its own. The simulated scenarios (S01-S17,
+seeds 1001-1020): 320 runs identical.
+
+**Tests.** `FloorManager.ARideDownFromStairsMeasuredShortIsNeverPutOnAnotherFloor` (eight floors by stairs 0.25 m
+short a flight, then an IMU-measured ride down to each floor below: its floor or a level of its own; before, floors 2
+and 1 were put on the floor below).
+
+## ADR-0109 · A ride the barometer measures is known within a few tenths of a metre
+
+A level reached by a ride the barometer measured carried no uncertainty of its own (ADR-0108 gave one to the rides an
+IMU measures and to the climbs the odometry measures): an arrival matched an existing level within the tolerance
+only. On the Summit XL's recordings the barometer reads a ride 0.01-0.60 m off (13 rides between floors 3.92 and
+7.84 m apart, RMS 0.24 m, not growing with the ride: the 7.8 m one is 0.07 m off), the doors and the shaft's draught
+moving the pressure while the cabin moves. In one recording (E3) the ride up read 4.52 m and the ride back down
+3.84 m: the arrival, 0.68 m over the floor it had left, was over the 0.6 m tolerance. The place check of ADR-0073 put
+it back on floor 0 until ADR-0104: its keyframes are the cabin's, which looks the same on every floor, and the
+registration that matched them is now refused as one that fits as well elsewhere. The floor was mapped as a third
+level, its loops with floor 0 lost.
+
+**Decision.** A ride the barometer measures adds `kBaroRideM` = 0.3 m (one standard deviation, the worst recorded
+ride at two) to the uncertainty of the level it reaches, as an IMU-measured ride adds its share of the ride: the
+arrival matches a level within twice the combined uncertainty (ADR-0108), and is a level of its own when that
+uncertainty cannot tell two apart.
+
+**Consequences.** The recording (E3): two levels again, the ride back down on floor 0 by its height (no place check
+involved), fused height at the marks 0.145 m RMS (0.447 m with the third level; 0.153 m before ADR-0104). The other
+elevator recordings (E1, E2, E4: their arrivals within the tolerance) are unchanged, as are the simulated scenarios
+(seeds 1001-1020: 320 runs identical; S05, the barometer's, rides once).
+
+**Tests.** `FloorManager.ARideBackDownTheBarometerReadsAFewTenthsOffIsTheFloorItLeft` (the recording's two rides: back
+on floor 0, two levels; before, a third level 0.68 m over floor 0).
+
+## ADR-0110 · The floor a manual mark names is the floor reached
+
+`~/mark_floor_change` takes the floor reached (`target_floor`: an existing floor, or -1 for a new one), but the node
+never passed it on: every mark opened a new floor a storey above the current one. An audit (2026-12-08, MULTI-07)
+marked a ride up and the ride back down to floor 0: the second mark opened floor 2, 3 m above floor 1, and the walk
+back on floor 0 shared no loop or relocalization with its first visit. A target that does not exist also opened a
+new floor, and a floor below the current one could not be opened at all.
+
+**Decision.** The node passes `target_floor` on. `SlamSystem::mark_floor_change` returns an error, and changes
+nothing, for a floor that does not exist or the floor the robot is on; the service answers `success: false` with the
+message. A target of -1 opens a new floor a storey above the current one (the height prior, or
+`min_vertical_change`), below it with the new request field `below`. On an existing floor the altitude continues from
+its level, as a floor change detected by height does.
+
+**Consequences.** A manual ride back to a mapped floor joins its graph and places. A client that sent a
+`target_floor` other than -1 now gets that floor, not a new one; one that sent a floor that does not exist gets an
+error.
+
+**Tests.** `FloorManager.ManualChangeGoesToTheFloorNamed` (back to floor 0, a new floor below, a floor that does not
+exist refused), `FloorRevisit.AManualMarkTakesTheRobotToTheFloorItNames` (a walk marked up and back: two floors, its
+keyframes back on floor 0; before, three floors), and the node test of the handheld profile (`target_floor: 0`
+answers floor 0, `target_floor: 9` is refused).
+
+## ADR-0111 · A transition is closed by force only when its height neither settles nor moves
+
+A transition was closed by force `max_transition_s` (120 s) after it opened, whatever it was doing. An audit
+(2026-12-08, MULTI-02) waited 150 s on the landing half-way up S03's stairs: the transition closed there as no floor
+change (1.5 m is half a storey), the floor's level moved to the landing, the second flight measured 1.5 m again, and
+the two floors were mapped as one, with false loops between them (three seeds of three). A ramp climbed slowly, with
+no stop at all, met the same limit before its top.
+
+**Decision.** The limit counts from the latest of the transition's start, the last time its height settled (the calm
+that decides a transition), and the last time its height moved by `depart_dz` from where it was then. The
+height is the barometer's (its 1.5 s mean) when the transition had one, the odometry's otherwise: an odometry
+drifting through a ride the barometer measures (ADR-0090) is no progress. A transition is closed by force when its
+height has neither settled nor moved for `max_transition_s`, the case the limit is for (an odometry never calm on
+terrain).
+
+**Consequences.** A wait on a landing, however long, keeps the climb whole, and a climb the odometry follows is not
+closed half-way however long it takes. While the robot stands on a landing the transition stays open: its keyframes
+are transit keyframes until it ends. A climb slower than 0.5 m/s is still not seen as one (audit MULTI-17: the floor
+reference follows it as drift); judging it per metre travelled took the odometry's drift for climbs on a recorded
+elevator walk (Summit E2: a false ramp of -1.26 m and four levels for two), so it waits for a second sensor's
+evidence (audit MULTI-05).
+
+**Tests.** `FloorManager.AWaitOnALandingKeepsTheClimbWhole` (half a storey, 150 s on the landing, the other half:
+one floor change of 3 m, two levels; before, closed on the landing).
+
+## ADR-0112 · A ride that follows another within seconds measures from the first one's rest
+
+A ride the IMU measures is integrated from the vertical acceleration at rest before it: the mean of the 5 s before its
+push. Two rides with a stop of 1.5-4 s between them (a cabin that stops at a floor and goes on) put the first one's
+brake in that window: the second ride's rest read about -0.2 m/s^2, its push 0.7 for 0.5 m/s^2 and its brake 0.3, which
+never came back to rest; the ride was dropped and the robot left on the floor of the stop (audit 2026-12-08, MULTI-03,
+a probe of the manager with an exact IMU; with 1 s the two rides were one, with 5 s and more each was right).
+
+**Decision.** A ride whose push starts less than the window after the end of the last ride the IMU measured takes that
+ride's rest as its own: the bias does not change in seconds.
+
+**Tests.** `FloorManager.ARideThatFollowsAnotherAfterAShortStopIsMeasured` (two 3 m rides, up and up or up and down,
+stops of 1.5, 2, 3 and 4 s: the robot 6 m up or back at 0 m, on a level there; before, left 3 m up).
+
+## ADR-0114 · The floor height prior of the fusion holds between the levels
+
+`strataslam fuse --floor-height-prior P` adds, between floors adjacent in height, a prior that they are a whole
+number of P apart. It held between the floors' frame origins. A floor's frame is where its first keyframe was: on a
+floor reached by elevator, in the cabin, which may not have reached the level yet (ADR-0098 keeps those keyframes on
+the floor they arrive at). On S05 the floor reached by elevator was put 2.9 m from its place and the barometer's
+right height was rejected as the outlier, in three runs out of three (audit 2026-12-08, MULTI-04).
+
+**Decision.** The prior holds between the levels: the height the base stands at on each floor, in the floor's frame,
+is the median height of its keyframes (most are on the level; a cabin's are a few). Between frame origins it is
+`n P + h_a - h_b`, as the barometric height of a ride is applied between its keyframes.
+
+**Consequences.** With floors whose frames begin on their level nothing changes. A map fused with
+`--floor-height-prior` whose floors were reached by elevator fuses differently: the floors stay where the barometer
+or the IMU put them.
+
+**Tests.** `Fusion.TheFloorHeightPriorHoldsBetweenTheLevelsNotTheFrameOrigins` (a floor whose frame begins 2.9 m
+under its level: it stays where the barometer puts it and every constraint is accepted; before, 2.9 m off).
+
+## ADR-0115 · The fusion's covariances count only the constraints it kept
+
+`fuse` rejects wrong constraints with GNC (a truncated loss) and reports each floor's covariance from the marginals
+of the graph. The marginals were computed over the whole graph: a rejected constraint, no information at all,
+narrowed them as much as a right one (audit 2026-12-08, MAT-07).
+
+**Decision.** The marginals are computed over the factors GNC kept (weight over 0.5).
+
+**Consequences.** With nothing rejected nothing changes. A floor whose constraints were rejected reports the
+uncertainty of what is left, and a floor left with nothing says so (the marginals are unavailable).
+
+**Tests.** `Fusion.ARejectedConstraintDoesNotNarrowTheUncertainty` (four anchor sets, one 5 m off and rejected: the
+floor's covariance equals that of the three right ones alone; before, smaller).
+
+## ADR-0116 · A transition's uncertainty is carried to the floors' origins
+
+A transition records the relative pose between its last keyframe on the floor left and its first on the floor
+reached, with its covariance there. The fusion's constraint is between the floors' frames,
+`Z = T_fa_kfa * rel * T_fb_kfb^-1`, and it took that covariance as it was. Between the keyframes the yaw's
+uncertainty is a rotation in place; at an origin metres away it is also a horizontal error of the lever arm. Right
+transitions arriving 20 m from the origin were rejected in 27 % of the cases, 50 m away in 67 % (audit 2026-12-08,
+MAT-03).
+
+**Decision.** The covariance is carried with the adjoint: `rel * Exp(d)` gives `Z * Exp(Ad(T_fb_kfb) d)`, so the
+constraint's covariance is `Ad S Ad^T`, the drift `fuse` adds included.
+
+**Consequences.** A transition far from the origin of the floor it reaches weighs less on that floor's horizontal
+position, as it should, and is not rejected for the lever arm. Near the origin nothing changes.
+
+**Tests.** `Fusion.ATransitionsUncertaintyIsCarriedToTheFloorsOrigin` (stairs arriving 50 m from the origin: the
+floor's variance across is that of the transition plus 50^2 times its yaw's; before, without the yaw's).
+
+## ADR-0117 · A structure that fits as well slid along itself does not stack two floors
+
+The fusion stacks two floors by their structure (ADR-0088): the best translation and heading of one's walls on the
+other's, refused as ambiguous when another pose, apart from it, scores almost as well. Two straight walls slide
+along each other: every translation along them scores alike for as long as the shorter stretch fits in the longer,
+one hill and not two peaks, and the test saw no competitor. Of two walls 80 m long and 40 m of them, the answer was
+an end of that ridge, 20 m off, "not ambiguous", with 0.4 m of uncertainty; with floors joined only by the
+odometry's placement, `fuse` moved a floor 2-6 m along it (audit 2026-12-08, MAT-04).
+
+**Decision.** The translations of the best heading that score within 5 % of it and join it are measured: their
+spread along their longest axis, as the length of a uniform ridge (sqrt(12) times the standard deviation). Longer
+than `exclusion_m` (3 m, what "elsewhere" means for the competitors), the structure does not say where along it the
+floors stack: the match is ambiguous. With a prior from the transitions only the translations it allows count, so a
+corridor is still stacked where they put it (ADR-0088).
+
+**Consequences.** Floors whose common structure is a corridor or a straight facade are not stacked by it without a
+prior that narrows them; they keep what their transitions or placement say, and are still listed as level
+candidates. Structures with corners are not affected: their best translation is a peak.
+
+**Tests.** `FloorStacking.AStraightCorridorDoesNotSayWhereAlongIt` (two walls 80 m long and 40 m of them: refused
+as ambiguous, or flagged ambiguous when allowed; before, a pose 20 m off, not ambiguous);
+`FloorStacking.TheTransitionsRuleOutThePosesTheyExclude` (a corridor with a narrow prior is still stacked).
+
+## ADR-0118 · The fusion says when it moves a floor away from the live map's placement
+
+The live map places every floor as it goes (ADR-0064); `fuse` places them again from all the constraints. When the
+two differ, one of them is wrong: a transition measured short, a ride the barometer misread, a stacking. On S11 the
+fused map left two floors 0.19 and 0.23 m low and its report said nothing (audit 2026-12-08, ARQ-02).
+
+**Decision.** For every floor the live map placed, the fused pose relative to the root floor is compared with the
+live one. Farther apart than three times the fused pose's standard deviation, and more than 0.2 m in height or
+0.5 m across (closer, the two agree for any use of the map, however certain the fusion is), the report warns and
+names the floor.
+
+**Consequences.** A fused map that disagrees with the live view says so; which of the two is right is for the
+transitions that reach the floor to tell. Nothing is changed in the result.
+
+**Tests.** `Fusion.AFloorFusedFarFromWhereTheLiveMapPlacedItIsSaid` (the live map placed a floor 1 m too high and
+the transitions put it right: a warning for that floor and none for the other; before, none).
+
+## ADR-0119 · Same-level candidates are judged by the levels' heights
+
+`fuse` lists two floors whose structure fits and whose heights are close as candidates for the same level, and warns
+the user to confirm it with `same_level` (which releases the height of the transitions between them). It compared
+the heights of the floors' frame origins. The frame of a floor reached by elevator begins in the cabin, at the
+height of the floor left: two real floors 3 m apart were listed, their origins 0.01-0.06 m apart (S05, three seeds;
+X02b, X04b; audit 2026-12-08, MULTI-11). Confirming it would have merged them.
+
+**Decision.** The height compared is between the levels, where the robot stands on each floor: the origins' plus
+the base's height on each floor in its frame (the median height of its keyframes, as for the floor height prior,
+ADR-0114). The warning for an ambiguous stacking also says when the structure slides along itself (ADR-0117)
+instead of naming a competitor it does not have.
+
+**Consequences.** A floor reached by elevator is no longer a candidate for the level it left. Floors whose frames
+begin on their level are judged as before.
+
+**Tests.** `Fusion.FloorsWhoseFrameOriginsAreCloseButNotTheirLevelsAreNoCandidates` (origins 0.1 m apart, levels
+3 m: no candidate, no warning; before, listed).
+
+## ADR-0120 · A map is written beside its directory and put in its place whole
+
+`write_map` wrote into the map directory in place, file by file, and removed only the global cloud. A map saved
+where another was (a fixed `output.map_dir`, two saves within a second, a map saved again after `strataslam fuse`)
+kept the other's floors, keyframe clouds and `fused/` folder; the readers took them as part of the new map, and the
+export and the viewer used the old fusion (audit 2026-12-08, ARQ-01: a 2-floor map written over a 3-floor one read
+back with the third floor and 176 orphan clouds). The old `manifest.yaml` stayed while the new map was written, so
+a run killed then left a mix that looked complete.
+
+**Decision.** The map is written whole into a hidden directory beside its own (`.<name>.writing-<pid>-<n>`), the
+file system is flushed (`syncfs`), and the new directory takes the old one's place in one step
+(`renameat2(RENAME_EXCHANGE)`; on a file system without it, the old one is moved aside first). The old map is then
+removed. Files in the old directory that are not the map's (a user's anchors, notes) are copied into the new one
+first. A directory that is not empty and holds no `manifest.yaml` is refused rather than written into. A hidden
+directory left by a run killed while it wrote is removed by the next write.
+
+**Consequences.** A map directory always holds one map, the last one saved whole. Saving costs a flush of the file
+system and, when a map is replaced, the removal of the old one. A map directory pointed at a folder with other
+contents now fails to save, with a message, instead of mixing the map into it.
+
+**Tests.** `MapIo.ASavedMapReplacesTheOneInItsDirectoryWhole` (a 1-floor map over a 2-floor one with a `fused/`
+folder and a user's file: reads back as the new map, without the second floor or `fused/`, with the user's file;
+before, the old floor and folder stayed); `MapIo.AMapWhoseWritingFailsLeavesTheOneBefore` (a write that fails before
+the swap leaves the old map, and no hidden directory); `MapIo.ADirectoryThatHoldsNoMapIsNotOverwritten`.
+
+## ADR-0121 · A map whose files disagree is refused
+
+The readers checked the manifest, the format version, the floors listed and the format of every row and binary,
+not whether the files agree: the C++ reader took every cloud and payload in a floor's folders, with or without its
+keyframe, and parsed `nan` as a number; `validate_map` only checked that five files exist. A truncated
+`keyframes.csv`, a duplicated row moved 50 m, a NaN pose, the clouds of another map were read as valid: `fuse` and
+`eval` ran (ATE NaN, or 49.9 m), `export` made a grid twice as large or left a floor out, all with code 0 (audit
+2026-12-08, ROB-07 and ARQ-06; 18 of 23 damaged maps were valid to `validate_map`).
+
+**Decision.** A floor's files are checked against each other and against the manifest: the keyframe count the
+manifest lists, every keyframe once, every number finite, every quaternion unit (within 1e-6), and no cloud, depth
+cloud, payload or edge of a keyframe the floor does not have. A transition's numbers must be finite. The C++ reader
+refuses such a map with the file named; `validate_map` (Python) lists the same problems, and `export` and `eval`
+stop on them. An empty manifest is a format error, not an exception.
+
+**Consequences.** A damaged map fails to load instead of giving wrong results. A keyframe without a cloud is still
+valid (a camera's keyframes have none). A map edited by hand must keep the manifest's counts.
+
+**Tests.** `MapIo.AMapWhoseFilesDisagreeIsRefused` (seven damages of a valid map, each refused with the file
+named; before, all read); `test_cli_tools.py::test_a_map_whose_files_disagree_is_invalid` (the same in Python, and
+an empty manifest).
+
+## ADR-0122 · A live run can save its map as it goes
+
+A live run kept its whole map in memory until it stopped: a crash, an out-of-memory kill or a power cut lost all of
+it, and only Ctrl+C or `~/save_map` wrote it (audit 2026-12-08, ROB-08 and PERF-09). The map could not be saved as
+it went: saving closed the run, until the snapshot of ADR-0101 (audit C-05); and a map written over another could
+mix with it, until ADR-0120.
+
+**Decision.** `output.autosave_period_s`: on a live run, every so many seconds the map as it stands (the snapshot of
+`~/save_map`, the run untouched) is written into the run's folder, named by `output.map_dir` when the first one is
+written. The processing waits for the copy of the map, not for its writing, which a thread of its own does; an
+autosave is skipped when nothing was mapped since the last one or the last one is still being written. The map
+saved when the node stops goes to the same folder (ADR-0120 replaces it whole), so a run leaves one map. After
+`~/discard_map` nothing more is autosaved, and the node says where the last autosave stays. With `bag:=` there is no
+autosave: the bag is saved at its end and can be run again. It is 0 (never) by default: each autosave pauses the
+processing as `~/save_map` does (a batch optimization of every floor and the global cloud), which on a large map
+can last long enough to drop scans from the subscription queues until the ingest no longer blocks (audit C-14).
+Values outside [10 s, 1 day] are refused.
+
+**Consequences.** With it set, a run that dies loses at most one period and what was still undecided then (a floor
+change under way). A run that autosaved and stops saves into the folder of its first autosave, not one named when it
+stops. Each autosave costs a pause of the processing and, while it is written, a copy of the map in memory.
+
+**Tests.** `test_autosave.py::test_a_killed_live_run_leaves_its_last_autosave` (a live run of a 25 s bag with a
+10 s period, killed with SIGKILL after the bag: a valid map whose last keyframe is less than one period before the
+bag's end; before, no map); `Rules.NumericRanges` (the range) and `ProfileWriter.ReadsBackAsTheSameConfiguration`.
+
+## ADR-0123 · Live input is taken in a thread of its own and counted
+
+The node ran every callback in the container's one thread, with subscription queues of 5 (`SensorDataQoS`). While
+a scan, a keyframe, a loop closure or a save was processed, DDS kept the last 5 messages of each topic and dropped
+the rest, and the node neither knew nor said: a save lost about 190 IMU samples and 5 scans, the IMU lost 1.7 % at
+1x and 29 % at 4x (audit 2026-12-08, ROB-02 = PERF-04, FUS-09). There was no `/diagnostics` and no counter (ROB-14),
+and losses before the node (the transport) were silent too (PERF-05). An offline run reads the bag in order and
+lost nothing, so it did not predict a live one.
+
+**Decision.** Live, the sensor subscriptions (LiDAR, camera, IMU, barometer and its reference, external odometry and
+its TF) belong to a callback group spun by a thread of its own, which only counts each message and queues its
+processing. The executor of the node processes the queue in the order the messages came, every 2 ms for at most
+50 ms at a time, with the services and the timers; the SLAM's state stays in that one thread. The queue holds at
+most 100 scans and 60 camera frames (megabytes each); beyond, the oldest is dropped and counted, as the processing
+is then a whole queue behind. A gap in a sensor's stamps of more than 2.5 periods (its period followed from the
+stamps) counts the periods missing as missed before the node. `/diagnostics` has every sensor's received, dropped,
+missed, waiting and rate, once a second, WARN when something was lost in it; the log says each loss, and the
+summary of a save has the counts. The camera's synchronizer runs in the ingest thread; offline (`bag:=`) nothing
+changes. Every sensor topic is subscribed best effort, which matches any publisher, and, once a second, reliable
+when every publisher of the topic is (best effort again if one is not), as `ros2 bag record` does: on one machine a
+best-effort subscription lost 69 % of the scans a reliable publisher sent, which a reliable one received (PERF-05).
+
+**Consequences.** A busy node loses no input; it catches up after the pause. The DDS queues are deeper (50 for
+scans and frames, 1000 for the rest) for a moment when the ingest thread itself is late. Memory grows with the
+backlog, at most the queue's size. A reliable subscription makes a reliable publisher resend what was lost, as it
+does for any reliable subscriber it has. The switch to reliable is a new subscription, made once a publisher is seen
+(within a second): what that publisher sends in the moment between is lost, once, and `/diagnostics` counts it.
+
+**Tests.** `test_live_input.py::test_a_busy_node_loses_no_imu_and_counts_what_it_gets` (a 25 s bag played live with
+two `~/save_map` in the middle: every IMU sample of the bag reached the node, none dropped, all republished on
+`/strataslam/imu`, `/diagnostics` counts them, and the node's subscription to the bag's reliable `/imu` is
+reliable; before, each save lost the samples of its pause beyond 5, and the subscription stayed best effort).
+
+## ADR-0124 · A robot's odometry that comes late takes odom -> base
+
+Who publishes `odom -> base` was decided once, at the first pose: the robot if TF already had its odometry then, the
+node otherwise. A robot whose odometry started a moment after the node (a driver slower to come up, a launch in
+another order) was left with two publishers of `odom -> base`, the node's from the SLAM and the robot's from its
+wheels; the base jumped between them in every TF consumer (audit 2026-12-08, ROB-11).
+
+**Decision.** Live, while the node publishes `odom -> base`, it watches `/tf` in its ingest thread (ADR-0123) for a
+transform from `robot.odom_frame` it did not send: another child of `odom`, or `odom -> base` at a stamp the node
+never published (it keeps the last 2000 it did). At the next pose it hands `odom -> base` over to that node, as if
+its odometry had been there from the start: it publishes `floor_<k> -> odom` as the correction on top of it and its
+own odometry in `strataslam_odom`, and says so. It does not go back.
+
+**Consequences.** The tree has one parent for the base whatever started first. The correction changes frame once,
+at the hand-over: a consumer of `strataslam_odom` sees it appear then. A node that publishes a transform from `odom`
+to an unrelated frame would also make the node hand over; nothing does that in REP-105.
+
+**Tests.** `test_tf_tree.py::test_a_robot_odometry_that_starts_late_takes_odom_to_base` (wheels from the 15th of 30
+scans: the node starts publishing `odom -> base_link`, says that another node publishes it, stops within 0.6 s of the
+first wheel transform and publishes `floor_0 -> strataslam_odom`; before, it published `odom -> base_link` to the
+end).
+
+## ADR-0125 · A LiDAR's per-point times are read in its driver's convention
+
+The node took a float time field as seconds and an integer one as nanoseconds, and counted every point from the
+earliest, the sweep starting at the message's stamp. Drivers differ: Ouster writes nanoseconds as an integer from
+the stamp, Velodyne seconds as a float up to a stamp at the sweep's end, Hesai and RoboSense seconds on the clock,
+Livox nanoseconds on the clock as a float. A float in nanoseconds made the deskew move each point by its twist times
+up to 10^8 "seconds"; a sweep stamped at its end was placed a sweep (0.1 s) late against the other sensors (audit
+2026-12-08, FUS-10).
+
+**Decision.** `sweep_times` (core, `input_checks`) reads the convention from the times. The unit is the field
+type's (seconds for a float, nanoseconds for an integer) when the sweep lasts 1 us to 0.5 s in it, else the first of
+nanoseconds, microseconds and seconds in which it lasts 1 ms to 0.5 s. The times are on the stamp's clock when that
+puts the sweep's start nearer the stamp than counting them from it does (a simulation's clock at 1000 s included):
+the sweep starts at the earliest, used only within 1 s of the stamp. Otherwise they count from the stamp: the sweep
+starts at the stamp plus the earliest, before the stamp for one stamped at its end, and times more than 0.5 s off it
+are not used. The scan is stamped with its start. The node says at the first scan what it found (field, unit, clock or
+stamp, the sweep's length and start); times that fit nothing, or that are not finite, are not used (the scan is not
+deskewed) and the node says why.
+
+**Consequences.** A sweep stamped at its end now carries the time of its first point, and the odometry the time of
+the sweep's start, as for the other conventions. Integer nanoseconds and float seconds from the stamp, the most
+common, give the scans they gave.
+
+**Tests.** `InputChecks.PerPointTimesInEveryDriversConvention` (the four drivers' conventions, nanoseconds on a
+simulation's clock and microseconds, and four kinds of times refused);
+`test_malformed_clouds.py::test_per_point_times_in_a_drivers_convention` (the node on clouds with float nanoseconds
+on the clock and with float seconds up to the stamp: what it says, and the odometry stamped at each sweep's start;
+before, neither).
+
+## ADR-0126 · Every sensor takes a time offset
+
+No sensor's stamps could be corrected: a LiDAR 50 ms late against its IMU doubled the trajectory's error in
+simulation (S02, ATE 0.013 -> 0.029 m), without a word, and a camera without hardware synchronization is often that
+far off (audit 2026-12-08, FUS-15).
+
+**Decision.** `time_offset` (s) in every sensor's section, default 0, at most 1 either way: the SLAM adds it to the
+sensor's stamps as they come in (a copy of the measurement only when it is not 0), live, offline and in the
+simulator alike. The simulator can stamp the LiDAR late (`lidar_clock_offset_s`), to test it.
+
+**Consequences.** A known offset is corrected by the profile. It is not estimated: a wrong value is as harmful as
+the offset it was meant to take out. The barometer's base station keeps its own stamps.
+
+**Tests.** `Scenario.ALidarClockOffsetIsTakenOutByItsTimeOffset` (S02 with its IMU: a LiDAR 50 ms late makes the
+ATE at least 1.3 times larger; with `time_offset: -0.05` it is within 10 % of the run without the offset);
+`Rules.NumericRanges` (the range); `ProfileWriter.ReadsBackAsTheSameConfiguration`.
+
+## ADR-0127 · A camera whose images do not fit together is said
+
+The node took every image as rectified (it reads K, not the distortion), read a 16UC1 depth in millimetres, and
+looked up each keypoint's depth at the keypoint's pixel. A camera_info with distortion was used without a word (23
+px at the edge of a VGA image for k1 = -0.1); a colour image larger than the depth (1280x720 against 640x480) read
+the depth at pixels not the keypoint's, and its detection mask was ignored; a depth of another size than its
+camera_info was dropped without a word (audit 2026-12-08, FUS-11).
+
+**Decision.** The node warns once when the camera_info has a non-zero distortion coefficient, naming the model and
+the coefficients and pointing at the rectified topics. A frame whose depth is not of the camera_info's size, or
+whose colour image is not of the depth's, is dropped with a warning (every 5 s) that says the sizes and what to
+use. A 16UC1 depth stays in millimetres, as REP 118 has it.
+
+**Consequences.** A camera used through its raw topics is said at the start instead of mapping worse. A camera
+whose colour and depth differ in size no longer maps wrongly; it maps not at all until its depth is aligned to the
+colour image.
+
+**Tests.** `test_color_encodings.py::test_a_camera_whose_images_do_not_fit_together_is_said` (distortion, a colour
+image twice the depth's size, a depth half its camera_info's: each said in the log; before, none was).
+
+## ADR-0128 · The IMU kept for the floor manager is bounded
+
+The IMU samples since the last floor update were kept for the floor manager's vertical acceleration. In `mode:
+single` or `planar` the floor manager is never fed, so they were never taken and grew by 39 MB an hour. With floors,
+a LiDAR or camera down for an hour kept the whole hour (audit 2026-12-08, ROB-09).
+
+**Decision.** The samples are kept only when the floor manager takes them (`multifloor` in `floors` mode and
+`imu.floor_changes`), and 10 minutes at most. Without frames for that long, a ride's acceleration is long over.
+
+**Consequences.** Memory does not grow with the IMU. Maps do not change: nothing read the samples in `single` and
+`planar`, and no frame comes 10 minutes after the last in a run that maps.
+
+**Tests.** `SlamSystemRobustness.AnHourOfImuDoesNotPileUp`: an hour of IMU after 20 scans grows the heap by less than
+2 MB in `single` and less than 12 MB with floors. Before, it grew by about 40 MB in both.
+
+## ADR-0129 · The loop gate's covariance comes from iSAM2's Bayes tree
+
+The consistency check of a loop needs the joint covariance of its two poses. It built `gtsam::Marginals` over the
+floor's whole graph for every candidate, which means eliminating the whole graph again each time. That took 41 ms
+per candidate at 8000 keyframes and grew faster than the graph (audit 2026-12-08, PERF-01, also ROB-10 and
+PIPE-08). A keyframe tries up to 10 candidates.
+
+**Decision.** The joint covariance is taken from the Bayes tree that iSAM2 already holds (`ISAM2::joint`): the
+marginal of the two poses' lowest common clique and their shortcuts to it. When the tree does not hold both poses,
+or its answer is not a positive-definite information, the whole graph's marginals are the fallback.
+`gtsam::JointMarginal::fullMatrix` is in the keys' sorted order whatever the order asked. The old code paired it with
+`[H_from H_to]`, which was right only when `from` < `to`; it always was in practice, since the candidate is the
+older keyframe. The fallback now builds the matrix block by block.
+
+**Consequences.** Per candidate, measured with another job running: 9.6 → 2.7 ms at 1000 keyframes, 29.5 → 3.9 ms at
+4000, and 83.2 → 6.4 ms at 8000. The covariance is the tree's, linearized where iSAM2 last relinearized rather than
+at the current estimate. Where the two differ, the gate's distance changes slightly.
+
+**Tests.** `FloorGraphCovariance.TheJointOfTwoPosesIsTheWholeGraphsMarginal` compares a square of 125 poses with a
+loop against `gtsam::Marginals` on the same factors: six pairs in both orders, adjacent and far apart, agree within
+1e-6 relative.
+
+## ADR-0130 · A loop candidate's clouds are prepared once
+
+Each loop candidate is registered from two starts (the graph's guess and the scan context's yaw), and an accepted one
+is then searched for a rival solution (ADR-0104). Every registration prepared both clouds again: downsampling,
+normals, and the submap's kd-tree. Most of a candidate's time went there (audit 2026-12-08, PERF-06: 65 % of a
+lap's time in loop closures, stalls of 100-200 ms).
+
+**Decision.** `LidarFrontend::prepare_clouds` prepares a pair once. `register_clouds` and `rival_solution` take the
+prepared pair, and the candidate's starts and rival search share it. The versions that take two clouds remain and
+prepare them as before.
+
+**Consequences.** One preparation per candidate instead of two or three. The results are the same to the last
+digit: the preparation is deterministic and the registration does not change it.
+
+**Tests.** `LoopAmbiguity.APreparedPairRegistersAsItsClouds`: in a corridor with pilasters, two starts give the same
+pose, inliers and residual, and the same rival, from the prepared pair as from the clouds. A side with fewer than 50
+points is still refused.
+
+## ADR-0131 · A ground robot's base does not move along its own vertical axis
+
+In an elevator cabin the Summit stood still before its first ride. Its scans saw the cabin's walls and little that
+faced the vertical: the Hessian's smallest eigenvalue sat at the degeneracy threshold, with 20 to 30 points facing.
+In one scan each, a registration called Good put the base 0.48 m and then 0.60 m higher. The keyframes kept the jump,
+the ride started from it, and the two floors above inherited it: E4's second and third floors stood 0.75 m too
+high. ADR-0061's bound acts only on Degraded scans, and these were not (audit 2026-12-08, ORQ-02; trace in the
+maintainer notes). Moving the scan's stamp by 10 ms moved E4's error between 0.29 and 0.61 m: the jump landed
+differently, and it was always there.
+
+**Decision.** For `robot.platform: ground`, when fewer than 200 points of a scan face the base's own z axis
+(`vertical_facing`; its floor and ceiling barely seen), the frontend takes the part of the scan's motion along
+that axis out. The wheels cannot move the base that way. The axis is halfway between the previous pose's and the
+new pose's. On a ramp the base is tilted, so the climb is its forward motion and stays. The rule applies to Good
+scans too: a bound of a few centimetres per scan was not enough, because the registration falls into the same
+false minimum from each start and would climb by the bound every scan. With the floor in view the registration's
+height stands. A first version applied the rule to every scan, and on E4's ground floor after the last ride, with
+the base tilted about 2° wrong after a re-levelling, the height climbed 1.7 m in 43 s of driving. The floor manager
+took it for a ramp and opened a level that was not there. The registration on the floor is what corrects such a tilt.
+
+**Consequences.** In a cabin the LiDAR odometry stays at the height it entered with, as it should: it measures
+against the cabin, and the ride is the floor manager's (ADR-0070). A ground robot on a lift whose walls the LiDAR
+does not see moving with it (an open platform) sees its floor, and the rule does not act. In E4 the rule acted in
+the three cabin stays and in two short stretches at the start and the end; on open floor a scan had 489 points
+facing up (median), in the cabin 20 to 100. E4's height error at the marks fell from 0.61 m to 0.11 m (0.37 to
+0.05 m fused), with its three levels. Against the same build without the rule: E1 0.13 to 0.06 m (0.12 to 0.04 fused); R1, R2 and NUFR-M3F's
+ISEC building (six rides, none false) unchanged. E2 went from 0.19 to 0.29 m (0.09 to 0.13 fused) and E3 from 0.31
+to 0.46 m (0.13 to 0.20). In both the barometer reads the ride up 0.4 to 0.6 m longer than the storey (4.30 and
+4.52 m for 3.92; the ride down within 0.1 m), with the rule as without it, and the cabin drift the rule removes had
+taken part of that back. Neither reading is stable: moving the LiDAR's stamps by 5 ms either way moves E2 between
+0.10 and 0.29 m without the rule and between 0.28 and 0.33 m with it, and E3 between 0.31 and 2.01 m without it (its
+second floor merged into the first once in three) and between 0.46 and 0.56 m with it. In the simulator nothing
+changes (297 of 320 runs pass either way): its ground robots see their floor.
+
+**Tests.** `LidarFrontend.AGroundRobotsBaseDoesNotRiseAlongItsOwnAxis`: a second scan of a shaft, its floor out of
+view, that the registration places 0.2 m higher. Without the rule the base rises 0.2 m; with it, it stays within
+1 mm, and x and y are the registration's. `LidarFrontend.AGroundRobotOnARampClimbsWithItsForwardMotion`: 0.3 m
+forward on a 5° slope rises 0.026 m with the rule.
+`LidarFrontend.AGroundRobotSeeingItsFloorKeepsTheRegistrationsHeight`: in a room, its floor in view, a 0.05 m rise
+the registration sees stands.
+
+## ADR-0132 · A scan that does not observe the vertical takes its height from the IMU
+
+On a stair landing the scans see the walls of the stairwell and little that faces the vertical. In S11 the height
+then slid down about 1 m over 20 Degraded scans, each step under ADR-0061's bound (30 m/s², 0.3 m a scan at
+10 Hz), and the next flight climbed it back when the steps came into view (audit 2026-12-08, ORQ-02;
+`strataslam_probe_lidar` on the frontend alone). Scans called Good wander too: on a landing with 40 to 100 points
+facing up, the height moved by ±0.1 m. `pin_degenerate` keeps the constant-velocity prediction along the weak
+direction, and it diverged where a flight starts or ends (ADR-0012).
+
+**Decision.** When the IMU is trusted, the pipeline gives the LiDAR frontend the base's acceleration along up,
+gravity taken out, averaged over the samples since its last pose. Ground robots are left out: ADR-0131 holds their
+height. The frontend carries the accelerometer's double integral P(t) from scan to scan, its offset taken out (its
+mean along up out of confined spaces, over 30 s). Over the last second of scans that observe the vertical (at least
+`vertical_facing` points facing the base's z axis), the registered heights are fitted to z = c + v (t - t0) + P(t).
+A scan that does not observe it takes that fit's height, for up to `imu_vertical_carry_s` (3 s) after the last scan
+that did. The fit's velocity follows a flight's start and end, which the accelerometer measures. A first version
+pulled a velocity a fifth of the way to each Good scan's; on a stair step the accelerometer's 0.7 m/s jumps landed
+in the scan before, and it entered a landing at 0.85 m/s instead of 0.735. In a confined space nothing is carried:
+the LiDAR measures against the cabin, and the floor manager counts the ride (ADR-0070). There, when the scan does
+not observe the vertical either (its floor and ceiling within the LiDAR's minimum range), the base's height is held
+(`confined_holds_height`): the cabin moves with the base. In S11 the registration's height drifted in the cabin by
+0.10 m without the IMU and by 0.33 m with it, and the floor reached by the elevator was placed that much off (its
+fused 4-DoF error 0.110 m, over the scenario's 0.10 m). Held, it is 0.079 m with the IMU as without it, and the
+live map's height error of that floor 0.12 m instead of 0.37 m. Ground robots are held by ADR-0131 already.
+
+**Consequences.** S11 and S15, seeds 1001-1005: the ATE of S11 fell from 0.068 to 0.033 m (mean); S15's stayed at
+0.05 m. The storeys' heights did not change: every storey still reads about 0.2 m short, climbing and descending.
+That shortfall is not the landings'. Two causes were found and neither is fixed here. Arriving on a floor by the
+stairs, the scan's floor is registered onto the underside of the same slab, seen from below while climbing (the
+simulator's slab is 0.2 m thick). A map that tells a surface's two faces apart (normals oriented to the sensor,
+opposite-facing pairs rejected) recovered 0.06 m of it in S11 but made S15 worse (two of five seeds failed), and was
+not kept. On the steps themselves each flight reads about 7 % short, the nearest-neighbour bias of a registration on
+a repeated sawtooth. A filter that blends the IMU into every scan's height reached 2.91 m of 3.0 in S11, but it put
+the elevator rides the IMU feels into the odometry, which the floor manager counts already; it would need to know
+when a ride is under way. Over 3 s an accelerometer offset of 0.02 m/s² that the 30 s mean has not taken out yet
+moves the height by 0.09 m. Without an IMU, ADR-0061's bound acts as before. Over 320 runs (S01-S17 but S04, seeds
+1001-1020) 298 pass against 297 without it: the same failures but S11/1001, whose floor reached by the elevator
+stood 1.37 m too high. S11's ATE fell from 0.064 to 0.030 m (mean), S15's went from 0.047 to 0.050 m, and no other
+scenario changed. The recordings at hand (Summit, NUFR-M3F ISEC) are of ground robots, which this ADR leaves out.
+
+**Tests.** `LidarFrontend.InACabinThatDoesNotObserveTheVerticalTheHeightIsHeld`: the scans of a cabin's walls, a
+handrail and a light say the sensor rose 0.1 m; held, the height stays and the horizontal motion is the
+registration's. `LidarFrontend.AWeakVerticalTakesItsHeightFromTheImu`: a sensor climbs a shaft at 0.5 m/s. After ten
+scans that see its floor and ceiling, five show only the walls and a small box, where they stood at the tenth.
+Without the IMU the height stops at 0.42 m. With an IMU that says the climb went on, it reaches 0.70 m.
+
+## ADR-0133 · Floors less than half a storey apart get no height prior; a storey off the prior is said
+
+`fuse`'s height prior between floors adjacent in altitude has a standard deviation of 0.10 m (ADR-0015), below an
+elevator's measured height (0.20 m) and a stairwell's (0.15 m and its drift). With one measurement per pair of floors
+the prior wins: storeys 3.6 m high, measured by the IMU, came out 3.12 m apart with `floor_height_prior: 3.0`, and
+nothing said so. Two floors 0.3 m apart (one level mapped twice, a mezzanine's step) were held a whole storey apart,
+because the number of storeys between them could not be 0 (audit 2026-12-08, MULTI-08).
+
+**Decision.** Two floors less than half a storey apart get no prior, and `fuse` says so. When the measured heights
+put two floors farther from the prior than a tenth of the height it expects (or its sigma, if more), `fuse` warns
+that the floors are not that high or a height was measured wrong. The sigma stays at 0.10 m. The audit asked for
+0.3 to 0.5 m and the prior out of GNC, so that it never outvotes a measurement; that waits for the stairwell's
+LiDAR bias, which the prior corrects, to be fixed at its source (ADR-0132: about 0.2 m short per storey). In S11,
+seeds 1001-1020, the fused map's floors are within 0.062 m of the building on average (worst 0.085 m) with 0.10, and
+0.144 m (worst 0.188) with 0.3 and 0.159 m (worst 0.209) with 0.4: 1 and 0 of 20 runs within the scenario's 0.10 m.
+S07 did not change. A profile whose storeys are not all `floor_height_prior` high should leave it `null`; the
+warning names the floors.
+
+**Consequences.** The fused map no longer stacks a duplicated level or a mezzanine a storey up, and a wrong prior or a
+wrong measured height shows in the warnings (the Summit's barometer reads its rides up 0.4 to 0.6 m long: ADR-0131).
+A right measurement the prior outvotes is still outvoted.
+
+**Tests.** `Fusion.AStoreyHeightOtherThanThePriorIsWarnedAbout`: two floors 3.6 m apart by an elevator, prior 3.0:
+warned; 3.2 m apart: not. `Fusion.FloorsLessThanHalfAStoreyApartGetNoHeightPrior`: two floors 0.3 m apart stay
+0.3 m apart (they were 3.0 m apart), with no prior between them and a warning.
+
+## ADR-0134 · The images kept for colouring stay within a memory budget
+
+To colour the points a keyframe's own image missed, each keyframe keeps its RGB-D image until the map is saved
+(ADR-0069): 7 bytes a pixel, 2.2 MB at 640x480 and scale 1, 0.55 MB at 0.5. Nothing bounded it. The memory grew with
+the keyframes, by 13 to 32 GB an hour at 5,900 to 14,400 keyframes an hour, until the node ran out of memory and the
+map was lost (audit 2026-12-08, PERF-03: 2.73 GB after 1,204 keyframes of a simulated run).
+
+**Decision.** `fusion.colorize_memory_mb` (1024 MB) bounds the images kept. Over it, the image a newer image
+repeats goes first: the same session and floor, the two cameras within 0.5 m and 20 degrees. Then the oldest goes.
+Colouring at save time uses the images still kept, and points that only dropped images saw stay grey. A keyframe's
+own colours are taken from its full image when it is made, so they never depend on the budget. The first drop is
+logged once. 1024 MB holds about 465 images at 640x480 and scale 1, and 1,860 at 0.5. A repeated view loses little
+colour, because the image that repeats it sees the same surfaces. Dropping by age after that is predictable, and the
+keyframes it affects keep their own images' colours.
+
+**Consequences.** The memory a camera adds to a run is bounded. A run under the budget is unchanged to the bit. Past
+it, the map's colours come from fewer images. The trajectory and the map's geometry never depend on it.
+The audit's simulated run (S10 four times, a 16x360 LiDAR and a 640x480 camera, 1,204 keyframes, one
+thread) held 2.73 GB before saving and peaked at 2.91 GB. It now holds 1.23 GB (peak 1.41 GB) with the default and
+0.43 GB (peak 0.63 GB) with 256 MB, with the same keyframes and the same 117 loops.
+
+**Tests.** `ColorImageStore.StaysWithinItsBudgetDroppingTheOldest`,
+`ColorImageStore.AnImageANewerOneRepeatsGoesBeforeTheOldest`,
+`ColorImageStore.ATurnedCameraOrAnotherFloorIsNotTheSameView` and `ColorImageStore.AnImageOverTheWholeBudgetIsNotKept`
+(the store), `PlanarScanWithCamera.TheImagesKeptForColouringStayWithinTheirMemory` (640x480 images: within 1024 MB
+the images around colour what each keyframe's own image missed; within 1 MB none is kept and the map has its own
+images' colours only, where before every image was kept), `Rules.ColourImagesMemory` and
+`ProfileWriter.ReadsBackAsTheSameConfiguration`.
+
+## ADR-0135 · A route driven again adds no keyframes
+
+The LiDAR's keyframes were made by distance and angle (0.25 m, 10 degrees) and never removed: a route driven again
+added as many keyframes as the first time. The memory, the graph and the loop search grew with the time driven, not
+with the area mapped (audit 2026-12-08, PERF-02: 290 keyframes a lap of an 83 m ring, lap after lap; about 50 to
+95 kB a keyframe).
+
+**Decision.** A LiDAR keyframe is not added where the map already has one. The test uses a keyframe of the same
+session and floor, at least 10 s older, within 0.5 m and 20 degrees of where the graph puts the scan. The scan must
+register on the map around that keyframe (its neighbours, as a loop does) and pass the loop test (ADR-0057,
+ADR-0104: fitness, residual, no rival pose), within 0.2 m and 3 degrees of the graph. The chain is then re-anchored on that keyframe: the next keyframe added is linked
+from it by the registration, and the live pose and `floor -> odom` follow it. Coming off a keyframe just added, the
+registration also enters the graph as a loop to it, checked like any loop, so the route's end is tied to the place
+it came back to. When any test fails, the keyframe is added as before, and a larger drift is closed by the usual loop
+search. Never while a floor change, a loss or a frontend restart is open, in a confined scan (a cabin), nor after
+scans that did not observe a direction (ADR-0103). A floor change or a loss takes the floor's last keyframe as where
+it started, its odometry pose and its time; the anchor's are the first pass's. So when one starts while the chain is
+anchored, the latest keyframe the revisit did not add is added first. The thresholds are tuning (`SystemTuning::revisit_*`); `revisit_distance: 0` adds every
+keyframe.
+
+**Consequences.** A robot patrolling a mapped route keeps the map it has: the keyframes, the memory and the loop
+search stop growing with the time driven. What changed in a place since it was mapped is not added (a moved object
+stays where the first pass saw it). The route driven again stays in the saved trajectory: each scan anchored
+instead of added is written to the floor's `revisits.csv` (its stamp, its anchor and its pose in the floor frame, from
+the anchor's), about 100 bytes where a keyframe took 50 to 95 kB. `strataslam_tools.mapio.read_trajectory` merges it
+with `keyframes.csv`. Camera keyframes are unchanged.
+
+S02's ring driven four times: 319 keyframes instead of 1,204, ATE 0.021 m, no false loop. A single lap of S02 has 287
+instead of 328 (the start driven again at the end), ATE 0.015 m. Seeds 1001-1020 of the 16 scenarios: 297 of 320
+pass against 298, every scenario's mean the same but S15's ATE (0.050 to 0.052 m). S15 seed 1008 fails: a floor
+placed 5.08 degrees off the truth, the limit 5, where it was 1.05. S15's placements moved both ways (seed 1012: 4.62
+to 1.25 degrees; 1016: 1.06 to 2.77); in 1008 the revisit ended 10 s before the elevator.
+
+**Tests.** `Scenario.ARouteDrivenAgainAddsNoKeyframes`: S02's ring driven four times adds at most 1.2 times the
+keyframes of one lap (four times as many before) and meets S02's criteria; the saved map has the route driven again
+in `revisits.csv`. `FloorRevisit.TheFloorToOdometryTransformCarriesTheCorrectionOfTheGraph`: the TF follows the
+anchor (the robot drawn within 2 cm of the truth). `MapIo.TheRouteDrivenAgainIsSavedBesideTheKeyframes`,
+`test_the_trajectory_has_the_route_driven_again` and the map validation cases (an unknown anchor, a quaternion that
+is not unit). `FloorRevisit.ALossWhileAnchoredStartsFromWhereTheRobotWas`: a loss on a route walked again first adds
+the keyframe not added, where the robot was (before, the loss started from the anchor, the first pass's).
+
+## ADR-0136 · Without a prior, a climb walked is a level once it is walked on or left the other way
+
+Without a floor height prior, a change of `min_vertical_change` (1.5 m) or more that settles is a level. The landing
+half-way up the stairs of a storey of 3.0-4.0 m is 1.5-2.0 m up: a wait of 10 s on it opened a level there, and the
+storey was mapped as two (audit 2026-12-08, MULTI-13, a probe of the manager: waits of 3 and 6 s were right, 10 s
+gave three levels for two). Five of the seven profiles have no prior. Raising `min_vertical_change` does not help:
+storeys of 4 m have landings at 2 m. A first rule (a climb walked is a level only once `plateau_travel_m` is walked
+on it) broke seven tests: up the stairs, along a corridor shorter than that and down other stairs, the upper level
+never closed and the whole excursion was no floor change.
+
+**Decision.** Without a prior, a climb walked (not a ride, where the robot stands in the cabin and the odometry
+follows under half of the height, nor an aerial platform's vertical flight) whose height is a level's is decided by
+what follows it, as a landing lies between two flights the same way:
+- walked on for `plateau_travel_m` (10 m) at its height: a level;
+- left the other way (back down after a short corridor, up from a basement's): a level, closed at the plateau's
+  height and barometer, once the plateau has been kept `settle_s` (2 s; it starts some 2 s after the last step).
+  The way back opens a transition of its own at the next sample, before a keyframe can be taken on the floor
+  reached: the last keyframe taken on the plateau becomes that floor's first (`FloorEvent::arrival_until`), the
+  climb before it is placed as a transition's keyframes are, and those after it go with the way back;
+- left the same way: a landing, and the transition goes on;
+- forced (`max_transition_s`, the end of the run): decided as before.
+A ride is a level when it settles, as before; with a prior nothing changes (half a storey is no whole number of
+floors).
+
+**Consequences.** A climb without a prior ends some 10 m after the top of the stairs, or where the robot turns back,
+instead of 5 s after it settles: the keyframes taken meanwhile are transit keyframes until then, and go to the floor
+reached. A robot that stops at the top keeps the transition open until it moves on or the run ends. Up to a landing,
+a wait there and back down the same stairs is a level, as it was before this rule. A ride the barometer measured
+inside a transition the odometry's drift had opened was first taken for a climb walked
+(`ElevatorRide.AFloorReachedAgainTakesItsLevelNotTheOdometrysDrift`): the odometry's share of the height tells them
+apart, as `close_transition` tells an elevator.
+
+**Results.** The simulated scenarios have a prior: seeds 1001-1020 of every scenario are as before (297/320). On the
+Summit recordings, whose profile has no prior, E1-E4 and R2 (and their fused maps) are as before, and so are the
+six rides of NUFR-M3F ISEC with the VN-100. R1, up the ramp, goes through the building's outdoor mezzanine, more
+than 10 m of it, before the last climb to P2: before, the level closed 5 s after the ramp's top, and the last
+0.52 m fell within the level tolerance, so the mezzanine and P2's floor were one floor. Now the mezzanine is a
+level, closed once walked on, and P2 another, 0.60 m above it by the odometry (fused: +3.16 and +4.20 m, P2 being
+3.92 m). The campaign's score counts P1 and P2 only (the mezzanine's height was never measured), and reads three
+levels for two. Closing a level walked on at its plateau's start instead gave the same fused map.
+
+**Tests.** `FloorManager.WithoutAPriorAWaitOnTheLandingIsNoFloor` (storeys of 3.0, 3.4 and 4.0 m, waits of 10, 20
+and 60 s on the landing: one floor change of a whole storey; failed before),
+`FloorManager.WithoutAPriorAPlateauLeftTheOtherWayIsALevel` (up 3 m, a 6 m corridor, down again, and the same from a
+basement: two transitions, the first at the plateau's height),
+`FloorManager.WithoutAPriorTheMinimumVerticalChangeDecides` (no level while standing at the top).
+`FloorRevisit.ANewLevelNearAFloorStaysWhenItsPlaceIsAnother` covers the arrival on the plateau's keyframe (one
+transition recorded instead of two without it). Tests whose robot stood still at the top now walk on before the
+floor is checked.
+
+## ADR-0137 · The jumps of the robot published in `map` are measured
+
+The robot the node publishes in `map` (`map -> floor_<k> -> odom -> base_frame`) moves at once when the correction
+changes: a loop closure, a route driven again (ADR-0135), a floor reached again, which keeps the placement it was
+given when it appeared (ADR-0075), so the drift its loop closures corrected shows there in one step. `odom` does not
+jump with them, and a controller that works in it does not see it, but a planner or a costmap in `map` does. The
+scores measured where the map puts the keyframes (ATE, floor heights, placements), never how the published robot
+moved between two outputs: a change that made it jump more passed every check. A remark on the project's
+PlotJuggler video asked about it (Z snaps around stairwells that look fine in the ATE).
+
+**Decision.** At each output, the robot's odometry pose is carried into `map` by this output's `map -> odom` and by
+the previous one's; the distance between the two is how far the robot jumped without moving (horizontal, vertical
+and heading). Jumps on one floor and jumps where the floor changed are kept apart (`OutputContinuity`). The node's
+placement of the floors (ADR-0075) moves to the core as `LiveFloorPlacement`, unchanged, so that the node and the
+simulator publish the same:
+- the node logs at the end of a run the largest jump on a floor, its 99th percentile and heading, and the largest
+  where the floor changed (its vertical part too), and writes each jump of 0.05 m or 1 degree and more to
+  `output_jumps.csv` beside the map;
+- every simulated scenario reports `output_jump_max_m`, `output_jump_p99_m`, `output_jump_max_yaw_deg`,
+  `output_floor_change_jump_m` and `output_floor_change_jump_vertical_m`, after each LiDAR or camera frame as the
+  node publishes; `scripts/run_seeds.py` lists them for every scenario (the floor change ones for the multi-floor);
+- the Summit XL campaign's score (outside this repository) reads the file.
+No bound is set yet: the numbers below are the reference a change is compared with.
+
+**Consequences.** Nothing published changes: the TF and the maps are the same (the seeds' other values are
+identical). A map saved by the node has one file more, optional for a reader.
+
+**Results.** Seeds 1001-1020 of the 16 scenarios: every value reported before is the same, seed by seed (297 of 320
+pass, as before). On a floor, the largest jump is 0.0-0.3 m on average per scenario (worst 0.98 m, S15), S12's 1.1 m
+(the session joined again after the camera's blackout); the 99th percentile is under 0.04 m everywhere. Where the
+floor changed it is 0 in every scenario but S15, where the walk comes back down to floors it left: 0.34 m on average,
+0.61 m at worst. The Summit XL recordings and NUFR-M3F ISEC map as before, and show what the seeds do not: on the
+four elevator recordings the robot jumps by 1.3-4.3 m on a floor and 1.1-2.4 m (0.1-0.4 m of it vertical) where the
+floor changes, with 46-105 jumps of 0.1 m and more per recording; on the two ramp recordings by 0.14 and 0.22 m, none
+where the floor changes; on ISEC by 3.1 m on a floor and 3.5 m, all vertical, where the floor changes. The 99th
+percentile stays at 0.02-0.06 m: these are a few large corrections, not noise.
+
+**Tests.** `LiveFloorPlacement.*` (the first floor is `map`; a new floor goes where the floor left has the robot; a
+floor reached again keeps its placement; a floor without its anchor waits for it), `OutputContinuity.*` (a fixed
+correction does not jump; a correction changed on a floor is a jump of the robot, a 2 degree turn 5 m away 0.17 m;
+a jump where the floor changed is kept apart; an output of a floor not placed is not measured; the 99th percentile;
+the CSV). `Scenario.TheRobotPublishedInTheMapIsMeasuredAtEveryFloorChange` (S03: the outputs are measured, the floor
+changes seen, the values reported). `test_node_with_profiles.py`: the saved map has `output_jumps.csv`.
+
+## ADR-0138 · Live, a colour image and a depth image far apart are no frame
+
+A bag pairs each colour image (or feature frame) with the depth image of the closest stamp within 25 ms, below half
+the period of a 15-30 Hz camera. Live, `message_filters`' ApproximateTime pairs the closest messages it has,
+however far apart: a stream that drops frames, or a colour and a depth stamped by two clocks, gave pairs of two
+instants, and each keypoint was lifted with the depth of the other (audit 2026-12-08: the live RGB-D pairing has no
+bound).
+
+**Decision.** Live, a pair whose colour (or feature) and depth stamps are more than 25 ms apart (`kPairTolerance`,
+the bag's) is dropped, counted, and said every 5 s with how far apart. The camera_info is still taken as the
+synchronizer pairs it: drivers stamp it as they will, and the bag takes the latest. Not the synchronizer's
+`setMaxIntervalDuration`: it bounds the camera_info too, and a camera whose camera_info is stamped apart would give
+no frame at all.
+
+**Consequences.** A camera whose two streams come apart maps with the frames that fit, and says so, instead of
+mapping with depths of another instant. A bag is unchanged.
+
+**Tests.** `test_color_encodings.py::test_a_camera_whose_images_do_not_fit_together_is_said[apart]` (the colour image
+60 ms after the depth: said in the log; before, nothing).

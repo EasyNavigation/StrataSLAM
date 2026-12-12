@@ -38,11 +38,58 @@ def test_validate_and_read(tmp_path: Path) -> None:
     assert edges[0]["type"] == "odometry" and edges[0]["info_dim"] == 1 and edges[0]["information"] == [2.5]
 
 
+def test_the_trajectory_has_the_route_driven_again(tmp_path: Path) -> None:
+    """ADR-0135: the scans anchored on a keyframe instead of added are in the trajectory, in time order."""
+    root = make_map(tmp_path / "map")
+    assert mapio.read_revisits(root / "floor_000").shape == (0, 9)
+    assert mapio.read_trajectory(root / "floor_000")[:, 0].tolist() == [1e9, 2e9]
+    (root / "floor_000" / "revisits.csv").write_text(
+        "stamp_ns,anchor,x,y,z,qx,qy,qz,qw\n3000000000,0,0.1,0,1.2,0,0,0,1\n1500000000,1,0.5,0,1.2,0,0,0,1\n"
+    )
+    assert mapio.validate_map(root) == []
+    traj = mapio.read_trajectory(root / "floor_000")
+    assert traj.shape == (4, 8)
+    assert traj[:, 0].tolist() == [1e9, 1.5e9, 2e9, 3e9]
+    assert traj[1, 1] == 0.5 and traj[3, 1] == 0.1
+
+
 def test_unknown_format_version_and_missing_files(tmp_path: Path) -> None:
     root = make_map(tmp_path / "map")
     (root / "manifest.yaml").write_text("strataslam_version: x\nformat_version: 99\nfloors: []\n")
     assert "unsupported map format version 99" in mapio.validate_map(root)[0]
     assert "missing" in mapio.validate_map(tmp_path / "nothing")[0]
+
+
+def test_a_map_whose_files_disagree_is_invalid(tmp_path: Path) -> None:
+    """A map damaged after it was written is reported, the file named (audit ROB-07): as the C++ reader."""
+    cases = {
+        "keyframes.csv has 1": lambda r: (r / "floor_000" / "keyframes.csv").write_text(
+            "id,stamp_ns,session,x,y,z,qx,qy,qz,qw\n0,1000000000,0,0,0,1.2,0,0,0,1\n"),
+        "listed twice": lambda r: (r / "floor_000" / "keyframes.csv").write_text(
+            "id,stamp_ns,session,x,y,z,qx,qy,qz,qw\n0,1,0,0,0,1.2,0,0,0,1\n0,2,0,1,0,1.2,0,0,0,1\n"),
+        "not finite": lambda r: (r / "floor_000" / "keyframes.csv").write_text(
+            "id,stamp_ns,session,x,y,z,qx,qy,qz,qw\n0,1,0,nan,0,1.2,0,0,0,1\n1,2,0,1,0,1.2,0,0,0,1\n"),
+        "no unit quaternion": lambda r: (r / "floor_000" / "keyframes.csv").write_text(
+            "id,stamp_ns,session,x,y,z,qx,qy,qz,qw\n0,1,0,0,0,1.2,0,0,0,3\n1,2,0,1,0,1.2,0,0,0,1\n"),
+        "7.pcd: keyframe 7": lambda r: ((r / "floor_000" / "clouds").mkdir(),
+                                        (r / "floor_000" / "clouds" / "7.pcd").write_text("")),
+        "keyframe 9 is not": lambda r: (r / "floor_000" / "edges.csv").write_text(
+            "type,from,to,measurement,info_dim,information\nodometry,0,9,1;0;0;0;0;0;1,1,2.5\n"),
+        "revisits.csv: keyframe 5 is not": lambda r: (r / "floor_000" / "revisits.csv").write_text(
+            "stamp_ns,anchor,x,y,z,qx,qy,qz,qw\n3000000000,5,0,0,1.2,0,0,0,1\n"),
+        "revisit of keyframe 0 has no unit": lambda r: (r / "floor_000" / "revisits.csv").write_text(
+            "stamp_ns,anchor,x,y,z,qx,qy,qz,qw\n3000000000,0,0,0,1.2,0,0,0,2\n"),
+        "transition with a number": lambda r: (r / "transitions.yaml").write_text(
+            "transitions:\n  - {type: stairs, from: 0, to: 0, delta_z: .nan, covariance: [], relative: ~}\n"),
+    }
+    for i, (said, damage) in enumerate(cases.items()):
+        root = make_map(tmp_path / f"map{i}")
+        damage(root)
+        problems = mapio.validate_map(root)
+        assert any(said in p for p in problems), (said, problems)
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "empty" / "manifest.yaml").write_text("")
+    assert "not a YAML map" in mapio.validate_map(tmp_path / "empty")[0]
 
 
 @pytest.mark.parametrize("colored", [False, True])
@@ -96,6 +143,8 @@ def test_eval_on_a_tiny_map(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     # Three keyframes are needed for an alignment; add one.
     kf = root / "floor_000" / "keyframes.csv"
     kf.write_text(kf.read_text() + "2,1500000000,0,0.5,0,1.2,0,0,0,1\n")
+    manifest = root / "manifest.yaml"
+    manifest.write_text(manifest.read_text().replace("keyframes: 2", "keyframes: 3"))
     assert cli.main(["eval", str(root), "--gt", str(gt), "--json"]) == 0
     out = capsys.readouterr().out
     assert '"ate_rmse_m"' in out and '"keyframes": 3.0' in out
@@ -154,6 +203,26 @@ def test_eval_refuses_an_unfused_floor_without_placement(tmp_path: Path, capsys:
             "floors:\n  - {floor: 0, theta: 0, t: [0, 0, 0]}\n  - {floor: 1, theta: 1.5707963267948966, t: [0, 0, 4]}\n")
         assert cli.main(["eval", str(root), "--gt", str(gt), "--json"]) == 0
         assert '"fused": 1.0' in capsys.readouterr().out
+
+
+def test_eval_counts_a_loop_between_the_wrong_places_of_one_floor(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Both ends on floor 0 (the floor labels see nothing wrong), but the loop measured the place 3 m away.
+    root = two_floor_map(tmp_path / "map", "{theta: 1.5707963267948966, t: [0, 0, 4]}")
+    gt = two_floor_truth(tmp_path / "gt")
+    head = "type,from,to,measurement,info_dim,information\n"
+    info = ";".join(["1"] * 21)
+    right = "loop,0,2,2;0;0;0;0;0;1,6," + info + "\n"  # keyframe 2 is 2 m ahead of keyframe 0, same heading
+    (root / "floor_000" / "edges.csv").write_text(head + right)
+    assert cli.main(["eval", str(root), "--gt", str(gt), "--json"]) == 0
+    out = capsys.readouterr().out
+    assert '"false_loops": 0.0' in out and '"loops_checked": 1.0' in out
+    (root / "floor_000" / "edges.csv").write_text(head + right + "loop,0,3,0;1;0;0;0;0;1,6," + info + "\n")
+    assert cli.main(["eval", str(root), "--gt", str(gt), "--json"]) == 0
+    out = capsys.readouterr().out
+    assert '"false_loops": 1.0' in out
+    worst = float(out.split('"loop_err_worst_m": ')[1].split(",")[0].split("}")[0])
+    assert worst == pytest.approx(3.0)
 
 
 def test_parser_covers_every_command() -> None:

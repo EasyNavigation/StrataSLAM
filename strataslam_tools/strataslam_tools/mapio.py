@@ -21,12 +21,64 @@ def read_manifest(map_dir: str | Path) -> dict[str, Any]:
     path = Path(map_dir) / "manifest.yaml"
     if not path.exists():
         raise MapFormatError(f"{path}: missing (is this a complete map directory?)")
-    m: dict[str, Any] = yaml.safe_load(path.read_text())
+    m = yaml.safe_load(path.read_text())
+    if not isinstance(m, dict):
+        raise MapFormatError(f"{path}: not a YAML map")
     if m.get("format_version") != SUPPORTED_FORMAT_VERSION:
         raise MapFormatError(
             f"unsupported map format version {m.get('format_version')} (supported: {SUPPORTED_FORMAT_VERSION})"
         )
     return m
+
+
+def _floor_problems(d: Path, listed: Any) -> list[str]:
+    """A floor's files against each other, as the C++ reader checks them (ADR-0121): the keyframe count the
+    manifest lists, every keyframe once, finite, with a unit quaternion, and no cloud, payload or edge of a
+    keyframe the floor does not have."""
+    try:
+        kf = read_keyframes(d)
+    except ValueError as e:
+        return [f"{d / 'keyframes.csv'}: {e}"]
+    problems: list[str] = []
+    if listed is not None and int(listed) != len(kf):
+        problems.append(f"{d}: the manifest lists {listed} keyframes, keyframes.csv has {len(kf)}")
+    if not np.isfinite(kf).all():
+        problems.append(f"{d / 'keyframes.csv'}: a number that is not finite")
+        return problems
+    ids = kf[:, 0].astype(np.int64)
+    uniq, counts = np.unique(ids, return_counts=True)
+    for i in uniq[counts > 1]:
+        problems.append(f"{d / 'keyframes.csv'}: keyframe {i} listed twice")
+    for i in ids[np.abs(np.linalg.norm(kf[:, 6:10], axis=1) - 1.0) > 1e-6]:
+        problems.append(f"{d / 'keyframes.csv'}: keyframe {i} has no unit quaternion")
+    known = set(ids.tolist())
+    for sub, ext in (("clouds", ".pcd"), ("depth_clouds", ".pcd"), ("visual", ".bin"), ("lidar", ".bin")):
+        for p in sorted((d / sub).glob(f"*{ext}")):
+            if not p.stem.isdigit() or int(p.stem) not in known:
+                problems.append(f"{p}: keyframe {p.stem} is not in keyframes.csv")
+    try:
+        edges = read_edges(d)
+    except ValueError as e:
+        return problems + [f"{d / 'edges.csv'}: {e}"]
+    for edge in edges:
+        for end in (edge["from"], edge["to"]):
+            if end not in known:
+                problems.append(f"{d / 'edges.csv'}: keyframe {end} is not in keyframes.csv")
+        if not np.isfinite(edge["measurement"] + edge["information"]).all():
+            problems.append(f"{d / 'edges.csv'}: a number that is not finite")
+    try:
+        rv = read_revisits(d)
+    except ValueError as e:
+        return problems + [f"{d / 'revisits.csv'}: {e}"]
+    if not np.isfinite(rv).all():
+        problems.append(f"{d / 'revisits.csv'}: a number that is not finite")
+        return problems
+    for a in rv[:, 1].astype(np.int64):
+        if a not in known:
+            problems.append(f"{d / 'revisits.csv'}: keyframe {a} is not in keyframes.csv")
+    for a in rv[np.abs(np.linalg.norm(rv[:, 5:9], axis=1) - 1.0) > 1e-6, 1].astype(np.int64):
+        problems.append(f"{d / 'revisits.csv'}: a revisit of keyframe {a} has no unit quaternion")
+    return problems
 
 
 def validate_map(map_dir: str | Path) -> list[str]:
@@ -37,14 +89,21 @@ def validate_map(map_dir: str | Path) -> list[str]:
     except MapFormatError as e:
         return [str(e)]
     root = Path(map_dir)
-    for f in m.get("floors", []):
+    for f in m.get("floors") or []:
         d = root / f["dir"]
-        for name in ("metadata.yaml", "keyframes.csv", "edges.csv"):
-            if not (d / name).exists():
-                problems.append(f"{d / name}: missing")
+        missing = [name for name in ("metadata.yaml", "keyframes.csv", "edges.csv") if not (d / name).exists()]
+        problems += [f"{d / name}: missing" for name in missing]
+        if not missing:
+            problems += _floor_problems(d, f.get("keyframes"))
     for name in ("profile.yaml", "transitions.yaml"):
         if not (root / name).exists():
             problems.append(f"{root / name}: missing")
+    if (root / "transitions.yaml").exists():
+        doc = yaml.safe_load((root / "transitions.yaml").read_text()) or {}
+        for t in doc.get("transitions") or []:
+            values = [t.get("delta_z")] + list(t.get("covariance") or []) + list(t.get("relative") or [])
+            if not all(v is None or np.isfinite(float(v)) for v in values):
+                problems.append(f"{root / 'transitions.yaml'}: a transition with a number that is not finite")
     return problems
 
 
@@ -52,6 +111,25 @@ def read_keyframes(floor_dir: str | Path) -> Array:
     """Columns: id, stamp_ns, session, x, y, z, qx, qy, qz, qw."""
     rows = np.loadtxt(Path(floor_dir) / "keyframes.csv", delimiter=",", skiprows=1, ndmin=2)
     return np.asarray(rows, dtype=np.float64).reshape(-1, 10)
+
+
+def read_revisits(floor_dir: str | Path) -> Array:
+    """Columns: stamp_ns, anchor, x, y, z, qx, qy, qz, qw: the scans where the map already had a keyframe, placed by
+    the one they were anchored on (ADR-0135). Empty without `revisits.csv`."""
+    path = Path(floor_dir) / "revisits.csv"
+    if not path.exists():
+        return np.zeros((0, 9))
+    rows = np.loadtxt(path, delimiter=",", skiprows=1, ndmin=2)
+    return np.asarray(rows, dtype=np.float64).reshape(-1, 9)
+
+
+def read_trajectory(floor_dir: str | Path) -> Array:
+    """The floor's whole trajectory in time order, columns stamp_ns, x, y, z, qx, qy, qz, qw: its keyframes and the
+    route driven again, which added none (ADR-0135)."""
+    kf = read_keyframes(floor_dir)
+    rv = read_revisits(floor_dir)
+    rows = np.vstack([np.column_stack([kf[:, 1], kf[:, 3:10]]), np.column_stack([rv[:, 0], rv[:, 2:9]])])
+    return rows[np.argsort(rows[:, 0], kind="stable")]
 
 
 def read_edges(floor_dir: str | Path) -> list[dict[str, Any]]:

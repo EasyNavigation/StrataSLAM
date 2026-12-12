@@ -1,10 +1,18 @@
 #include "strataslam/backend/backend.hpp"
 
 #include <gtest/gtest.h>
+#include <gtsam/inference/Symbol.h>
+#include <gtsam/nonlinear/Marginals.h>
+#include <gtsam/slam/BetweenFactor.h>
+#include <gtsam/slam/PriorFactor.h>
 
 #include <cmath>
+#include <map>
 #include <memory>
+#include <optional>
 #include <random>
+
+#include "strataslam/backend/floor_graph.hpp"
 
 using namespace strataslam;
 using Eigen::Vector3d;
@@ -97,6 +105,38 @@ TEST(Backend, InconsistentLoopIsRejectedByMahalanobisCheck) {
   EXPECT_TRUE(be.loops().empty());
   // The exact loop is accepted.
   EXPECT_TRUE(be.add_loop(0, truth.size() - 1, truth.front().between(truth.back())).ok());
+}
+
+// The check alone, without adding the loop (a loop verified further, as for a rival, only if the
+// graph would take it: ADR-0104); a loop it passed is added without computing it again, and the
+// floor gate still holds.
+TEST(Backend, TheConsistencyOfALoopIsCheckedWithoutAddingIt) {
+  const auto truth = square_truth(20);
+  Backend be(BackendConfig{});
+  for (size_t i = 0; i < truth.size(); ++i) {
+    std::optional<KeyframeId> from;
+    gtsam::Pose3 rel;
+    if (i > 0) {
+      from = i - 1;
+      rel = truth[i - 1].between(truth[i]);
+    }
+    ASSERT_TRUE(be.add_keyframe(kf(i, 0, truth[i]), from, rel, std::nullopt).ok());
+  }
+  const KeyframeId last = truth.size() - 1;
+  const gtsam::Pose3 good = truth.front().between(truth.back());
+  const gtsam::Pose3 bad = good * gtsam::Pose3(gtsam::Rot3(), Vector3d(3, 0, 0));
+  const auto r = be.loop_consistent(0, last, bad);
+  ASSERT_FALSE(r.ok());
+  EXPECT_NE(r.error().message.find("Mahalanobis"), std::string::npos);
+  EXPECT_FALSE(be.loop_consistent(0, last + 1, good).ok());  // an unknown keyframe
+  EXPECT_TRUE(be.loop_consistent(0, last, good).ok());
+  EXPECT_TRUE(be.loops().empty());
+  EXPECT_TRUE(be.add_loop(0, last, good, /*consistency_checked=*/true).ok());
+  EXPECT_EQ(be.loops().size(), 1u);
+  // A keyframe of another floor: refused by the floor gate, checked or not.
+  ASSERT_TRUE(be.add_keyframe(kf(last + 1, 1, truth.back()), std::nullopt, {}, std::nullopt).ok());
+  EXPECT_FALSE(be.loop_consistent(0, last + 1, good).ok());
+  EXPECT_FALSE(be.add_loop(0, last + 1, good, /*consistency_checked=*/true).ok());
 }
 
 TEST(BackendGating, LoopBetweenDifferentFloorsIsRejected) {
@@ -348,4 +388,127 @@ TEST(Backend, GravityPriorLevelsAKeyframeTheOdometryTilted) {
   ASSERT_TRUE(t.add_keyframe(d, KeyframeId{0}, step, std::nullopt).ok());
   t.optimize_all();
   EXPECT_NEAR(t.pose_odom(1).rotation().roll(), 0.1, 1e-3);
+}
+
+namespace {
+
+/// A straight chain of 25 keyframes 1 m apart with exact odometry, closed from the first to the
+/// last by a loop that reads the distance `error` m too long (no consistency check: the kernel
+/// alone is under test). Returns how far the last keyframe moved along the chain.
+double shift_from_a_loop(double error) {
+  const BackendConfig cfg;
+  FloorGraph g(0, gtsam::Pose3(), cfg);
+  const gtsam::Pose3 step(gtsam::Rot3(), Vector3d(1, 0, 0));
+  gtsam::Pose3 p;
+  g.add_keyframe(0, 0, 0, p, std::nullopt, {}, 1.0, std::nullopt);
+  constexpr int kLast = 24;
+  for (int i = 1; i <= kLast; ++i) {
+    p = p * step;
+    g.add_keyframe(i, i * 100'000'000LL, 0, p, i - 1, step, 1.0, std::nullopt);
+  }
+  const gtsam::Pose3 loop(gtsam::Rot3(), Vector3d(kLast + error, 0, 0));
+  EXPECT_TRUE(g.add_loop(0, kLast, loop, /*check_consistency=*/false).ok());
+  return g.pose(kLast).x() - g.pose(0).x() - kLast;
+}
+
+}  // namespace
+
+// A loop weighs against the odometry by their covariances: 24 steps of 0.02 m against one loop of
+// 0.05 m put a small error 24*0.02^2 / (24*0.02^2 + 0.05^2) = 0.79 of the way to the loop (a loop
+// ten times tighter would put it 0.997 of the way). Small: well inside the kernel's quadratic zone.
+TEST(Backend, ASmallLoopErrorIsSharedByTheCovariances) {
+  constexpr double e = 0.01;
+  const double expected = 24 * 0.02 * 0.02 / (24 * 0.02 * 0.02 + 0.05 * 0.05) * e;
+  EXPECT_NEAR(shift_from_a_loop(e), expected, 0.03 * expected);
+}
+
+// A gross loop error (a wrong registration the checks let through) is held back by the Cauchy
+// kernel: by least squares it would move the chain 0.79 of it.
+TEST(Backend, ARobustKernelHoldsBackAGrossLoopError) {
+  constexpr double e = 0.5;
+  const double moved = shift_from_a_loop(e);
+  EXPECT_GT(moved, 0.0);
+  EXPECT_LT(moved, 0.1 * e) << "least squares would move it " << 0.79 * e;
+}
+
+// A map saved during the run optimizes its floors on a copy (ADR-0101): batch_poses gives the poses
+// the batch optimization gives, and the graph stays as it was.
+TEST(FloorGraphBatch, BatchPosesAreTheBatchOptimizationsAndLeaveTheGraphAsItWas) {
+  BackendConfig cfg;
+  FloorGraph g{0, gtsam::Pose3(), cfg};
+  const auto truth = square_truth(8);
+  std::mt19937 rng(7);
+  std::normal_distribution<double> n(0, 0.01);
+  gtsam::Pose3 odom = truth[0];
+  for (size_t i = 0; i < truth.size(); ++i) {
+    const gtsam::Pose3 rel =
+        i ? truth[i - 1].between(truth[i]) *
+                gtsam::Pose3(gtsam::Rot3::Yaw(n(rng)), Vector3d(n(rng), n(rng), 0))
+          : gtsam::Pose3();
+    if (i) odom = odom * rel;
+    std::optional<KeyframeId> from;
+    if (i) from = static_cast<KeyframeId>(i - 1);
+    ASSERT_TRUE(g.add_keyframe(static_cast<KeyframeId>(i), static_cast<Timestamp>(i) * 100000000, 0,
+                               odom, from, rel, 1.0, std::nullopt));
+  }
+  const auto last = static_cast<KeyframeId>(truth.size() - 1);
+  ASSERT_TRUE(g.add_loop(0, last, truth[0].between(truth.back()), /*check_consistency=*/false));
+
+  std::map<KeyframeId, gtsam::Pose3> live;
+  for (KeyframeId id : g.keyframe_ids()) live[id] = g.pose(id);
+  const auto batch = g.batch_poses();
+  ASSERT_EQ(batch.size(), live.size());
+  for (KeyframeId id : g.keyframe_ids()) EXPECT_TRUE(g.pose(id).equals(live[id], 0.0)) << id;
+
+  ASSERT_TRUE(g.optimize_batch());
+  for (KeyframeId id : g.keyframe_ids()) EXPECT_TRUE(g.pose(id).equals(batch.at(id), 0.0)) << id;
+}
+
+// The loop gate's joint covariance of two poses comes from iSAM2's Bayes tree (audit PERF-01: the
+// whole graph's marginals, computed again for every candidate, took 41 ms at 8000 keyframes): the
+// same covariance as the whole graph's marginals.
+TEST(FloorGraphCovariance, TheJointOfTwoPosesIsTheWholeGraphsMarginal) {
+  BackendConfig cfg;
+  const auto truth = square_truth(30);
+  FloorGraph g(0, gtsam::Pose3(), cfg);
+  gtsam::NonlinearFactorGraph ref;
+  gtsam::Values values;
+  auto diag = [](double r, double t) {
+    return gtsam::noiseModel::Diagonal::Sigmas((gtsam::Vector(6) << r, r, r, t, t, t).finished());
+  };
+  auto k = [](KeyframeId id) { return gtsam::Symbol('k', id); };
+  for (size_t i = 0; i < truth.size(); ++i) {
+    const auto id = static_cast<KeyframeId>(i);
+    const std::optional<KeyframeId> from = i ? std::optional<KeyframeId>(id - 1) : std::nullopt;
+    const gtsam::Pose3 rel = i ? truth[i - 1].between(truth[i]) : gtsam::Pose3();
+    ASSERT_TRUE(g.add_keyframe(id, static_cast<Timestamp>(i) * 100'000'000, 0, truth[i], from, rel,
+                               1.0, std::nullopt)
+                    .ok());
+    values.insert(k(id), truth[i]);
+    if (i == 0)
+      ref.add(gtsam::PriorFactor<gtsam::Pose3>(k(0), truth[0], diag(1e-4, 1e-4)));
+    else
+      ref.add(gtsam::BetweenFactor<gtsam::Pose3>(k(id - 1), k(id), rel,
+                                                 diag(cfg.odom_sigma_rot, cfg.odom_sigma_trans)));
+  }
+  const auto last = static_cast<KeyframeId>(truth.size() - 1);
+  const gtsam::Pose3 loop = truth[2].between(truth[last]);
+  ASSERT_TRUE(g.add_loop(2, last, loop, false).ok());
+  ref.add(gtsam::BetweenFactor<gtsam::Pose3>(
+      k(2), k(last), loop,
+      gtsam::noiseModel::Robust::Create(
+          gtsam::noiseModel::mEstimator::Cauchy::Create(cfg.loop_cauchy_k),
+          diag(cfg.loop_sigma_rot, cfg.loop_sigma_trans))));
+  const gtsam::Marginals marginals(ref, values);
+  for (const auto& [a, b] : std::vector<std::pair<KeyframeId, KeyframeId>>{
+           {2, last}, {10, 60}, {60, 10}, {0, 5}, {70, 71}, {last, 1}}) {
+    SCOPED_TRACE(std::to_string(a) + " " + std::to_string(b));
+    // By blocks: JointMarginal::fullMatrix is in the keys' sorted order.
+    const gtsam::JointMarginal j = marginals.jointMarginalCovariance(gtsam::KeyVector{k(a), k(b)});
+    gtsam::Matrix want(12, 12);
+    want << j(k(a), k(a)), j(k(a), k(b)), j(k(b), k(a)), j(k(b), k(b));
+    const gtsam::Matrix got = g.joint_covariance(a, b);
+    ASSERT_EQ(got.rows(), 12);
+    EXPECT_LT((got - want).norm(), 1e-6 * want.norm());
+  }
 }

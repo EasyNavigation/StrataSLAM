@@ -161,6 +161,32 @@ TEST(FloorManager, ARideTheOdometryDriftedThroughIsStillAnElevatorAtTheBarometer
   EXPECT_NEAR(odom_dz + e->reset_dz, e->delta_z, 0.3);  // the frontend at the ride's height
 }
 
+// A recorded ride up and back down measured by the barometer (Summit E3): 4.52 m up, 3.84 m down,
+// 0.68 m short of the floor it left. A ride the barometer measures was taken as exact: the arrival
+// over the tolerance opened a level of its own. The barometer reads a ride within a few tenths of a
+// metre (the doors, the shaft's draught), whatever its length.
+TEST(FloorManager, ARideBackDownTheBarometerReadsAFewTenthsOffIsTheFloorItLeft) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  Rig r(c);
+  r.use_baro = true;
+  r.stand(3);
+  const auto ride = [&r](double from, double to) {
+    for (int i = 0; i < 100; ++i) {  // 10 s, the odometry seeing a still cabin
+      r.baro = from + (to - from) * (0.5 - 0.5 * std::cos(M_PI * i / 99.0));
+      r.step(r.pos, r.baro);
+    }
+    r.baro = to;
+    r.stand(10);
+  };
+  ride(0.0, 4.52);
+  ASSERT_EQ(r.mgr.floor(), 1);
+  r.walk(10);
+  ride(4.52, 0.68);
+  EXPECT_EQ(r.mgr.floor(), 0) << "a level of its own 0.68 m over floor 0";
+  EXPECT_EQ(r.mgr.num_floors(), 2u);
+}
+
 // The odometry "climbs" 20 m over 100 m driven on one floor (a 3D LiDAR whose tilt drifted without
 // an IMU) while the barometer stays on the floor: drift, not stairs; the robot stays on its floor
 // and its altitude follows the barometer. Real stairs, the barometer a little off, still climb.
@@ -541,11 +567,12 @@ TEST(FloorManager, AFloorReachedAgainByOtherStairsIsFlaggedNearItAndCanBeRevised
   Rig r(c);
   r.stand(3);
   r.climb(3.0, 9.0, true);
+  r.walk(15.0);  // walked on: a floor (ADR-0136; the plateau starts some 2 m on)
   r.stand(10);
   ASSERT_EQ(r.mgr.floor(), 1);
   EXPECT_EQ(r.events.back().near_level, -1) << "a storey above: never the same level";
-  r.walk(10.0);
   r.climb(-3.7, 9.0, true);
+  r.walk(15.0);
   r.stand(10);
   ASSERT_EQ(r.mgr.floor(), 2);
   EXPECT_EQ(r.events.back().near_level, 0);
@@ -555,6 +582,7 @@ TEST(FloorManager, AFloorReachedAgainByOtherStairsIsFlaggedNearItAndCanBeRevised
   EXPECT_EQ(r.mgr.num_floors(), 2u);
   r.walk(10.0);
   r.climb(3.0, 9.0, true);
+  r.walk(15.0);
   r.stand(10);
   EXPECT_EQ(r.mgr.floor(), 1);
   EXPECT_EQ(r.mgr.num_floors(), 2u);
@@ -622,6 +650,55 @@ TEST(FloorManager, ManualChangeOpensTheNextFloor) {
   EXPECT_NEAR(r.mgr.altitude(), 3.0, 1e-9);
 }
 
+// The operator names the floor reached (audit MULTI-07): one already mapped is taken back, a new
+// one goes a storey below on request, and a floor that does not exist changes nothing.
+TEST(FloorManager, ManualChangeGoesToTheFloorNamed) {
+  Rig r;
+  r.stand(2);
+  ASSERT_EQ(r.mgr.mark_floor_change(TransitionType::Elevator).to, 1);
+  r.stand(2);
+  const FloorEvent back = r.mgr.mark_floor_change(TransitionType::Elevator, 0);
+  EXPECT_EQ(back.kind, FloorEvent::Kind::TransitionEnded);
+  EXPECT_EQ(back.from, 1);
+  EXPECT_EQ(back.to, 0);
+  EXPECT_NEAR(back.delta_z, -3.0, 1e-9);
+  EXPECT_EQ(r.mgr.num_floors(), 2u);
+  EXPECT_NEAR(r.mgr.altitude(), 0.0, 1e-9);
+
+  const FloorEvent down = r.mgr.mark_floor_change(TransitionType::Stairs, -1, true);
+  EXPECT_EQ(down.to, 2);
+  EXPECT_NEAR(down.delta_z, -3.0, 1e-9);
+  EXPECT_NEAR(r.mgr.altitude(), -3.0, 1e-9);
+
+  const FloorEvent none = r.mgr.mark_floor_change(TransitionType::Stairs, 7);
+  EXPECT_EQ(none.kind, FloorEvent::Kind::None);
+  EXPECT_EQ(r.mgr.floor(), 2);
+  EXPECT_EQ(r.mgr.num_floors(), 3u);
+}
+
+// Two minutes on a landing are no end of the climb (audit MULTI-02): the forced close counted from
+// the transition's start, closed half a storey up as the floor left and moved its level there, and
+// the second flight, half a storey again, was no floor change either.
+TEST(FloorManager, AWaitOnALandingKeepsTheClimbWhole) {
+  Rig r;
+  r.stand(3);
+  r.walk(2);
+  r.climb(1.5, 4.5, /*stepped=*/true);
+  r.walk(1);
+  r.stand(150);
+  EXPECT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 0) << "closed on the landing";
+  r.climb(1.5, 4.5, /*stepped=*/true);
+  r.walk(3);
+  r.stand(8);
+  const FloorEvent* e = r.ended();
+  ASSERT_NE(e, nullptr);
+  EXPECT_EQ(e->from, 0);
+  EXPECT_EQ(e->to, 1);
+  EXPECT_NEAR(e->delta_z, 3.0, 0.2);
+  EXPECT_EQ(r.mgr.num_floors(), 2u);
+  EXPECT_NEAR(r.mgr.altitude(), 3.0, 0.2);
+}
+
 TEST(FloorManager, WithoutAPriorTheMinimumVerticalChangeDecides) {
   FloorManagerConfig c;
   c.floor_height_prior.reset();
@@ -630,8 +707,69 @@ TEST(FloorManager, WithoutAPriorTheMinimumVerticalChangeDecides) {
   r.stand(2);
   r.climb(3.4, 9.0, true);
   r.stand(8);  // settle time is longer without a prior
+  EXPECT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 0) << "standing still, it may be a landing";
+  r.walk(12);  // walked on: a floor (ADR-0136)
+  r.stand(6);
   ASSERT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 1);
   EXPECT_EQ(r.mgr.floor(), 1);
+}
+
+// Without a prior, the landing half-way up the stairs of a storey of 3.0-4.0 m is 1.5-2.0 m up, a
+// level's height: a wait of 10 s on it opened a level there and the storey was mapped as two
+// (audit MULTI-13). Waits of 10, 20 and 60 s: one floor change of a whole storey (ADR-0136).
+TEST(FloorManager, WithoutAPriorAWaitOnTheLandingIsNoFloor) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  for (const double storey : {3.0, 3.4, 4.0})
+    for (const double wait : {10.0, 20.0, 60.0}) {
+      SCOPED_TRACE(::testing::Message() << "storey " << storey << " m, wait " << wait << " s");
+      Rig r(c);
+      r.stand(3);
+      r.walk(2);
+      r.climb(0.5 * storey, 0.5 * storey / 0.6, /*stepped=*/true);
+      r.walk(1);
+      r.stand(wait);
+      EXPECT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 0) << "closed on the landing";
+      r.climb(0.5 * storey, 0.5 * storey / 0.6, /*stepped=*/true);
+      r.walk(12);
+      r.stand(6);
+      ASSERT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 1);
+      EXPECT_EQ(r.ended()->to, 1);
+      EXPECT_NEAR(r.ended()->delta_z, storey, 0.2);
+      EXPECT_EQ(r.mgr.num_floors(), 2u);
+    }
+}
+
+// Without a prior, a level reached by stairs and left the other way after a corridor shorter than
+// plateau_travel_m, down other stairs, was a level: a landing lies between two flights the same
+// way. Closed where it was, at its height, and the way down is a transition of its own (ADR-0136).
+// Up from a basement and back down too.
+TEST(FloorManager, WithoutAPriorAPlateauLeftTheOtherWayIsALevel) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  for (const double sign : {1.0, -1.0}) {
+    SCOPED_TRACE(sign > 0 ? "up and down" : "down and up");
+    Rig r(c);
+    r.stand(3);
+    r.walk(2);
+    r.climb(sign * 3.0, 9.0, /*stepped=*/true);
+    r.walk(6);  // shorter than plateau_travel_m
+    EXPECT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 0);
+    r.climb(-sign * 3.0, 9.0, /*stepped=*/true);
+    r.walk(12);
+    r.stand(6);
+    std::vector<FloorEvent> ends;
+    for (const auto& e : r.events)
+      if (e.kind == FloorEvent::Kind::TransitionEnded) ends.push_back(e);
+    ASSERT_EQ(ends.size(), 2u);
+    EXPECT_EQ(ends[0].to, 1);
+    EXPECT_NEAR(ends[0].delta_z, sign * 3.0, 0.2) << "at the plateau's height, not the way down's";
+    EXPECT_NEAR(r.mgr.level_altitude(1) - r.mgr.level_altitude(0), sign * 3.0, 0.2);
+    EXPECT_EQ(ends[1].from, 1);
+    EXPECT_EQ(ends[1].to, 0);
+    EXPECT_EQ(r.mgr.floor(), 0);
+    EXPECT_EQ(r.mgr.num_floors(), 2u);
+  }
 }
 
 // The run ends on the stairs, before the height settles: `finish` decides the transition now (audit
@@ -735,7 +873,7 @@ TEST(FloorManager, WithoutAHeightPriorTheMinimumVerticalChangeDecides) {
     r.stand(3);
     r.walk(2);
     r.climb(2.0, 6.0, /*stepped=*/true);
-    r.walk(3);
+    r.walk(12);  // walked on: a floor (ADR-0136)
     r.stand(8);
     EXPECT_EQ(r.mgr.floor(), 1);
     EXPECT_NEAR(r.mgr.level_altitude(1), 2.0, 0.15);
@@ -805,6 +943,29 @@ TEST(FloorManager, ALongElevatorRideIsIntegratedFromItsStart) {
   ASSERT_NE(e, nullptr);
   EXPECT_EQ(e->type, TransitionType::Elevator);
   EXPECT_NEAR(e->delta_z, 14.0, 0.3);
+}
+
+// Two rides with a stop of a few seconds between them, up and up or up and down (audit MULTI-03):
+// the second measured its accelerations from the first's brake, read its push strong and its brake
+// weak, never came back to rest and was dropped, the robot left on the floor of the stop.
+TEST(FloorManager, ARideThatFollowsAnotherAfterAShortStopIsMeasured) {
+  for (const double stop : {1.5, 2.0, 3.0, 4.0})
+    for (const double second : {0.5, -0.5}) {
+      SCOPED_TRACE(testing::Message() << "stop " << stop << " s, second ride " << second);
+      FloorManagerConfig c;
+      c.floor_height_prior.reset();
+      Rig r(c);
+      for (int i = 0; i < 30; ++i) r.step(r.pos, std::nullopt, 0.0);
+      ride(r, r.pos, 0.5, 2.0, 1.0, true);  // 3 m, the odometry seeing a still cabin
+      for (int i = 0; i < static_cast<int>(std::lround(stop / kDt)); ++i)
+        r.step(r.pos, std::nullopt, 0.0);
+      ride(r, r.pos, second, 2.0, 1.0, true);
+      for (int i = 0; i < 60; ++i) r.step(r.pos, std::nullopt, 0.0);
+      const double end = second > 0 ? 6.0 : 0.0;
+      EXPECT_NEAR(r.mgr.altitude(), end, 0.4);
+      EXPECT_EQ(r.mgr.floor(), r.mgr.last_floor()) << "still in a transition";
+      EXPECT_NEAR(r.mgr.level_altitude(r.mgr.last_floor()), end, 0.4);
+    }
 }
 
 // A recorded ride: the closing doors made the odometry jump 0.2 m, under depart_dz, before it was
@@ -1136,7 +1297,7 @@ TEST(FloorManager, BackDownTheStairsFromALevelTheImuMeasuredIsTheLevelItLeft) {
   ASSERT_EQ(r.mgr.floor(), 1);
   r.walk(3);
   r.climb(-15.7, 40.0, /*stepped=*/true);  // the stairs, all the way down
-  r.walk(3);
+  r.walk(12);                              // walked on: a floor (ADR-0136)
   r.stand(8);
   EXPECT_EQ(r.mgr.floor(), 0);
   EXPECT_EQ(r.mgr.num_floors(), 2u);
@@ -1337,4 +1498,34 @@ TEST(FloorManager, AGroundRobotsOdometrySlidingInAConfinedCabinIsNoTravel) {
   ASSERT_NE(e, nullptr);
   EXPECT_EQ(e->type, TransitionType::Elevator);
   EXPECT_NEAR(e->delta_z, 4.05, 0.2);
+}
+
+// Stairs the odometry measures short (0.25 m a flight: the simulator's 16- and 32-ring LiDARs
+// measure 6-8 % short), climbed eight floors up, then an elevator ride the IMU measures down to
+// each floor below. The level of each floor was fixed by its first measure and the ride's arrival
+// was given the nearest level within a fixed tolerance: arriving at floor 1 put it on floor 0
+// (audit MULTI-06: 37 loops across floors). Each level is known to what the transitions to it
+// measured: an arrival that could as well be the neighbouring level is a level of its own, never
+// another floor's.
+TEST(FloorManager, ARideDownFromStairsMeasuredShortIsNeverPutOnAnotherFloor) {
+  Rig top;
+  for (int i = 0; i < 30; ++i) top.step(top.pos, std::nullopt, 0.0);
+  for (int k = 0; k < 8; ++k) {
+    top.climb(3.0 - 0.25, 9.1, true);
+    top.walk(12);
+    top.stand(3);
+  }
+  ASSERT_EQ(top.mgr.floor(), 8);
+  ASSERT_EQ(top.mgr.num_floors(), 9u);
+  for (int i = 0; i < 30; ++i) top.step(top.pos, std::nullopt, 0.0);
+  for (int target = 7; target >= 0; --target) {
+    SCOPED_TRACE("down to floor " + std::to_string(target));
+    Rig r = top;
+    r.events.clear();
+    ride(r, r.pos, -0.5, 2.0, 3.0 * (8 - target) - 2.0, true);  // the odometry sees a still cabin
+    for (int i = 0; i < 60; ++i) r.step(r.pos, std::nullopt, 0.0);
+    r.walk(15);
+    const FloorId f = r.mgr.floor();
+    EXPECT_TRUE(f == target || f == 9) << "on floor " << f;
+  }
 }

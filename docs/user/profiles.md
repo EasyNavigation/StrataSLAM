@@ -19,16 +19,16 @@ frames.
 strataslam: {version: 1}
 robot:   {platform: handheld, base_frame: base_link, odom_frame: odom, map_frame: map}
 sensors:
-  camera: {enabled: true, rgb_topic: /camera/color/image_raw, depth_topic: /camera/aligned_depth_to_color/image_raw,
+  camera: {enabled: true, time_offset: 0.0, rgb_topic: /camera/color/image_raw, depth_topic: /camera/aligned_depth_to_color/image_raw,
            info_topic: /camera/color/camera_info, depth_min: 0.3, depth_max: 6.0, features: orb, max_features: 1000}
-  lidar:  {enabled: false, topic: /points, type: 3d, min_range: 0.5, max_range: 50.0, deskew: auto}
-  imu:    {enabled: true, topic: /camera/imu, floor_changes: true,
+  lidar:  {enabled: false, time_offset: 0.0, topic: /points, type: 3d, min_range: 0.5, max_range: 50.0, deskew: auto}
+  imu:    {enabled: true, time_offset: 0.0, topic: /camera/imu, floor_changes: true,
            noise: {accel_noise_density: 2.0e-3, gyro_noise_density: 1.7e-4, accel_random_walk: 3.0e-3, gyro_random_walk: 2.0e-5}}
-  barometer: {enabled: false, topic: /pressure, reference_topic: "", temperature_k: 288.15, settle_time_s: 2.0}
-  external_odometry: {enabled: false, topic: /odom}   # or frame: odom (TF odom -> base_frame)
-fusion:     {odometry_from: auto, loop_closure_from: auto, colorize_cloud: true, colorize_views: 8, colorize_image_scale: 1.0, vocabulary: ""}
+  barometer: {enabled: false, time_offset: 0.0, topic: /pressure, reference_topic: "", temperature_k: 288.15, settle_time_s: 2.0}
+  external_odometry: {enabled: false, time_offset: 0.0, topic: /odom}   # or frame: odom (TF odom -> base_frame)
+fusion:     {odometry_from: auto, loop_closure_from: auto, colorize_cloud: true, colorize_views: 8, colorize_image_scale: 1.0, colorize_memory_mb: 1024, vocabulary: ""}
 multifloor: {mode: floors, floor_height_prior: 3.0, split_on_tracking_loss: true, tracking_loss_timeout: 2.0, min_vertical_change: 1.5}
-output:     {map_dir: "~/strataslam_maps/{date}_{time}", voxel_size: 0.05, keyframe_translation: 0.25, keyframe_rotation_deg: 10.0, publish_tf: true, fuse_on_save: false}
+output:     {map_dir: "~/strataslam_maps/{date}_{time}", voxel_size: 0.05, keyframe_translation: 0.25, keyframe_rotation_deg: 10.0, publish_tf: true, fuse_on_save: false, autosave_period_s: 0}
 runtime:    {seed: 42, threads: 0}
 ```
 
@@ -65,6 +65,17 @@ Rules (validated before anything starts, all errors reported at once as `config 
   difference between the two, which cancels the weather (a front moving through changes the pressure by about 1 hPa,
   8 m, in an hour). `settle_time_s` is how long the low-pass filter of the barometric height takes to settle within
   1 % after a step (2 s by default).
+  Indoors the stack effect and the ventilation shift the pressure between storeys too, by an amount no base
+  station sees: a ride can read a few tenths of a metre long or short. Give `multifloor.floor_height_prior` the
+  building's real storey height so that `fuse` holds the floors to it (see the troubleshooting page).
+- Every sensor takes a `time_offset` (s, default 0, at most 1 either way): added to its stamps, it puts a sensor
+  whose clock is off on the others' (ADR-0126). A LiDAR whose scans are stamped 50 ms late against its IMU takes
+  `time_offset: -0.05`; uncorrected, such an offset doubled the trajectory's error in simulation. The LiDAR's per-point
+  times are read in whatever convention its driver writes (seconds, microseconds or nanoseconds; from the message's
+  stamp, before it for a sweep stamped at its end, or on a clock): the node says at the first scan what it found,
+  and does not deskew with times that fit no convention (ADR-0125). The camera's images are taken as rectified and its
+  depth aligned to the colour image at its resolution, in millimetres for `16UC1` (REP 118): the node warns about a
+  `camera_info` with distortion and drops frames whose sizes disagree, saying why (ADR-0127).
 - `external_odometry` is the robot's own odometry (wheels) as the motion prior of the tracking: it predicts each
   frame or scan, carries the pose through a tracking loss, which then opens no new session, and vetoes motions it
   could not have made (ADR-0043, ADR-0071). `prior` says which tracking uses it: `auto` (the default) the camera's,
@@ -96,6 +107,11 @@ Rules (validated before anything starts, all errors reported at once as `config 
   prior) away, the node looks for the place on the level near it and, if the LiDAR or the camera finds it there at
   the same height, the arrival is that level (ADR-0073); otherwise a new level, which `strataslam fuse --same-level`
   can still join.
+- Without `floor_height_prior` the landing half-way up a storey's stairs is as high as `min_vertical_change`: a
+  climb walked to that height is a level once the robot walks `plateau_travel_m` (10 m) on it, or leaves it the
+  other way (back down after a short corridor), not while it waits there (ADR-0136). A robot that stops at the top
+  of the stairs keeps its transition open until it moves on; the end of the run closes it. A ride by elevator is a
+  level when it settles, as before. With a prior this does not apply: half a storey is no whole number of floors.
 - `fusion.colorize_cloud` gives the map the camera's colours: a LiDAR's points take the colour of the pixel they
   project to in the image taken with the scan, a camera's depth points the colour of their own pixel (ADR-0068).
   When the map is saved, a LiDAR's points that image did not see are coloured from the images of the keyframes
@@ -105,6 +121,9 @@ Rules (validated before anything starts, all errors reported at once as `config 
   keyframe's own image only) sets how many images are tried at save time, and `colorize_image_scale` (1.0; 0.5,
   0.333 or 0.25) the scale of the images kept for them. A keyframe keeps its RGB-D image while mapping, about 2 MB
   at 640x480 (800 MB for 400 keyframes); at 0.5 a quarter of it. Its own colours come from the full image anyway.
+  `colorize_memory_mb` (1024) bounds that memory: over it, an image whose view a newer image repeats (same floor,
+  cameras within 0.5 m and 20 degrees) is dropped first, then the oldest, and the points only those images saw
+  stay grey (ADR-0134).
 - `platform: aerial` without an IMU is a strong warning.
 - Every sensor section is a map: `imu: true` or `imu: 5` is an error (`expected a map`).
 - `multifloor.mode` says how the levels are mapped:

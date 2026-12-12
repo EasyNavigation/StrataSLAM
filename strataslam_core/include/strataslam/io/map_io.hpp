@@ -2,6 +2,7 @@
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -14,6 +15,19 @@
 #include "strataslam/io/point_cloud.hpp"
 
 namespace strataslam {
+
+/// A scan where the map already had a keyframe, placed by the keyframe it was anchored on
+/// (ADR-0135): the route driven again, which added no keyframe, stays in the trajectory.
+struct RevisitRecord {
+  Timestamp stamp_ns = 0;
+  KeyframeId anchor = 0;
+  Eigen::Vector3d t = Eigen::Vector3d::Zero();            ///< in the floor frame
+  Eigen::Quaterniond q = Eigen::Quaterniond::Identity();  ///< (x, y, z, w) on disk
+
+  bool operator==(const RevisitRecord& o) const {
+    return stamp_ns == o.stamp_ns && anchor == o.anchor && t == o.t && q.coeffs() == o.q.coeffs();
+  }
+};
 
 struct KeyframeRecord {
   KeyframeId id = 0;
@@ -75,6 +89,8 @@ struct FloorMetadata {
 struct FloorData {
   FloorMetadata metadata;
   std::vector<KeyframeRecord> keyframes;
+  /// Written only when present (`revisits.csv`).
+  std::vector<RevisitRecord> revisits;
   std::vector<EdgeRecord> edges;
   std::map<KeyframeId, PointCloud> clouds;
   /// A planar scanner's keyframes with a camera: the depth image's cloud in the keyframe's base
@@ -85,9 +101,9 @@ struct FloorData {
   std::optional<PointCloud> floor_cloud;
 
   bool operator==(const FloorData& o) const {
-    return metadata == o.metadata && keyframes == o.keyframes && edges == o.edges &&
-           clouds == o.clouds && depth_clouds == o.depth_clouds && visual == o.visual &&
-           lidar == o.lidar && floor_cloud == o.floor_cloud;
+    return metadata == o.metadata && keyframes == o.keyframes && revisits == o.revisits &&
+           edges == o.edges && clouds == o.clouds && depth_clouds == o.depth_clouds &&
+           visual == o.visual && lidar == o.lidar && floor_cloud == o.floor_cloud;
   }
 };
 
@@ -95,18 +111,30 @@ struct MapData {
   std::string strataslam_version;
   uint32_t format_version = kMapFormatVersion;
   std::string profile_yaml;  ///< verbatim copy of the profile used for capture
+  /// The calibration the run used, as it ended (`calibration.yaml`): the extrinsics, and what was
+  /// learned of the IMU (mounting, sign, scale, offsets). Empty in maps written before it.
+  std::string calibration_yaml;
   std::vector<TransitionRecord> transitions;
   std::vector<FloorData> floors;
 
   bool operator==(const MapData& o) const {
     return strataslam_version == o.strataslam_version && format_version == o.format_version &&
-           profile_yaml == o.profile_yaml && transitions == o.transitions && floors == o.floors;
+           profile_yaml == o.profile_yaml && calibration_yaml == o.calibration_yaml &&
+           transitions == o.transitions && floors == o.floors;
   }
 };
 
+namespace detail {
+/// For tests: called by `write_map` once the new map is written and flushed, before it takes the
+/// old one's place.
+extern std::function<void()> write_map_before_swap;
+}  // namespace detail
+
 /// Writes `map` into `dir` (created if needed). Floor ids must be >= 0 and unique. When every
 /// floor with a cloud has a `placement`, also `global_cloud.pcd`: the floor clouds placed by it,
-/// the building as the live view shows it at the end of the run.
+/// the building as the live view shows it at the end of the run. The map replaces a map already
+/// in `dir` whole, or not at all (files of the user's there are kept); a directory that is not
+/// empty and holds no map is refused.
 Result<void> write_map(const std::string& dir, const MapData& map);
 /// The floor clouds of `map` in the frame of its lowest floor, each placed by its `placement`;
 /// nullopt when a floor with a cloud has none (a map written before the field).

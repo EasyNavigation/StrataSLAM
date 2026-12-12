@@ -1,19 +1,31 @@
 # Map data format (version 1)
 
 Open and versioned; readable without StrataSLAM. `manifest.yaml` is written last, so its presence
-marks a complete map. Readers reject any `format_version` other than 1.
+marks a complete map. Readers reject any `format_version` other than 1. A map is written whole into a hidden
+directory beside its own (`.<name>.writing-<pid>-<n>`), flushed to the disk, and then put in its place: a map saved
+again replaces the one there whole (its floors, clouds and `fused/` folder go with it; other files are kept), and a
+run killed while it writes leaves the map saved before. A directory that is not empty and holds no map is not
+written into. Readers (`read_map`, `strataslam_tools.mapio.validate_map`) refuse a map whose files disagree: a
+floor whose `keyframes.csv` has another count than the manifest lists, a keyframe listed twice, a number that is
+not finite, a quaternion that is not unit, a cloud, payload or edge of a keyframe the floor does not have.
 
 ```
 <map_dir>/
-├── manifest.yaml        strataslam_version (easyslam_version in maps from 0.2.x), format_version, profile, transitions, floors[{id,dir,keyframes}]
+├── manifest.yaml        strataslam_version (easyslam_version in maps from 0.2.x), format_version, profile, calibration, transitions, floors[{id,dir,keyframes}]
 ├── profile.yaml         verbatim copy of the profile used for capture
+├── calibration.yaml     the calibration the run used (optional, ADR-0102): extrinsics (xyz, rpy_deg) and what was learned of the IMU
 ├── transitions.yaml     list of transition records
 ├── global_cloud.pcd     every floor cloud placed by its `placement`: the building as the live view showed it (ADR-0064)
+├── output_jumps.csv     stamp_ns,from_floor,to_floor,horizontal_m,vertical_m,yaw_deg (optional, written by the node,
+│                        ADR-0137): each jump of 0.05 m or 1 deg and more of the robot it published in `map`
 ├── floor_000/
 │   ├── metadata.yaml    floor_id, gravity, ground_normal, reference_pressure_pa, sensors,
 │   │                    sessions, alignment_residual_rad, altitude_m, cloud_frame, placement,
 │   │                    cloud_origin, depth_origin (optional: the sensors' positions in the base frame)
 │   ├── keyframes.csv    id,stamp_ns,session,x,y,z,qx,qy,qz,qw   (pose in the floor frame)
+│   ├── revisits.csv     stamp_ns,anchor,x,y,z,qx,qy,qz,qw   (optional, ADR-0135: where the route was driven again
+│   │                    and no keyframe was added, placed by the keyframe `anchor`; with keyframes.csv the whole
+│   │                    trajectory)
 │   ├── edges.csv        type,from,to,measurement,info_dim,information
 │   ├── clouds/<id>.pcd  per-keyframe cloud (binary PCD v0.7: x y z [rgb], float32), in the frame `cloud_frame` names
 │   ├── depth_clouds/<id>.pcd  a planar scanner's keyframe with a camera: the depth image's cloud, x y z [rgb], in
@@ -30,7 +42,7 @@ marks a complete map. Readers reject any `format_version` other than 1.
     └── global_cloud.pcd        all floor clouds in the map frame (binary PCD; ADR-0039)
 ```
 
-`visual/`, `lidar/`, `clouds/`, `depth_clouds/` and `floor_cloud.pcd` are optional: a reader must accept a floor
+`visual/`, `lidar/`, `clouds/`, `depth_clouds/`, `revisits.csv` and `floor_cloud.pcd` are optional: a reader must accept a floor
 without them (a camera + LiDAR map whose loops are closed by the camera has no `lidar/`, a LiDAR-only map no
 `visual/`).
 

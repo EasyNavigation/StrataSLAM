@@ -19,6 +19,12 @@ struct KeyframeInput {
   FloorId floor = kUnassignedFloor;  ///< -1 while a floor change is in progress
   gtsam::Pose3 T_odom_base;          ///< pose in the odometry frame
   TrackingState tracking = TrackingState::Good;
+  /// LiDAR: what the scans since the previous keyframe did not observe, or observed weakly (base
+  /// frame, [rot, trans]): the mean over those scans of their unit projectors (ADR-0103). The
+  /// step's variance along a direction all of them missed is `degraded_scale`^2 times the nominal,
+  /// a part of them that part of it; nominal along the rest. Without it, a Degraded keyframe's
+  /// step is `degraded_scale` times the nominal in every direction.
+  std::optional<Eigen::Matrix<double, 6, 6>> unobserved;
   std::vector<Eigen::Vector3f> cloud;  ///< downsampled scan in the sensor frame (may be empty)
   gtsam::Pose3 T_base_sensor;          ///< sensor extrinsic used for `cloud`
   std::optional<double> baro_height;   ///< filtered barometric height at the keyframe (m)
@@ -34,6 +40,7 @@ struct KeyframeInput {
 struct AcceptedLoop {
   KeyframeId from, to;
   FloorId from_floor, to_floor;  ///< floors the backend assigned (equal unless gating is off)
+  gtsam::Pose3 T_from_to;        ///< the relative pose the loop measured (base frames)
 };
 
 /// Owns one FloorGraph per floor. There is no code path that adds a loop between different floors
@@ -48,7 +55,8 @@ class Backend {
           std::shared_ptr<Logger> logger = std::make_shared<NullLogger>());
 
   /// Inserts a keyframe. Keyframes with floor -1 are registered (they belong to transitions) but
-  /// join no graph. Creates the floor graph on first use, with its origin at this keyframe.
+  /// join no graph. Creates the floor graph on first use, with its origin at this keyframe. On an
+  /// error (a pose that is not finite, a graph update refused) nothing of it is kept (ADR-0100).
   Result<void> add_keyframe(const KeyframeInput& kf, std::optional<KeyframeId> odom_from,
                             const gtsam::Pose3& odom_rel, std::optional<KeyframeId> bridge_from);
   void add_gravity(KeyframeId id, const Eigen::Vector3d& up_body, double sigma_rad);
@@ -93,8 +101,13 @@ class Backend {
 
   /// Layer 2: floors must be equal and assigned.
   Result<void> verify_loop_allowed(KeyframeId a, KeyframeId b) const;
+  /// Layers 2 and 3 and the consistency check of `add_loop`, without adding the loop: a loop
+  /// verified further only if it would be added (ADR-0104).
+  Result<void> loop_consistent(KeyframeId from, KeyframeId to, const gtsam::Pose3& T_from_to) const;
   /// Layer 3 + insertion. `T_from_to` is the measured relative pose between the base frames.
-  Result<void> add_loop(KeyframeId from, KeyframeId to, const gtsam::Pose3& T_from_to);
+  /// `consistency_checked`: `loop_consistent` passed it against the graph as it stands.
+  Result<void> add_loop(KeyframeId from, KeyframeId to, const gtsam::Pose3& T_from_to,
+                        bool consistency_checked = false);
 
   bool has_keyframe(KeyframeId id) const { return registry_.count(id) > 0; }
   FloorId floor_of(KeyframeId id) const;
@@ -110,11 +123,17 @@ class Backend {
   const KeyframeInput& keyframe(KeyframeId id) const { return registry_.at(id); }
   std::vector<KeyframeId> keyframe_ids() const { return order_; }
 
+  /// Batch optimization of every floor; a floor whose optimization fails keeps its incremental
+  /// estimate (logged).
   void optimize_all();
 
  private:
-  void insert_into_graph(const KeyframeInput& kf, std::optional<KeyframeId> odom_from,
-                         const gtsam::Pose3& odom_rel, std::optional<KeyframeId> bridge_from);
+  /// Puts a registered keyframe into its floor's graph. On an error the graph is as it was (a
+  /// graph this call created is removed again); a gravity or plane prior that is refused is only
+  /// logged, the keyframe stays.
+  Result<void> insert_into_graph(const KeyframeInput& kf, std::optional<KeyframeId> odom_from,
+                                 const gtsam::Pose3& odom_rel,
+                                 std::optional<KeyframeId> bridge_from);
 
   BackendConfig cfg_;
   std::shared_ptr<Logger> log_;

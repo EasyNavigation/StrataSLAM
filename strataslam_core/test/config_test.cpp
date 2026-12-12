@@ -370,6 +370,17 @@ TEST(Rules, NumericRanges) {
   EXPECT_TRUE(has_error(r, "config error: output.voxel_size: must be in [0.005, 1.0]"));
   r = load_profile_string(with("output: {voxel_size: 0.001}\n"));
   EXPECT_TRUE(has_error(r, "config error: output.voxel_size: must be in [0.005, 1.0]"));
+  // An autosave every few seconds would spend the run saving; 0 is never (audit ROB-08).
+  for (const char* v : {"5", "-1", ".nan", "100000"}) {
+    r = load_profile_string(with(std::string("output: {autosave_period_s: ") + v + "}\n"));
+    EXPECT_TRUE(has_error(
+        r, "config error: output.autosave_period_s: must be 0 (never) or in [10, 86400] s"))
+        << v;
+  }
+  for (const char* v : {"0", "10", "300"})
+    EXPECT_TRUE(
+        load_profile_string(with(std::string("output: {autosave_period_s: ") + v + "}\n")).ok())
+        << v;
   r = load_profile_string(
       "strataslam: {version: 1}\nsensors:\n  lidar: {min_range: 5, max_range: 2}\n");
   EXPECT_TRUE(has_error(r, "config error: sensors.lidar.min_range: must be less than max_range"));
@@ -379,6 +390,16 @@ TEST(Rules, NumericRanges) {
   EXPECT_TRUE(has_error(r, "config error: sensors.camera.depth_min: must be less than depth_max"));
   r = load_profile_string(with("multifloor: {tracking_loss_timeout: -1}\n"));
   EXPECT_TRUE(has_error(r, "config error: multifloor.tracking_loss_timeout: must be positive"));
+  // A sensor's clock against the others' (audit FUS-15): a second at most, either way.
+  for (const char* v : {"1.5", "-2", ".nan"}) {
+    r = load_profile_string(
+        std::string("strataslam: {version: 1}\nsensors:\n  lidar: {topic: /p, time_offset: ") + v +
+        "}\n");
+    EXPECT_TRUE(has_error(r,
+                          "config error: sensors.lidar.time_offset: s, at most 1 either way "
+                          "(another clock is no offset)"))
+        << v;
+  }
 }
 
 TEST(Rules, UnknownKeySuggestion) {
@@ -725,6 +746,18 @@ TEST(Rules, ColourViewsAndImageScale) {
       has_error(r, "config error: fusion.colorize_image_scale: must be 1, 0.5, 0.333 or 0.25"));
 }
 
+// The memory for the images kept for colouring (ADR-0134): 1024 MB unless set, at least 1.
+TEST(Rules, ColourImagesMemory) {
+  EXPECT_EQ(load_profile_string(kBase).config->fusion.colorize_memory_mb, 1024);
+  auto r = load_profile_string(with("fusion: {colorize_memory_mb: 256}\n"));
+  ASSERT_TRUE(r.ok()) << errors_of(r).front();
+  EXPECT_EQ(r.config->fusion.colorize_memory_mb, 256);
+  r = load_profile_string(with("fusion: {colorize_memory_mb: 0}\n"));
+  EXPECT_TRUE(has_error(r,
+                        "config error: fusion.colorize_memory_mb: must be at least 1 "
+                        "(colorize_views: 0 keeps no image)"));
+}
+
 namespace {
 
 /// The key paths of a profile written by `profile_to_yaml` (two spaces a level), sections included.
@@ -750,22 +783,24 @@ Config unusual_config() {
   Config c;
   c.robot = {Platform::Ground, "true", "odom: x", "map \"quoted\""};
   auto& s = c.sensors;
-  s.camera = {true, "/rgb", "/depth", "/info", 0.25, 7.5, FeatureType::Xfeat, 600};
-  s.lidar = {true, "/scan", LidarType::Planar, 0.1, 30.0, DeskewMode::False};
+  s.camera = {true, "/rgb", "/depth", "/info", 0.25, 7.5, FeatureType::Xfeat, 600, 0.03};
+  s.lidar = {true, "/scan", LidarType::Planar, 0.1, 30.0, DeskewMode::False, -0.05};
   s.imu.enabled = true;
   s.imu.topic = "/imu/data";
   s.imu.floor_changes = false;
   s.imu.accel_bias = std::array<double, 3>{0.1, -0.02, 1e-7};
   s.imu.accel_bias_auto = false;
   s.imu.noise = {1e-3, 2e-4, 0.1, 3e-6};
-  s.barometer = {true, "/baro", "/baro_ref", 290.5, 3.0};
-  s.external_odometry = {true, "/odom", "", OdometryPrior::True};
+  s.imu.time_offset = 0.002;
+  s.barometer = {true, "/baro", "/baro_ref", 290.5, 3.0, 0.4};
+  s.external_odometry = {true, "/odom", "", OdometryPrior::True, -1.0};
   c.fusion.odometry_from = OdometryFrom::Lidar;
   c.fusion.loop_closure_from = LoopClosureFrom::Both;
   c.fusion.colorize_cloud = false;
   c.fusion.colorize_cloud_explicit = true;
   c.fusion.colorize_views = 0;
   c.fusion.colorize_image_scale = 0.25;
+  c.fusion.colorize_memory_mb = 512;
   c.fusion.vocabulary = "/vocab.bin";
   c.multifloor.mode = LevelMode::Planar;
   c.multifloor.enabled = false;
@@ -773,7 +808,7 @@ Config unusual_config() {
   c.multifloor.split_on_tracking_loss = false;
   c.multifloor.tracking_loss_timeout = 0.5;
   c.multifloor.min_vertical_change = 1.2;
-  c.output = {"/maps/x", 0.1, 0.5, 15.0, false, true};
+  c.output = {"/maps/x", 0.1, 0.5, 15.0, false, true, 120.0};
   c.runtime = {18446744073709551615ULL, 1};
   return c;
 }
@@ -800,13 +835,20 @@ TEST(ProfileWriter, ReadsBackAsTheSameConfiguration) {
   EXPECT_EQ(b.sensors.imu.noise.gyro_random_walk, 3e-6);
   EXPECT_EQ(b.sensors.barometer.reference_topic, "/baro_ref");
   EXPECT_EQ(b.sensors.external_odometry.prior, OdometryPrior::True);
+  EXPECT_EQ(b.sensors.camera.time_offset, 0.03);
+  EXPECT_EQ(b.sensors.lidar.time_offset, -0.05);
+  EXPECT_EQ(b.sensors.imu.time_offset, 0.002);
+  EXPECT_EQ(b.sensors.barometer.time_offset, 0.4);
+  EXPECT_EQ(b.sensors.external_odometry.time_offset, -1.0);
   EXPECT_EQ(b.fusion.odometry_from, OdometryFrom::Lidar);
   EXPECT_EQ(b.fusion.loop_closure_from, LoopClosureFrom::Both);
+  EXPECT_EQ(b.fusion.colorize_memory_mb, 512);
   EXPECT_FALSE(b.fusion.colorize_cloud);
   EXPECT_EQ(b.multifloor.mode, LevelMode::Planar);
   EXPECT_EQ(b.multifloor.floor_height_prior, 3.92);
   EXPECT_EQ(b.output.publish_tf, false);
   EXPECT_TRUE(b.output.fuse_on_save);
+  EXPECT_EQ(b.output.autosave_period_s, 120.0);
   EXPECT_EQ(b.runtime.seed, 18446744073709551615ULL);
 }
 

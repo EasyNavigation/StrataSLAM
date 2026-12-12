@@ -3,8 +3,13 @@
 #include <gtsam/geometry/Pose3.h>
 
 #include <array>
+#include <cstddef>
+#include <map>
+#include <memory>
+#include <set>
 #include <vector>
 
+#include "strataslam/common/types.hpp"
 #include "strataslam/frontend/depth_utils.hpp"
 #include "strataslam/io/point_cloud.hpp"
 #include "strataslam/sensors/measurements.hpp"
@@ -50,5 +55,50 @@ RgbdFrame decimate_frame(const RgbdFrame& f, int n);
 /// otherwise).
 PointCloud depth_map_cloud(const RgbdFrame& f, int stride, const BackprojectionConfig& cfg,
                            const gtsam::Pose3& T_out_camera);
+
+/// The keyframes' images kept for colouring the map at save time (ADR-0069), within a memory
+/// budget (ADR-0134). Without one they grew by an image per keyframe until the map was saved
+/// (2.2 MB per keyframe at 640x480). Over the budget, an image whose view a newer kept image
+/// repeats goes first (same session and floor, the cameras within `redundant_distance` and
+/// `redundant_angle`), then the oldest.
+class ColorImageStore {
+ public:
+  explicit ColorImageStore(std::size_t budget_bytes, double redundant_distance = 0.5,
+                           double redundant_angle = 20.0 * 3.14159265358979323846 / 180.0);
+
+  /// Keeps `frame` as keyframe `id`'s image, its camera at `T_cam` (any frame common to its
+  /// session) on `floor` of `session`. Returns the keyframes whose images were dropped to stay
+  /// within the budget (`id` itself when its image alone is over it).
+  std::vector<KeyframeId> add(KeyframeId id, SessionId session, FloorId floor,
+                              const gtsam::Pose3& T_cam, std::shared_ptr<const RgbdFrame> frame);
+
+  /// Keyframe `id`'s image, or null.
+  const RgbdFrame* find(KeyframeId id) const;
+  bool empty() const { return entries_.empty(); }
+  std::size_t size() const { return entries_.size(); }
+  std::size_t bytes() const { return bytes_; }
+  std::size_t budget() const { return budget_; }
+
+  /// The memory a frame takes: its colour and depth pixels and its keypoints.
+  static std::size_t bytes_of(const RgbdFrame& f);
+
+ private:
+  struct Entry {
+    std::uint64_t seq = 0;  // order of arrival
+    SessionId session = 0;
+    FloorId floor = 0;
+    gtsam::Pose3 T_cam;
+    std::shared_ptr<const RgbdFrame> frame;
+    std::size_t bytes = 0;
+  };
+  void drop(KeyframeId id);
+
+  std::size_t budget_, bytes_ = 0;
+  double redundant_distance_, redundant_angle_;
+  std::uint64_t next_seq_ = 0;
+  std::map<KeyframeId, Entry> entries_;
+  std::map<std::uint64_t, KeyframeId> by_age_;  // seq -> id, oldest first
+  std::set<std::uint64_t> redundant_;           // seqs of images a newer one repeats
+};
 
 }  // namespace strataslam

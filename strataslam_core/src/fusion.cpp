@@ -17,6 +17,7 @@
 #include <set>
 #include <sstream>
 
+#include "strataslam/common/logging.hpp"
 #include "strataslam/fusion/factors4.hpp"
 #include "strataslam/fusion/registration4.hpp"
 
@@ -77,6 +78,20 @@ const KeyframeRecord* find_keyframe(const MapData& m, FloorId floor, KeyframeId 
       if (k.id == id) return &k;
   }
   return nullptr;
+}
+
+/// Where the base stands on a floor, in the floor's frame: the median height of its keyframes,
+/// most of which are on the level (those of a cabin before it reached it are few), or 0 without
+/// keyframes.
+double base_height(const MapData& m, FloorId floor) {
+  std::vector<double> z;
+  for (const auto& f : m.floors)
+    if (f.metadata.id == floor)
+      for (const auto& k : f.keyframes) z.push_back(k.t.z());
+  if (z.empty()) return 0.0;
+  const auto mid = z.begin() + static_cast<std::ptrdiff_t>(z.size() / 2);
+  std::nth_element(z.begin(), mid, z.end());
+  return *mid;
 }
 
 gtsam::SharedNoiseModel model_from_cov(const Eigen::Matrix4d& cov) {
@@ -160,6 +175,15 @@ void add_transition_constraints(FusionContext& c) {
           c.cov(0, 0) += sy * sy;
           c.cov(1, 1) += sd * sd;
           c.cov(2, 2) += sd * sd;
+        }
+        // That is the uncertainty of the relative pose between the keyframes; the constraint is
+        // between the floors' frames, Z = T_fa_kfa * rel * T_fb_kfb^-1, and rel * Exp(d) gives
+        // Z * Exp(Ad(T_fb_kfb) d). A keyframe far from its floor's origin turns the yaw's
+        // uncertainty into a horizontal one there: left out, 27 % of right transitions 20 m away
+        // and 67 % 50 m away were rejected (audit MAT-03).
+        {
+          const Eigen::Matrix4d Ad = keyframe_pose4(*kb).AdjointMap();
+          c.cov = Ad * c.cov * Ad.transpose();
         }
         c.has_relative = true;
         if (t.type == TransitionType::Elevator && t.delta_z) {
@@ -313,16 +337,37 @@ void add_height_constraints(FusionContext& c) {
     for (FloorId f : floors)
       by_alt.push_back({altitude.count(f) ? altitude[f] : f * *opt.floor_height_prior, f});
     std::sort(by_alt.begin(), by_alt.end());
+    const double P = *opt.floor_height_prior;
     for (size_t i = 0; i + 1 < by_alt.size(); ++i) {
       const FloorId a = by_alt[i].second, b = by_alt[i + 1].second;
-      const double n = std::max(
-          1.0, std::round((by_alt[i + 1].first - by_alt[i].first) / *opt.floor_height_prior));
+      const double gap = by_alt[i + 1].first - by_alt[i].first;
+      const double n = std::round(gap / P);
+      if (n < 1.0) {
+        // Less than half a storey apart: a mezzanine, or one level mapped twice. Held a storey
+        // apart, the prior separated them by P (audit MULTI-08); it says nothing about them.
+        res.warnings.push_back(strprintf(
+            "floors %d and %d are %.2f m apart, less than half of floor_height_prior (%.2f m): no "
+            "height prior between them",
+            a, b, gap, P));
+        continue;
+      }
+      // A tenth of the height apart from what the prior says (or its sigma, if more): the prior
+      // does not describe this building, or a measured height is wrong (audit MULTI-08).
+      if (std::abs(gap - n * P) > std::max(opt.floor_height_sigma, 0.1 * n * P))
+        res.warnings.push_back(strprintf(
+            "floors %d and %d are %.2f m apart, not %g x floor_height_prior (%.2f m): the floors "
+            "are not that high, or a height was measured wrong",
+            a, b, gap, n, n * P));
       Constraint h;
       h.kind = Constraint::Kind::FloorHeightPrior;
       h.label = "floors " + std::to_string(a) + "," + std::to_string(b);
       h.a = a;
       h.b = b;
-      h.dz = n * *opt.floor_height_prior;
+      // The prior is between the levels, where the robot stands, not between the frame origins: a
+      // floor's frame is where its first keyframe was, in a cabin that had not reached the level
+      // yet, and the prior between the origins put the floor 2.9 m off and outvoted the
+      // barometer's right height (audit MULTI-04).
+      h.dz = n * P + base_height(c.map, a) - base_height(c.map, b);
       h.sigma = opt.floor_height_sigma;
       cons.push_back(h);
       height_constrained.insert({a, b});
@@ -466,7 +511,10 @@ void add_stacking_constraints(FusionContext& c) {
         res.warnings.back() += why;
         continue;
       }
-      const double dz = chained.translation().z();
+      // The levels' heights, where the robot stands, not the frame origins': a floor reached by
+      // elevator has its origin in the cabin, at the height of the floor it left, and two real
+      // floors 3 m apart were said to be maybe one (audit MULTI-11).
+      const double dz = chained.translation().z() + base_height(map, b) - base_height(map, a);
       if (is_level_candidate(dz, m->score, opt) &&
           !declared_same_level.count({std::min(a, b), std::max(a, b)})) {
         res.same_level_candidates.push_back({a, b, dz, m->score, m->ambiguous});
@@ -477,9 +525,14 @@ void add_stacking_constraints(FusionContext& c) {
                                " m apart; confirm with `same_level` if they are");
       }
       if (m->ambiguous) {
-        res.warnings.push_back("stacking " + label + " not used: ambiguous: best score " +
-                               std::to_string(m->score) + " against " +
-                               std::to_string(m->runner_up) + " at another pose");
+        if (m->score < so.peak_ratio * m->runner_up)
+          res.warnings.push_back("stacking " + label + " not used: ambiguous: best score " +
+                                 std::to_string(m->score) + " against " +
+                                 std::to_string(m->runner_up) + " at another pose");
+        else
+          res.warnings.push_back("stacking " + label +
+                                 " not used: ambiguous: the structure fits as well slid along "
+                                 "itself (a corridor or a straight facade)");
         continue;
       }
       Constraint c;
@@ -609,7 +662,12 @@ void collect_results(FusionContext& c, const FusionGraph& g, const gtsam::Values
     res.constraints.push_back(r);
   }
   try {
-    gtsam::Marginals marg(graph, result);
+    // The uncertainty of what was kept: a constraint GNC rejected is no information, and counted
+    // it made the floors look better known than they are (audit MAT-07).
+    gtsam::NonlinearFactorGraph kept;
+    for (size_t i = 0; i < graph.size(); ++i)
+      if (weights(static_cast<Eigen::Index>(i)) > 0.5) kept.add(graph.at(i));
+    gtsam::Marginals marg(kept, result);
     for (FloorId f : floors) {
       const Eigen::Matrix4d c4 = marg.marginalCovariance(key_of(f));
       res.covariance[f] = c4;
@@ -620,6 +678,32 @@ void collect_results(FusionContext& c, const FusionGraph& g, const gtsam::Values
                                " deg): add anchors or a cross-floor match");
       }
     }
+    // Where the live map placed each floor against where the fusion puts it: farther apart than
+    // the fusion's uncertainty, one of the two is wrong, and the fused map said nothing (audit
+    // ARQ-02: two floors fused 0.19 and 0.23 m low, no warning). Below kQuiet the two agree for
+    // any use of the map, however small the uncertainty.
+    constexpr double kQuietZ = 0.2, kQuietXY = 0.5, kSigmas = 3.0;
+    std::map<FloorId, Pose4> live;
+    for (const auto& f : c.map.floors)
+      if (f.metadata.placement)
+        live[f.metadata.id] = Pose4((*f.metadata.placement)(0), f.metadata.placement->tail<3>());
+    if (live.count(root))
+      for (FloorId f : floors) {
+        if (f == root || !live.count(f) || !res.covariance.count(f)) continue;
+        const Pose4 was = live.at(root).inverse() * live.at(f);
+        const Eigen::Vector3d d = res.floor_to_map.at(f).translation() - was.translation();
+        const Eigen::Matrix4d& c4 = res.covariance.at(f);
+        const double sz = std::sqrt(std::max(0.0, c4(3, 3))),
+                     sxy = std::sqrt(std::max(0.0, c4(1, 1) + c4(2, 2)));
+        const double dxy = d.head<2>().norm();
+        if ((std::abs(d.z()) > kQuietZ && std::abs(d.z()) > kSigmas * sz) ||
+            (dxy > kQuietXY && dxy > kSigmas * sxy))
+          res.warnings.push_back(strprintf(
+              "floor %d fused %.2f m across and %.2f m up from where the live map placed it, "
+              "beyond 3 sigma of the fused pose (%.2f m across, %.2f m up): one of the two is "
+              "wrong; check the transitions that reach it",
+              static_cast<int>(f), dxy, d.z(), sxy, sz));
+      }
   } catch (const std::exception&) {
     res.warnings.push_back("marginal covariances unavailable (under-constrained graph)");
   }

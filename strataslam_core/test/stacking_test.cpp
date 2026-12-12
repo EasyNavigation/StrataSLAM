@@ -126,6 +126,29 @@ TEST(FloorStacking, ARepetitiveLayoutIsAmbiguous) {
   EXPECT_NE(why.find("ambiguous"), std::string::npos) << why;
 }
 
+// Two plain walls, 80 m long, and the other floor's 40 m of them: the stretch fits anywhere along
+// them, a ridge and not a peak (audit MAT-04: one end of it taken as the answer, 20 m off, "not
+// ambiguous", with 0.4 m of uncertainty).
+TEST(FloorStacking, AStraightCorridorDoesNotSayWhereAlongIt) {
+  PointCloud corridor;
+  wall(corridor, 0, 0, 80, 0);
+  wall(corridor, 0, 6, 80, 6);
+  PointCloud middle;
+  for (const auto& p : corridor.points)
+    if (p.x() >= 20 && p.x() <= 60) middle.points.push_back(p);
+  std::string why;
+  const auto m = match_floor_structure(corridor, middle, Pose4(0, Eigen::Vector3d(0, 0, 3)),
+                                       StackingOptions(), &why);
+  EXPECT_FALSE(m.has_value());
+  EXPECT_NE(why.find("ambiguous"), std::string::npos) << why;
+  // Allowed to be ambiguous (a level candidate), it says so.
+  StackingOptions o;
+  o.allow_ambiguous = true;
+  const auto a = match_floor_structure(corridor, middle, Pose4(0, Eigen::Vector3d(0, 0, 3)), o);
+  ASSERT_TRUE(a.has_value());
+  EXPECT_TRUE(a->ambiguous);
+}
+
 TEST(FloorStacking, TooLittleStructureIsRefused) {
   PointCloud tiny;
   wall(tiny, 0, 0, 3, 0);

@@ -35,6 +35,9 @@ struct CameraConfig {
   double depth_max = 6.0;  // m
   FeatureType features = FeatureType::Orb;
   int max_features = 1000;
+  /// s added to the sensor's stamps: its clock against the others' (audit FUS-15, ADR-0126). A
+  /// LiDAR stamped 50 ms late against its IMU takes -0.05.
+  double time_offset = 0.0;
 };
 
 struct LidarConfig {
@@ -44,6 +47,9 @@ struct LidarConfig {
   double min_range = 0.5;   // m
   double max_range = 50.0;  // m
   DeskewMode deskew = DeskewMode::Auto;
+  /// s added to the sensor's stamps: its clock against the others' (audit FUS-15, ADR-0126). A
+  /// LiDAR stamped 50 ms late against its IMU takes -0.05.
+  double time_offset = 0.0;
 };
 
 /// Continuous-time IMU noise densities (SI units).
@@ -75,6 +81,9 @@ struct ImuConfig {
   /// said.
   bool accel_bias_auto = true;
   ImuNoise noise;
+  /// s added to the sensor's stamps: its clock against the others' (audit FUS-15, ADR-0126). A
+  /// LiDAR stamped 50 ms late against its IMU takes -0.05.
+  double time_offset = 0.0;
 };
 
 struct BarometerConfig {
@@ -84,6 +93,9 @@ struct BarometerConfig {
       reference_topic;  ///< a fixed base station (sensor_msgs/FluidPressure): differential altitude
   double temperature_k = 288.15;
   double settle_time_s = 2.0;  ///< s for the low-pass filter to settle within 1 % after a step
+  /// s added to the sensor's stamps: its clock against the others' (audit FUS-15, ADR-0126). A
+  /// LiDAR stamped 50 ms late against its IMU takes -0.05.
+  double time_offset = 0.0;
 };
 
 /// The robot's own odometry (wheels, typically): the motion prior of the tracking, which predicts
@@ -97,6 +109,9 @@ struct ExternalOdometryConfig {
   /// auto: the camera tracking's prior, not the LiDAR's (which rarely loses the motion); true:
   /// the prior of either; false: not used.
   OdometryPrior prior = OdometryPrior::Auto;
+  /// s added to the sensor's stamps: its clock against the others' (audit FUS-15, ADR-0126). A
+  /// LiDAR stamped 50 ms late against its IMU takes -0.05.
+  double time_offset = 0.0;
 };
 
 struct SensorsConfig {
@@ -120,6 +135,9 @@ struct FusionConfig {
   /// Scale of the keyframes' images kept for that colouring: 1, 1/2 (a quarter of the memory),
   /// 1/3 or 1/4. A keyframe's own colours always come from its full image (ADR-0069).
   double colorize_image_scale = 1.0;
+  /// Memory for those images, in MB: over it, an image whose view a newer one repeats goes first,
+  /// then the oldest (ADR-0134). About 2.2 MB a keyframe at 640x480 and scale 1, 0.55 at 0.5.
+  int colorize_memory_mb = 1024;
   /// Visual vocabulary for camera loop closures (`strataslam vocab train`). Empty: none, and no
   /// visual loop closure. A relative path is relative to the profile's folder when the profile is
   /// read from a file. `default`: the vocabulary shipped with strataslam_ros (trained on TUM RGB-D,
@@ -157,6 +175,11 @@ struct OutputConfig {
   /// `strataslam fuse <map>` with its defaults would; the saved map stays as the odometry left it
   /// (ADR-0064, ADR-0087). The live view shows the fused building as a layer of its own.
   bool fuse_on_save = false;
+  /// Live runs: every this many seconds the map as it stands is also saved, so that a crash loses
+  /// at most that much of the run (audit ROB-08, ADR-0122). One folder per run, `map_dir` named
+  /// when the first one is written; the map saved when the node stops goes there too. 0: never.
+  /// Each one pauses the processing while the map is copied (as `~/save_map` does).
+  double autosave_period_s = 0.0;
 };
 
 struct RuntimeConfig {

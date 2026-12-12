@@ -1,11 +1,18 @@
 #include "strataslam/io/map_io.hpp"
 
+#include <fcntl.h>
+#include <unistd.h>
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
+#include <atomic>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -32,6 +39,9 @@ double parse_double(const std::string& s, const std::string& where) {
   if (r.ec != std::errc() || r.ptr != s.data() + s.size()) {
     throw IoError(where + ": invalid number \"" + s + "\"");
   }
+  // No writer writes one: a NaN pose made the evaluation's ATE NaN and the export drop the floor,
+  // both without an error (audit ROB-07).
+  if (!std::isfinite(v)) throw IoError(where + ": \"" + s + "\" is not a finite number");
   return v;
 }
 
@@ -307,6 +317,41 @@ std::vector<KeyframeRecord> keyframes_from_csv(const std::string& text, const st
   return out;
 }
 
+constexpr const char* kRevisitsHeader = "stamp_ns,anchor,x,y,z,qx,qy,qz,qw";
+
+std::string revisits_to_csv(const std::vector<RevisitRecord>& rs) {
+  std::string s = std::string(kRevisitsHeader) + "\n";
+  for (const auto& r : rs) {
+    s += std::to_string(r.stamp_ns) + "," + std::to_string(r.anchor);
+    for (double v : {r.t.x(), r.t.y(), r.t.z(), r.q.x(), r.q.y(), r.q.z(), r.q.w()})
+      s += "," + fmt_double(v);
+    s += "\n";
+  }
+  return s;
+}
+
+std::vector<RevisitRecord> revisits_from_csv(const std::string& text, const std::string& where) {
+  std::istringstream in(text);
+  std::string line;
+  std::getline(in, line);
+  if (line != kRevisitsHeader) throw IoError(where + ": unexpected header");
+  std::vector<RevisitRecord> out;
+  while (std::getline(in, line)) {
+    if (line.empty()) continue;
+    const auto f = split(line, ',');
+    if (f.size() != 9) throw IoError(where + ": expected 9 columns");
+    RevisitRecord r;
+    r.stamp_ns = parse_i64(f[0], where);
+    r.anchor = parse_u64(f[1], where);
+    r.t = {parse_double(f[2], where), parse_double(f[3], where), parse_double(f[4], where)};
+    const double qx = parse_double(f[5], where), qy = parse_double(f[6], where),
+                 qz = parse_double(f[7], where), qw = parse_double(f[8], where);
+    r.q = Eigen::Quaterniond(qw, qx, qy, qz);
+    out.push_back(r);
+  }
+  return out;
+}
+
 std::string edges_to_csv(const std::vector<EdgeRecord>& edges) {
   std::string s = std::string(kEdgesHeader) + "\n";
   for (const auto& e : edges) {
@@ -350,6 +395,7 @@ void write_floor(const fs::path& dir, const FloorData& f) {
   fs::create_directories(dir / "lidar");
   write_text(dir / "metadata.yaml", metadata_to_yaml(f.metadata));
   write_text(dir / "keyframes.csv", keyframes_to_csv(f.keyframes));
+  if (!f.revisits.empty()) write_text(dir / "revisits.csv", revisits_to_csv(f.revisits));
   write_text(dir / "edges.csv", edges_to_csv(f.edges));
   for (const auto& [id, cloud] : f.clouds) {
     check(write_pcd((dir / "clouds" / (std::to_string(id) + ".pcd")).string(), cloud));
@@ -369,11 +415,58 @@ void write_floor(const fs::path& dir, const FloorData& f) {
 
 KeyframeId id_from_stem(const fs::path& p) { return parse_u64(p.stem().string(), p.string()); }
 
-FloorData read_floor(const fs::path& dir) {
+/// A floor's files agree with each other: every keyframe once, with a unit quaternion, and no
+/// cloud, payload or edge of a keyframe the floor does not have. A map truncated, mixed with
+/// another or edited was read as a valid one, and the tools used it (audit ROB-07: a lost row, a
+/// duplicate, 110 clouds of keyframes that were not there).
+void check_floor(const FloorData& f, const fs::path& dir) {
+  std::set<KeyframeId> ids;
+  const std::string csv = (dir / "keyframes.csv").string();
+  for (const auto& k : f.keyframes) {
+    if (!ids.insert(k.id).second)
+      throw IoError(csv + ": keyframe " + std::to_string(k.id) + " listed twice");
+    if (std::abs(k.q.norm() - 1.0) > 1e-6)
+      throw IoError(csv + ": keyframe " + std::to_string(k.id) + " has no unit quaternion");
+  }
+  const auto known = [&](KeyframeId id, const fs::path& file) {
+    if (!ids.count(id))
+      throw IoError(file.string() + ": keyframe " + std::to_string(id) +
+                    " is not in keyframes.csv");
+  };
+  for (const auto& c : f.clouds)
+    known(c.first, dir / "clouds" / (std::to_string(c.first) + ".pcd"));
+  for (const auto& c : f.depth_clouds)
+    known(c.first, dir / "depth_clouds" / (std::to_string(c.first) + ".pcd"));
+  for (const auto& c : f.visual)
+    known(c.first, dir / "visual" / (std::to_string(c.first) + ".bin"));
+  for (const auto& c : f.lidar) known(c.first, dir / "lidar" / (std::to_string(c.first) + ".bin"));
+  for (const auto& e : f.edges) {
+    known(e.from, dir / "edges.csv");
+    known(e.to, dir / "edges.csv");
+  }
+  for (const auto& r : f.revisits) {
+    known(r.anchor, dir / "revisits.csv");
+    if (std::abs(r.q.norm() - 1.0) > 1e-6)
+      throw IoError((dir / "revisits.csv").string() + ": a revisit of keyframe " +
+                    std::to_string(r.anchor) + " has no unit quaternion");
+  }
+}
+
+/// `listed`: the manifest's count of the floor's keyframes, checked first: a row lost leaves its
+/// cloud behind, and the count names what happened.
+FloorData read_floor(const fs::path& dir, const std::string& name, std::optional<size_t> listed) {
   FloorData f;
   f.metadata = metadata_from_yaml(read_text(dir / "metadata.yaml"));
   f.keyframes =
       keyframes_from_csv(read_text(dir / "keyframes.csv"), (dir / "keyframes.csv").string());
+  // The manifest is written last, with the count of every floor's keyframes: a floor that has
+  // another count was not written with it.
+  if (listed && *listed != f.keyframes.size())
+    throw IoError("floor " + name + ": the manifest lists " + std::to_string(*listed) +
+                  " keyframes, keyframes.csv has " + std::to_string(f.keyframes.size()));
+  if (fs::exists(dir / "revisits.csv"))
+    f.revisits =
+        revisits_from_csv(read_text(dir / "revisits.csv"), (dir / "revisits.csv").string());
   f.edges = edges_from_csv(read_text(dir / "edges.csv"), (dir / "edges.csv").string());
   if (fs::exists(dir / "clouds")) {
     for (const auto& e : fs::directory_iterator(dir / "clouds")) {
@@ -402,50 +495,125 @@ FloorData read_floor(const fs::path& dir) {
   if (fs::exists(dir / "floor_cloud.pcd")) {
     f.floor_cloud = unwrap(read_pcd((dir / "floor_cloud.pcd").string()));
   }
+  check_floor(f, dir);
   return f;
 }
 
 }  // namespace
 
-Result<void> write_map(const std::string& dir, const MapData& map) {
-  try {
-    if (map.format_version != kMapFormatVersion) {
-      return Error{"cannot write format version " + std::to_string(map.format_version)};
-    }
-    std::set<FloorId> seen;
-    for (const auto& f : map.floors) {
-      if (f.metadata.id < 0) return Error{"floor ids must be >= 0"};
-      if (!seen.insert(f.metadata.id).second) return Error{"duplicate floor id"};
-    }
-    const fs::path root(dir);
-    fs::create_directories(root);
-    write_text(root / "profile.yaml", map.profile_yaml);
-    write_text(root / "transitions.yaml", transitions_to_yaml(map.transitions));
-    for (const auto& f : map.floors) write_floor(root / floor_dir_name(f.metadata.id), f);
-    // The building as the live view shows it; a map saved again without placements drops a stale
-    // one.
-    if (const auto global = placed_global_cloud(map))
-      check(write_pcd((root / "global_cloud.pcd").string(), *global));
-    else
-      fs::remove(root / "global_cloud.pcd");
+namespace {
 
-    YAML::Emitter out;
-    setup_emitter(out);
-    out << YAML::BeginMap;
-    out << YAML::Key << "strataslam_version" << YAML::Value << map.strataslam_version;
-    out << YAML::Key << "format_version" << YAML::Value << map.format_version;
-    out << YAML::Key << "profile" << YAML::Value << "profile.yaml";
-    out << YAML::Key << "transitions" << YAML::Value << "transitions.yaml";
-    out << YAML::Key << "floors" << YAML::Value << YAML::BeginSeq;
-    for (const auto& f : map.floors) {
-      out << YAML::BeginMap << YAML::Key << "id" << YAML::Value << f.metadata.id << YAML::Key
-          << "dir" << YAML::Value << floor_dir_name(f.metadata.id) << YAML::Key << "keyframes"
-          << YAML::Value << f.keyframes.size() << YAML::EndMap;
+/// Flushes to the disk a directory's entries, or with `whole_fs` everything written to its file
+/// system (one call for the thousands of files of a map).
+void sync_path(const fs::path& p, bool whole_fs = false) {
+  const int fd = ::open(p.c_str(), O_RDONLY | O_DIRECTORY);
+  if (fd < 0) throw IoError("cannot open " + p.string() + " to flush it");
+  const int r = whole_fs ? ::syncfs(fd) : ::fsync(fd);
+  ::close(fd);
+  if (r != 0) throw IoError("cannot flush " + p.string());
+}
+
+/// What a map directory holds of the map: what is written there, and what the tools make of it
+/// (`fused/`, `export/`: of the map it replaces). The rest, a user's anchors or notes, is not the
+/// map's.
+bool of_the_map(const std::string& name) {
+  return name == "profile.yaml" || name == "calibration.yaml" || name == "transitions.yaml" ||
+         name == "manifest.yaml" || name == "global_cloud.pcd" || name == "fused" ||
+         name == "export" || name.rfind("floor_", 0) == 0;
+}
+
+/// The map's files, written into `root` (a new, empty directory).
+void write_map_files(const fs::path& root, const MapData& map) {
+  write_text(root / "profile.yaml", map.profile_yaml);
+  if (!map.calibration_yaml.empty()) write_text(root / "calibration.yaml", map.calibration_yaml);
+  write_text(root / "transitions.yaml", transitions_to_yaml(map.transitions));
+  for (const auto& f : map.floors) write_floor(root / floor_dir_name(f.metadata.id), f);
+  // The building as the live view shows it.
+  if (const auto global = placed_global_cloud(map))
+    check(write_pcd((root / "global_cloud.pcd").string(), *global));
+
+  YAML::Emitter out;
+  setup_emitter(out);
+  out << YAML::BeginMap;
+  out << YAML::Key << "strataslam_version" << YAML::Value << map.strataslam_version;
+  out << YAML::Key << "format_version" << YAML::Value << map.format_version;
+  out << YAML::Key << "profile" << YAML::Value << "profile.yaml";
+  if (!map.calibration_yaml.empty())
+    out << YAML::Key << "calibration" << YAML::Value << "calibration.yaml";
+  out << YAML::Key << "transitions" << YAML::Value << "transitions.yaml";
+  out << YAML::Key << "floors" << YAML::Value << YAML::BeginSeq;
+  for (const auto& f : map.floors) {
+    out << YAML::BeginMap << YAML::Key << "id" << YAML::Value << f.metadata.id << YAML::Key << "dir"
+        << YAML::Value << floor_dir_name(f.metadata.id) << YAML::Key << "keyframes" << YAML::Value
+        << f.keyframes.size() << YAML::EndMap;
+  }
+  out << YAML::EndSeq << YAML::EndMap;
+  write_text(root / "manifest.yaml", out.c_str());  // written last: marks a complete map
+}
+
+std::atomic<unsigned> g_writes{0};
+
+}  // namespace
+
+namespace detail {
+std::function<void()> write_map_before_swap;
+}  // namespace detail
+
+/// The map is written whole into a hidden directory beside `dir`, flushed, and only then put in
+/// its place: a run killed while it writes leaves the map saved before, never a mix of the two or
+/// half a map (audit ARQ-01: written in place, a map saved over another kept the other's floors,
+/// clouds and fused/ folder, and read back as one map). A directory that holds no map and is not
+/// empty is not overwritten.
+Result<void> write_map(const std::string& dir, const MapData& map) {
+  if (map.format_version != kMapFormatVersion) {
+    return Error{"cannot write format version " + std::to_string(map.format_version)};
+  }
+  std::set<FloorId> seen;
+  for (const auto& f : map.floors) {
+    if (f.metadata.id < 0) return Error{"floor ids must be >= 0"};
+    if (!seen.insert(f.metadata.id).second) return Error{"duplicate floor id"};
+  }
+  fs::path root = fs::path(dir).lexically_normal();
+  if (root.filename().empty()) root = root.parent_path();  // "map/"
+  if (root.empty()) return Error{"no map directory given"};
+  const fs::path parent = root.has_parent_path() ? root.parent_path() : fs::path(".");
+  const std::string hidden = "." + root.filename().string() + ".writing-";
+  const fs::path tmp =
+      parent / (hidden + std::to_string(::getpid()) + "-" + std::to_string(g_writes.fetch_add(1)));
+  try {
+    const bool exists = fs::exists(root);
+    if (exists &&
+        (!fs::is_directory(root) || (!fs::exists(root / "manifest.yaml") && !fs::is_empty(root))))
+      return Error{root.string() + " holds something that is not a map: not overwritten"};
+    fs::create_directories(parent);
+    // Left by a run killed while it wrote.
+    for (const auto& e : fs::directory_iterator(parent))
+      if (e.path().filename().string().rfind(hidden, 0) == 0) fs::remove_all(e.path());
+    fs::create_directories(tmp);
+    write_map_files(tmp, map);
+    if (exists)
+      for (const auto& e : fs::directory_iterator(root))
+        if (!of_the_map(e.path().filename().string()))
+          fs::copy(e.path(), tmp / e.path().filename(), fs::copy_options::recursive);
+    sync_path(tmp, /*whole_fs=*/true);
+    if (detail::write_map_before_swap) detail::write_map_before_swap();
+    if (!exists || fs::is_empty(root)) {
+      fs::rename(tmp, root);
+    } else if (::renameat2(AT_FDCWD, tmp.c_str(), AT_FDCWD, root.c_str(), RENAME_EXCHANGE) != 0) {
+      // A file system without the exchange: the old map aside, the new one in its place.
+      const fs::path old =
+          parent / ("." + root.filename().string() + ".old-" + std::to_string(::getpid()));
+      fs::remove_all(old);
+      fs::rename(root, old);
+      fs::rename(tmp, root);
+      fs::remove_all(old);
     }
-    out << YAML::EndSeq << YAML::EndMap;
-    write_text(root / "manifest.yaml", out.c_str());  // written last: marks a complete map
+    fs::remove_all(tmp);  // after the exchange, the map replaced
+    sync_path(parent);
     return {};
   } catch (const std::exception& e) {
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
     return Error{e.what()};
   }
 }
@@ -503,6 +671,9 @@ Result<MapData> read_map(const std::string& dir) {
                                   : manifest["easyslam_version"];
     map.strataslam_version = writer.as<std::string>();
     map.profile_yaml = read_text(root / "profile.yaml");
+    // Always the map's own file: a path from the manifest could point anywhere.
+    if (manifest["calibration"].IsDefined())
+      map.calibration_yaml = read_text(root / "calibration.yaml");
     map.transitions = transitions_from_yaml(read_text(root / "transitions.yaml"));
     // A manifest is checked before any floor is read: a hostile or corrupt one listing the same
     // floor 100 000 times made the reader load it that many times (11.9 GB, then bad_alloc; audit
@@ -522,9 +693,19 @@ Result<MapData> read_map(const std::string& dir) {
       if (!dirs.insert(name).second)
         return Error{"manifest: floor directory \"" + name + "\" listed twice"};
     }
+    for (const auto& t : map.transitions) {
+      const bool finite = (!t.delta_z || std::isfinite(*t.delta_z)) && t.covariance.allFinite() &&
+                          (!t.relative || std::all_of(t.relative->begin(), t.relative->end(),
+                                                      [](double x) { return std::isfinite(x); }));
+      if (!finite) return Error{"transitions.yaml: a transition with a number that is not finite"};
+    }
     std::set<FloorId> ids;
     for (const auto& f : floors) {
-      map.floors.push_back(read_floor(root / f["dir"].as<std::string>()));
+      const std::string name = f["dir"].as<std::string>();
+      map.floors.push_back(read_floor(root / name, name,
+                                      f["keyframes"].IsDefined()
+                                          ? std::optional<size_t>(f["keyframes"].as<size_t>())
+                                          : std::nullopt));
       const FloorId id = map.floors.back().metadata.id;
       if (id < 0)
         return Error{"floor " + f["dir"].as<std::string>() + ": negative floor id " +

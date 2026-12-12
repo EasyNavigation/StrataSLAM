@@ -359,11 +359,19 @@ def check_barometer(prof: dict[str, Any], data: DoctorData) -> Check:
     if t is None or not t.samples:
         return Check("barometer", FAIL, "no pressure data", "start the barometer")
     p = np.array([m.fluid_pressure for m in t.samples[:200]])
-    mean, sd = float(p.mean()), float(p.std())
-    if not 80e3 <= mean <= 110e3:
-        return Check("barometer", FAIL, f"{mean / 1e3:.1f} kPa", "the barometer must publish Pa (80-110 kPa at sea level)")
+    raw = float(p.mean())
+    # sensor_msgs/FluidPressure is in Pa; some drivers publish hPa or another decimal unit. StrataSLAM reads any
+    # (a height is a ratio of pressures, ADR-0100): the power of ten that puts the mean at a near-sea-level pressure.
+    scale = next((10.0**k for k in range(-3, 7) if np.isfinite(raw) and 80e3 <= raw * 10.0**k <= 110e3), None)
+    if scale is None:
+        return Check("barometer", FAIL, f"mean {raw:.6g}", "not a pressure near sea level in Pa or any decimal unit (80-110 kPa)")
+    mean, sd = raw * scale, float(p.std()) * scale
+    unit = "" if scale == 1.0 else f" (published as Pa x {scale:g}, not Pa)"
     if sd > 20.0:
-        return Check("barometer", WARN, f"{mean / 1e3:.1f} kPa, noise {sd:.1f} Pa", "high noise: filter or shield the sensor from airflow")
+        return Check("barometer", WARN, f"{mean / 1e3:.1f} kPa{unit}, noise {sd:.1f} Pa", "high noise: filter or shield the sensor from airflow")
+    if scale != 1.0:
+        return Check("barometer", WARN, f"{mean / 1e3:.1f} kPa{unit}, noise {sd:.2f} Pa",
+                     "StrataSLAM reads it; tools that expect sensor_msgs/FluidPressure in Pa may not")
     return Check("barometer", OK, f"{mean / 1e3:.1f} kPa, noise {sd:.2f} Pa")
 
 

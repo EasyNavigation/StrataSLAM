@@ -14,8 +14,9 @@ import pytest
 import rclpy
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, ReliabilityPolicy, qos_profile_sensor_data
 from ros_helpers import PROFILES, export_bag, profile_with_map_dir
+from sensor_msgs.msg import Imu
 from std_srvs.srv import Trigger
 
 from strataslam_msgs.msg import FloorState
@@ -28,8 +29,10 @@ class Probe(Node):
         super().__init__("strataslam_test_probe")
         self.odom_stamps: list[float] = []
         self.states: list[FloorState] = []
+        self.imus: list[Imu] = []
         self.create_subscription(Odometry, "/strataslam/odometry", lambda m: self.odom_stamps.append(time.monotonic()), 100)
         self.create_subscription(FloorState, "/strataslam/floor_state", self.states.append, 100)
+        self.create_subscription(Imu, "/strataslam/imu", self.imus.append, qos_profile_sensor_data)
         self.save = self.create_client(Trigger, "/strataslam_node/save_map")
         self.mark = self.create_client(MarkFloorChange, "/strataslam_node/mark_floor_change")
         self.session = self.create_client(Trigger, "/strataslam_node/new_session")
@@ -103,6 +106,14 @@ def test_node_publishes_odometry_and_saves_a_valid_map(name: str, tmp_path: Path
         assert node.states[-1].num_floors >= 1
         if name == "ground_lidar_camera_imu_baro":  # every sensor of the profile reached the node
             assert any(s.has_baro for s in node.states), "the barometer never reported"
+        # The IMU the SLAM uses, as it came (for a viewer): gravity in it, raw; none without one.
+        if "imu" in name:
+            assert len(node.imus) > 100, len(node.imus)
+            acc = [(m.linear_acceleration.x, m.linear_acceleration.y, m.linear_acceleration.z) for m in node.imus]
+            g = sorted(sum(a * a for a in v) ** 0.5 for v in acc)[len(acc) // 2]
+            assert abs(g - 9.81) < 0.5, g
+        else:
+            assert not node.imus
         # QoS of section 11.1: odometry, path and floor_state reliable, floor_cloud transient local.
         for topic in ("/strataslam/odometry", "/strataslam/path", "/strataslam/floor_state"):
             infos = node.get_publishers_info_by_topic(topic)
@@ -115,6 +126,9 @@ def test_node_publishes_odometry_and_saves_a_valid_map(name: str, tmp_path: Path
         assert mapio.validate_map(map_dir) == []
         manifest = mapio.read_manifest(map_dir)
         assert len(manifest["floors"]) >= 1
+        # The jumps of the robot published in map, for a scorer (ADR-0137): the header at least.
+        jumps = (Path(map_dir) / "output_jumps.csv").read_text().splitlines()
+        assert jumps[0] == "stamp_ns,from_floor,to_floor,horizontal_m,vertical_m,yaw_deg", jumps[:1]
 
         if name == "handheld_camera_imu":  # manual floor change
             r = node.call(node.mark, MarkFloorChange.Request(transition_type="elevator", target_floor=-1))
@@ -125,6 +139,11 @@ def test_node_publishes_odometry_and_saves_a_valid_map(name: str, tmp_path: Path
             assert node.states[-1].floor in (1, -1)
             bad = node.call(node.mark, MarkFloorChange.Request(transition_type="teleport", target_floor=-1))
             assert not bad.success
+            # The floor named is the floor reached (audit MULTI-07: it opened a third one).
+            back = node.call(node.mark, MarkFloorChange.Request(transition_type="elevator", target_floor=0))
+            assert back.success and back.floor == 0, (back.success, back.floor, back.message)
+            none = node.call(node.mark, MarkFloorChange.Request(transition_type="elevator", target_floor=9))
+            assert not none.success and "does not exist" in none.message, none.message
         r = node.call(node.session, Trigger.Request())  # ~/new_session (section 11.1)
         assert r.success, r.message
     finally:

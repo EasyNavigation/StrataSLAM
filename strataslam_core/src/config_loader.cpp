@@ -211,6 +211,11 @@ void parse_robot(Section s, RobotConfig& r) {
   s.finish();
 }
 
+/// A sensor's clock against the others': within a second, a stamp's error and not another clock.
+void check_time_offset(Diagnostics* d, const std::string& path, double v) {
+  if (!(std::abs(v) <= 1.0)) d->error(path, "s, at most 1 either way (another clock is no offset)");
+}
+
 void parse_camera(Section s, CameraConfig& c, Diagnostics* d) {
   c.enabled = true;  // a present section means enabled unless stated otherwise
   s.get("enabled", c.enabled);
@@ -239,6 +244,8 @@ void parse_camera(Section s, CameraConfig& c, Diagnostics* d) {
     }
     if (c.max_features <= 0) d->error(s.child_path("max_features"), "must be positive");
   }
+  s.get("time_offset", c.time_offset);
+  check_time_offset(d, s.child_path("time_offset"), c.time_offset);
   s.finish();
 }
 
@@ -259,6 +266,8 @@ void parse_lidar(Section s, LidarConfig& l, Diagnostics* d) {
       d->error(s.child_path("min_range"), "must be less than max_range");
     }
   }
+  s.get("time_offset", l.time_offset);
+  check_time_offset(d, s.child_path("time_offset"), l.time_offset);
   s.finish();
 }
 
@@ -304,6 +313,8 @@ void parse_imu(Section s, ImuConfig& i, Diagnostics* d) {
     for (const auto& kv : vals) check_positive(d, n.child_path(kv.first), kv.second);
   }
   if (i.enabled && i.topic.empty()) d->error(s.child_path("topic"), "required");
+  s.get("time_offset", i.time_offset);
+  check_time_offset(d, s.child_path("time_offset"), i.time_offset);
   s.finish();
 }
 
@@ -319,6 +330,8 @@ void parse_barometer(Section s, BarometerConfig& b, Diagnostics* d) {
     check_positive(d, s.child_path("temperature_k"), b.temperature_k);
     check_positive(d, s.child_path("settle_time_s"), b.settle_time_s);
   }
+  s.get("time_offset", b.time_offset);
+  check_time_offset(d, s.child_path("time_offset"), b.time_offset);
   s.finish();
 }
 
@@ -335,6 +348,8 @@ void parse_external_odometry(Section s, ExternalOdometryConfig& e, Diagnostics* 
     d->error(s.path(),
              "needs either a topic (nav_msgs/Odometry) or a frame (TF frame -> robot.base_frame)");
   }
+  s.get("time_offset", e.time_offset);
+  check_time_offset(d, s.child_path("time_offset"), e.time_offset);
   s.finish();
 }
 
@@ -364,6 +379,7 @@ void parse_fusion(Section s, FusionConfig& f) {
   s.get("colorize_cloud", f.colorize_cloud);
   s.get("colorize_views", f.colorize_views);
   s.get("colorize_image_scale", f.colorize_image_scale);
+  s.get("colorize_memory_mb", f.colorize_memory_mb);
   s.get("vocabulary", f.vocabulary);
   s.finish();
 }
@@ -399,6 +415,7 @@ void parse_output(Section s, OutputConfig& o, Diagnostics* d) {
   s.get("keyframe_rotation_deg", o.keyframe_rotation_deg);
   s.get("publish_tf", o.publish_tf);
   s.get("fuse_on_save", o.fuse_on_save);
+  s.get("autosave_period_s", o.autosave_period_s);
   if (o.map_dir.empty()) d->error(s.child_path("map_dir"), "must not be empty");
   if (!(o.voxel_size >= 0.005 && o.voxel_size <= 1.0)) {
     d->error(s.child_path("voxel_size"), "must be in [0.005, 1.0]");
@@ -407,6 +424,9 @@ void parse_output(Section s, OutputConfig& o, Diagnostics* d) {
   if (!(o.keyframe_rotation_deg > 0.0 && o.keyframe_rotation_deg <= 180.0)) {
     d->error(s.child_path("keyframe_rotation_deg"), "must be in (0, 180]");
   }
+  if (!(o.autosave_period_s == 0.0 ||
+        (o.autosave_period_s >= 10.0 && o.autosave_period_s <= 86400.0)))
+    d->error(s.child_path("autosave_period_s"), "must be 0 (never) or in [10, 86400] s");
   s.finish();
 }
 
@@ -481,6 +501,8 @@ void cross_validate(const Config& c, Diagnostics* d) {
     if (!(n >= 1.0 && n <= 4.0 && std::abs(n - std::round(n)) < 1e-6))
       d->error("fusion.colorize_image_scale", "must be 1, 0.5, 0.333 or 0.25");
   }
+  if (c.fusion.colorize_memory_mb < 1)
+    d->error("fusion.colorize_memory_mb", "must be at least 1 (colorize_views: 0 keeps no image)");
   if (c.fusion.colorize_cloud && c.fusion.colorize_cloud_explicit && !s.camera.enabled) {
     d->warn("fusion.colorize_cloud", "without an enabled camera the cloud is not colourized");
   }

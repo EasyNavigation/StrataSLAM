@@ -28,7 +28,9 @@ Simulator::Simulator(std::shared_ptr<const Building> b, std::shared_ptr<const Tr
     if (!enabled) return;
     const size_t n = static_cast<size_t>(std::floor(T * hz)) + 1;
     counts_[static_cast<int>(type)] = n;
-    for (size_t i = 0; i < n; ++i) events_.push_back({stamp_at(i / hz), type, i});
+    const strataslam::Timestamp late =
+        type == Type::Lidar ? std::llround(cfg_.lidar_clock_offset_s * 1e9) : 0;
+    for (size_t i = 0; i < n; ++i) events_.push_back({stamp_at(i / hz) + late, type, i});
   };
   add(Type::Imu, cfg_.imu, cfg_.imu_hz);
   add(Type::Baro, cfg_.baro, cfg_.baro_hz);
@@ -236,7 +238,9 @@ strataslam::LidarScan Simulator::lidar(size_t idx) const {
   const double t0 = idx / cfg_.lidar_hz;
   const int cols = cfg_.lidar_columns, beams = cfg_.lidar_beams;
   strataslam::LidarScan scan;
-  scan.stamp = stamp_at(t0);
+  scan.stamp = stamp_at(t0) + std::llround(cfg_.lidar_clock_offset_s * 1e9);
+  for (const auto& w : cfg_.lidar_blackouts)
+    if (t0 >= w.first && t0 < w.second) return scan;  // blind LiDAR: an empty scan
   const double sweep = 1.0 / cfg_.lidar_hz;
   std::vector<std::vector<std::pair<Eigen::Vector3f, float>>> col_pts(cols);
   const TrajectorySample mid = trajectory_->state_at(t0 + 0.5 * sweep);

@@ -254,6 +254,184 @@ TEST(Fusion, GncRejectsAFalseFiveMeterConstraintAmongThreeCorrectOnes) {
   EXPECT_EQ(rejected, 1);
 }
 
+// A constraint GNC rejected is no information: the floors are as uncertain as without it (audit
+// MAT-07: the marginals counted it).
+TEST(Fusion, ARejectedConstraintDoesNotNarrowTheUncertainty) {
+  Synthetic s;
+  s.map.transitions.clear();
+  s.map.floors.resize(2);
+  const Pose4 X1 = s.truth.at(1);
+  const auto options = [&X1](bool with_false) {
+    FusionOptions opt;
+    opt.floor_height_prior = 3.0;
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<double> u(-6, 6);
+    for (int i = 0; i < 4; ++i) {
+      AnchorSet a;
+      a.name = "door" + std::to_string(i);
+      for (int k = 0; k < 4; ++k) {
+        const Vector3d w(u(rng), u(rng), 1.0 + k * 0.4);
+        Vector3d p1 = X1.inverse().act(w + Vector3d(0, 0, 3.0));
+        if (i == 3) p1 += Vector3d(5.0, 0.0, 0.0);  // the false constraint
+        a.points[0].push_back(w);
+        a.points[1].push_back(p1);
+      }
+      if (i < 3 || with_false) opt.anchors.push_back(a);
+    }
+    return opt;
+  };
+  const auto with_false = fuse(s.map, options(true));
+  const auto without = fuse(s.map, options(false));
+  ASSERT_TRUE(with_false.ok() && without.ok());
+  const Eigen::Matrix4d a = with_false.value().covariance.at(1),
+                        b = without.value().covariance.at(1);
+  for (int i = 0; i < 4; ++i) EXPECT_NEAR(a(i, i), b(i, i), 1e-3 * b(i, i)) << i;
+}
+
+// A floor reached by elevator whose frame began in the cabin before it reached the level: its first
+// keyframe at the frame's origin, the rest 2.9 m up, on the level. The floor height prior holds
+// between the levels: the floor stays where the barometer put it, 0.1 m above the first one's
+// frame (audit MULTI-04: the prior between the frame origins put it 2.9 m off and the barometer's
+// height was rejected).
+TEST(Fusion, TheFloorHeightPriorHoldsBetweenTheLevelsNotTheFrameOrigins) {
+  MapData map;
+  const double origin1 = 0.1, level1 = 2.9;  // floor 1's frame origin and its level in that frame
+  for (int f = 0; f < 2; ++f) {
+    FloorData fd;
+    fd.metadata.id = f;
+    fd.metadata.altitude_m = 3.0 * f;
+    for (int k = 0; k < 6; ++k) {
+      KeyframeRecord kr;
+      kr.id = static_cast<KeyframeId>(10 * f + k);
+      kr.t = Vector3d(1.0 * k, 0.5 * k, f == 1 && k > 0 ? level1 : 0.0);
+      kr.q = Eigen::Quaterniond::Identity();
+      fd.keyframes.push_back(kr);
+    }
+    map.floors.push_back(fd);
+  }
+  TransitionRecord t;
+  t.type = TransitionType::Elevator;
+  t.from = 0;
+  t.to = 1;
+  t.kf_before = 5;  // (5, 2.5, 0) on floor 0
+  t.kf_after = 11;  // (1, 0.5, 2.9) in floor 1's frame: (1, 0.5, 3.0) in the map
+  t.relative = std::array<double, 4>{0.0, 1.0 - 5.0, 0.5 - 2.5, origin1 + level1};
+  t.continuous_tracking = true;
+  t.delta_z = origin1 + level1;  // the barometer: the base 3.0 m up
+  t.covariance = Eigen::Matrix4d::Identity() * 1e-4;
+  map.transitions.push_back(t);
+  FusionOptions opt;
+  opt.floor_height_prior = 3.0;
+  const auto r = fuse(map, opt);
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_NEAR(r.value().floor_to_map.at(1).translation().z(), origin1, 0.05);
+  for (const auto& c : r.value().constraints) EXPECT_TRUE(c.accepted) << c.kind << " " << c.label;
+}
+
+namespace {
+
+/// Two floors, `gap` m apart by an elevator whose height is measured (0.2 m), not by a barometer.
+MapData two_floors_by_elevator(double gap) {
+  MapData map;
+  for (int f = 0; f < 2; ++f) {
+    FloorData fd;
+    fd.metadata.id = f;
+    fd.metadata.altitude_m = gap * f;
+    for (int k = 0; k < 4; ++k) {
+      KeyframeRecord kr;
+      kr.id = static_cast<KeyframeId>(10 * f + k);
+      kr.t = Vector3d(1.0 * k, 0.5 * k, 0.0);
+      kr.q = Eigen::Quaterniond::Identity();
+      fd.keyframes.push_back(kr);
+    }
+    map.floors.push_back(fd);
+  }
+  TransitionRecord t;
+  t.type = TransitionType::Elevator;
+  t.from = 0;
+  t.to = 1;
+  t.kf_before = 3;  // (3, 1.5, 0) on floor 0
+  t.kf_after = 10;  // (0, 0, 0) on floor 1
+  t.relative = std::array<double, 4>{0.0, -3.0, -1.5, gap};
+  t.continuous_tracking = true;
+  t.covariance = Eigen::Vector4d(1e-4, 1e-4, 1e-4, 0.2 * 0.2).asDiagonal();
+  map.transitions.push_back(t);
+  return map;
+}
+
+bool has_warning(const FusionResult& r, const std::string& text) {
+  for (const auto& w : r.warnings)
+    if (w.find(text) != std::string::npos) return true;
+  return false;
+}
+
+}  // namespace
+
+// Storeys 3.6 m high, an elevator's measured height, and floor_height_prior 3.0: the prior puts the
+// floor 3.12 m up, and nothing said so (audit MULTI-08). The mismatch is warned about.
+TEST(Fusion, AStoreyHeightOtherThanThePriorIsWarnedAbout) {
+  FusionOptions opt;
+  opt.floor_height_prior = 3.0;
+  const auto r = fuse(two_floors_by_elevator(3.6), opt);
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_TRUE(has_warning(r.value(), "not 1 x floor_height_prior"));
+  // A tenth of a storey off, as a stairwell's LiDAR reads it, is no mismatch.
+  const auto near = fuse(two_floors_by_elevator(3.2), opt);
+  ASSERT_TRUE(near.ok()) << near.error().message;
+  EXPECT_FALSE(has_warning(near.value(), "floor_height_prior"));
+}
+
+// Two floors 0.3 m apart (a level mapped twice, a mezzanine's step): the prior held them a whole
+// storey apart (audit MULTI-08). Less than half a storey apart, there is no prior between them.
+TEST(Fusion, FloorsLessThanHalfAStoreyApartGetNoHeightPrior) {
+  FusionOptions opt;
+  opt.floor_height_prior = 3.0;
+  const auto r = fuse(two_floors_by_elevator(0.3), opt);
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_NEAR(r.value().floor_to_map.at(1).translation().z(), 0.3, 0.05);
+  for (const auto& c : r.value().constraints) EXPECT_NE(c.kind, "floor_height_prior");
+  EXPECT_TRUE(has_warning(r.value(), "no height prior between them"));
+}
+
+// The stairs arrive 50 m from the origin of the floor they reach: the yaw's uncertainty between the
+// keyframes is a horizontal one of 50 m x yaw at that origin (audit MAT-03: left out, right
+// transitions far from the origins were rejected).
+TEST(Fusion, ATransitionsUncertaintyIsCarriedToTheFloorsOrigin) {
+  MapData map;
+  for (int f = 0; f < 2; ++f) {
+    FloorData fd;
+    fd.metadata.id = f;
+    KeyframeRecord kr;
+    kr.id = static_cast<KeyframeId>(10 * f);
+    kr.t = f == 0 ? Vector3d(0, 0, 0) : Vector3d(50, 0, 0);  // floor 1's origin is 50 m behind
+    kr.q = Eigen::Quaterniond::Identity();
+    fd.keyframes.push_back(kr);
+    map.floors.push_back(fd);
+  }
+  TransitionRecord t;
+  t.type = TransitionType::Stairs;
+  t.from = 0;
+  t.to = 1;
+  t.kf_before = 0;
+  t.kf_after = 10;
+  t.relative = std::array<double, 4>{0.0, 0.0, 0.0, 3.0};
+  t.continuous_tracking = true;
+  const double var_yaw = 1e-4, var_xyz = 1e-4;
+  t.covariance = Eigen::Vector4d(var_yaw, var_xyz, var_xyz, var_xyz).asDiagonal();
+  map.transitions.push_back(t);
+  FusionOptions opt;
+  opt.auto_stacking = false;
+  const auto r = fuse(map, opt);
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  // What fuse adds to every transition, then the lever arm of 50 m.
+  const double sy = opt.transition_yaw_drift_per_m * 3.0, sd = opt.transition_drift_per_m * 3.0;
+  const double th = var_yaw + 0.005 * 0.005 + sy * sy, xy = var_xyz + 0.02 * 0.02 + sd * sd;
+  const Eigen::Matrix4d& c = r.value().covariance.at(1);
+  EXPECT_NEAR(c(0, 0), th, 1e-3 * th);
+  EXPECT_NEAR(c(1, 1), xy, 1e-3 * xy);
+  EXPECT_NEAR(c(2, 2), xy + 50.0 * 50.0 * th, 1e-3 * (xy + 2500.0 * th));
+}
+
 TEST(Fusion, AFloorWithoutConstraintsIsReportedNotInvented) {
   Synthetic s;
   s.map.transitions.clear();
@@ -302,6 +480,28 @@ TEST(Fusion, AMeasuredLinkIsNotOverriddenByThePlacement) {
               1e-3)
         << f;
   for (const auto& c : r.value().constraints) EXPECT_NE(c.kind, "odometry_placement");
+}
+
+// The live map placed floor 2 a metre too high; the transitions put it right. The fused map says
+// so, and says nothing of floor 1, placed where the fusion puts it (audit ARQ-02: floors fused
+// 0.2 m from the live map's, without a word).
+TEST(Fusion, AFloorFusedFarFromWhereTheLiveMapPlacedItIsSaid) {
+  Synthetic s;
+  for (auto& f : s.map.floors) {
+    const Pose4& X = s.truth.at(f.metadata.id);
+    f.metadata.placement =
+        Eigen::Vector4d(X.theta(), X.translation().x(), X.translation().y(), X.translation().z());
+  }
+  (*s.map.floors[2].metadata.placement)(3) += 1.0;
+  const auto r = fuse(s.map, FusionOptions{});
+  ASSERT_TRUE(r.ok());
+  int floor1 = 0, floor2 = 0;
+  for (const auto& w : r.value().warnings) {
+    floor1 += w.find("floor 1 fused") != std::string::npos;
+    floor2 += w.find("floor 2 fused") != std::string::npos;
+  }
+  EXPECT_EQ(floor1, 0);
+  EXPECT_EQ(floor2, 1);
 }
 
 TEST(Fusion, ReportAndOutputsAreWritten) {
@@ -507,6 +707,27 @@ TEST(Fusion, FloorsWithCompatibleStructureAndCloseHeightsAreListedAsCandidates) 
   EXPECT_TRUE(far.value().same_level_candidates.empty());
 }
 
+// Floor 1 reached by elevator: its frame began in the cabin, 0.1 m above floor 0's origin, and its
+// keyframes stand 2.9 m up in it. The levels are 3 m apart: not a candidate for the same level
+// (audit MULTI-11: the frame origins, 0.1 m apart, made it one).
+TEST(Fusion, FloorsWhoseFrameOriginsAreCloseButNotTheirLevelsAreNoCandidates) {
+  MapData map = two_floors(0.1);
+  for (int k = 0; k < 5; ++k) {
+    KeyframeRecord kr;
+    kr.id = static_cast<KeyframeId>(10 + k);
+    kr.t = Vector3d(1.0 * k, 0.5, 2.9);
+    kr.q = Eigen::Quaterniond::Identity();
+    map.floors[1].keyframes.push_back(kr);
+  }
+  FusionOptions opt;
+  opt.floor_height_prior = std::nullopt;
+  const auto r = fuse(map, opt);
+  ASSERT_TRUE(r.ok());
+  EXPECT_TRUE(r.value().same_level_candidates.empty());
+  for (const auto& w : r.value().warnings)
+    EXPECT_EQ(w.find("could be the same level"), std::string::npos) << w;
+}
+
 TEST(Fusion, ADeclaredPairIsNotListedAgainAsACandidate) {
   FusionOptions opt;
   opt.floor_height_prior = std::nullopt;
@@ -514,4 +735,22 @@ TEST(Fusion, ADeclaredPairIsNotListedAgainAsACandidate) {
   const auto r = fuse(two_floors(1.7), opt);
   ASSERT_TRUE(r.ok());
   EXPECT_TRUE(r.value().same_level_candidates.empty());
+}
+
+// The structure of two floors decides their relative heading when the transition knows it only
+// loosely: its 0.1 rad error is the stacking's to correct, to a fraction of a degree.
+TEST(Fusion, TheStackingCorrectsTheHeadingALooseTransitionGotWrong) {
+  MapData map = two_floors(3.0, asymmetric_building(), {}, 0.5);
+  constexpr double kTrueYaw = 0.05;  // two_floors' relative pose
+  (*map.transitions.front().relative)[0] = kTrueYaw + 0.1;
+  FusionOptions opt;
+  opt.floor_height_prior = std::nullopt;
+  const auto r = fuse(map, opt);
+  ASSERT_TRUE(r.ok());
+  bool stacked = false;
+  for (const auto& c : r.value().constraints)
+    stacked = stacked || (c.kind == "cross_floor_match" && c.accepted);
+  ASSERT_TRUE(stacked) << r.value().report_yaml();
+  const double yaw = r.value().floor_to_map.at(1).theta() - r.value().floor_to_map.at(0).theta();
+  EXPECT_NEAR(Pose4::WrapAngle(yaw), kTrueYaw, 0.5 * M_PI / 180) << r.value().report_yaml();
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -7,6 +8,7 @@
 
 #include "strataslam/backend/backend.hpp"
 #include "strataslam/common/logging.hpp"
+#include "strataslam/common/result.hpp"
 #include "strataslam/config/config.hpp"
 #include "strataslam/floors/floor_manager.hpp"
 #include "strataslam/frontend/lidar_frontend.hpp"
@@ -40,6 +42,15 @@ struct SystemTuning {
       floors;  ///< thresholds not exposed in the profile (floor_height_prior etc. come from it)
   int pending_keyframes_for_new_floor =
       8;  ///< unlocalized keyframes after a loss before a new floor is opened
+  /// s, the shortest floor change: an elevator's doors close, it rides a floor and they open (8-10
+  /// s); a flight of stairs takes longer. A session lost with less than this between the last
+  /// keyframe before the loss and the first after it is on the floor it left (ADR-0105).
+  double min_floor_change_s = 6.0;
+  /// A session kept on its floor after a loss is relocalized no farther from where it was lost
+  /// than this many times the body's speed (the faster of before the loss and since), over the
+  /// time it was blind, plus `blind_reach_margin` (ADR-0105).
+  double blind_speed_factor = 2.0;
+  double blind_reach_margin = 2.0;  ///< m
   ScanContextConfig scan_context;
   /// GICP inlier fraction required to accept a LiDAR loop.
   double loop_min_fitness = 0.55;
@@ -52,7 +63,29 @@ struct SystemTuning {
   int loop_cooldown_keyframes = 8;
   /// Neighbours merged on each side of the candidate.
   int loop_submap_radius = 2;
+  /// A LiDAR loop or relocalization whose registration has a rival, another pose where the scan
+  /// fits the candidate's submap as well, is refused: the place repeats (ADR-0104).
+  LidarFrontend::RivalSearch loop_rival;
+  /// A LiDAR keyframe where a keyframe of the same session and floor, at least
+  /// `revisit_min_age_s` older, already stands (within `revisit_distance` and
+  /// `revisit_angle_deg` in the graph) is not added when the scan registers on the map there within
+  /// `revisit_max_correction` of the graph: the next keyframe is linked from that one by the
+  /// registration (ADR-0135). A route driven again adds no keyframes. 0 m: every keyframe added.
+  double revisit_distance = 0.5;  ///< m
+  double revisit_angle_deg = 20.0;
+  double revisit_min_age_s = 10.0;
+  double revisit_max_correction = 0.2;  ///< m
+  double revisit_max_correction_deg = 3.0;
 };
+
+/// The geometric test a LiDAR loop's registration must pass to be accepted (ADR-0057): enough of
+/// the scan fits the candidate's submap, the geometry is not degenerate, and the residual is within
+/// the fixed bound or, above it, within `loop_max_error_ratio` times the residual of this scan
+/// against its own predecessors. `reference_error` gives that residual (none: not known); it is
+/// asked only when the fixed bound is exceeded, since it costs a registration.
+bool lidar_loop_accepted(const TrackingQuality& quality, double mean_error,
+                         const SystemTuning& tuning,
+                         const std::function<std::optional<double>()>& reference_error);
 
 struct KeyframeInfo {
   KeyframeId id = 0;
@@ -60,6 +93,28 @@ struct KeyframeInfo {
   SessionId session = 0;
   FloorId floor = kUnassignedFloor;
   gtsam::Pose3 T_odom_base;  ///< pose from the frontend when the keyframe was created
+};
+
+/// What the pipeline refused at its input or lost on the way, by cause (ADR-0100). A refused sample
+/// or frame costs only itself: before, one NaN IMU sample left the pose NaN for good and one
+/// barometer reading of 0 Pa left the session without a map.
+struct InputRejections {
+  size_t imu_invalid = 0;    ///< not finite, or beyond any IMU's range
+  size_t imu_stamp = 0;      ///< stamp not after the previous sample's
+  size_t baro_invalid = 0;   ///< pressure not finite or outside 30-120 kPa (rover and base)
+  size_t baro_stamp = 0;     ///< stamp not after the previous sample's
+  size_t odom_invalid = 0;   ///< pose not finite
+  size_t odom_stamp = 0;     ///< stamp not after the last one kept
+  size_t rgbd_invalid = 0;   ///< image sizes that do not match, intrinsics or keypoints not finite
+  size_t rgbd_stamp = 0;     ///< stamp not after the previous frame's
+  size_t lidar_stamp = 0;    ///< stamp not after the previous scan's
+  size_t lidar_points = 0;   ///< points that were not finite, taken out of their scans
+  size_t frontend_pose = 0;  ///< a frontend pose that was not finite, taken as a tracking loss
+  size_t keyframes = 0;      ///< keyframes the graph refused (its update undone)
+  size_t total() const {
+    return imu_invalid + imu_stamp + baro_invalid + baro_stamp + odom_invalid + odom_stamp +
+           rgbd_invalid + rgbd_stamp + lidar_stamp + lidar_points + frontend_pose + keyframes;
+  }
 };
 
 /// The online SLAM pipeline: sensor callbacks in, floors/keyframes/loops out. ROS-free.
@@ -95,12 +150,25 @@ class SlamSystem {
   std::optional<double> floor_altitude(FloorId floor) const;
   /// Filtered barometric height since start-up (m), once a barometer has reported.
   std::optional<double> baro_height() const;
+  /// Samples, frames and keyframes refused so far (see InputRejections).
+  const InputRejections& input_rejections() const;
   const Backend& backend() const;
 
   /// Candidates that place recognition returned from a floor other than the current one. The
   /// per-floor databases make this impossible by construction; the counter exists so a test can
   /// check that the first gating layer never has to be rescued by the later ones.
   size_t cross_floor_candidates_seen() const;
+
+  /// LiDAR loops and relocalizations refused because another pose fitted as well (ADR-0104).
+  size_t ambiguous_loops_refused() const;
+  /// LiDAR keyframes not added because a keyframe of the map already stood there (ADR-0135).
+  size_t revisit_keyframes_skipped() const;
+  /// Lost sessions whose place verified on two floors or more: each left unplaced, a floor of its
+  /// own (ADR-0105, ADR-0106).
+  size_t ambiguous_relocalizations() const;
+  /// Floor changes whose height the odometry lost, back at the height they left: the session after
+  /// each was placed by its place, or opened a floor of its own (audit PIPE-04).
+  size_t height_lost_transitions() const;
   struct FloorStatus {
     FloorState state = FloorState::OnFloor;
     FloorId floor = 0;     ///< -1 while a transition is in progress or the floor is pending
@@ -132,11 +200,25 @@ class SlamSystem {
   PointCloud floor_cloud_colored(FloorId floor, double voxel, size_t max_points = 0) const;
   /// Operator request: close the current session and start a new one on the same floor.
   void new_session();
-  /// Operator request: the robot is now on the next floor (`~/mark_floor_change`).
-  void mark_floor_change(TransitionType type = TransitionType::Unknown);
+  /// Operator request (`~/mark_floor_change`): the robot is now on floor `target`, one already
+  /// mapped, whose graph and places it joins; or on a new floor a storey above the current one
+  /// (`target` -1), below with `below`. An error for a target that is no floor or the current one.
+  Result<void> mark_floor_change(TransitionType type = TransitionType::Unknown, FloorId target = -1,
+                                 bool below = false);
 
-  /// Closes all floors (batch optimization) and returns the map in the on-disk model.
+  /// End of the run: decides what is still open (a transition, a session not relocalized),
+  /// optimizes every floor in batch and returns the map in the on-disk model. The live state is
+  /// closed: call it once, when the run is over.
   MapData finalize(const std::string& profile_yaml = "");
+  /// The map as it stands, for a save during the run (ADR-0101): every floor optimized in batch on
+  /// a copy, nothing of the live state changed. What is still undecided stays out of it, as it
+  /// stays open in the run: the keyframes of a transition not finished and of a session not
+  /// relocalized yet (their number is `undecided_keyframes()`).
+  MapData snapshot(const std::string& profile_yaml = "") const;
+  /// Keyframes still waiting for a floor: those of an open transition or of a session not
+  /// relocalized yet. The cabin's keyframes of a ride that ended are on no floor and not counted:
+  /// they stay out of the map for good.
+  size_t undecided_keyframes() const;
 
  private:
   struct Impl;

@@ -323,20 +323,38 @@ std::optional<int> level_of_floor(const strataslam::FloorData& f, const Simulato
 strataslam::Pose4 floor_frame_in_building(const strataslam::FloorData& f, const Simulator& sim) {
   const auto level = level_of_floor(f, sim);
   std::vector<Eigen::Vector3d> p, q;
-  for (const auto& k : f.keyframes) {
-    if (level && sim.true_floor(k.stamp_ns) != *level) continue;
-    p.push_back(k.t);
-    q.push_back(sim.gt_pose(k.stamp_ns).translation());
-  }
-  if (p.size() < 3) {  // too few on the level: fall back to every keyframe
+  std::vector<double> dyaw;  // heading of each keyframe in the building minus in the floor frame
+  const auto collect = [&](bool on_level_only) {
     p.clear();
     q.clear();
+    dyaw.clear();
     for (const auto& k : f.keyframes) {
+      if (on_level_only && level && sim.true_floor(k.stamp_ns) != *level) continue;
+      const gtsam::Pose3 gt = sim.gt_pose(k.stamp_ns);
       p.push_back(k.t);
-      q.push_back(sim.gt_pose(k.stamp_ns).translation());
+      q.push_back(gt.translation());
+      dyaw.push_back(gt.rotation().yaw() - gtsam::Rot3(k.q).yaw());
     }
+  };
+  collect(true);
+  if (p.size() < 3) collect(false);  // too few on the level: every keyframe
+  // Keyframes that stand within a metre of each other (a flight straight up an atrium) do not fix
+  // the frame's heading by their positions: their headings do.
+  Eigen::Vector2d c = Eigen::Vector2d::Zero();
+  for (const auto& v : p) c += v.head<2>() / static_cast<double>(p.size());
+  double spread = 0;
+  for (const auto& v : p) spread = std::max(spread, (v.head<2>() - c).norm());
+  if (spread >= 1.0 || p.empty()) return strataslam::eval::align_4dof(p, q);
+  double sx = 0, sy = 0;
+  for (double a : dyaw) {
+    sx += std::cos(a);
+    sy += std::sin(a);
   }
-  return strataslam::eval::align_4dof(p, q);
+  const double yaw = std::atan2(sy, sx);
+  const strataslam::Pose4 R(yaw, Eigen::Vector3d::Zero());
+  Eigen::Vector3d t = Eigen::Vector3d::Zero();
+  for (size_t i = 0; i < p.size(); ++i) t += (q[i] - R.act(p[i])) / static_cast<double>(p.size());
+  return strataslam::Pose4(yaw, t);
 }
 }  // namespace
 
@@ -401,20 +419,24 @@ std::vector<strataslam::AnchorSet> make_anchors(const Simulator& sim, const Scen
   return sets;
 }
 
-FusedMetrics evaluate_fusion(const ScenarioSpec& spec, const Simulator& sim,
-                             const ScenarioResult& r, const strataslam::FusionResult& fu) {
+FusedMetrics evaluate_placement(const Simulator& sim, const ScenarioResult& r,
+                                const std::map<strataslam::FloorId, strataslam::Pose4>& placed) {
   FusedMetrics m;
-  (void)spec;
   if (r.map.floors.empty()) return m;
   strataslam::FloorId root = r.map.floors.front().metadata.id;
   for (const auto& f : r.map.floors) root = std::min(root, f.metadata.id);
   std::map<strataslam::FloorId, strataslam::Pose4> truth;
-  strataslam::Pose4 root_in_bldg;
   std::map<strataslam::FloorId, strataslam::Pose4> in_bldg;
   for (const auto& f : r.map.floors) in_bldg[f.metadata.id] = floor_frame_in_building(f, sim);
-  root_in_bldg = in_bldg.at(root);
+  const strataslam::Pose4 root_in_bldg = in_bldg.at(root);
   for (const auto& [id, X] : in_bldg) truth[id] = root_in_bldg.inverse() * X;
-  m.transform_error = strataslam::eval::fusion_errors(fu.floor_to_map, truth);
+  // The estimate relative to the same root floor as the truth: a live map's placements are in the
+  // frame of its lowest floor, a fused map's in its floor 0's.
+  std::map<strataslam::FloorId, strataslam::Pose4> est;
+  const auto root_placed = placed.find(root);
+  if (root_placed == placed.end()) return m;
+  for (const auto& [id, X] : placed) est[id] = root_placed->second.inverse() * X;
+  m.transform_error = strataslam::eval::fusion_errors(est, truth);
   for (const auto& [id, e] : m.transform_error) {
     if (id == root) continue;
     m.worst_translation = std::max(m.worst_translation, e.trans_m);
@@ -428,24 +450,40 @@ FusedMetrics evaluate_fusion(const ScenarioSpec& spec, const Simulator& sim,
     z0 = sim.gt_pose(f.keyframes.front().stamp_ns).z();
   }
   for (const auto& f : r.map.floors) {
-    const auto it = fu.floor_to_map.find(f.metadata.id);
-    if (it == fu.floor_to_map.end() || f.keyframes.empty()) continue;
+    const auto it = est.find(f.metadata.id);
+    if (it == est.end() || f.keyframes.empty()) continue;
     const auto level =
         level_of_floor(f, sim);  // same keyframe selection as floor_frame_in_building
-    double est = 0, tru = 0;
+    double est_z = 0, tru = 0;
     size_t n = 0;
     for (const auto& k : f.keyframes) {
       if (level && sim.true_floor(k.stamp_ns) != *level) continue;
-      est += it->second.act(k.t).z();
+      est_z += it->second.act(k.t).z();
       tru += sim.gt_pose(k.stamp_ns).z() - z0;
       ++n;
     }
     if (n == 0) continue;
-    const double e = std::abs(est - tru) / n;
+    const double e = std::abs(est_z - tru) / n;
     m.height_error[f.metadata.id] = e;
     m.worst_height = std::max(m.worst_height, e);
   }
   return m;
+}
+
+FusedMetrics evaluate_fusion(const ScenarioSpec& spec, const Simulator& sim,
+                             const ScenarioResult& r, const strataslam::FusionResult& fu) {
+  (void)spec;
+  return evaluate_placement(sim, r, fu.floor_to_map);
+}
+
+FusedMetrics evaluate_live_placement(const Simulator& sim, const ScenarioResult& r) {
+  std::map<strataslam::FloorId, strataslam::Pose4> placed;
+  for (const auto& f : r.map.floors)
+    if (f.metadata.placement) {
+      const Eigen::Vector4d& v = *f.metadata.placement;
+      placed[f.metadata.id] = strataslam::Pose4(v(0), v.tail<3>());
+    }
+  return evaluate_placement(sim, r, placed);
 }
 
 namespace {
@@ -453,6 +491,21 @@ namespace {
 /// Minimum fraction of the keyframes taken on a floor that must end in the map for the ATE to
 /// count.
 constexpr double kMinMapCoverage = 0.90;
+/// A loop whose measured relative pose is this far from the true one is false. A right loop is a
+/// registration of two views of one place: the worst over 10 seeds of every scenario was 0.54 m and
+/// 4.3 deg (a camera's loop, S05/S06), the LiDAR's a few centimetres. A metre or ten degrees off is
+/// a registration in the wrong place (an alias, a symmetric solution), whatever floor label its
+/// ends carry.
+constexpr double kFalseLoopM = 1.0;
+constexpr double kFalseLoopDeg = 10.0;
+/// Bounds on where the live map places each floor against the building (ADR-0099). Over 20 seeds of
+/// every multi-floor scenario the right placements turned by 0.6 +- 0.5 deg (worst 3.0 deg, S06)
+/// and the wrong ones by 89 deg or more; the misplacements the audit showed passing were metres,
+/// tens of degrees or a whole level. Half a metre is a sixth of a storey: no level is mistaken
+/// within it.
+constexpr double kPlacementM = 1.0;
+constexpr double kPlacementDeg = 5.0;
+constexpr double kPlacementHeightM = 0.5;
 
 /// A named value of a scenario report; throws if the name is missing (never read values by
 /// position).
@@ -469,6 +522,14 @@ struct Measures {
   double map_coverage =
       1;  ///< keyframes on a floor (not mid-climb) that ended in the map / all such keyframes
   size_t inter_session_loops = 0;
+  /// Loops whose measured relative pose is far from the true one (by geometry, not by floor label):
+  /// a false loop within a floor, which the collapse rate (labels only) does not see.
+  size_t false_loops = 0;
+  double worst_loop_error_m = 0, worst_loop_error_deg = 0;
+  /// How the live map places its floors against the truth (each floor's frame in the building,
+  /// relative to the root floor): what a per-floor ATE, aligned floor by floor, cannot see.
+  FusedMetrics placement;
+  size_t true_levels = 0;  ///< levels the trajectory stands on (not mid-climb)
 };
 
 /// Feeds the simulated sensor stream, in time order, into a SlamSystem.
@@ -478,7 +539,33 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
     logger = std::make_shared<StderrLogger>();
   strataslam::SlamSystem slam(spec.slam, spec.sim.extrinsics, spec.tuning, logger);
   using T = SensorEvent::Type;
+  const auto save_every = static_cast<int64_t>(spec.save_every_s * 1e9);
+  std::optional<int64_t> last_save;
+  size_t saves = 0;
+  // The robot as the node publishes it after each frame (ADR-0137): the floor it is drawn on is the
+  // robot's, or the last one it stood on while a transition is open.
+  strataslam::LiveFloorPlacement placement;
+  strataslam::OutputContinuity continuity;
+  int output_floor = 0;
+  const auto output = [&](int64_t stamp) {
+    const auto pose = slam.current_pose_odom();
+    const auto st = slam.floor_status();
+    if (const auto fo = slam.floor_from_odom()) {
+      const int cur = std::max(0, st.floor < 0 ? output_floor : static_cast<int>(st.floor));
+      placement.update(cur, *fo, [&] { return slam.floor_anchor_from_odom(); });
+      if (pose) continuity.add(stamp, cur, placement.map_from_odom(cur), *pose);
+    }
+    if (st.floor >= 0) output_floor = st.floor;
+  };
   for (const auto& ev : sim.events()) {
+    if (save_every > 0) {
+      if (!last_save) last_save = ev.stamp;
+      if (ev.stamp - *last_save >= save_every) {
+        slam.snapshot();
+        ++saves;
+        last_save = ev.stamp;
+      }
+    }
     switch (ev.type) {
       case T::Imu:
         slam.add_imu(sim.imu(ev.index));
@@ -491,13 +578,17 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
         break;
       case T::Rgbd:
         slam.add_rgbd(sim.rgbd(ev.index));
+        output(ev.stamp);
         break;
       case T::Lidar:
         slam.add_lidar(sim.lidar(ev.index));
+        output(ev.stamp);
         break;
     }
   }
   ScenarioResult r;
+  r.saves = saves;
+  r.output = continuity.stats();
   // A simulated run has no profile file: profile.yaml says where its configuration comes from
   // (audit A6-04: it was empty).
   r.map = slam.finalize(
@@ -527,6 +618,28 @@ Measures measure(const ScenarioSpec& spec, const Simulator& sim, const ScenarioR
     if (session_of[l.from] != session_of[l.to]) ++m.inter_session_loops;
   }
   m.collapse = strataslam::eval::collapse_rate(loop_records);
+  {
+    std::map<strataslam::KeyframeId, strataslam::Timestamp> stamp_of;
+    for (const auto& k : r.keyframes) stamp_of[k.id] = k.stamp;
+    for (const auto& l : r.loops) {
+      const auto a = stamp_of.find(l.from), b = stamp_of.find(l.to);
+      if (a == stamp_of.end() || b == stamp_of.end()) continue;
+      const gtsam::Pose3 truth = sim.gt_pose(a->second).between(sim.gt_pose(b->second));
+      const gtsam::Pose3 err = truth.between(l.T_from_to);
+      const double et = err.translation().norm();
+      const double er = gtsam::Rot3::Logmap(err.rotation()).norm() * 180.0 / M_PI;
+      m.worst_loop_error_m = std::max(m.worst_loop_error_m, et);
+      m.worst_loop_error_deg = std::max(m.worst_loop_error_deg, er);
+      if (et > kFalseLoopM || er > kFalseLoopDeg) ++m.false_loops;
+    }
+  }
+  m.placement = evaluate_live_placement(sim, r);
+  {
+    std::set<int> levels;
+    for (const auto& smp : spec.trajectory->samples())
+      if (smp.true_floor >= 0) levels.insert(smp.true_floor);
+    m.true_levels = levels.size();
+  }
 
   // Per-floor ATE (each floor aligned on its own), pooled over keyframes.
   double sum_sq = 0;
@@ -639,6 +752,34 @@ void apply_acceptance_criteria(const ScenarioSpec& spec, const Simulator& sim, c
   if (r.cross_floor_candidates != 0)
     fail(std::to_string(r.cross_floor_candidates) +
          " loop candidates from another floor reached the loop search (layer 1 of the gate)");
+  // In every scenario (audit TEST-01/02, ADR-0099): one floor per level the trajectory stands on,
+  // no loop in the wrong place, and the live map's floors where the building has them. A floor
+  // reached by a ride the map calls Unknown (no sensor saw it) has no live placement to judge: the
+  // fusion places it (S07).
+  if (r.map.floors.size() != m.true_levels)
+    fail(std::to_string(r.map.floors.size()) + " floors for " + std::to_string(m.true_levels) +
+         " levels");
+  if (m.false_loops != 0)
+    fail(std::to_string(m.false_loops) + " false loops (worst " +
+         std::to_string(m.worst_loop_error_m) + " m, " + std::to_string(m.worst_loop_error_deg) +
+         " deg from the true relative pose)");
+  bool unknown_ride = false;
+  for (const auto& t : r.transitions)
+    unknown_ride = unknown_ride || t.type == strataslam::TransitionType::Unknown;
+  if (r.map.floors.size() > 1 && !unknown_ride) {
+    // S15's stairs are measured 0.2 m short a flight (audit ORQ-02): its own floor height bound
+    // holds until that is corrected.
+    const double height_limit = spec.id == "S15" ? 0.75 : kPlacementHeightM;
+    if (!(m.placement.worst_translation <= kPlacementM))
+      fail("floor placement error " + std::to_string(m.placement.worst_translation) + " > " +
+           std::to_string(kPlacementM) + " m");
+    if (!(m.placement.worst_rotation_deg <= kPlacementDeg))
+      fail("floor placement rotation error " + std::to_string(m.placement.worst_rotation_deg) +
+           " > " + std::to_string(kPlacementDeg) + " deg");
+    if (!(m.placement.worst_height <= height_limit))
+      fail("floor placement height error " + std::to_string(m.placement.worst_height) + " > " +
+           std::to_string(height_limit) + " m");
+  }
   const auto check_ate = [&](double limit) {
     if (!(m.pooled_ate <= limit))
       fail("ATE RMSE " + std::to_string(m.pooled_ate) + " > " + std::to_string(limit) + " m");
@@ -840,11 +981,26 @@ void apply_acceptance_criteria(const ScenarioSpec& spec, const Simulator& sim, c
   }
 }
 
+void assess(const ScenarioSpec& spec, const Simulator& sim, ScenarioResult& r);
+
 }  // namespace
 
 ScenarioResult run_scenario(const ScenarioSpec& spec) {
   Simulator sim(spec.building, spec.trajectory, spec.sim);
   ScenarioResult r = run_slam(spec, sim);
+  assess(spec, sim, r);
+  return r;
+}
+
+void assess_scenario(const ScenarioSpec& spec, ScenarioResult& r) {
+  const Simulator sim(spec.building, spec.trajectory, spec.sim);
+  assess(spec, sim, r);
+}
+
+namespace {
+
+void assess(const ScenarioSpec& spec, const Simulator& sim, ScenarioResult& r) {
+  r.failures.clear();
   const Measures m = measure(spec, sim, r);
   r.report.title = spec.id + " - " + spec.description;
   r.report.values = {{"floor_accuracy", m.floor_accuracy},
@@ -859,9 +1015,22 @@ ScenarioResult run_scenario(const ScenarioSpec& spec) {
                      {"floor_height_err_m", m.worst_height_err},
                      {"floors", double(r.map.floors.size())},
                      {"transitions", double(r.transitions.size())},
-                     {"cross_floor_candidates", double(r.cross_floor_candidates)}};
+                     {"cross_floor_candidates", double(r.cross_floor_candidates)},
+                     {"false_loops", double(m.false_loops)},
+                     {"loop_err_worst_m", m.worst_loop_error_m},
+                     {"loop_err_worst_deg", m.worst_loop_error_deg},
+                     {"placement_err_m", m.placement.worst_translation},
+                     {"placement_rot_deg", m.placement.worst_rotation_deg},
+                     {"placement_height_err_m", m.placement.worst_height},
+                     {"true_levels", double(m.true_levels)},
+                     {"output_jump_max_m", r.output.max_m},
+                     {"output_jump_p99_m", r.output.p99_m},
+                     {"output_jump_max_yaw_deg", r.output.max_yaw_deg},
+                     {"output_floor_change_jump_m", r.output.floor_change_max_m},
+                     {"output_floor_change_jump_vertical_m", r.output.floor_change_max_vertical_m}};
   apply_acceptance_criteria(spec, sim, m, r);
-  return r;
 }
+
+}  // namespace
 
 }  // namespace strataslam_sim

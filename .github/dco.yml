@@ -1,0 +1,4 @@
+# Settings of the DCO app (https://github.com/apps/dco), which checks the Signed-off-by line of every commit of a
+# pull request. Members of the organization need not sign off: their commits are the project's own.
+require:
+  members: false

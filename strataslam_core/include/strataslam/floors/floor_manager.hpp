@@ -20,7 +20,10 @@ enum class FloorState { OnFloor, InTransition, Lost };
 /// Thresholds of the floor manager. All have documented defaults and are overridable.
 struct FloorManagerConfig {
   std::optional<double> floor_height_prior = 3.0;  ///< m
-  double min_vertical_change = 1.5;                ///< m, used when there is no prior
+  /// m, used when there is no prior. A stair's landing is as high: a climb walked to that height
+  /// is a level once the robot walks plateau_travel_m on it or leaves it the other way, not when it
+  /// waits there (ADR-0136).
+  double min_vertical_change = 1.5;
   double level_tolerance_factor = 0.4;  ///< a level matches within this x prior (or x min change)
   double depart_dz = 0.30;              ///< m of odometry height change that opens a transition
   double baro_depart = 0.50;            ///< m of barometric height change that opens a transition
@@ -57,7 +60,12 @@ struct FloorManagerConfig {
   /// measures: its height is integrated up to there, without waiting for the odometry to calm down
   /// (a person walks out of the cabin at once).
   double ride_stop_s = 1.0;
-  double max_transition_s = 120.0;     ///< forced close after this long
+  /// m/s, the fastest a walking body or a ground robot climbs (stairs: under 1 m/s). The odometry's
+  /// height moving faster between two samples of a transition is not motion but a registration
+  /// that lost the height: a 16-ring LiDAR's on a stair landing jumped 7-15 m/s, then took the
+  /// floor above for the copy of it it had left (audit PIPE-04). Not for an aerial platform.
+  double max_body_vz = 2.0;
+  double max_transition_s = 120.0;     ///< forced close after this long unsettled and no climb
   double tracking_loss_timeout = 2.0;  ///< s
   bool aerial_platform = false;        ///< robot.platform == aerial
   /// robot.platform == ground: a cabin carries it standing still, so the IMU measures a ride only
@@ -106,6 +114,20 @@ struct FloorEvent {
   /// height cannot tell (stairs measured by the odometry differ by a fifth of a storey); the
   /// pipeline asks the place, and `revise_arrival` puts it on that level (ADR-0073).
   FloorId near_level = -1;
+  /// TransitionEnded on a new level because the arrival could as well be either of two existing
+  /// levels: its height, known within what the transitions to it measured, reaches past half the
+  /// way between them (audit MULTI-06). Not revised by the place (`near_level` is -1).
+  bool level_ambiguous = false;
+  /// TransitionEnded with `from == to`, back at the height it left by jumps of the odometry's
+  /// height faster than a body climbs (`max_body_vz`), not by a way down it followed. Without a
+  /// height sensor its floor is unknown (audit PIPE-04).
+  bool height_lost = false;
+  /// Its last jump: the samples from there on are on the floor it is unknown (0: none).
+  Timestamp height_lost_at = 0;
+  /// TransitionEnded at a plateau the climb left the other way (ADR-0136): the last sample on it.
+  /// What was mapped until then is on the floor reached; the way back opens its own transition at
+  /// the next sample, before a keyframe can be taken on that floor (0: an ordinary end).
+  Timestamp arrival_until = 0;
 };
 
 /// State machine OnFloor / InTransition(type) / Lost. Pure logic over scalar signals, so it is
@@ -122,8 +144,10 @@ class FloorManager {
   /// its floor). Returns the TransitionEnded event, or nothing when no transition is open.
   FloorEvent finish();
 
-  /// Operator request (`~/mark_floor_change`): closes the current floor and opens the next one.
-  FloorEvent mark_floor_change(TransitionType type, FloorId target = -1);
+  /// Operator request (`~/mark_floor_change`): the robot is now on `target`, an existing level, or
+  /// on a new one a storey above the current one (below with `below`). An event of kind None for a
+  /// target that is no level.
+  FloorEvent mark_floor_change(TransitionType type, FloorId target = -1, bool below = false);
 
   FloorState state() const { return state_; }
   /// True while a transition opened by the barometer/IMU (not by the odometry) is in progress.
@@ -167,7 +191,8 @@ class FloorManager {
 
  private:
   Timestamp last_ride_dbg_ = 0;  ///< FLOORS debug channel: last trace of a ride's speed
-  FloorId near_level_ = -1;      ///< the last transition's FloorEvent::near_level, until another
+  Timestamp last_ride_end_ = 0;  ///< the end of the last ride the IMU measured (its brake)
+  double last_ride_ref_ = 0;  ///< m/s^2, the vertical acceleration at rest that ride measured from
   struct Acc {
     Timestamp t0 = 0;
     double alt0 = 0, baro0 = 0;
@@ -177,9 +202,16 @@ class FloorManager {
     Eigen::Vector3d last_pos = Eigen::Vector3d::Zero();
     std::vector<std::pair<double, double>> profile;  ///< (horizontal run, altitude)
     Timestamp calm_since = 0;
-    Timestamp plateau_since = 0;    ///< start of the current plateau (no climb, height kept)
-    double plateau_h0 = 0;          ///< s_h at that moment
-    double plateau_alt = 0;         ///< altitude at that moment
+    /// The last time the height settled, and the last time it moved by depart_dz (from
+    /// `progress_alt`): max_transition_s counts from the latest of them and t0.
+    Timestamp settled_at = 0, progress_at = 0;
+    double progress_alt = 0;
+    Timestamp plateau_since = 0;  ///< start of the current plateau (no climb, height kept)
+    double plateau_h0 = 0;        ///< s_h at that moment
+    double plateau_alt = 0;       ///< altitude at that moment
+    /// The barometric height at that moment.
+    std::optional<double> plateau_baro;
+    Timestamp plateau_last = 0;     ///< the last sample on it
     std::optional<double> ground0;  ///< the floor seen under a hand-held rig before it opened
     bool unobserved = false;        ///< opened by baro/IMU while the odometry stayed put
     double odom_drift = 0;          ///< m, the odometry's height taken out for the barometer's
@@ -200,6 +232,10 @@ class FloorManager {
     Timestamp pulse1_end = 0;       ///< where its first pulse ended
     double pulse1_v = 0;            ///< m/s, ride_v there
     Timestamp gait_since = 0;       ///< since when the IMU has jolted as steps do
+    Timestamp prev_stamp = 0;       ///< the last sample whose odometry saw the vertical (0: none)
+    double prev_alt = 0;            ///< m, its altitude
+    double jumped = 0;              ///< m, the altitude changed faster than `max_body_vz`
+    Timestamp last_jump = 0;        ///< the sample after the last of those changes
   };
   struct Motion {
     double vz = 0;            ///< m/s, vertical speed of the odometry altitude (0 without odometry)
@@ -214,12 +250,20 @@ class FloorManager {
   bool valid_level_change(double dz) const;
   FloorEvent close_transition(const FloorSample& s, bool plateau = false);
   /// The decision of a settled (or forced) transition; nothing when it must keep waiting.
-  FloorEvent decide_transition(const FloorSample& s, bool forced);
+  /// `left_plateau`: decided at the plateau the climb has just left the other way (ADR-0136).
+  FloorEvent decide_transition(const FloorSample& s, bool forced, bool left_plateau = false);
+  /// Without a prior, a climb walked (not a ride, nor an aerial platform's flight) whose height is
+  /// a level's may still be a stair's landing (ADR-0136). `dz_odom`: the odometry's part of `dz`,
+  /// at least elevator_static_ratio of it when walked.
+  bool landing_possible(double dz, double dz_odom) const;
   /// The transition ends on the floor it left, the floor's reference at the current height.
   FloorEvent end_on_floor(const FloorSample& s, double dz);
   /// An IMU ride that was none: the transition goes back to the odometry.
   void drop_ride();
   /// The transition sits on a plateau it has lived on: plateau_s long, plateau_travel_m walked.
+  /// The height a transition's progress is measured by: the barometer's (its 1.5 s mean) when the
+  /// transition had one, the odometry's otherwise; none when that one is missing now.
+  std::optional<double> progress_height(const FloorSample& s) const;
   bool lived_on(const FloorSample& s) const;
   /// The altitude's offset moved by `dz` without the odometry's frame moving (a lift, a plateau).
   void shift_altitude(double dz);
@@ -239,8 +283,10 @@ class FloorManager {
   double altitude_ = 0;
   double altitude_offset_ = 0;
   Timestamp last_tracked_ = 0;  ///< stamp of the last sample with valid odometry
+  FloorId near_level_ = -1;     ///< the last transition's FloorEvent::near_level, until another
   bool started_ = false;
-  bool vertical_hidden_ = false;  // the last tracked samples did not observe the vertical
+  bool vertical_hidden_ = false;   // the last tracked samples did not observe the vertical
+  bool assign_ambiguous_ = false;  ///< the last assign_level found two levels it could be
   // OnFloor reference
   double ref_alt_ = 0;
   std::optional<double> baro_ref_;

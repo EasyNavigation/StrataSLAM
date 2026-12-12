@@ -244,7 +244,12 @@ def test_barometer_checks() -> None:
     rng = np.random.default_rng(1)
     assert doctor.check_barometer(prof, data_with(101325 + rng.normal(0, 1, 100))).status == doctor.OK
     assert doctor.check_barometer(prof, data_with(101325 + rng.normal(0, 40, 100))).status == doctor.WARN
-    assert doctor.check_barometer(prof, data_with(np.full(100, 1013.25))).status == doctor.FAIL  # hPa, not Pa
+    hpa = doctor.check_barometer(prof, data_with(np.full(100, 1013.25)))  # hPa: read, said
+    assert hpa.status == doctor.WARN and "x 100" in hpa.detail
+    zed = doctor.check_barometer(prof, data_with(np.full(100, 9.4812)))  # the ZED 2's unit, 1e4 Pa
+    assert zed.status == doctor.WARN and "94.8 kPa" in zed.detail
+    assert doctor.check_barometer(prof, data_with(np.full(100, 5.0))).status == doctor.FAIL  # no decimal unit
+    assert doctor.check_barometer(prof, data_with(np.full(100, -101325.0))).status == doctor.FAIL
 
 
 def test_json_output_and_exit_codes(prof) -> None:  # type: ignore[no-untyped-def]

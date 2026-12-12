@@ -8,6 +8,7 @@
 
 #include "strataslam/evaluation/metrics.hpp"
 #include "strataslam/fusion/fusion.hpp"
+#include "strataslam/pipeline/live_output.hpp"
 #include "strataslam/pipeline/slam_system.hpp"
 #include "strataslam_sim/simulator.hpp"
 
@@ -24,6 +25,9 @@ struct ScenarioSpec {
   strataslam::SystemTuning tuning;
   /// Optional per-scenario evaluation customisation (e.g. fusion with anchors).
   bool run_fusion = false;
+  /// A map saved during the run every this many seconds of it (`SlamSystem::snapshot`), as
+  /// `~/save_map` or an autosave would; 0: none. The run must be the same as without (ADR-0101).
+  double save_every_s = 0;
 };
 
 /// Builds a scenario. Unknown ids throw std::invalid_argument.
@@ -38,7 +42,10 @@ struct ScenarioResult {
   std::optional<strataslam::FusionResult>
       fusion;  ///< offline floor fusion, for multi-floor scenarios that need it
   size_t cross_floor_candidates =
-      0;  ///< candidates from another floor that layer 1 let through (must be 0)
+      0;             ///< candidates from another floor that layer 1 let through (must be 0)
+  size_t saves = 0;  ///< maps saved during the run (`save_every_s`)
+  /// The robot as the node would publish it in `map` after each frame (ADR-0137): its jumps.
+  strataslam::OutputContinuity::Stats output;
   std::vector<std::string> failures;  ///< acceptance criteria that were not met
   bool passed() const { return failures.empty(); }
 };
@@ -46,6 +53,11 @@ struct ScenarioResult {
 /// Feeds the simulated sensor stream into a SlamSystem, evaluates, and applies the acceptance
 /// criteria of the scenario (docs/decisions.md and the development spec, section 12.4).
 ScenarioResult run_scenario(const ScenarioSpec& spec);
+
+/// Measures a finished scenario against the ground truth and applies its acceptance criteria:
+/// fills `result.report` and `result.failures` (cleared first). What run_scenario does after the
+/// run; public so that a test can check that a map changed on purpose fails them.
+void assess_scenario(const ScenarioSpec& spec, ScenarioResult& result);
 
 /// Visual vocabulary for the simulator. The synthetic descriptors are random 256-bit codes, so the
 /// vocabulary is trained on random descriptors with its own seed (never on the test building).
@@ -61,6 +73,10 @@ struct FusedMetrics {
 };
 FusedMetrics evaluate_fusion(const ScenarioSpec& spec, const Simulator& sim,
                              const ScenarioResult& result, const strataslam::FusionResult& fusion);
+/// The same measures for the live map: each floor placed by its `metadata.placement` (relative to
+/// the lowest floor), against where the floor's frame is in the building. A floor without a
+/// placement is not measured.
+FusedMetrics evaluate_live_placement(const Simulator& sim, const ScenarioResult& result);
 
 /// Anchors as a user marks them on the estimated floor clouds (ADR-0034). Each structural corner is
 /// placed where it appears in that floor's map: expressed relative to the keyframe of that floor

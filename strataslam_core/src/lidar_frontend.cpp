@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <limits>
+#include <vector>
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #pragma GCC diagnostic ignored "-Wsign-compare"
@@ -217,6 +219,62 @@ void spectrum(const Eigen::Matrix<double, 6, 6>& H, double* min_over_max, double
   *cond = lo > 0 ? hi / lo : 1e12;
 }
 
+/// What the points of a scan observe of its motion (point-to-plane, from their normals): the
+/// directions of the translation and of the rotation, each with the other marginalized out (Schur
+/// complements of sum J J^T, J = [p x n; n]; the rotation's against its reach, sum |a x p|^2),
+/// least observed first, and how many points face each (see TrackingQuality).
+struct Observability {
+  Eigen::Matrix3d translation_axes = Eigen::Matrix3d::Identity(),
+                  rotation_axes = Eigen::Matrix3d::Identity();
+  Eigen::Vector3d translation_facing = Eigen::Vector3d::Constant(1e9),
+                  rotation_facing = Eigen::Vector3d::Constant(1e9);
+};
+
+Observability observability(const Cloud& cloud) {
+  Observability o;
+  Eigen::Matrix<double, 6, 6> I = Eigen::Matrix<double, 6, 6>::Zero();
+  Eigen::Matrix3d reach = Eigen::Matrix3d::Zero();  // sum |a x p|^2 = a^T (|p|^2 - p p^T) a
+  double n_points = 0;
+  for (size_t i = 0; i < cloud.size(); ++i) {
+    const Eigen::Vector3d p = cloud.point(i).head<3>(), n = cloud.normal(i).head<3>();
+    if (!p.allFinite() || !n.allFinite() || n.squaredNorm() < 0.5) continue;
+    Eigen::Matrix<double, 6, 1> J;
+    J << p.cross(n), n;
+    I += J * J.transpose();
+    reach += p.squaredNorm() * Eigen::Matrix3d::Identity() - p * p.transpose();
+    n_points += 1;
+  }
+  if (n_points < 10) return o;
+  const Eigen::Matrix3d Irr = I.block<3, 3>(0, 0), Itt = I.block<3, 3>(3, 3),
+                        Irt = I.block<3, 3>(0, 3);
+  const Eigen::LDLT<Eigen::Matrix3d> rr(Irr), tt(Itt);
+  Eigen::Matrix3d T = Itt - Irt.transpose() * rr.solve(Irt);
+  Eigen::Matrix3d R = Irr - Irt * tt.solve(Irt.transpose());
+  T = 0.5 * (T + T.transpose());
+  R = 0.5 * (R + R.transpose());
+  const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> et(T);
+  const Eigen::GeneralizedSelfAdjointEigenSolver<Eigen::Matrix3d> er(R, reach);
+  if (et.info() != Eigen::Success || er.info() != Eigen::Success) return o;
+  o.translation_axes = et.eigenvectors();
+  // Generalized eigenvectors are reach-orthonormal: as unit axes.
+  for (int k = 0; k < 3; ++k) o.rotation_axes.col(k) = er.eigenvectors().col(k).normalized();
+  // The points facing each direction within 60 deg. The information alone does not tell a direction
+  // seen by a few surfaces facing it from one seen by none: the noise of every normal, a few
+  // degrees, adds (n . d)^2 ~ 0.007 a point, as much as a wall 15 m away over a corridor's walls.
+  o.translation_facing.setZero();
+  o.rotation_facing.setZero();
+  for (size_t i = 0; i < cloud.size(); ++i) {
+    const Eigen::Vector3d p = cloud.point(i).head<3>(), n = cloud.normal(i).head<3>();
+    if (!p.allFinite() || !n.allFinite() || n.squaredNorm() < 0.5) continue;
+    for (int k = 0; k < 3; ++k) {
+      if (std::abs(n.dot(o.translation_axes.col(k))) > 0.5) o.translation_facing(k) += 1;
+      const Eigen::Vector3d m = o.rotation_axes.col(k).cross(p);
+      if (m.norm() > 1e-6 && std::abs(n.dot(m)) > 0.5 * m.norm()) o.rotation_facing(k) += 1;
+    }
+  }
+  return o;
+}
+
 }  // namespace
 
 struct LidarFrontend::Impl {
@@ -239,10 +297,47 @@ struct LidarFrontend::Impl {
   TrackingQuality last_quality;
   std::vector<Eigen::Vector3f> last_kf_cloud;
   int lost_count = 0;
+  Timestamp unobserved_since = 0;  // first scan of an unobserved direction carried by nothing else
   bool force_kf = false;
   bool confined = false;        // the last scan saw a confined space (kept across restarts)
   Timestamp left_confined = 0;  // when the scans last came out of a confined space
   std::optional<OdomMeasurement> last_ext;  // the robot's odometry at the previous scan
+  // The IMU's vertical (ADR-0132): the accelerometer's integral and double integral along up (from
+  // an arbitrary start), its mean along up out of confined spaces (its offset: over minutes a
+  // body's vertical acceleration averages out), the stamp they were carried to (0: not carried),
+  // and the scans of the last second that observed the vertical: height and double integral.
+  double imu_v = 0.0, imu_p = 0.0, az_offset = 0.0;
+  Timestamp imu_stamp = 0;
+  struct VerticalSample {
+    Timestamp t;
+    double z, p;
+  };
+  std::deque<VerticalSample> vwin;
+
+  /// The window spans enough of the last second, and its last scan is recent enough.
+  bool vertical_fit_ok(Timestamp t) const {
+    constexpr Timestamp kMinSpan = 300'000'000;
+    return vwin.size() >= 3 && vwin.back().t - vwin.front().t >= kMinSpan &&
+           (t - vwin.back().t) * 1e-9 <= cfg.imu_vertical_carry_s;
+  }
+
+  /// The height at `t` from the window's fit of z - P(t) = c + v (t - t0), P carried to `t`.
+  double vertical_fit(Timestamp t) const {
+    const Timestamp t0 = vwin.front().t;
+    double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (const auto& w : vwin) {
+      const double x = (w.t - t0) * 1e-9, y = w.z - w.p;
+      n += 1;
+      sx += x;
+      sy += y;
+      sxx += x * x;
+      sxy += x * y;
+    }
+    const double den = n * sxx - sx * sx;
+    const double v = den > 0 ? (n * sxy - sx * sy) / den : 0.0;
+    const double c = (sy - v * sx) / n;
+    return c + v * (t - t0) * 1e-9 + imu_p;
+  }
 
   /// The registration lost the scan, or slid where the robot's odometry says it could not have
   /// gone: the pose follows the odometry (degraded, so the backend weighs it less) and no tracking
@@ -261,6 +356,7 @@ struct LidarFrontend::Impl {
     T_odom_base = new_base;
     last_stamp = stamp;
     lost_count = 0;
+    vwin.clear();  // a pose the registration did not give
     if (restart_pts) {
       const gtsam::Pose3 T_ol = new_base * T_base_lidar;
       const gtsam::Pose3 rel = last_keyframe_pose.between(T_ol);
@@ -321,25 +417,34 @@ void LidarFrontend::reset(const gtsam::Pose3& T_init) {
   s.recent.clear();
   s.recent.push_back(T_init);
   s.lost_count = 0;
+  s.vwin.clear();
+  s.imu_stamp = 0;
   s.last_quality = TrackingQuality();
   s.last_kf_cloud.clear();
 }
 
-LidarFrontend::RegistrationOutput LidarFrontend::register_clouds(
-    const std::vector<Eigen::Vector3f>& target, const std::vector<Eigen::Vector3f>& source,
-    const gtsam::Pose3& init, const LidarFrontendConfig& cfg) {
-  RegistrationOutput out;
-  out.T_target_source = init;
-  if (target.size() < 50 || source.size() < 50) {
-    out.quality.state = TrackingState::Lost;
-    return out;
-  }
+namespace {
+
+/// The two clouds of a registration, downsampled, with normals and the target's kd-tree.
+struct PreparedPair {
+  std::pair<std::shared_ptr<Cloud>, std::shared_ptr<Tree>> target, source;
+};
+
+PreparedPair prepare(const std::vector<Eigen::Vector3f>& target,
+                     const std::vector<Eigen::Vector3f>& source, const LidarFrontendConfig& cfg) {
   // Both clouds are in sensor frames whose z is the sensor's (a planar scanner's plane, level).
   const auto t_h = registration_points(voxel_downsample(target, cfg.scan_voxel), cfg);
   const auto s_h = registration_points(voxel_downsample(source, cfg.scan_voxel), cfg);
   small_gicp::PointCloud t_raw(t_h), s_raw(s_h);
-  auto tp = preprocess(t_raw, cfg.scan_voxel * 0.5, cfg.num_neighbors, cfg.threads);
-  auto sp = preprocess(s_raw, cfg.scan_voxel * 0.5, cfg.num_neighbors, cfg.threads);
+  return {preprocess(t_raw, cfg.scan_voxel * 0.5, cfg.num_neighbors, cfg.threads),
+          preprocess(s_raw, cfg.scan_voxel * 0.5, cfg.num_neighbors, cfg.threads)};
+}
+
+LidarFrontend::RegistrationOutput register_prepared(const PreparedPair& c, const gtsam::Pose3& init,
+                                                    const LidarFrontendConfig& cfg) {
+  LidarFrontend::RegistrationOutput out;
+  const auto& tp = c.target;
+  const auto& sp = c.source;
   const auto r = align_gicp(*tp.first, *sp.first, *tp.second, to_iso(init), cfg.max_correspondence,
                             cfg.max_iterations, cfg.threads, cfg.planar_scan);
   out.T_target_source = from_iso(r.T_target_source);
@@ -356,6 +461,265 @@ LidarFrontend::RegistrationOutput LidarFrontend::register_clouds(
                           ? TrackingState::Degraded
                           : TrackingState::Good;
   return out;
+}
+
+}  // namespace
+
+struct LidarFrontend::PreparedClouds {
+  bool too_small = false;  ///< fewer than 50 points on either side: not registered
+  PreparedPair pair;
+};
+
+std::shared_ptr<const LidarFrontend::PreparedClouds> LidarFrontend::prepare_clouds(
+    const std::vector<Eigen::Vector3f>& target, const std::vector<Eigen::Vector3f>& source,
+    const LidarFrontendConfig& cfg) {
+  auto out = std::make_shared<PreparedClouds>();
+  out->too_small = target.size() < 50 || source.size() < 50;
+  if (!out->too_small) out->pair = prepare(target, source, cfg);
+  return out;
+}
+
+LidarFrontend::RegistrationOutput LidarFrontend::register_clouds(
+    const std::vector<Eigen::Vector3f>& target, const std::vector<Eigen::Vector3f>& source,
+    const gtsam::Pose3& init, const LidarFrontendConfig& cfg) {
+  return register_clouds(*prepare_clouds(target, source, cfg), init, cfg);
+}
+
+LidarFrontend::RegistrationOutput LidarFrontend::register_clouds(const PreparedClouds& clouds,
+                                                                 const gtsam::Pose3& init,
+                                                                 const LidarFrontendConfig& cfg) {
+  if (clouds.too_small) {
+    RegistrationOutput out;
+    out.T_target_source = init;
+    out.quality.state = TrackingState::Lost;
+    return out;
+  }
+  return register_prepared(clouds.pair, init, cfg);
+}
+
+std::optional<LidarFrontend::RegistrationOutput> LidarFrontend::rival_solution(
+    const std::vector<Eigen::Vector3f>& target, const std::vector<Eigen::Vector3f>& source,
+    const RegistrationOutput& best, const LidarFrontendConfig& cfg, const RivalSearch& search) {
+  if (search.steps <= 0) return std::nullopt;
+  return rival_solution(*prepare_clouds(target, source, cfg), best, cfg, search);
+}
+
+std::optional<LidarFrontend::RegistrationOutput> LidarFrontend::rival_solution(
+    const PreparedClouds& clouds, const RegistrationOutput& best, const LidarFrontendConfig& cfg,
+    const RivalSearch& search) {
+  if (search.steps <= 0 || clouds.too_small) return std::nullopt;
+  const PreparedPair& c = clouds.pair;
+  // The target's horizontal axes: the longer first (a corridor's).
+  Eigen::Vector2d mean = Eigen::Vector2d::Zero();
+  const auto& tpts = c.target.first->points;
+  for (const auto& p : tpts) mean += p.head<2>();
+  mean /= std::max<double>(1.0, static_cast<double>(tpts.size()));
+  Eigen::Matrix2d cov = Eigen::Matrix2d::Zero();
+  for (const auto& p : tpts) {
+    const Eigen::Vector2d d = p.head<2>() - mean;
+    cov += d * d.transpose();
+  }
+  const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> es(cov);
+  const Eigen::Vector2d major = es.eigenvectors().col(1), minor = es.eigenvectors().col(0);
+  std::vector<gtsam::Pose3> seeds;
+  const auto shifted = [&](const Eigen::Vector2d& axis, double d) {
+    return gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(d * axis.x(), d * axis.y(), 0.0)) *
+           best.T_target_source;
+  };
+  for (int k = 1; k <= search.steps; ++k)
+    for (const double sign : {1.0, -1.0}) seeds.push_back(shifted(major, sign * k * search.step));
+  for (int k = 1; k <= std::max(1, search.steps / 2); ++k)
+    for (const double sign : {1.0, -1.0}) seeds.push_back(shifted(minor, sign * k * search.step));
+  for (const double turn : {0.5 * M_PI, M_PI, 1.5 * M_PI})
+    seeds.push_back(best.T_target_source *
+                    gtsam::Pose3(gtsam::Rot3::Yaw(turn), gtsam::Point3(0, 0, 0)));
+  // Each solution is judged by what the target saw from its origin: a range image of its points
+  // (the nearest per bin). A source point in a bin where the target has a return about as far
+  // agrees with it; one nearer than the target's return, in space the target saw through,
+  // contradicts it; one farther (behind what the target saw) or in an empty bin (past its range,
+  // between a LiDAR's rings) says nothing. A scan shifted to a repeated place agrees where the
+  // two overlap and is silent past the candidate's range; one slid along a room's walls has the
+  // room's end, or its furniture, where the target saw through.
+  const double az_res = search.bin_deg * M_PI / 180.0, el_res = az_res;
+  const int n_az = static_cast<int>(std::ceil(2.0 * M_PI / az_res));
+  const int n_el = static_cast<int>(std::ceil(M_PI / el_res));
+  // Built the first time a candidate needs it: per bin, the range its centre ray meets the
+  // target's surface at and the target point (its plane) that surface is.
+  std::vector<float> image;
+  std::vector<int> owner;
+  const auto bin = [&](const Eigen::Vector3d& p, double* range) -> long {
+    *range = p.norm();
+    if (*range < 1e-6) return -1;
+    const int ia =
+        std::clamp(static_cast<int>((std::atan2(p.y(), p.x()) + M_PI) / az_res), 0, n_az - 1);
+    const int ie = std::clamp(
+        static_cast<int>((std::asin(std::clamp(p.z() / *range, -1.0, 1.0)) + 0.5 * M_PI) / el_res),
+        0, n_el - 1);
+    return static_cast<long>(ie) * n_az + ia;
+  };
+  // Each point stands for the surface around it: a disc a voxel across on its plane (its normal),
+  // drawn into the bins it covers at the range where their rays meet it, nearest kept. A disc,
+  // not the point alone (a voxel's points are far apart at short range), and on its plane (a
+  // floor seen at a grazing angle does not stretch past the LiDAR's lowest ring).
+  const auto draw = [&] {
+    image.assign(static_cast<size_t>(n_az) * static_cast<size_t>(n_el),
+                 std::numeric_limits<float>::infinity());
+    owner.assign(image.size(), -1);
+    std::vector<double> ca(static_cast<size_t>(n_az)), sa(ca.size()), ce(static_cast<size_t>(n_el)),
+        se(ce.size());
+    for (long a = 0; a < n_az; ++a) {
+      ca[static_cast<size_t>(a)] = std::cos((a + 0.5) * az_res - M_PI);
+      sa[static_cast<size_t>(a)] = std::sin((a + 0.5) * az_res - M_PI);
+    }
+    for (long e = 0; e < n_el; ++e) {
+      ce[static_cast<size_t>(e)] = std::cos((e + 0.5) * el_res - 0.5 * M_PI);
+      se[static_cast<size_t>(e)] = std::sin((e + 0.5) * el_res - 0.5 * M_PI);
+    }
+    const auto& tcl = *c.target.first;
+    const auto& tree = *c.target.second;
+    const double radius = cfg.scan_voxel;
+    const int k_nb = std::max(5, cfg.num_neighbors);
+    std::vector<size_t> nb(static_cast<size_t>(k_nb));
+    std::vector<double> nb_d2(nb.size());
+    const double min_spread2 = search.min_spread * search.min_spread;
+    const double reach2 = 4.0 * cfg.scan_voxel * cfg.scan_voxel;
+    for (size_t i = 0; i < tcl.size(); ++i) {
+      const Eigen::Vector3d p = tcl.points[i].head<3>();
+      const Eigen::Vector3d n = tcl.normals[i].head<3>();
+      // Only a point the target saw as a patch, its neighbours spread across the view in both
+      // directions, has a plane: those of one ring (a far floor, a wall far along a corridor) lie
+      // on a line of the view, tilted or not, their normal any direction across it, and its disc
+      // would stand across the space the target saw through.
+      // The neighbours within two voxels: farther ones are other surfaces (at the end of a
+      // corridor the nearest ones of a point of its floor are its walls and its ceiling).
+      const size_t found = tree.knn_search(tcl.points[i], k_nb, nb.data(), nb_d2.data());
+      const double az0 = std::atan2(p.y(), p.x());
+      const double el0 = std::atan2(p.z(), p.head<2>().norm());
+      Eigen::Vector2d mean = Eigen::Vector2d::Zero();
+      std::vector<Eigen::Vector2d> view;
+      for (size_t j = 0; j < found; ++j) {
+        if (nb_d2[j] > reach2) continue;
+        const Eigen::Vector3d v = tcl.points[nb[j]].head<3>();
+        view.emplace_back(std::remainder(std::atan2(v.y(), v.x()) - az0, 2.0 * M_PI),
+                          std::atan2(v.z(), v.head<2>().norm()) - el0);
+        mean += view.back();
+      }
+      if (view.size() < 5) continue;
+      mean /= static_cast<double>(view.size());
+      Eigen::Matrix2d cov = Eigen::Matrix2d::Zero();
+      for (const auto& v : view) cov += (v - mean) * (v - mean).transpose();
+      const Eigen::Vector2d ev = Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d>(cov).eigenvalues();
+      if (!(ev(0) >= min_spread2 * ev(1))) continue;
+      double r = 0;
+      const long k = bin(p, &r);
+      if (k < 0) continue;
+      const long ia = k % n_az, ie = k / n_az;
+      const double half = std::min(0.25, std::atan2(radius, r));
+      const long de = static_cast<long>(std::ceil(half / el_res));
+      const long da = std::min<long>(
+          n_az / 2, static_cast<long>(
+                        std::ceil(half / (az_res * std::max(0.05, ce[static_cast<size_t>(ie)])))));
+      const double np = n.dot(p);
+      for (long e = std::max(0L, ie - de); e <= std::min<long>(n_el - 1, ie + de); ++e) {
+        const double cee = ce[static_cast<size_t>(e)], see = se[static_cast<size_t>(e)];
+        for (long a = ia - da; a <= ia + da; ++a) {
+          const size_t aw = static_cast<size_t>((a + n_az) % n_az);
+          const Eigen::Vector3d u(cee * ca[aw], cee * sa[aw], see);
+          const double nu = n.dot(u);
+          if (std::abs(nu) < 1e-3) continue;
+          const double t = np / nu;
+          if (t <= 0 || (t * u - p).norm() > radius) continue;
+          const size_t at = static_cast<size_t>(e * n_az) + aw;
+          if (t < image[at]) {
+            image[at] = static_cast<float>(t);
+            owner[at] = static_cast<int>(i);
+          }
+        }
+      }
+    }
+  };
+  // The share of the source's points the target contradicts, of those it agrees with or
+  // contradicts (the rest it says nothing of). A point is judged against the plane of the surface
+  // its bin sees, not the range of the bin's centre ray: across a bin a wall seen at a grazing
+  // angle spans metres of range, and a scan from another viewpoint samples it elsewhere in the
+  // bin than the target did.
+  const auto& spts = c.source.first->points;
+  const auto contradicted = [&](const gtsam::Pose3& T_ts) {
+    if (image.empty()) draw();
+    const Eigen::Matrix4d T = T_ts.matrix();
+    const auto& tcl = *c.target.first;
+    double agree = 0, contradict = 0;
+    for (const auto& p : spts) {
+      double r = 0;
+      const Eigen::Vector3d q = (T * Eigen::Vector4d(p.x(), p.y(), p.z(), 1.0)).head<3>();
+      const long k = bin(q, &r);
+      if (k < 0) continue;
+      const int i = owner[static_cast<size_t>(k)];
+      if (i < 0) continue;
+      const Eigen::Vector3d pt = tcl.points[static_cast<size_t>(i)].head<3>();
+      Eigen::Vector3d n = tcl.normals[static_cast<size_t>(i)].head<3>();
+      if (n.dot(pt) > 0) n = -n;       // towards the target's origin
+      const double d = n.dot(q - pt);  // > 0: on the target's side of its surface
+      if (std::abs(d) <= search.range_tolerance)
+        agree += 1;
+      else if (d > 0)
+        contradict += 1;
+    }
+    return agree + contradict > 0 ? contradict / (agree + contradict) : 1.0;
+  };
+  // And on the points that overlap: within `tight_correspondence` of the target. With the
+  // registration's own reach the points of a shifted scan past the candidate's find a partner
+  // too, a metre off, and their residual hides how well the rest fits.
+  LidarFrontendConfig tight = cfg;
+  tight.max_correspondence = search.tight_correspondence;
+  tight.max_iterations = 5;
+  tight.min_fitness = 0.0;
+  const auto b = register_prepared(c, best.T_target_source, tight);
+  std::optional<double> b_contradicted;
+  const double max_error =
+      std::max(search.error_ratio * b.mean_error, b.mean_error + search.error_margin);
+  const double min_turn = search.min_turn_deg * M_PI / 180.0;
+  std::vector<gtsam::Pose3> judged{b.T_target_source};
+  const auto known = [&](const gtsam::Pose3& T) {
+    for (const auto& J : judged) {
+      const gtsam::Pose3 d = J.between(T);
+      if (d.translation().norm() < search.min_offset &&
+          gtsam::Rot3::Logmap(d.rotation()).norm() < min_turn)
+        return true;
+    }
+    return false;
+  };
+  // From a seed a solution is reached in a few iterations (a step is within the registration's
+  // reach); one still far after `seed_iterations` is no rival. Reached with a share of the source's
+  // points (`seed_stride`), judged with all: the search cost a loop's verification several times
+  // over (a hand-held rig's run three times as long).
+  LidarFrontendConfig from_seed = cfg;
+  from_seed.max_iterations = search.seed_iterations;
+  PreparedPair coarse = c;
+  if (search.seed_stride > 1) {
+    const Cloud& all = *c.source.first;
+    const size_t stride = static_cast<size_t>(search.seed_stride);
+    auto some = std::make_shared<Cloud>();
+    some->resize((all.size() + stride - 1) / stride);
+    for (size_t i = 0, j = 0; i < all.size(); i += stride, ++j) {
+      some->points[j] = all.points[i];
+      if (!all.normals.empty()) some->normals[j] = all.normals[i];
+      if (!all.covs.empty()) some->covs[j] = all.covs[i];
+    }
+    coarse.source.first = some;
+  }
+  for (const auto& seed : seeds) {
+    const auto wide = register_prepared(coarse, seed, from_seed);
+    if (wide.quality.state == TrackingState::Lost) continue;
+    if (known(wide.T_target_source)) continue;  // back to the best, or a solution already judged
+    auto r = register_prepared(c, wide.T_target_source, tight);
+    if (known(r.T_target_source)) continue;  // the best again, or a solution already judged
+    judged.push_back(r.T_target_source);
+    if (r.quality.fitness < search.min_fitness || r.mean_error > max_error) continue;
+    if (!b_contradicted) b_contradicted = contradicted(b.T_target_source);
+    if (contradicted(r.T_target_source) <= *b_contradicted + search.contradiction_margin) return r;
+  }
+  return std::nullopt;
 }
 
 namespace {
@@ -462,6 +826,22 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     return res;
   }
 
+  if (!s.initialized && s.unobserved_since != 0 && !ext_delta && !s.cfg.planar_scan) {
+    // Lost to a direction no scan observed (the restart keeps that): a map started here would be
+    // lost again a second later. It starts once the scan sees every direction.
+    auto sp0 = preprocess(small_gicp::PointCloud(registration_points(cloud, s.cfg)),
+                          s.cfg.scan_voxel * 0.5, s.cfg.num_neighbors, s.cfg.threads);
+    const Observability o = observability(*sp0.first);
+    if (o.translation_facing.minCoeff() < s.cfg.min_facing_points ||
+        (o.rotation_facing.minCoeff() < s.cfg.min_facing_points && !frame.gyro_delta)) {
+      s.last_quality.state = TrackingState::Lost;
+      s.last_quality.translation_facing = o.translation_facing.minCoeff();
+      s.last_quality.rotation_facing = o.rotation_facing.minCoeff();
+      res.quality = s.last_quality;
+      return res;
+    }
+    s.unobserved_since = 0;
+  }
   if (!s.initialized) {
     // Started some scans after the restart (they were not tracked): moved by the wheels since, or
     // turned by the gyroscope.
@@ -541,6 +921,18 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
   q.fitness = n_src > 0 ? r.num_inliers / n_src : 0.0;
   Eigen::Matrix<double, 6, 6> Hn = r.H / std::max<double>(1.0, r.num_inliers);
   spectrum(Hn, &q.min_eigenvalue, &q.hessian_condition, planar);
+  const Observability obs = planar ? Observability() : observability(*sp.first);
+  q.translation_facing = obs.translation_facing.minCoeff();
+  q.rotation_facing = obs.rotation_facing.minCoeff();
+  if (!planar) {
+    // The base's z axis in the LiDAR frame: the points facing it hold a ground robot's height.
+    const Eigen::Vector3d up_l = s.T_base_lidar.rotation().matrix().row(2).transpose();
+    q.up_facing = 0;
+    for (size_t i = 0; i < sp.first->size(); ++i) {
+      const Eigen::Vector3d n = sp.first->normal(i).head<3>();
+      if (n.allFinite() && std::abs(n.dot(up_l)) > 0.5) q.up_facing += 1;
+    }
+  }
   q.state = q.fitness < s.cfg.min_fitness                   ? TrackingState::Lost
             : q.min_eigenvalue < s.cfg.degeneracy_threshold ? TrackingState::Degraded
                                                             : TrackingState::Good;
@@ -554,8 +946,51 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     ++s.lost_count;
     return res;  // no pose: the caller decides (floor manager / session reset)
   }
-  s.lost_count = 0;
   gtsam::Pose3 T_ol = from_iso(r.T_target_source);
+  // Directions the scan does not observe (a featureless corridor's axis, a round room's turn): the
+  // registration's motion along them is a false minimum, the edges of what the sensor sees moving
+  // with it (audit MAT-01: frozen while the robot drove on 40 m). They take the prediction's: the
+  // robot's odometry, the gyroscope for a turn, else the constant velocity, for a bounded time.
+  std::vector<int> weak_t, weak_r;
+  for (int k = 0; k < 3; ++k) {
+    if (obs.translation_facing(k) < s.cfg.min_facing_points) weak_t.push_back(k);
+    if (obs.rotation_facing(k) < s.cfg.min_facing_points) weak_r.push_back(k);
+  }
+  if (!rotation_from_gyro && (!weak_t.empty() || !weak_r.empty())) {
+    // The prediction in the scan's frame: the wheels' or the constant velocity's motion, its turn
+    // the gyroscope's when there is one.
+    const gtsam::Pose3 ref = frame.gyro_delta ? gyro_pred() : pred_lidar;
+    gtsam::Vector6 d = gtsam::Pose3::Logmap(ref.between(T_ol));  // [rotation, translation]
+    for (int k : weak_r) {
+      const Eigen::Vector3d a = obs.rotation_axes.col(k);
+      d.head<3>() -= a * a.dot(d.head<3>());
+    }
+    for (int k : weak_t) {
+      const Eigen::Vector3d a = obs.translation_axes.col(k);
+      d.tail<3>() -= a * a.dot(d.tail<3>());
+    }
+    T_ol = ref * gtsam::Pose3::Expmap(d);
+    if (q.state == TrackingState::Good) q.state = TrackingState::Degraded;
+    const bool carried =
+        (!weak_t.empty() && !ext_delta) || (!weak_r.empty() && !ext_delta && !frame.gyro_delta);
+    if (carried) {
+      if (s.unobserved_since == 0) s.unobserved_since = frame.stamp;
+      if ((frame.stamp - s.unobserved_since) * 1e-9 > s.cfg.unobserved_carry_s) {
+        q.state = TrackingState::Lost;
+        s.last_quality = q;
+        res.quality = q;
+        ++s.lost_count;
+        return res;  // no pose: the caller restarts the session where it was
+      }
+    } else {
+      s.unobserved_since = 0;
+    }
+    s.last_quality = q;
+    res.quality = q;
+  } else {
+    s.unobserved_since = 0;
+  }
+  s.lost_count = 0;
   if (q.state == TrackingState::Degraded && ext_delta) {
     // A degraded registration can slide along its weak direction or turn where the scan has
     // little to hold on to: the robot's odometry vetoes a motion it could not have made.
@@ -596,7 +1031,69 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
   if (frame.up_base)
     T_ol = level_lidar(T_ol, s.T_base_lidar, *frame.up_base, s.cfg.max_tilt_error_deg,
                        frame.up_tilt_only);
-  const gtsam::Pose3 new_base = T_ol * T_lidar_base;
+  {
+    // What the backend's odometry step is uncertain along (ADR-0103).
+    Eigen::Matrix<double, 6, 6> W = Eigen::Matrix<double, 6, 6>::Zero();
+    const Eigen::Matrix3d R_bl = s.T_base_lidar.rotation().matrix();
+    const auto add = [&](int block, const Eigen::Vector3d& a_lidar) {
+      const Eigen::Vector3d a = R_bl * a_lidar;
+      W.block<3, 3>(block, block) += a * a.transpose();
+    };
+    for (int k : weak_r) add(0, obs.rotation_axes.col(k));
+    for (int k : weak_t) add(3, obs.translation_axes.col(k));
+    res.unobserved = W;
+  }
+  gtsam::Pose3 new_base = T_ol * T_lidar_base;
+  if (s.cfg.ground_contact && q.up_facing < s.cfg.vertical_facing) {
+    // A ground robot's wheels do not move its base along the base's own z axis (ADR-0131): with
+    // its floor and ceiling barely seen, that part of the registration's motion is taken out,
+    // along the axis halfway between the poses (on a ramp the base is tilted, and the climb is its
+    // forward motion).
+    const Eigen::Vector3d axis =
+        (s.T_odom_base.rotation().matrix().col(2) + new_base.rotation().matrix().col(2))
+            .normalized();
+    const Eigen::Vector3d d = new_base.translation() - s.T_odom_base.translation();
+    new_base = gtsam::Pose3(new_base.rotation(),
+                            Eigen::Vector3d(s.T_odom_base.translation() + d - axis * axis.dot(d)));
+    T_ol = new_base * s.T_base_lidar;
+  }
+  if (frame.vertical_accel && s.imu_stamp > 0 && frame.stamp > s.imu_stamp && !res.confined) {
+    // The IMU's vertical (ADR-0132). The accelerometer's double integral P(t) is carried from scan
+    // to scan; over the last second of scans that observe the vertical, the registered heights fit
+    // z = c + v (t - t0) + P(t). A scan that does not observe it (fewer than `vertical_facing`
+    // points face the base's z axis: a stair landing, a flight whose steps are half seen) takes
+    // that fit's height, for up to `imu_vertical_carry_s` after the last that did.
+    constexpr double kOffsetS = 30.0;  // s: the accelerometer's offset, averaged over this long
+    constexpr Timestamp kWindow = 1'000'000'000;
+    const double dt = (frame.stamp - s.imu_stamp) * 1e-9;
+    const double a = *frame.vertical_accel - s.az_offset;
+    s.az_offset += (*frame.vertical_accel - s.az_offset) * std::min(1.0, dt / kOffsetS);
+    s.imu_p += s.imu_v * dt + 0.5 * a * dt * dt;
+    s.imu_v += a * dt;
+    const bool observed = q.up_facing >= s.cfg.vertical_facing;
+    if (!observed && s.vertical_fit_ok(frame.stamp)) {
+      const double z_imu = s.vertical_fit(frame.stamp);
+      new_base =
+          gtsam::Pose3(new_base.rotation(), Eigen::Vector3d(new_base.x(), new_base.y(), z_imu));
+      T_ol = new_base * s.T_base_lidar;
+      res.quality.height_from_imu = true;
+    }
+    if (observed) {
+      s.vwin.push_back({frame.stamp, new_base.z(), s.imu_p});
+      while (frame.stamp - s.vwin.front().t > kWindow) s.vwin.pop_front();
+    }
+  } else {
+    s.vwin.clear();  // no IMU, a cabin (the IMU feels the ride), or a gap: start again
+  }
+  if (s.cfg.confined_holds_height && res.confined && !s.cfg.ground_contact &&
+      q.up_facing < s.cfg.vertical_facing) {
+    // A cabin that does not observe the vertical: it moves with the base (ADR-0132; a ground
+    // robot's base is held along its own axis above).
+    new_base = gtsam::Pose3(new_base.rotation(),
+                            Eigen::Vector3d(new_base.x(), new_base.y(), s.T_odom_base.z()));
+    T_ol = new_base * s.T_base_lidar;
+  }
+  s.imu_stamp = frame.vertical_accel ? frame.stamp : 0;
   res.delta = s.T_odom_base.between(new_base);
   s.recent.push_back(new_base);
   if (s.recent.size() > 4) s.recent.pop_front();

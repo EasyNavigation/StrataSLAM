@@ -18,17 +18,18 @@ at its first reading.
 
 The log panel shows the node's own log (/rosout: transitions with their type and height, loop closures,
 relocalizations, losses) and two things read from the floor state: whether a transition goes up or down,
-and whether the floor it ends on is new or one already mapped (recognised as the same level).
+and whether the floor it ends on is new or one already mapped (recognised as the same level). Where the
+floors join is marked from /strataslam/transitions, the transitions as the map records them.
 """
 
 from __future__ import annotations
 
 import os
-import re
 import signal
 import subprocess
 import sys
 import time
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -46,7 +47,7 @@ from std_srvs.srv import Trigger
 from strataslam_tools.live_view import LOST, LiveView
 from tf2_msgs.msg import TFMessage
 
-from strataslam_msgs.msg import CameraView, FloorState
+from strataslam_msgs.msg import CameraView, FloorState, Transition
 
 NODE_NAME = "strataslam_node"
 DIRECTION_M = 0.3  # height change after which a transition is reported as going up or down
@@ -105,9 +106,6 @@ def depth_array(img) -> np.ndarray | None:
     return a.view(np.float32)
 
 
-TRANSITION_ENDED = re.compile(r"floor transition ended: (\S+) (\d+)->(\d+) dz=(-?[0-9.]+)")
-
-
 def floor_of_frame(frame: str) -> int | None:
     if frame.startswith("floor_") and frame[6:].isdigit():
         return int(frame[6:])
@@ -120,7 +118,9 @@ class Viewer(Node):
         self.view = view
         self.floor: int | None = None  # unknown until the first /strataslam/floor_state
         self.state = ""
-        self.t: float | None = None  # stamp of the latest pose or camera frame (clouds carry the wall clock)
+        self.odometry_t: float | None = None  # stamp of the latest odometry
+        self.early_states: deque[FloorState] = deque()  # floor states ahead of the odometry (on_floor_state)
+        self.t: float | None = None  # stamp of the latest pose or camera frame
         self.floor_from_odom: dict[int, np.ndarray] = {}  # T_floor_odom, latest per floor (with the correction)
         self.map_from_floor_tf: dict[int, np.ndarray] = {}  # T_map_floor from the TF map -> floor_<k>, when published
         self.placed: dict[int, np.ndarray] = {}  # T_map_floor as the node places it, for a run without map
@@ -151,6 +151,9 @@ class Viewer(Node):
         self.create_subscription(TFMessage, "/tf", self.on_tf, reliable)
         rosout = QoSProfile(depth=1000, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(Log, "/rosout", self.on_log, rosout)
+        # The transitions the map records, latched: the ones before this viewer started come too.
+        transitions = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(Transition, "strataslam/transitions", self.on_transition, transitions)
         # Where the node saved the map: its fused building, when it was fused, is shown from there.
         self.create_subscription(String, "strataslam/map_saved", self.on_map_saved, latched)
         # The last stretch of path is sent even when poses stop arriving (end of a bag, robot stopped).
@@ -217,6 +220,8 @@ class Viewer(Node):
 
     def on_odometry(self, m: Odometry) -> None:
         t = stamp_s(m.header.stamp)
+        self.odometry_t = t
+        self.apply_states()
         self.at(t)
         if self.floor is None:
             return
@@ -233,6 +238,19 @@ class Viewer(Node):
             self.direction_told = True
 
     def on_floor_state(self, m: FloorState) -> None:
+        """The node publishes the state less often than the odometry, and each topic is read at its own pace: a view
+        that runs behind the node (a recording processed faster than it is drawn) reads states ahead of the poses
+        they belong to, and the last poses of a ride were drawn on the floor it had not reached yet. Each state is
+        applied once the odometry has reached its time."""
+        self.early_states.append(m)
+        self.apply_states()
+
+    def apply_states(self) -> None:
+        while self.early_states and (self.odometry_t is None
+                                     or stamp_s(self.early_states[0].header.stamp) <= self.odometry_t):
+            self.apply_state(self.early_states.popleft())
+
+    def apply_state(self, m: FloorState) -> None:
         if m.has_baro and self.z is not None:
             if self.baro_offset is None:
                 self.baro_offset = self.z - m.baro_height
@@ -255,11 +273,12 @@ class Viewer(Node):
     def on_log(self, m: Log) -> None:
         if m.name == NODE_NAME:
             self.event(m.msg, LEVELS.get(m.level, "INFO"))
-            # "floor transition ended: stairs 1->0 dz=-3.660844": where the floors join is marked and labelled.
-            ended = TRANSITION_ENDED.match(m.msg)
-            if ended and self.t is not None:
-                kind, a, b, dz = ended.groups()
-                self.view.transition(self.t, kind, int(a), int(b), float(dz))
+
+    def on_transition(self, m: Transition) -> None:
+        """A transition the map recorded: where the floors join is marked and labelled (its time is that of the
+        first keyframe on the floor reached)."""
+        self.view.transition(stamp_s(m.header.stamp), m.type, m.from_floor, m.to_floor,
+                             m.delta_z if m.has_delta_z else None)
 
     def on_tf(self, m: TFMessage) -> None:
         for tr in m.transforms:
