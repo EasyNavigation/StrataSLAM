@@ -712,7 +712,7 @@ std::optional<LidarFrontend::RegistrationOutput> LidarFrontend::rival_solution(
     const auto wide = register_prepared(coarse, seed, from_seed);
     if (wide.quality.state == TrackingState::Lost) continue;
     if (known(wide.T_target_source)) continue;  // back to the best, or a solution already judged
-    const auto r = register_prepared(c, wide.T_target_source, tight);
+    auto r = register_prepared(c, wide.T_target_source, tight);
     if (known(r.T_target_source)) continue;  // the best again, or a solution already judged
     judged.push_back(r.T_target_source);
     if (r.quality.fitness < search.min_fitness || r.mean_error > max_error) continue;

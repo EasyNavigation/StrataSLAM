@@ -45,7 +45,7 @@ void BaroFilter::set_base_station(double base_pressure) {
   const std::optional<double> pa = to_pa(base_pressure, base_unit_);
   if (!pa) return;
   if (!base_unit_) base_unit_ = pressure_unit_scale(base_pressure);
-  base_station_pa_ = *pa;
+  base_station_pa_ = pa;
 }
 
 double BaroFilter::update(Timestamp stamp, double pressure) {

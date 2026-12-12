@@ -231,17 +231,19 @@ gtsam::Matrix FloorGraph::joint_covariance(KeyframeId a, KeyframeId b) const {
   // From iSAM2's Bayes tree, by its shortcuts: the whole graph eliminated again for every loop
   // candidate took 41 ms at 8000 keyframes and grew faster than the graph (audit PERF-01).
   if (isam_->getLinearizationPoint().exists(ka) && isam_->getLinearizationPoint().exists(kb)) {
+    std::optional<gtsam::Matrix> shortcut;
     try {
       const auto joint = isam_->joint(ka, kb);
       const gtsam::Matrix info = joint->hessian(gtsam::Ordering{ka, kb}).first;
       if (info.rows() == 12 && info.allFinite()) {
         const Eigen::LDLT<gtsam::Matrix> ldlt(info);
         if (ldlt.info() == Eigen::Success && ldlt.isPositive())
-          return ldlt.solve(gtsam::Matrix::Identity(12, 12));
+          shortcut = ldlt.solve(gtsam::Matrix::Identity(12, 12));
       }
     } catch (const std::exception&) {
-      // a clique layout the shortcut does not handle: the whole graph below
+      shortcut.reset();  // a clique layout the shortcut does not handle: the whole graph below
     }
+    if (shortcut) return *shortcut;
   }
   // JointMarginal::fullMatrix is in the keys' sorted order, whatever the order asked: by blocks.
   const gtsam::JointMarginal j =
@@ -323,7 +325,7 @@ Result<void> FloorGraph::commit(const gtsam::NonlinearFactorGraph& factors,
     gtsam::Values estimate = isam_->calculateEstimate();
     if (finite(estimate)) {
       graph_.push_back(factors);
-      estimate_ = std::move(estimate);
+      estimate_.swap(estimate);
       return {};
     }
     what = "the solver returned a pose that is not finite";
@@ -358,7 +360,7 @@ Result<void> FloorGraph::optimize_batch() {
   auto solved = solve_batch();
   if (solved) {
     const gtsam::Values before = estimate_;
-    estimate_ = std::move(solved.value());
+    estimate_.swap(solved.value());
     try {
       rebuild_isam();
       return {};
@@ -386,7 +388,7 @@ std::map<KeyframeId, gtsam::Pose3> FloorGraph::batch_poses() const {
         gtsam::Values rebuilt = isam.calculateEstimate();
         if (finite(rebuilt)) estimate = std::move(rebuilt);
       } catch (const std::exception&) {
-        // optimize_batch keeps the incremental estimate when the rebuild fails: so does this
+        estimate.reset();  // optimize_batch keeps the incremental estimate when the rebuild fails
       }
     }
   }

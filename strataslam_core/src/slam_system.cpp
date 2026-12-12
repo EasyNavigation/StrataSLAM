@@ -36,7 +36,9 @@ bool lidar_loop_accepted(const TrackingQuality& quality, double mean_error,
   return ref && mean_error <= tuning.loop_max_error_ratio * *ref;
 }
 
-struct SlamSystem::Impl {
+// Its members are grouped by what they serve, not by size: there is one per run, so the padding
+// that order leaves (some 70 bytes) costs nothing.
+struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   Config cfg;
   Extrinsics ext;
   SystemTuning tuning;
@@ -1165,9 +1167,9 @@ struct SlamSystem::Impl {
       since_loop = 0;
     }
     // The anchor's pose in this odometry frame, as the registration places the scan from it.
-    last_kf = *best;
+    last_kf = best;
     last_kf_pose = r.T_odom_base * rel->inverse();
-    anchor = *best;
+    anchor = best;
     unobserved_scans = 0;  // the scans since the anchor, all observed (checked above)
     revisits.push_back({stamp, f, *best, *rel});
     skipped = Skipped{r, cloud, stamp, f};
@@ -1747,7 +1749,7 @@ struct SlamSystem::Impl {
                          tuning.loop_max_error_ratio, ref,
                          have && best.quality.state == TrackingState::Degraded));
     if (!accepted) return std::nullopt;
-    const gtsam::Pose3 rel = T_lc * best.T_target_source * T_lc.inverse();
+    gtsam::Pose3 rel = T_lc * best.T_target_source * T_lc.inverse();
     if (admits && !admits(rel)) return std::nullopt;
     // A repeated place (pilasters every few metres, a symmetric room) fits the scan as well
     // elsewhere: fitness and residual are those of the alias as much as the place's (ADR-0104).
@@ -2288,7 +2290,7 @@ struct SlamSystem::Impl {
     if (k.floor < 0) return *last_pose;
     // From the anchor's pose in this odometry frame: after a revisit (ADR-0135) the last keyframe
     // is an older one, whose own odometry pose has the drift since in it.
-    const gtsam::Pose3& O = anchored() ? *last_kf_pose : k.T_odom_base;
+    const gtsam::Pose3& O = anchored() && last_kf_pose ? *last_kf_pose : k.T_odom_base;
     const gtsam::Pose3 c = backend.pose_odom(*last_kf) * O.between(*last_pose);
     if (debug_channel("TRACK")) {
       const auto rpy = c.rotation().rpy();
@@ -2781,7 +2783,7 @@ void SlamSystem::add_baro(const BaroSample& given) {
   s.baro_since_frame = true;
   s.baro_arrived = true;
   s.baro_h = s.baro_filter->update(b.stamp, b.pressure_pa);
-  if (!unit_known && *s.baro_filter->unit_scale() != 1.0 && s.log)
+  if (!unit_known && s.baro_filter->unit_scale().value_or(1.0) != 1.0 && s.log)
     s.log->log(
         LogLevel::Info,
         strprintf("barometer: its pressures are not in pascals (first %.6g): read as Pa x %g, "
@@ -3096,9 +3098,13 @@ std::optional<gtsam::Pose3> SlamSystem::floor_from_odom() const {
   // keyframe and lift points tens of metres away by metres.
   // After a revisit (ADR-0135), the keyframe the chain was re-anchored on, where the registration
   // put the odometry.
-  const bool anchored = s.anchored() && g.has(*s.last_kf);
-  const gtsam::Pose3 X = g.pose(anchored ? *s.last_kf : ids.back());
-  const gtsam::Pose3& O = anchored ? *s.last_kf_pose : s.backend.keyframe(ids.back()).T_odom_base;
+  KeyframeId at = ids.back();
+  gtsam::Pose3 O = s.backend.keyframe(at).T_odom_base;
+  if (s.anchored() && s.last_kf && s.last_kf_pose && g.has(*s.last_kf)) {
+    at = *s.last_kf;
+    O = *s.last_kf_pose;
+  }
+  const gtsam::Pose3 X = g.pose(at);
   const auto yaw = [](const gtsam::Rot3& R) {
     const Eigen::Matrix3d m = R.matrix();
     return std::atan2(m(1, 0), m(0, 0));

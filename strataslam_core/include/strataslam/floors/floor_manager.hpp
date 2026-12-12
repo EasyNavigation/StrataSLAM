@@ -193,7 +193,6 @@ class FloorManager {
   Timestamp last_ride_dbg_ = 0;  ///< FLOORS debug channel: last trace of a ride's speed
   Timestamp last_ride_end_ = 0;  ///< the end of the last ride the IMU measured (its brake)
   double last_ride_ref_ = 0;  ///< m/s^2, the vertical acceleration at rest that ride measured from
-  FloorId near_level_ = -1;   ///< the last transition's FloorEvent::near_level, until another
   struct Acc {
     Timestamp t0 = 0;
     double alt0 = 0, baro0 = 0;
@@ -281,12 +280,13 @@ class FloorManager {
   FloorId floor_ = 0;
   std::vector<double> levels_;
   std::vector<double> level_sigma_;  ///< m, how well each level's altitude is known
-  bool assign_ambiguous_ = false;    ///< the last assign_level found two levels it could be
   double altitude_ = 0;
   double altitude_offset_ = 0;
   Timestamp last_tracked_ = 0;  ///< stamp of the last sample with valid odometry
+  FloorId near_level_ = -1;     ///< the last transition's FloorEvent::near_level, until another
   bool started_ = false;
-  bool vertical_hidden_ = false;  // the last tracked samples did not observe the vertical
+  bool vertical_hidden_ = false;   // the last tracked samples did not observe the vertical
+  bool assign_ambiguous_ = false;  ///< the last assign_level found two levels it could be
   // OnFloor reference
   double ref_alt_ = 0;
   std::optional<double> baro_ref_;
