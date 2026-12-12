@@ -192,6 +192,7 @@ std::string profile_to_yaml(const Config& c) {
   if (f.colorize_cloud_explicit) o << "  colorize_cloud: " << boolean(f.colorize_cloud) << "\n";
   o << "  colorize_views: " << f.colorize_views << "\n"
     << "  colorize_image_scale: " << num(f.colorize_image_scale) << "\n"
+    << "  colorize_memory_mb: " << f.colorize_memory_mb << "\n"
     << "  vocabulary: " << str(f.vocabulary) << "\n";
 
   const auto& m = c.multifloor;

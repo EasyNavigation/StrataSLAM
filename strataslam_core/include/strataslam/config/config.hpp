@@ -135,6 +135,9 @@ struct FusionConfig {
   /// Scale of the keyframes' images kept for that colouring: 1, 1/2 (a quarter of the memory),
   /// 1/3 or 1/4. A keyframe's own colours always come from its full image (ADR-0069).
   double colorize_image_scale = 1.0;
+  /// Memory for those images, in MB: over it, an image whose view a newer one repeats goes first,
+  /// then the oldest (ADR-0134). About 2.2 MB a keyframe at 640x480 and scale 1, 0.55 at 0.5.
+  int colorize_memory_mb = 1024;
   /// Visual vocabulary for camera loop closures (`strataslam vocab train`). Empty: none, and no
   /// visual loop closure. A relative path is relative to the profile's folder when the profile is
   /// read from a file. `default`: the vocabulary shipped with strataslam_ros (trained on TUM RGB-D,

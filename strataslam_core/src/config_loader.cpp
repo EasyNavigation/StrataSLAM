@@ -379,6 +379,7 @@ void parse_fusion(Section s, FusionConfig& f) {
   s.get("colorize_cloud", f.colorize_cloud);
   s.get("colorize_views", f.colorize_views);
   s.get("colorize_image_scale", f.colorize_image_scale);
+  s.get("colorize_memory_mb", f.colorize_memory_mb);
   s.get("vocabulary", f.vocabulary);
   s.finish();
 }
@@ -500,6 +501,8 @@ void cross_validate(const Config& c, Diagnostics* d) {
     if (!(n >= 1.0 && n <= 4.0 && std::abs(n - std::round(n)) < 1e-6))
       d->error("fusion.colorize_image_scale", "must be 1, 0.5, 0.333 or 0.25");
   }
+  if (c.fusion.colorize_memory_mb < 1)
+    d->error("fusion.colorize_memory_mb", "must be at least 1 (colorize_views: 0 keeps no image)");
   if (c.fusion.colorize_cloud && c.fusion.colorize_cloud_explicit && !s.camera.enabled) {
     d->warn("fusion.colorize_cloud", "without an enabled camera the cloud is not colourized");
   }

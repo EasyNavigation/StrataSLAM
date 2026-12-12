@@ -104,4 +104,62 @@ PointCloud depth_map_cloud(const RgbdFrame& f, int stride, const BackprojectionC
   return out;
 }
 
+ColorImageStore::ColorImageStore(std::size_t budget_bytes, double redundant_distance,
+                                 double redundant_angle)
+    : budget_(budget_bytes),
+      redundant_distance_(redundant_distance),
+      redundant_angle_(redundant_angle) {}
+
+std::size_t ColorImageStore::bytes_of(const RgbdFrame& f) {
+  return sizeof(RgbdFrame) + f.rgb.data.size() + f.depth.meters.size() * sizeof(float) +
+         f.keypoints.size() * sizeof(RgbKeypoint);
+}
+
+const RgbdFrame* ColorImageStore::find(KeyframeId id) const {
+  const auto it = entries_.find(id);
+  return it == entries_.end() ? nullptr : it->second.frame.get();
+}
+
+void ColorImageStore::drop(KeyframeId id) {
+  const auto it = entries_.find(id);
+  if (it == entries_.end()) return;
+  bytes_ -= it->second.bytes;
+  by_age_.erase(it->second.seq);
+  redundant_.erase(it->second.seq);
+  entries_.erase(it);
+}
+
+std::vector<KeyframeId> ColorImageStore::add(KeyframeId id, SessionId session, FloorId floor,
+                                             const gtsam::Pose3& T_cam,
+                                             std::shared_ptr<const RgbdFrame> frame) {
+  std::vector<KeyframeId> dropped;
+  if (!frame) return dropped;
+  drop(id);
+  // The older images this one repeats: the same view, which this one now gives.
+  for (const auto& [j, e] : entries_) {
+    if (e.session != session || e.floor != floor) continue;
+    const gtsam::Pose3 d = e.T_cam.between(T_cam);
+    if (d.translation().norm() <= redundant_distance_ &&
+        gtsam::Rot3::Logmap(d.rotation()).norm() <= redundant_angle_)
+      redundant_.insert(e.seq);
+  }
+  Entry e;
+  e.seq = next_seq_++;
+  e.session = session;
+  e.floor = floor;
+  e.T_cam = T_cam;
+  e.bytes = bytes_of(*frame);
+  e.frame = std::move(frame);
+  bytes_ += e.bytes;
+  by_age_[e.seq] = id;
+  entries_[id] = std::move(e);
+  while (bytes_ > budget_ && !entries_.empty()) {
+    const std::uint64_t seq = redundant_.empty() ? by_age_.begin()->first : *redundant_.begin();
+    const KeyframeId victim = by_age_.at(seq);
+    drop(victim);
+    dropped.push_back(victim);
+  }
+  return dropped;
+}
+
 }  // namespace strataslam

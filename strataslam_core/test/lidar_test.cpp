@@ -630,7 +630,33 @@ RgbdFrame camera_view(double x, double y, double heading, Timestamp stamp) {
 /// of the sweeps (they come first, as on the TIAGo), or with `lag_steps` > 0 that many sweeps
 /// behind, each image arriving with the sweep it lags (a ZED's 130-150 ms of latency). Returns the
 /// saved map.
-MapData planar_run(int views, double image_scale, PointCloud* live = nullptr, int lag_steps = 0) {
+/// The frame at `n` times its size in each direction (each pixel n x n times), the intrinsics to
+/// match.
+RgbdFrame upscaled(const RgbdFrame& f, int n) {
+  if (n <= 1) return f;
+  RgbdFrame o;
+  o.stamp = f.stamp;
+  o.K = f.K;
+  o.K.width = o.rgb.width = o.depth.width = f.K.width * n;
+  o.K.height = o.rgb.height = o.depth.height = f.K.height * n;
+  o.K.fx = f.K.fx * n;
+  o.K.fy = f.K.fy * n;
+  o.K.cx = (f.K.cx + 0.5) * n - 0.5;
+  o.K.cy = (f.K.cy + 0.5) * n - 0.5;
+  o.rgb.data.resize(static_cast<size_t>(o.K.width) * o.K.height * 3);
+  o.depth.meters.resize(static_cast<size_t>(o.K.width) * o.K.height);
+  for (int v = 0; v < o.K.height; ++v)
+    for (int u = 0; u < o.K.width; ++u) {
+      const size_t i = static_cast<size_t>(v) * o.K.width + u,
+                   j = static_cast<size_t>(v / n) * f.K.width + u / n;
+      o.depth.meters[i] = f.depth.meters[j];
+      for (int c = 0; c < 3; ++c) o.rgb.data[3 * i + c] = f.rgb.data[3 * j + c];
+    }
+  return o;
+}
+
+MapData planar_run(int views, double image_scale, PointCloud* live = nullptr, int lag_steps = 0,
+                   int memory_mb = 1024, int upscale = 1) {
   Config cfg;
   cfg.robot.platform = Platform::Ground;
   cfg.sensors.lidar.enabled = true;
@@ -642,6 +668,7 @@ MapData planar_run(int views, double image_scale, PointCloud* live = nullptr, in
   cfg.fusion.colorize_cloud = true;
   cfg.fusion.colorize_views = views;
   cfg.fusion.colorize_image_scale = image_scale;
+  cfg.fusion.colorize_memory_mb = memory_mb;
   cfg.multifloor.mode = LevelMode::Planar;
   Extrinsics ext;
   ext.T_base_lidar = gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0, 0, kScannerHeight));
@@ -663,9 +690,9 @@ MapData planar_run(int views, double image_scale, PointCloud* live = nullptr, in
     }
     const Timestamp t = 1'000'000'000LL + k * 100'000'000LL;
     if (lag_steps == 0) {
-      slam.add_rgbd(camera_view(x, y, th, t + 40'000'000LL));
+      slam.add_rgbd(upscaled(camera_view(x, y, th, t + 40'000'000LL), upscale));
     } else {
-      late.push_back(camera_view(x, y, th, t));
+      late.push_back(upscaled(camera_view(x, y, th, t), upscale));
       if (late.size() > static_cast<size_t>(lag_steps)) {
         slam.add_rgbd(late.front());
         late.pop_front();
@@ -1146,4 +1173,15 @@ TEST(LidarFrontend, AGroundRobotSeeingItsFloorKeepsTheRegistrationsHeight) {
   const gtsam::Pose3 risen(gtsam::Rot3(), gtsam::Point3(0.1, 0.0, 0.05));
   const gtsam::Pose3 held = second_pose(room(), gtsam::Pose3(), risen, true);
   EXPECT_NEAR(held.z(), 0.05, 0.01);
+}
+
+TEST(PlanarScanWithCamera, TheImagesKeptForColouringStayWithinTheirMemory) {
+  // 640x480 images, 2.2 MB each: within 1024 MB all are kept and colour as at 64x48; within 1 MB
+  // none is (each alone is over it), and the map has its own images' colours only (ADR-0134).
+  // Before, the budget did not exist and every image was kept.
+  const double own = coloured_share(planar_run(0, 1.0, nullptr, 0, 1024, 10).floors[0].clouds);
+  const double kept = coloured_share(planar_run(8, 1.0, nullptr, 0, 1024, 10).floors[0].clouds);
+  const double none = coloured_share(planar_run(8, 1.0, nullptr, 0, 1, 10).floors[0].clouds);
+  EXPECT_GT(kept, own + 0.05);
+  EXPECT_DOUBLE_EQ(none, own);
 }

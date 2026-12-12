@@ -53,6 +53,9 @@
 
 ### Fixed
 
+- With a camera, every keyframe kept its RGB-D image until the map was saved, 2.2 MB each at 640x480, with no bound:
+  a long run ran out of memory (ADR-0134). `fusion.colorize_memory_mb` (1024 MB) bounds them now; over it an image a
+  newer one repeats is dropped first, then the oldest, and only the saved map's colours depend on it.
 - `fuse` held two floors less than half a storey apart (a level mapped twice, a mezzanine) a whole storey apart, and
   said nothing when the measured storey heights were far from `floor_height_prior` (ADR-0133). Such floors get no
   height prior now, and a storey a tenth off the prior is warned about.

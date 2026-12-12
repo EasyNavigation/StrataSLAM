@@ -746,6 +746,18 @@ TEST(Rules, ColourViewsAndImageScale) {
       has_error(r, "config error: fusion.colorize_image_scale: must be 1, 0.5, 0.333 or 0.25"));
 }
 
+// The memory for the images kept for colouring (ADR-0134): 1024 MB unless set, at least 1.
+TEST(Rules, ColourImagesMemory) {
+  EXPECT_EQ(load_profile_string(kBase).config->fusion.colorize_memory_mb, 1024);
+  auto r = load_profile_string(with("fusion: {colorize_memory_mb: 256}\n"));
+  ASSERT_TRUE(r.ok()) << errors_of(r).front();
+  EXPECT_EQ(r.config->fusion.colorize_memory_mb, 256);
+  r = load_profile_string(with("fusion: {colorize_memory_mb: 0}\n"));
+  EXPECT_TRUE(has_error(r,
+                        "config error: fusion.colorize_memory_mb: must be at least 1 "
+                        "(colorize_views: 0 keeps no image)"));
+}
+
 namespace {
 
 /// The key paths of a profile written by `profile_to_yaml` (two spaces a level), sections included.
@@ -788,6 +800,7 @@ Config unusual_config() {
   c.fusion.colorize_cloud_explicit = true;
   c.fusion.colorize_views = 0;
   c.fusion.colorize_image_scale = 0.25;
+  c.fusion.colorize_memory_mb = 512;
   c.fusion.vocabulary = "/vocab.bin";
   c.multifloor.mode = LevelMode::Planar;
   c.multifloor.enabled = false;
@@ -829,6 +842,7 @@ TEST(ProfileWriter, ReadsBackAsTheSameConfiguration) {
   EXPECT_EQ(b.sensors.external_odometry.time_offset, -1.0);
   EXPECT_EQ(b.fusion.odometry_from, OdometryFrom::Lidar);
   EXPECT_EQ(b.fusion.loop_closure_from, LoopClosureFrom::Both);
+  EXPECT_EQ(b.fusion.colorize_memory_mb, 512);
   EXPECT_FALSE(b.fusion.colorize_cloud);
   EXPECT_EQ(b.multifloor.mode, LevelMode::Planar);
   EXPECT_EQ(b.multifloor.floor_height_prior, 3.92);

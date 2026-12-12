@@ -73,6 +73,8 @@ fusion:
   #   scanner's map (a Tiago recording: 97.1 % coloured either way), and with 0 no keyframe image is kept (231 MB
   #   instead of 343). With a 3D LiDAR they colour what the camera missed: see ground_lidar_camera_imu.yaml
   # colorize_image_scale: 1.0  # scale of the keyframes' images kept for that: 0.5 takes a quarter of the memory
+  # colorize_memory_mb: 1024  # memory for those images: over it, an image a newer one repeats goes first,
+  #   then the oldest
   vocabulary: default  # camera loop closures: `default` is the one shipped (TUM RGB-D offices); your own:
   #   `strataslam vocab train`, then its path (relative to this file)
 

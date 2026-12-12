@@ -99,7 +99,9 @@ struct SlamSystem::Impl {
   // The LiDAR's poses of the last second, in one odometry frame (cleared when the frontend
   // restarts or is lost): where the base was when a keyframe's image was taken.
   std::deque<std::pair<Timestamp, gtsam::Pose3>> scan_poses;
-  std::map<KeyframeId, std::shared_ptr<const RgbdFrame>> keyframe_images;  // only when colorizing
+  // Only when colorizing, within `fusion.colorize_memory_mb` (ADR-0134).
+  ColorImageStore keyframe_images{0};
+  bool color_budget_said = false;
   // The colours of each keyframe's cloud from its own image, and which points it saw (only when
   // colorizing): a camera's from the pixels its points came from (ADR-0068), a LiDAR's from the
   // image taken with the scan. The map's colours start from these (ADR-0069).
@@ -259,6 +261,8 @@ struct SlamSystem::Impl {
         backend(t.backend, log),
         mgr(floor_config(c, t.floors)) {
     mgr.set_logger(log);
+    keyframe_images =
+        ColorImageStore(static_cast<std::size_t>(std::max(1, cfg.fusion.colorize_memory_mb)) << 20);
     if (const auto& b = cfg.sensors.imu.accel_bias)
       accel_bias = Eigen::Vector3d((*b)[0], (*b)[1], (*b)[2]);
     modes = resolve_modes(cfg);
@@ -1402,7 +1406,7 @@ struct SlamSystem::Impl {
       const gtsam::Pose3 Xi = pose_of(id) * backend.keyframe(id).T_base_sensor;
       std::vector<std::pair<double, KeyframeId>> near;
       for (KeyframeId j : g.keyframe_ids()) {
-        if (j == id || !keyframe_images.count(j)) continue;
+        if (j == id || !keyframe_images.find(j)) continue;
         const double d = (pose_of(j).translation() - pose_of(id).translation()).norm();
         if (d <= kRadius) near.push_back({d, j});
       }
@@ -1414,7 +1418,7 @@ struct SlamSystem::Impl {
         const auto v = visual_kf.find(j);
         const gtsam::Pose3& T_base_cam =
             v != visual_kf.end() ? v->second.T_base_cam : ext.T_base_camera;
-        views.push_back({(pose_of(j) * T_base_cam).inverse() * Xi, keyframe_images.at(j).get()});
+        views.push_back({(pose_of(j) * T_base_cam).inverse() * Xi, keyframe_images.find(j)});
       }
       colorize_from_views(cloud, views, cfg.sensors.camera.depth_max, 0.3, &k.rgb, &k.seen);
     }
@@ -2863,9 +2867,21 @@ void SlamSystem::add_lidar(const LidarScan& given) {
                                  &img.depth, 0.3, 20.0, {128, 128, 128}, &kc.seen);
       }
       // Kept for the other keyframes' points at save time, at the profile's scale (ADR-0069).
-      if (s.cfg.fusion.colorize_views > 0)
-        s.keyframe_images[id] = std::make_shared<RgbdFrame>(decimate_frame(
-            img, static_cast<int>(std::lround(1.0 / s.cfg.fusion.colorize_image_scale))));
+      if (s.cfg.fusion.colorize_views > 0 && !s.kfs.empty() && s.kfs.back().id == id) {
+        const auto& kf = s.kfs.back();
+        const auto dropped = s.keyframe_images.add(
+            id, kf.session, kf.floor, kf.T_odom_base * T_base_cam,
+            std::make_shared<RgbdFrame>(decimate_frame(
+                img, static_cast<int>(std::lround(1.0 / s.cfg.fusion.colorize_image_scale)))));
+        if (!dropped.empty() && !s.color_budget_said) {
+          s.color_budget_said = true;
+          s.log->log(LogLevel::Info,
+                     strprintf("the keyframes' images for colouring reached "
+                               "fusion.colorize_memory_mb (%d MB): from now on the ones a newer "
+                               "image repeats are dropped first, then the oldest (ADR-0134)",
+                               s.cfg.fusion.colorize_memory_mb));
+        }
+      }
     }
     // A planar scanner sees one line of the room: the 3D of the map is the camera's depth, placed
     // by the scan's pose (ADR-0068).

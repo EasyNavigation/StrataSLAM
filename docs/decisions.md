@@ -1142,7 +1142,7 @@ the node published the floor cloud as x y z, and the viewer coloured it by floor
   needs under a third of it and runs faster, with the own images' colours only.
 
   The defaults keep the colours as they were; a long run is where the memory matters (the images grow with the
-  keyframes).
+  keyframes). ADR-0134 bounds them with `fusion.colorize_memory_mb`.
 - **Not done.** A doctor check of the LiDAR-depth agreement (the median distance of the LiDAR's points to the depth
   image), which would have told the misalignment above before mapping.
 
@@ -3335,3 +3335,32 @@ A right measurement the prior outvotes is still outvoted.
 **Tests.** `Fusion.AStoreyHeightOtherThanThePriorIsWarnedAbout`: two floors 3.6 m apart by an elevator, prior 3.0:
 warned; 3.2 m apart: not. `Fusion.FloorsLessThanHalfAStoreyApartGetNoHeightPrior`: two floors 0.3 m apart stay
 0.3 m apart (they were 3.0 m apart), with no prior between them and a warning.
+
+## ADR-0134 · The images kept for colouring stay within a memory budget
+
+To colour the points a keyframe's own image missed, each keyframe keeps its RGB-D image until the map is saved
+(ADR-0069): 7 bytes a pixel, 2.2 MB at 640x480 and scale 1, 0.55 MB at 0.5. Nothing bounded it. The memory grew with
+the keyframes, by 13 to 32 GB an hour at 5,900 to 14,400 keyframes an hour, until the node ran out of memory and the
+map was lost (audit 2026-12-08, PERF-03: 2.73 GB after 1,204 keyframes of a simulated run).
+
+**Decision.** `fusion.colorize_memory_mb` (1024 MB) bounds the images kept. Over it, the image a newer image
+repeats goes first: the same session and floor, the two cameras within 0.5 m and 20 degrees. Then the oldest goes.
+Colouring at save time uses the images still kept, and points that only dropped images saw stay grey. A keyframe's
+own colours are taken from its full image when it is made, so they never depend on the budget. The first drop is
+logged once. 1024 MB holds about 465 images at 640x480 and scale 1, and 1,860 at 0.5. A repeated view loses little
+colour, because the image that repeats it sees the same surfaces. Dropping by age after that is predictable, and the
+keyframes it affects keep their own images' colours.
+
+**Consequences.** The memory a camera adds to a run is bounded. A run under the budget is unchanged to the bit. Past
+it, the map's colours come from fewer images. The trajectory and the map's geometry never depend on it.
+The audit's simulated run (S10 four times, a 16x360 LiDAR and a 640x480 camera, 1,204 keyframes, one
+thread) held 2.73 GB before saving and peaked at 2.91 GB. It now holds 1.23 GB (peak 1.41 GB) with the default and
+0.43 GB (peak 0.63 GB) with 256 MB, with the same keyframes and the same 117 loops.
+
+**Tests.** `ColorImageStore.StaysWithinItsBudgetDroppingTheOldest`,
+`ColorImageStore.AnImageANewerOneRepeatsGoesBeforeTheOldest`,
+`ColorImageStore.ATurnedCameraOrAnotherFloorIsNotTheSameView` and `ColorImageStore.AnImageOverTheWholeBudgetIsNotKept`
+(the store), `PlanarScanWithCamera.TheImagesKeptForColouringStayWithinTheirMemory` (640x480 images: within 1024 MB
+the images around colour what each keyframe's own image missed; within 1 MB none is kept and the map has its own
+images' colours only, where before every image was kept), `Rules.ColourImagesMemory` and
+`ProfileWriter.ReadsBackAsTheSameConfiguration`.

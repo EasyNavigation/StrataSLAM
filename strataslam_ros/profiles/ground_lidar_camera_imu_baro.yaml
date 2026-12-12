@@ -76,6 +76,8 @@ fusion:
   colorize_image_scale: 0.5  # the keyframes' images kept for that at half size: a quarter of the memory (2 MB a
   #   keyframe at 640x480 otherwise), the same colours on a Tiago corridor recording (1.18 GB -> 0.55 GB, 33.6 %
   #   coloured)
+  # colorize_memory_mb: 1024  # memory for those images: over it, an image a newer one repeats goes first,
+  #   then the oldest
   vocabulary: default  # camera loop closures: `default` is the one shipped (TUM RGB-D offices); your own:
   #   `strataslam vocab train`, then its path (relative to this file)
 

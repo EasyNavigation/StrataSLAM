@@ -26,7 +26,7 @@ sensors:
            noise: {accel_noise_density: 2.0e-3, gyro_noise_density: 1.7e-4, accel_random_walk: 3.0e-3, gyro_random_walk: 2.0e-5}}
   barometer: {enabled: false, time_offset: 0.0, topic: /pressure, reference_topic: "", temperature_k: 288.15, settle_time_s: 2.0}
   external_odometry: {enabled: false, time_offset: 0.0, topic: /odom}   # or frame: odom (TF odom -> base_frame)
-fusion:     {odometry_from: auto, loop_closure_from: auto, colorize_cloud: true, colorize_views: 8, colorize_image_scale: 1.0, vocabulary: ""}
+fusion:     {odometry_from: auto, loop_closure_from: auto, colorize_cloud: true, colorize_views: 8, colorize_image_scale: 1.0, colorize_memory_mb: 1024, vocabulary: ""}
 multifloor: {mode: floors, floor_height_prior: 3.0, split_on_tracking_loss: true, tracking_loss_timeout: 2.0, min_vertical_change: 1.5}
 output:     {map_dir: "~/strataslam_maps/{date}_{time}", voxel_size: 0.05, keyframe_translation: 0.25, keyframe_rotation_deg: 10.0, publish_tf: true, fuse_on_save: false, autosave_period_s: 0}
 runtime:    {seed: 42, threads: 0}
@@ -113,6 +113,9 @@ Rules (validated before anything starts, all errors reported at once as `config 
   keyframe's own image only) sets how many images are tried at save time, and `colorize_image_scale` (1.0; 0.5,
   0.333 or 0.25) the scale of the images kept for them. A keyframe keeps its RGB-D image while mapping, about 2 MB
   at 640x480 (800 MB for 400 keyframes); at 0.5 a quarter of it. Its own colours come from the full image anyway.
+  `colorize_memory_mb` (1024) bounds that memory: over it, an image whose view a newer image repeats (same floor,
+  cameras within 0.5 m and 20 degrees) is dropped first, then the oldest, and the points only those images saw
+  stay grey (ADR-0134).
 - `platform: aerial` without an IMU is a strong warning.
 - Every sensor section is a map: `imu: true` or `imu: 5` is an error (`expected a map`).
 - `multifloor.mode` says how the levels are mapped:
