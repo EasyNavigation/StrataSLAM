@@ -26,8 +26,9 @@ its standard library (PSF), `tkinter` included: the viewer's question when its w
 Ubuntu's `python3-tk` (Tk is under the BSD-style Tcl/Tk license); without it the question is skipped.
 
 `Status`: `active` = declared by a build file of this repository; `transitive` = loaded by the
-built library through an `active` dependency (checked with `--ldd`); `embedded` = code compiled inside another
-dependency (no library of its own on at least one install path, so `--ldd` does not require it to be loaded).
+built library through an `active` dependency (checked with `--ldd`), or, from `pip`, a Python package an `active`
+one installs (not loaded by the built libraries, so `--ldd` does not require it); `embedded` = code compiled inside
+another dependency (no library of its own on at least one install path, so `--ldd` does not require it to be loaded).
 
 ## Licence decisions
 

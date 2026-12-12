@@ -135,6 +135,16 @@ def test_embedded_rows_are_licence_checked_but_need_not_be_loaded(tmp_path: Path
     assert audit_mod.ldd_problems(entries, {"libinner"}) == []    # loaded: registered
 
 
+def test_a_python_package_another_installs_is_transitive_without_being_loaded(tmp_path: Path) -> None:
+    # pyarrow, which Rerun's extra `numpy1` installs: imported, never loaded by the built libraries. A system library
+    # marked transitive must still be loaded.
+    root = make_repo(tmp_path, ["| Arrow | pyarrow | 25 | Apache-2.0 | u | pip | transitive |",
+                                "| Lib | libfoo | 1 | BSD-3-Clause | u | apt | transitive |"])
+    assert run(root) == []
+    entries = audit_mod.parse_registry(root / "THIRD_PARTY.md")
+    assert audit_mod.ldd_problems(entries, set()) == ["Lib: marked transitive but not loaded by the checked artifacts"]
+
+
 def test_quadmath_is_not_exempted_as_toolchain_runtime(tmp_path: Path) -> None:
     entries = audit_mod.parse_registry(make_repo(tmp_path, []) / "THIRD_PARTY.md")
     assert audit_mod.ldd_problems(entries, {"libquadmath", "libgfortran", "libgcc_s"}) == ["unregistered linked library 'libquadmath'"]
