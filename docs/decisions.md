@@ -3519,3 +3519,36 @@ mapping with depths of another instant. A bag is unchanged.
 
 **Tests.** `test_color_encodings.py::test_a_camera_whose_images_do_not_fit_together_is_said[apart]` (the colour image
 60 ms after the depth: said in the log; before, nothing).
+
+## ADR-0139 · Live, the floors are placed by their transitions
+
+Live, each floor was placed in `map` once, where the robot first reached it, by the odometry of the ride or the stairs
+that took it there, and kept there. The fusion that places the floors of a saved map by all their transitions (ADR-0089)
+ran only at the end: a floor reached by a ride whose odometry drifted stayed off by that drift for the whole run (audit
+2026-12-08 C-13: the live placement differs from the saved one by up to 3 m in the simulated two-building run).
+
+**Decision.** `SlamSystem::online_placement()` runs the same fusion live, on the floors' keyframes and transitions
+without their clouds, whenever a transition, a loop closure or a floor is added; the node and the simulator publish
+its placements, re-rooted so that the first floor the robot stood on stays `map`. Stacking by level and the merging of
+floors at one height are left to the saved map. The fusion now takes a floor's height from its keyframes outside every
+transition the floor is in, from or to: the keyframes of an elevator cabin or of the steps of a ramp are the ride, not
+the floor, and live they made a floor's level move with the last ride (a 3 m jump on one floor in the simulated
+elevator run). A saved map whose floors have such keyframes is placed by its levels too. A floor the fusion places by
+the height prior alone, its transitions rejected as outliers and nothing else measuring it, keeps its fixed placement:
+the prior is a guess, the transition was measured (in the simulated flight, a transition closed at the take-off left
+the whole climb in the floor reached, whose level the fusion then took halfway up and put a storey off).
+
+**Consequences.** The published placement follows the fusion: 0.02-0.10 m off in the two-building run (2.9-3.1 m
+before), 0.11-0.16 m in the ramp run (0.30-0.81 m), and the same or better in the others. A floor moves in `map` when a
+later transition corrects it: the jump where the floor changes is that correction (2.9 m in the two-building run; on
+the recorded runs 0.45-1.8 m, against 0-3.5 m before). The jumps on a floor, the trajectory and the saved maps are
+unchanged on the simulated and recorded runs.
+
+**Tests.** `FloorRevisit.TheFloorsArePlacedOnlineByTheirTransitions` (one floor: no placement; two: the second at the
+height of the ride), `LiveFloorPlacement.TheFusedPlacementsReplaceTheFixedOnes`,
+`LiveFloorPlacement.TheFusedPlacementsKeepTheFirstFloorAsTheMap`,
+`LiveFloorPlacement.FusedPlacementsWithoutTheFirstFloorOrBeforeAnyOutputChangeNothing`,
+`Fusion.TheKeyframesOfTheTransitionsAFloorIsInAreNotItsLevel` (a floor reached by an elevator and left by a ramp: at
+its level, not at the cabin's or the ramp's, and every constraint accepted; before, its height was rejected),
+`Fusion.AFloorPlacedByTheHeightPriorAloneIsSaid` (that flight: the transition rejected, the floor said),
+`Fusion.AFloorAnotherMeasurementPlacesIsNotPlacedByThePriorAlone`.

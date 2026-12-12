@@ -25,6 +25,11 @@ class LiveFloorPlacement {
   /// (SlamSystem::floor_anchor_from_odom()); it is asked only when the floor needs a placement.
   void update(int floor, const gtsam::Pose3& floor_from_odom,
               const std::function<std::optional<gtsam::Pose3>()>& anchor);
+  /// The placements the map's fusion found online (SlamSystem::online_placement, audit C-13): they
+  /// replace those fixed when each floor appeared, and place a floor the robot has not stood on
+  /// yet. A floor they lack keeps its own. Nothing changes before the first update() or when they
+  /// lack the first floor the robot stood on, which stays `map`.
+  void set_fused(const std::map<int, gtsam::Pose3>& map_from_floor);
   /// T_map_floor of every floor placed so far.
   const std::map<int, gtsam::Pose3>& map_from_floor() const { return map_from_floor_; }
   /// T_map_odom on `floor` with its latest correction: nullopt until the floor is placed.
@@ -34,6 +39,7 @@ class LiveFloorPlacement {
   std::map<int, gtsam::Pose3> map_from_floor_;        ///< fixed when the floor appears
   std::map<int, gtsam::Pose3> corrected_floor_odom_;  ///< latest T_floor_odom of each floor
   int placed_floor_ = 0;  ///< the latest floor with a placement: where a new floor is placed from
+  int root_floor_ = 0;    ///< the first floor the robot stood on: `map`
 };
 
 /// How far the published robot moves in `map` without moving (ADR-0137): at each output, the

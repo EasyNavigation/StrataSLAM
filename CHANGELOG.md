@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Live, the floors are placed in `map` by all their transitions, as in the saved map (ADR-0139). Each floor was
+  placed once, by the ride or the stairs that first reached it, and kept there: a ride whose odometry drifted left the
+  floor off by that drift for the whole run (up to 3 m in the simulated two-building run, now 0.1 m). A later
+  transition that corrects a floor now moves it in `map`, which shows as a jump where the floor changes. A floor the
+  fusion places by the height prior alone, having rejected its transitions, keeps where the odometry placed it.
+
+### Fixed
+
+- A floor's height in the fusion no longer counts the keyframes of the rides and stairs it is in: those of an
+  elevator cabin or of the steps of a ramp put the floor at the height of the ride, and its height was rejected
+  (ADR-0139).
+
 ## [0.7.0] - 2026-12-12
 
 ### Added

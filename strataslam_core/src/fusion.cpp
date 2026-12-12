@@ -13,6 +13,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <queue>
 #include <set>
 #include <sstream>
@@ -80,14 +81,34 @@ const KeyframeRecord* find_keyframe(const MapData& m, FloorId floor, KeyframeId 
   return nullptr;
 }
 
-/// Where the base stands on a floor, in the floor's frame: the median height of its keyframes,
-/// most of which are on the level (those of a cabin before it reached it are few), or 0 without
-/// keyframes.
+/// Where the base stands on a floor, in the floor's frame: the median height of its keyframes on
+/// the level, or 0 without keyframes. Those a transition took between its kf_before and kf_after
+/// (a cabin's, a stair's, a ramp's) are not on the level, whether the floor is where it ended or
+/// where it began: a floor just reached by elevator had two at the height it left and one on the
+/// level, a landing left by a ramp had its 8 on the level and the 31 of the ramp down, and the
+/// median of all of them put the floor up to a storey off and rejected the barometer's right height
+/// (audit C-13). All of them count when none is left.
 double base_height(const MapData& m, FloorId floor) {
-  std::vector<double> z;
-  for (const auto& f : m.floors)
-    if (f.metadata.id == floor)
-      for (const auto& k : f.keyframes) z.push_back(k.t.z());
+  std::vector<std::pair<Timestamp, Timestamp>> rides;  // (from, to) of every transition it is in
+  for (const auto& t : m.transitions) {
+    if (t.to != floor && t.from != floor) continue;
+    const KeyframeRecord* before = find_keyframe(m, t.from, t.kf_before);
+    const KeyframeRecord* after = find_keyframe(m, t.to, t.kf_after);
+    rides.emplace_back(before ? before->stamp_ns : std::numeric_limits<Timestamp>::min(),
+                       after ? after->stamp_ns : std::numeric_limits<Timestamp>::max());
+  }
+  std::vector<double> z, all;
+  for (const auto& f : m.floors) {
+    if (f.metadata.id != floor) continue;
+    for (const auto& k : f.keyframes) {
+      all.push_back(k.t.z());
+      const bool riding = std::any_of(rides.begin(), rides.end(), [&](const auto& r) {
+        return k.stamp_ns > r.first && k.stamp_ns < r.second;
+      });
+      if (!riding) z.push_back(k.t.z());
+    }
+  }
+  if (z.empty()) z = all;
   if (z.empty()) return 0.0;
   const auto mid = z.begin() + static_cast<std::ptrdiff_t>(z.size() / 2);
   std::nth_element(z.begin(), mid, z.end());
@@ -99,6 +120,26 @@ gtsam::SharedNoiseModel model_from_cov(const Eigen::Matrix4d& cov) {
 }
 
 }  // namespace
+
+std::set<FloorId> FusionResult::placed_by_prior_alone() const {
+  std::set<FloorId> rejected, measured;
+  for (const auto& c : constraints) {
+    if (c.kind == "floor_height_prior" || c.kind == "odometry_placement") continue;
+    for (FloorId f : {c.a, c.b}) {
+      if (c.accepted)
+        measured.insert(f);
+      else if (c.kind == "transition")
+        rejected.insert(f);
+    }
+  }
+  // The root (the lowest id) is where the others are placed from, not placed itself.
+  const std::optional<FloorId> root =
+      floor_to_map.empty() ? std::nullopt : std::optional<FloorId>(floor_to_map.begin()->first);
+  std::set<FloorId> out;
+  for (FloorId f : rejected)
+    if (!measured.count(f) && f != root) out.insert(f);
+  return out;
+}
 
 bool FusionResult::finite() const {
   for (const auto& kv : floor_to_map) {

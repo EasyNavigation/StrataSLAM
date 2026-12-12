@@ -187,6 +187,19 @@ class SlamSystem {
   /// The floor's fixed anchor: where the odometry was when the floor was opened. It places the
   /// floors against each other (`map -> floor_<k>`) and does not move with the corrections.
   std::optional<gtsam::Pose3> floor_anchor_from_odom() const;
+  /// Where every floor stands in `map` (T_map_floor, floor 0 being `map`) as the map's fusion
+  /// places them, from the transitions between floors, their measured heights and the floor height
+  /// prior, with each floor's keyframes where its graph has them now (audit C-13). The placement
+  /// fixed when a floor appeared (floor_anchor_from_odom) keeps the drift of the route to it; this
+  /// one follows every transition and loop. Computed again when a transition is recorded, a loop
+  /// closes or a floor appears; empty with one floor or when the fusion fails. A floor whose
+  /// transitions the fusion rejected and placed by the height prior alone is left out: it keeps its
+  /// fixed placement. `version` changes with each computation.
+  struct OnlinePlacement {
+    std::map<FloorId, gtsam::Pose3> map_from_floor;
+    size_t version = 0;
+  };
+  OnlinePlacement online_placement() const;
   /// Optimized keyframe poses (stamp, T_floor_base) of a floor, in insertion order.
   std::vector<std::pair<Timestamp, gtsam::Pose3>> floor_path(FloorId floor) const;
   /// Voxelized cloud of a floor in its own frame, rebuilt from the optimized keyframe poses.

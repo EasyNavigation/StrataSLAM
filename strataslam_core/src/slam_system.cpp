@@ -7,12 +7,14 @@
 #include <functional>
 #include <limits>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "strataslam/common/version.hpp"
 #include "strataslam/floors/transition_frame.hpp"
+#include "strataslam/fusion/fusion.hpp"
 #include "strataslam/geometry/gravity.hpp"
 #include "strataslam/mapping/colorize.hpp"
 #include "strataslam/mapping/voxel_grid.hpp"
@@ -2726,6 +2728,20 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// optimization of each floor run on copies (a save during the run, ADR-0101); otherwise the
   /// floors' estimates as they are (after `finalize`'s own optimization).
   MapData build_map(const std::string& profile_yaml, bool batch) const;
+  /// A floor's metadata as the map saves it: its id, its level's altitude and where the odometry
+  /// left it against the lowest floor (`root_origin`, ADR-0064).
+  FloorMetadata floor_metadata(FloorId f, const Pose4& root_origin) const;
+  /// What the fusion of the floors needs of the map and nothing else: the transitions and every
+  /// floor's metadata and keyframe poses as the graphs have them now, without clouds (audit C-13).
+  MapData placement_map() const;
+
+  // The floors' placements the fusion found online (SlamSystem::online_placement) and what they
+  // were computed from: a new transition, loop or floor computes them again.
+  struct OnlinePlacementCache {
+    size_t transitions = 0, loops = 0, floors = 0;
+    bool computed = false;
+    SlamSystem::OnlinePlacement result;
+  } online;
 };
 
 SlamSystem::SlamSystem(const Config& c, const Extrinsics& e, const SystemTuning& t,
@@ -3284,9 +3300,76 @@ MapData SlamSystem::snapshot(const std::string& profile_yaml) const {
   return impl_->build_map(profile_yaml, /*batch=*/true);
 }
 
+SlamSystem::OnlinePlacement SlamSystem::online_placement() const {
+  Impl& s = *impl_;
+  const size_t transitions = s.transitions.size(), loops = s.backend.loops().size(),
+               floors = s.backend.floors().size();
+  Impl::OnlinePlacementCache& c = s.online;
+  if (c.computed && c.transitions == transitions && c.loops == loops && c.floors == floors)
+    return c.result;
+  c.computed = true;
+  c.transitions = transitions;
+  c.loops = loops;
+  c.floors = floors;
+  ++c.result.version;
+  c.result.map_from_floor.clear();
+  if (floors < 2 || transitions == 0) return c.result;
+  // The fusion `strataslam fuse` runs on a saved map, without what needs the clouds (the floors'
+  // structure registered against each other, the search for one level split in two) or the user
+  // (anchors): what the transitions, their measured heights and the floor height prior say.
+  FusionOptions opt;
+  opt.floor_height_prior = s.cfg.multifloor.floor_height_prior;
+  opt.auto_stacking = false;
+  opt.same_level_max_dz = 0.0;
+  const Result<FusionResult> fused = fuse(s.placement_map(), opt);
+  if (!fused || !fused.value().finite()) return c.result;
+  // A floor the fusion placed by the height prior alone, its transitions rejected, keeps where the
+  // odometry placed it: the prior is a guess, the transition was measured.
+  const std::set<FloorId> guessed = fused.value().placed_by_prior_alone();
+  for (const auto& [f, X] : fused.value().floor_to_map)
+    if (!guessed.count(f))
+      c.result.map_from_floor[f] = gtsam::Pose3(gtsam::Rot3::Yaw(X.theta()), X.translation());
+  return c.result;
+}
+
 size_t SlamSystem::undecided_keyframes() const {
   // Not every keyframe on no floor: a cabin's, of a ride that ended, stay out of the map for good.
   return impl_->transit_kfs.size() + (impl_->pending.active ? impl_->pending.kfs.size() : 0);
+}
+
+FloorMetadata SlamSystem::Impl::floor_metadata(FloorId f, const Pose4& root_origin) const {
+  FloorMetadata md;
+  md.id = f;
+  if (static_cast<size_t>(f) < mgr.num_floors()) md.altitude_m = mgr.level_altitude(f);
+  const Pose4 X = root_origin.inverse() * backend.floor(f).origin();
+  md.placement =
+      Eigen::Vector4d(X.theta(), X.translation().x(), X.translation().y(), X.translation().z());
+  return md;
+}
+
+MapData SlamSystem::Impl::placement_map() const {
+  MapData m;
+  m.transitions = transitions;
+  const auto floors = backend.floors();
+  if (floors.empty()) return m;
+  const Pose4 root_origin = backend.floor(*std::min_element(floors.begin(), floors.end())).origin();
+  for (FloorId f : floors) {
+    const FloorGraph& g = backend.floor(f);
+    FloorData fd;
+    fd.metadata = floor_metadata(f, root_origin);
+    for (KeyframeId id : g.keyframe_ids()) {
+      const gtsam::Pose3 X = g.pose(id);
+      KeyframeRecord kr;
+      kr.id = id;
+      kr.stamp_ns = g.node(id).stamp;
+      kr.session = g.node(id).session;
+      kr.t = X.translation();
+      kr.q = Eigen::Quaterniond(X.rotation().matrix());
+      fd.keyframes.push_back(kr);
+    }
+    m.floors.push_back(std::move(fd));
+  }
+  return m;
 }
 
 MapData SlamSystem::Impl::build_map(const std::string& profile_yaml, bool batch) const {
@@ -3310,14 +3393,7 @@ MapData SlamSystem::Impl::build_map(const std::string& profile_yaml, bool batch)
       return batch ? batched.at(id) : g.pose(id);
     };
     FloorData fd;
-    fd.metadata.id = f;
-    if (static_cast<size_t>(f) < s.mgr.num_floors())
-      fd.metadata.altitude_m = s.mgr.level_altitude(f);
-    {
-      const Pose4 X = root_origin.inverse() * g.origin();
-      fd.metadata.placement =
-          Eigen::Vector4d(X.theta(), X.translation().x(), X.translation().y(), X.translation().z());
-    }
+    fd.metadata = s.floor_metadata(f, root_origin);
     // Every sensor the run used, the odometry's first (audit A6-05: only the odometry sensor was
     // listed).
     fd.metadata.sensors = {s.modes.odometry == OdometrySource::Lidar ? "lidar" : "camera"};

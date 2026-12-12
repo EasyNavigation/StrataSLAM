@@ -476,6 +476,14 @@ FusedMetrics evaluate_fusion(const ScenarioSpec& spec, const Simulator& sim,
   return evaluate_placement(sim, r, fu.floor_to_map);
 }
 
+/// Where the node would publish the floors when the run ends, against the truth (audit C-13).
+static FusedMetrics evaluate_published_placement(const Simulator& sim, const ScenarioResult& r) {
+  std::map<strataslam::FloorId, strataslam::Pose4> placed;
+  for (const auto& [f, T] : r.published_placement)
+    placed[f] = strataslam::Pose4(T.rotation().yaw(), T.translation());
+  return evaluate_placement(sim, r, placed);
+}
+
 FusedMetrics evaluate_live_placement(const Simulator& sim, const ScenarioResult& r) {
   std::map<strataslam::FloorId, strataslam::Pose4> placed;
   for (const auto& f : r.map.floors)
@@ -529,6 +537,7 @@ struct Measures {
   /// How the live map places its floors against the truth (each floor's frame in the building,
   /// relative to the root floor): what a per-floor ATE, aligned floor by floor, cannot see.
   FusedMetrics placement;
+  FusedMetrics published;  ///< where the node would publish the floors at the end (audit C-13)
   size_t true_levels = 0;  ///< levels the trajectory stands on (not mid-climb)
 };
 
@@ -547,12 +556,17 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
   strataslam::LiveFloorPlacement placement;
   strataslam::OutputContinuity continuity;
   int output_floor = 0;
+  size_t fused_version = 0;
   const auto output = [&](int64_t stamp) {
     const auto pose = slam.current_pose_odom();
     const auto st = slam.floor_status();
     if (const auto fo = slam.floor_from_odom()) {
       const int cur = std::max(0, st.floor < 0 ? output_floor : static_cast<int>(st.floor));
       placement.update(cur, *fo, [&] { return slam.floor_anchor_from_odom(); });
+      if (const auto online = slam.online_placement(); online.version != fused_version) {
+        placement.set_fused(online.map_from_floor);
+        fused_version = online.version;
+      }
       if (pose) continuity.add(stamp, cur, placement.map_from_odom(cur), *pose);
     }
     if (st.floor >= 0) output_floor = st.floor;
@@ -589,6 +603,7 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
   ScenarioResult r;
   r.saves = saves;
   r.output = continuity.stats();
+  r.published_placement = placement.map_from_floor();
   // A simulated run has no profile file: profile.yaml says where its configuration comes from
   // (audit A6-04: it was empty).
   r.map = slam.finalize(
@@ -634,6 +649,7 @@ Measures measure(const ScenarioSpec& spec, const Simulator& sim, const ScenarioR
     }
   }
   m.placement = evaluate_live_placement(sim, r);
+  m.published = evaluate_published_placement(sim, r);
   {
     std::set<int> levels;
     for (const auto& smp : spec.trajectory->samples())
@@ -1022,6 +1038,9 @@ void assess(const ScenarioSpec& spec, const Simulator& sim, ScenarioResult& r) {
                      {"placement_err_m", m.placement.worst_translation},
                      {"placement_rot_deg", m.placement.worst_rotation_deg},
                      {"placement_height_err_m", m.placement.worst_height},
+                     {"published_placement_err_m", m.published.worst_translation},
+                     {"published_placement_rot_deg", m.published.worst_rotation_deg},
+                     {"published_placement_height_err_m", m.published.worst_height},
                      {"true_levels", double(m.true_levels)},
                      {"output_jump_max_m", r.output.max_m},
                      {"output_jump_p99_m", r.output.p99_m},

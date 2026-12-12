@@ -349,6 +349,28 @@ TEST(FloorRevisit, ANewLevelNearAFloorStaysWhenItsPlaceIsAnother) {
 // the anchor, in the live view as in RViz. The correction is level: the keyframe's own roll and
 // pitch (a robot on a ramp) would tilt the whole odometry frame about it, metres of height tens of
 // metres away (on a Summit XL recording).
+// Audit C-13: the floors where the fusion of their transitions puts them, during the run.
+TEST(FloorRevisit, TheFloorsArePlacedOnlineByTheirTransitions) {
+  Walk w;
+  w.stand(2);
+  const auto one = w.slam->online_placement();
+  EXPECT_TRUE(one.map_from_floor.empty()) << "one floor: nothing to place";
+  EXPECT_EQ(w.slam->online_placement().version, one.version) << "nothing changed";
+  w.to_the_foot_of_ramp_b();
+  ASSERT_EQ(w.slam->transitions().size(), 1u);
+  const auto two = w.slam->online_placement();
+  EXPECT_NE(two.version, one.version);
+  ASSERT_TRUE(two.map_from_floor.count(0) && two.map_from_floor.count(1));
+  EXPECT_TRUE(two.map_from_floor.at(0).equals(gtsam::Pose3(), 1e-9)) << "floor 0 is the map";
+  EXPECT_NEAR(two.map_from_floor.at(1).z(), *w.slam->transitions()[0].delta_z, 0.3);
+  w.about_room_b();
+  ASSERT_EQ(w.slam->transitions().size(), 2u);
+  const auto back = w.slam->online_placement();
+  EXPECT_NE(back.version, two.version) << "the way back is fused too";
+  ASSERT_TRUE(back.map_from_floor.count(1));
+  EXPECT_NEAR(back.map_from_floor.at(1).z(), 3.0, 0.3);
+}
+
 TEST(FloorRevisit, TheFloorToOdometryTransformCarriesTheCorrectionOfTheGraph) {
   Walk w;
   w.noise = 0.03;

@@ -10,6 +10,7 @@
 #include <fstream>
 #include <functional>
 #include <random>
+#include <set>
 
 #include "strataslam/fusion/factors4.hpp"
 #include "strataslam/fusion/registration4.hpp"
@@ -325,6 +326,67 @@ TEST(Fusion, TheFloorHeightPriorHoldsBetweenTheLevelsNotTheFrameOrigins) {
   const auto r = fuse(map, opt);
   ASSERT_TRUE(r.ok()) << r.error().message;
   EXPECT_NEAR(r.value().floor_to_map.at(1).translation().z(), origin1, 0.05);
+  for (const auto& c : r.value().constraints) EXPECT_TRUE(c.accepted) << c.kind << " " << c.label;
+}
+
+// The same floor just reached, as the fusion online sees it (audit C-13): two keyframes the cabin
+// took before it reached the level, one on the level, three on a ramp down that leaves it. The
+// level is where the base stands between the two: the median of all of them was off it, the prior
+// put the floor a storey off and the barometer's height was rejected.
+TEST(Fusion, TheKeyframesOfTheTransitionsAFloorIsInAreNotItsLevel) {
+  MapData map;
+  const double origin1 = 0.1, level1 = 2.9;
+  const auto keyframe = [](KeyframeId id, double x, double z, double t_s) {
+    KeyframeRecord kr;
+    kr.id = id;
+    kr.stamp_ns = static_cast<Timestamp>(t_s * 1e9);
+    kr.t = Vector3d(x, 0.0, z);
+    kr.q = Eigen::Quaterniond::Identity();
+    return kr;
+  };
+  FloorData f0, f1;
+  f0.metadata.id = 0;
+  f0.metadata.altitude_m = 0.0;
+  for (int k = 0; k < 6; ++k) f0.keyframes.push_back(keyframe(k, 1.0 * k, 0.0, k));
+  f1.metadata.id = 1;
+  f1.metadata.altitude_m = 3.0;
+  // On the level a moment, then down a ramp whose keyframes stay on floor 1 until floor 2.
+  f1.keyframes = {keyframe(10, 5.0, 0.0, 6),           keyframe(11, 5.0, 0.0, 7),
+                  keyframe(12, 5.0, level1, 30),       keyframe(13, 6.0, level1 - 0.5, 31),
+                  keyframe(14, 7.0, level1 - 1.0, 32), keyframe(15, 8.0, level1 - 1.5, 33)};
+  FloorData f2;
+  f2.metadata.id = 2;
+  f2.metadata.altitude_m = 0.0;
+  for (int k = 0; k < 4; ++k) f2.keyframes.push_back(keyframe(20 + k, 1.0 * k, 0.0, 40 + k));
+  map.floors = {f0, f1, f2};
+  TransitionRecord t;
+  t.type = TransitionType::Elevator;
+  t.from = 0;
+  t.to = 1;
+  t.kf_before = 5;  // (5, 0, 0) on floor 0
+  t.kf_after = 12;  // (5, 0, 2.9) in floor 1's frame: (5, 0, 3.0) in the map
+  t.relative = std::array<double, 4>{0.0, 0.0, 0.0, origin1 + level1};
+  t.continuous_tracking = true;
+  t.delta_z = origin1 + level1;
+  t.covariance = Eigen::Matrix4d::Identity() * 1e-4;
+  map.transitions.push_back(t);
+  TransitionRecord down;  // kf 12 at (5, 0, 3.0) in the map to kf 20 at (9, 0, 0)
+  down.type = TransitionType::Ramp;
+  down.from = 1;
+  down.to = 2;
+  down.kf_before = 12;
+  down.kf_after = 20;
+  down.relative = std::array<double, 4>{0.0, 4.0, 0.0, -3.0};
+  down.continuous_tracking = true;
+  down.delta_z = -3.0;
+  down.covariance = Eigen::Matrix4d::Identity() * 1e-4;
+  map.transitions.push_back(down);
+  FusionOptions opt;
+  opt.floor_height_prior = 3.0;
+  const auto r = fuse(map, opt);
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_NEAR(r.value().floor_to_map.at(1).translation().z(), origin1, 0.05);
+  EXPECT_NEAR(r.value().floor_to_map.at(2).translation().z(), 0.0, 0.05);
   for (const auto& c : r.value().constraints) EXPECT_TRUE(c.accepted) << c.kind << " " << c.label;
 }
 
@@ -753,4 +815,65 @@ TEST(Fusion, TheStackingCorrectsTheHeadingALooseTransitionGotWrong) {
   ASSERT_TRUE(stacked) << r.value().report_yaml();
   const double yaw = r.value().floor_to_map.at(1).theta() - r.value().floor_to_map.at(0).theta();
   EXPECT_NEAR(Pose4::WrapAngle(yaw), kTrueYaw, 0.5 * M_PI / 180) << r.value().report_yaml();
+}
+
+TEST(Fusion, AFloorPlacedByTheHeightPriorAloneIsSaid) {
+  // A flight whose transition closed at the take-off: floor 1 has the ground and the whole climb
+  // (0 to 5.6 m) in its frame, its median a storey low. Its level two storeys up, the prior puts
+  // it 6 m above floor 0 and outvotes the transition, which said its frame is floor 0's.
+  MapData map;
+  const auto keyframe = [](KeyframeId id, double z, double t_s) {
+    KeyframeRecord kr;
+    kr.id = id;
+    kr.stamp_ns = static_cast<Timestamp>(t_s * 1e9);
+    kr.t = Vector3d(0.0, 0.0, z);
+    kr.q = Eigen::Quaterniond::Identity();
+    return kr;
+  };
+  FloorData f0, f1;
+  f0.metadata.id = 0;
+  f0.metadata.altitude_m = 0.0;
+  f0.keyframes = {keyframe(0, 0.0, 0.0)};
+  f1.metadata.id = 1;
+  f1.metadata.altitude_m = 5.6;
+  f1.keyframes = {keyframe(1, 0.0, 2.0), keyframe(2, 0.0, 4.0)};
+  for (int k = 1; k <= 20; ++k) f1.keyframes.push_back(keyframe(2 + k, 0.28 * k, 4.0 + 0.6 * k));
+  map.floors = {f0, f1};
+  TransitionRecord t;
+  t.type = TransitionType::Aerial;
+  t.from = 0;
+  t.to = 1;
+  t.kf_before = 0;
+  t.kf_after = 1;
+  t.relative = std::array<double, 4>{0.0, 0.0, 0.0, 0.0};
+  t.continuous_tracking = true;
+  t.delta_z = 0.0;
+  t.covariance = Eigen::Vector4d(0.05 * 0.05, 0.15 * 0.15, 0.15 * 0.15, 0.15 * 0.15)
+                     .asDiagonal();  // a flight's
+  map.transitions.push_back(t);
+  FusionOptions opt;
+  opt.floor_height_prior = 3.0;
+  const auto r = fuse(map, opt);
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_EQ(r.value().placed_by_prior_alone(), std::set<FloorId>{1}) << r.value().report_yaml();
+}
+
+TEST(Fusion, AFloorAnotherMeasurementPlacesIsNotPlacedByThePriorAlone) {
+  FusionResult r;
+  r.floor_to_map = {{0, Pose4()}, {1, Pose4()}, {2, Pose4()}};
+  const auto report = [](const std::string& kind, FloorId a, FloorId b, bool accepted) {
+    ConstraintReport c;
+    c.kind = kind;
+    c.a = a;
+    c.b = b;
+    c.accepted = accepted;
+    return c;
+  };
+  r.constraints = {report("transition", 0, 1, false), report("baro_height", 0, 1, true),
+                   report("transition", 1, 2, false), report("floor_height_prior", 1, 2, true),
+                   report("odometry_placement", 2, 2, true)};
+  // Floor 1: its transitions rejected, the barometer measured it. Floor 2: the prior alone.
+  EXPECT_EQ(r.placed_by_prior_alone(), std::set<FloorId>{2});
+  r.constraints = {report("transition", 0, 1, true)};
+  EXPECT_TRUE(r.placed_by_prior_alone().empty());
 }

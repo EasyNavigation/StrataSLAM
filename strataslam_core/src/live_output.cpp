@@ -10,6 +10,7 @@ void LiveFloorPlacement::update(int floor, const gtsam::Pose3& floor_from_odom,
                                 const std::function<std::optional<gtsam::Pose3>()>& anchor) {
   if (map_from_floor_.empty()) {
     map_from_floor_[floor] = gtsam::Pose3();
+    root_floor_ = floor;
   } else if (!map_from_floor_.count(floor) && map_from_floor_.count(placed_floor_) &&
              corrected_floor_odom_.count(placed_floor_)) {
     if (const auto a = anchor())
@@ -18,6 +19,14 @@ void LiveFloorPlacement::update(int floor, const gtsam::Pose3& floor_from_odom,
   }
   if (map_from_floor_.count(floor)) placed_floor_ = floor;
   corrected_floor_odom_[floor] = floor_from_odom;
+}
+
+void LiveFloorPlacement::set_fused(const std::map<int, gtsam::Pose3>& map_from_floor) {
+  // The fusion's `map` is floor 0; this one is the first floor the robot stood on, which stays it.
+  const auto root = map_from_floor.find(root_floor_);
+  if (map_from_floor_.empty() || root == map_from_floor.end()) return;
+  const gtsam::Pose3 to_root = root->second.inverse();
+  for (const auto& [floor, T] : map_from_floor) map_from_floor_[floor] = to_root * T;
 }
 
 std::optional<gtsam::Pose3> LiveFloorPlacement::map_from_odom(int floor) const {

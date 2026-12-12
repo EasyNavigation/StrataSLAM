@@ -69,6 +69,45 @@ TEST(LiveFloorPlacement, AFloorWithoutAnAnchorWaitsForIt) {
   EXPECT_TRUE(p.map_from_floor().count(1));
 }
 
+// Audit C-13: the placement fixed when a floor appeared keeps the drift of the route to it; the
+// fusion of the floors' transitions replaces it, a floor it does not place keeps its own.
+TEST(LiveFloorPlacement, TheFusedPlacementsReplaceTheFixedOnes) {
+  LiveFloorPlacement p;
+  p.update(0, Pose3(), no_anchor);
+  p.update(1, at(0, 0, -3), anchor_of(at(0, 0, -3)));
+  p.update(2, at(0, 0, -6), anchor_of(at(0, 0, -6)));
+  const Pose3 placed2 = p.map_from_floor().at(2);
+  p.set_fused({{0, Pose3()}, {1, at(0.3, -0.1, 3.1, 2.0)}});
+  EXPECT_TRUE(p.map_from_floor().at(0).equals(Pose3(), 1e-12));
+  EXPECT_TRUE(p.map_from_floor().at(1).equals(at(0.3, -0.1, 3.1, 2.0), 1e-12));
+  EXPECT_TRUE(p.map_from_floor().at(2).equals(placed2, 1e-12));
+  EXPECT_TRUE(p.map_from_odom(1)->equals(at(0.3, -0.1, 3.1, 2.0) * at(0, 0, -3), 1e-12));
+  // A floor reached again keeps the fused placement, not its anchor's.
+  p.update(1, at(0.2, 0, -3), anchor_of(at(50, 50, 50)));
+  EXPECT_TRUE(p.map_from_floor().at(1).equals(at(0.3, -0.1, 3.1, 2.0), 1e-12));
+}
+
+// The fusion's map is floor 0; the live one is the first floor the robot stood on, which stays put.
+TEST(LiveFloorPlacement, TheFusedPlacementsKeepTheFirstFloorAsTheMap) {
+  LiveFloorPlacement p;
+  p.update(1, Pose3(), no_anchor);
+  p.set_fused({{0, Pose3()}, {1, at(0, 0, 3.0)}, {2, at(0, 0, 6.2)}});
+  EXPECT_TRUE(p.map_from_floor().at(1).equals(Pose3(), 1e-12));
+  EXPECT_TRUE(p.map_from_floor().at(0).equals(at(0, 0, -3.0), 1e-12));
+  EXPECT_TRUE(p.map_from_floor().at(2).equals(at(0, 0, 3.2), 1e-12));
+}
+
+TEST(LiveFloorPlacement, FusedPlacementsWithoutTheFirstFloorOrBeforeAnyOutputChangeNothing) {
+  LiveFloorPlacement p;
+  p.set_fused({{0, Pose3()}, {1, at(0, 0, 3)}});
+  EXPECT_TRUE(p.map_from_floor().empty());
+  p.update(0, Pose3(), no_anchor);
+  p.set_fused({{1, at(0, 0, 3)}});
+  EXPECT_EQ(p.map_from_floor().size(), 1u);
+  p.set_fused({});
+  EXPECT_EQ(p.map_from_floor().size(), 1u);
+}
+
 TEST(OutputContinuity, AFixedCorrectionDoesNotJump) {
   OutputContinuity c;
   for (int k = 0; k < 100; ++k) c.add(k, 0, at(1, 1, 0, 5), at(0.1 * k, 0, 0, 2.0 * k));

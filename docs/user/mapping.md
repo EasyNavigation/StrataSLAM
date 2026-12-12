@@ -88,8 +88,8 @@ and nothing starts.
   the viewer (`viewer:=true`), which draws it on its own. To let StrataSLAM localize the navigation instead, stop the
   other localizer and keep `publish_tf: true`.
   **Jumps in `map`.** `odom` does not jump with the corrections, but the robot in `map` does: a loop closure, a
-  route driven again or a floor reached again (which keeps where it was placed) moves it at once by what was
-  corrected. A controller that works in `odom` does not see it; a planner or a costmap in `map` does. At the end of
+  route driven again or a ride or stairs that correct where a floor is (the floors are placed by all their
+  transitions, ADR-0139) moves it at once by what was corrected. A controller that works in `odom` does not see it; a planner or a costmap in `map` does. At the end of
   a run the log says how far (`output continuity: ...`: the largest jump on a floor, its 99th percentile, and the
   largest where the floor changed), and the saved map lists each jump of 0.05 m or 1 deg and more in
   `output_jumps.csv` (ADR-0137).
@@ -257,9 +257,10 @@ TF tree (`map -> floor_<k> -> odom -> base`) and carries the time of the data.
 
 **At the end of a bag** (`bag:=`) with a viewer listening, the node fuses the floors (`strataslam fuse`, in memory;
 written to `<map>/fused/` only with `output.fuse_on_save`) and publishes the building once more as the fusion places
-it: the viewer ends on the floors aligned. The TF tree keeps the live placement (where the odometry entered each
-floor), and so does the map's own files (ADR-0064). The log says which: `the building is shown with its N floors placed
-by the fusion`.
+it: the viewer ends on the floors aligned. The TF tree keeps the live placement (the floors placed by their
+transitions as the run went, ADR-0139, without the stacking by level and the merging of floors at one height of the
+saved map's fusion), and the map's own files keep where the odometry entered each floor (ADR-0064). The log says which:
+`the building is shown with its N floors placed by the fusion`.
 
 **RViz2.** With the SLAM:
 

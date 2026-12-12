@@ -1984,6 +1984,12 @@ class StrataslamNode : public rclcpp::Node {
       // the start (1.4 m of height on a Summit XL recording). `strataslam fuse` refines it
       // offline.
       placement_.update(cur, *fo, [&] { return slam_->floor_anchor_from_odom(); });
+      // Once a transition is recorded or a loop closes, the floors where the fusion of their
+      // transitions puts them, as `strataslam fuse` would without anchors (audit C-13).
+      if (const auto online = slam_->online_placement(); online.version != fused_version_) {
+        placement_.set_fused(online.map_from_floor);
+        fused_version_ = online.version;
+      }
       const auto& map_from_floor = placement_.map_from_floor();
       if (pose) {
         continuity_.add(stamp_ns_value, cur, placement_.map_from_odom(cur), *pose);
@@ -2679,8 +2685,9 @@ class StrataslamNode : public rclcpp::Node {
   bool refused_ = false;
   std::optional<bool> robot_odom_tf_;
   strataslam::LiveFloorPlacement placement_;  ///< `map -> floor_<k>` (ADR-0075)
-  strataslam::OutputContinuity continuity_;   ///< the published robot's jumps (ADR-0137)
-  size_t camera_pairs_apart_ = 0;             ///< live colour/depth pairs dropped (ADR-0138)
+  size_t fused_version_ = 0;  ///< the SlamSystem::online_placement the placement took last
+  strataslam::OutputContinuity continuity_;  ///< the published robot's jumps (ADR-0137)
+  size_t camera_pairs_apart_ = 0;            ///< live colour/depth pairs dropped (ADR-0138)
   bool tf_mode_logged_ = false, odom_conflict_warned_ = false;
   size_t keyframes_at_last_save_ =
       0;  ///< keyframes of the pipeline when the map was last saved  ///< the robot publishes odom

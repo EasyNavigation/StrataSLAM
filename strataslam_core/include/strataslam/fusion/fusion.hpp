@@ -3,6 +3,7 @@
 #include <Eigen/Core>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -103,6 +104,9 @@ struct FusionResult {
   double optimize_seconds = 0;  ///< graph construction and optimization only
   double final_error = 0;
   bool finite() const;
+  /// Floors whose transitions were all rejected as outliers and that nothing else measured places:
+  /// where they are comes from the height prior alone (audit C-13).
+  std::set<FloorId> placed_by_prior_alone() const;
   std::string report_yaml() const;
   std::string transforms_yaml() const;
 };
