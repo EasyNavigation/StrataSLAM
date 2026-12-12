@@ -18,9 +18,8 @@ from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu, PointCloud2
-from tf2_ros import StaticTransformBroadcaster
-
 from test_malformed_clouds import ROOM, ROOM_N, cloud
+from tf2_ros import StaticTransformBroadcaster
 
 PROFILE = """\
 strataslam:
@@ -90,7 +89,7 @@ class Run:
 
     def stamp(self, t: float):  # type: ignore[no-untyped-def]
         s = self.node.get_clock().now().to_msg()
-        s.sec, s.nanosec = int(t), int(round((t % 1) * 1e9)) % 1_000_000_000
+        s.sec, s.nanosec = int(t), round((t % 1) * 1e9) % 1_000_000_000
         return s
 
     def send(self, scans: int, imu_frame: str | None) -> None:
