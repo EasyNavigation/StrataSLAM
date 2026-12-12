@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-12
+
 ### Added
 
 - How far the robot published in `map` jumps without moving (ADR-0137). A loop closure, a route driven again or a
@@ -216,6 +218,16 @@
   scan is `Lost` and the session restarts once the scans see every direction again. The backend's odometry step is
   uncertain along those directions only (it was 10 times wider in every direction); a step whose scans faced
   every direction keeps the 10 times of a `Degraded` keyframe.
+
+### Known issues
+
+- A ramp climbed slowly (about 0.4 m/s or less) without a barometer or another sensor of the climb can stay one floor
+  with the floor it leads to, without a message (audit 2026-12-08, MULTI-17): from the odometry alone a slow climb is
+  not told from a slow vertical drift. Mark the change with `~/mark_floor_change`, or fuse with anchors
+  ([troubleshooting](docs/user/troubleshooting.md)).
+- The robot published in `map` jumps where a floor is reached again (it keeps its first placement) and with large
+  loop closures: up to 2-4 m on the Summit XL's elevator recordings (ADR-0137). `odom` does not jump; a planner in
+  `map` sees it. The live placement is to follow the floors' corrections in a later release.
 
 ## [0.6.0] - 2026-12-05
 
