@@ -229,6 +229,11 @@ def test_a_camera_whose_images_do_not_fit_together_is_said(ros_domain, tmp_path:
     static.publish(TFMessage(transforms=[tf]))
     pubs = {topic: node.create_publisher(m, topic, qos_profile_sensor_data)
             for topic, m in (("/rgb", Image), ("/depth", Image), ("/info", CameraInfo))}
+    expected = {
+        "distortion": "camera_info on /info has distortion (plumb_bob: -0.1, 0.02, 0, 0, 0)",
+        "colour_larger": f"colour image {2 * W}x{2 * H} and depth {W}x{H}: frames dropped",
+        "depth_not_info": f"depth {W}x{H} and camera_info {2 * W}x{2 * H}: frames dropped",
+    }[case]
     try:
         end = time.monotonic() + 30.0
         # Every topic: a camera_info published before its subscription matched is lost (best effort).
@@ -236,7 +241,12 @@ def test_a_camera_whose_images_do_not_fit_together_is_said(ros_domain, tmp_path:
             rclpy.spin_once(node, timeout_sec=0.1)
         for topic, p in pubs.items():
             assert p.get_subscription_count() > 0, f"the node never subscribed to {topic}"
-        for k in range(15):
+        # Frames until the node says it (20 s at most). A fixed 15 were all lost about 1 run in 7 under load: the
+        # publisher can see the node's subscription before the node has matched the publisher, and a best-effort
+        # frame sent meanwhile is lost.
+        end = time.monotonic() + 20.0
+        k = 0
+        while time.monotonic() < end and expected not in log_path.read_text():
             s = node.get_clock().now().to_msg()
             s.sec, s.nanosec = 1000 + k // 10, (k % 10) * 100_000_000
             if case == "distortion":
@@ -251,6 +261,7 @@ def test_a_camera_whose_images_do_not_fit_together_is_said(ros_domain, tmp_path:
             stop = time.monotonic() + 0.2
             while time.monotonic() < stop:
                 rclpy.spin_once(node, timeout_sec=0.02)
+            k += 1
     finally:
         proc.send_signal(2)
         try:
@@ -259,10 +270,5 @@ def test_a_camera_whose_images_do_not_fit_together_is_said(ros_domain, tmp_path:
             proc.kill()
         node.destroy_node()
     text = log_path.read_text()
-    expected = {
-        "distortion": "camera_info on /info has distortion (plumb_bob: -0.1, 0.02, 0, 0, 0)",
-        "colour_larger": f"colour image {2 * W}x{2 * H} and depth {W}x{H}: frames dropped",
-        "depth_not_info": f"depth {W}x{H} and camera_info {2 * W}x{2 * H}: frames dropped",
-    }[case]
     assert expected in text, text[-3000:]
 
