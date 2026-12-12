@@ -62,6 +62,9 @@
 
 ### Fixed
 
+- Live, a colour image and a depth image more than 25 ms apart are no longer one frame (ADR-0138): the synchronizer
+  paired the closest it had, however far apart, and a camera whose streams came apart (frames dropped, two clocks)
+  lifted its keypoints with the depth of another instant. Such a pair is dropped, and the node says it every 5 s.
 - Without `floor_height_prior`, a wait of 10 s on the landing half-way up a storey's stairs opened a level there,
   and the storey was mapped as two (ADR-0136). A climb walked to a level's height is a level once the robot walks
   `plateau_travel_m` (10 m) on it or leaves it the other way (back down after a short corridor); the end of the

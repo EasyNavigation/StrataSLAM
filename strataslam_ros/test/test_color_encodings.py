@@ -208,11 +208,11 @@ def test_every_colour_encoding_shows_its_colours_in_the_camera_view(
         node.destroy_node()
 
 
-@pytest.mark.parametrize("case", ["distortion", "colour_larger", "depth_not_info"])
+@pytest.mark.parametrize("case", ["distortion", "colour_larger", "depth_not_info", "apart"])
 def test_a_camera_whose_images_do_not_fit_together_is_said(ros_domain, tmp_path: Path, case: str) -> None:  # type: ignore[no-untyped-def]
     # Audit FUS-11: a camera_info with distortion was taken as rectified without a word; a colour image larger than the
     # depth read each keypoint's depth at another pixel; a depth of another size than its camera_info was dropped
-    # silently.
+    # silently. Live, a colour image and a depth image far apart were paired as one frame (ADR-0138).
     profile = tmp_path / "profile.yaml"
     profile.write_text(PROFILE.format(map_dir=tmp_path / "map"))
     log_path = tmp_path / "node.log"
@@ -233,6 +233,7 @@ def test_a_camera_whose_images_do_not_fit_together_is_said(ros_domain, tmp_path:
         "distortion": "camera_info on /info has distortion (plumb_bob: -0.1, 0.02, 0, 0, 0)",
         "colour_larger": f"colour image {2 * W}x{2 * H} and depth {W}x{H}: frames dropped",
         "depth_not_info": f"depth {W}x{H} and camera_info {2 * W}x{2 * H}: frames dropped",
+        "apart": "ms apart (more than 25): frames dropped",
     }[case]
     try:
         end = time.monotonic() + 30.0
@@ -253,8 +254,12 @@ def test_a_camera_whose_images_do_not_fit_together_is_said(ros_domain, tmp_path:
                 frame = (color_image(s, "rgb8"), depth_image(s), info(s, d=[-0.1, 0.02, 0.0, 0.0, 0.0]))
             elif case == "colour_larger":
                 frame = (color_image(s, "rgb8", 2 * W, 2 * H), depth_image(s), info(s))
-            else:
+            elif case == "depth_not_info":
                 frame = (color_image(s, "rgb8"), depth_image(s), info(s, 2 * W, 2 * H))
+            else:  # the colour image 60 ms after the depth: the synchronizer pairs it 40 or 60 ms apart
+                late = node.get_clock().now().to_msg()
+                late.sec, late.nanosec = s.sec, s.nanosec + 60_000_000
+                frame = (color_image(late, "rgb8"), depth_image(s), info(s))
             pubs["/depth"].publish(frame[1])
             pubs["/info"].publish(frame[2])
             pubs["/rgb"].publish(frame[0])

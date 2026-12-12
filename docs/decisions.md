@@ -3499,3 +3499,23 @@ correction does not jump; a correction changed on a floor is a jump of the robot
 a jump where the floor changed is kept apart; an output of a floor not placed is not measured; the 99th percentile;
 the CSV). `Scenario.TheRobotPublishedInTheMapIsMeasuredAtEveryFloorChange` (S03: the outputs are measured, the floor
 changes seen, the values reported). `test_node_with_profiles.py`: the saved map has `output_jumps.csv`.
+
+## ADR-0138 · Live, a colour image and a depth image far apart are no frame
+
+A bag pairs each colour image (or feature frame) with the depth image of the closest stamp within 25 ms, below half
+the period of a 15-30 Hz camera. Live, `message_filters`' ApproximateTime pairs the closest messages it has,
+however far apart: a stream that drops frames, or a colour and a depth stamped by two clocks, gave pairs of two
+instants, and each keypoint was lifted with the depth of the other (audit 2026-12-08: the live RGB-D pairing has no
+bound).
+
+**Decision.** Live, a pair whose colour (or feature) and depth stamps are more than 25 ms apart (`kPairTolerance`,
+the bag's) is dropped, counted, and said every 5 s with how far apart. The camera_info is still taken as the
+synchronizer pairs it: drivers stamp it as they will, and the bag takes the latest. Not the synchronizer's
+`setMaxIntervalDuration`: it bounds the camera_info too, and a camera whose camera_info is stamped apart would give
+no frame at all.
+
+**Consequences.** A camera whose two streams come apart maps with the frames that fit, and says so, instead of
+mapping with depths of another instant. A bag is unchanged.
+
+**Tests.** `test_color_encodings.py::test_a_camera_whose_images_do_not_fit_together_is_said[apart]` (the colour image
+60 ms after the depth: said in the log; before, nothing).

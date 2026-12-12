@@ -1059,15 +1059,37 @@ class StrataslamNode : public rclcpp::Node {
     queue_frame(stamp_ns(depth->header.stamp),
                 [this, depth, rgb, info] { guard("camera", [&] { on_rgb(depth, rgb, info); }); });
   }
+  /// A colour image (or feature frame) and a depth image are one frame within this: below half
+  /// the period of a 15-30 Hz camera. A bag pairs within it; live, the synchronizer pairs the
+  /// closest it has, however far apart, and a pair beyond it is dropped (ADR-0138).
+  static constexpr Timestamp kPairTolerance = 25'000'000;  // ns
+  /// Live: whether a colour image and a depth image the synchronizer paired are one frame. A pair
+  /// apart (one stream dropping frames, two clocks) is dropped and said every 5 s: before, its
+  /// keypoints were lifted with the depth of another instant (audit 2026-12-08, FUS sync).
+  bool one_frame(Timestamp colour, Timestamp depth, const char* what) {
+    const Timestamp apart = std::llabs(colour - depth);
+    if (apart <= kPairTolerance) return true;
+    ++camera_pairs_apart_;
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+                         "camera: %s and depth %.0f ms apart (more than %.0f): frames dropped (%zu "
+                         "so far); check that both streams come at the camera's rate and from one "
+                         "clock",
+                         what, apart * 1e-6, kPairTolerance * 1e-6, camera_pairs_apart_);
+    return false;
+  }
   // Live, in the ingest thread (the synchronizer's, once it has a frame): the frame waits its turn.
   void on_features_synced(const sm::Image::ConstSharedPtr& depth,
                           const strataslam_msgs::msg::FeatureFrame::ConstSharedPtr& feat,
                           const sm::CameraInfo::ConstSharedPtr& info) {
+    if (!one_frame(stamp_ns(feat->header.stamp), stamp_ns(depth->header.stamp), "feature frame"))
+      return;
     ingest(Input::Camera, stamp_ns(depth->header.stamp),
            [this, depth, feat, info] { on_features_guarded(depth, feat, info); });
   }
   void on_rgb_synced(const sm::Image::ConstSharedPtr& depth, const sm::Image::ConstSharedPtr& rgb,
                      const sm::CameraInfo::ConstSharedPtr& info) {
+    if (!one_frame(stamp_ns(rgb->header.stamp), stamp_ns(depth->header.stamp), "colour image"))
+      return;
     ingest(Input::Camera, stamp_ns(depth->header.stamp),
            [this, depth, rgb, info] { on_rgb_guarded(depth, rgb, info); });
   }
@@ -1279,8 +1301,6 @@ class StrataslamNode : public rclcpp::Node {
     // Camera: each colour image (or feature frame) is paired with the depth image of the closest
     // stamp within kPairTolerance, and with the latest camera_info; a pair is processed as soon as
     // both are read, in bag order. Deterministic, unlike the time-window policy of message_filters.
-    constexpr Timestamp kPairTolerance =
-        25'000'000;  // ns: below half the period of a 15-30 Hz camera
     const bool use_features = !features_topic_.empty();
     std::deque<sm::Image::SharedPtr> depth_q, rgb_q;
     std::deque<strataslam_msgs::msg::FeatureFrame::SharedPtr> feat_q;
@@ -2660,6 +2680,7 @@ class StrataslamNode : public rclcpp::Node {
   std::optional<bool> robot_odom_tf_;
   strataslam::LiveFloorPlacement placement_;  ///< `map -> floor_<k>` (ADR-0075)
   strataslam::OutputContinuity continuity_;   ///< the published robot's jumps (ADR-0137)
+  size_t camera_pairs_apart_ = 0;             ///< live colour/depth pairs dropped (ADR-0138)
   bool tf_mode_logged_ = false, odom_conflict_warned_ = false;
   size_t keyframes_at_last_save_ =
       0;  ///< keyframes of the pipeline when the map was last saved  ///< the robot publishes odom
