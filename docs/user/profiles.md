@@ -65,6 +65,9 @@ Rules (validated before anything starts, all errors reported at once as `config 
   difference between the two, which cancels the weather (a front moving through changes the pressure by about 1 hPa,
   8 m, in an hour). `settle_time_s` is how long the low-pass filter of the barometric height takes to settle within
   1 % after a step (2 s by default).
+  Indoors the stack effect and the ventilation shift the pressure between storeys too, by an amount no base
+  station sees: a ride can read a few tenths of a metre long or short. Give `multifloor.floor_height_prior` the
+  building's real storey height so that `fuse` holds the floors to it (see the troubleshooting page).
 - Every sensor takes a `time_offset` (s, default 0, at most 1 either way): added to its stamps, it puts a sensor
   whose clock is off on the others' (ADR-0126). A LiDAR whose scans are stamped 50 ms late against its IMU takes
   `time_offset: -0.05`; uncorrected, such an offset doubled the trajectory's error in simulation. The LiDAR's per-point

@@ -50,6 +50,9 @@
   one, so a ride's line climbs to the floor it ends on.
 - The live view (`viewer:=true`) marks the transitions from `/strataslam/transitions`. It read them from the node's
   log with a regular expression, which made the text of a log line an interface.
+- The user guide says that a barometer indoors can read an elevator ride a few tenths of a metre off (the stack
+  effect, the ventilation), which a base station does not cancel, and that `floor_height_prior` set to the real
+  storey height corrects it in `fuse` (troubleshooting, profiles).
 
 ### Fixed
 
