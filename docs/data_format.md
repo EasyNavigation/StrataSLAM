@@ -21,6 +21,9 @@ not finite, a quaternion that is not unit, a cloud, payload or edge of a keyfram
 │   │                    sessions, alignment_residual_rad, altitude_m, cloud_frame, placement,
 │   │                    cloud_origin, depth_origin (optional: the sensors' positions in the base frame)
 │   ├── keyframes.csv    id,stamp_ns,session,x,y,z,qx,qy,qz,qw   (pose in the floor frame)
+│   ├── revisits.csv     stamp_ns,anchor,x,y,z,qx,qy,qz,qw   (optional, ADR-0135: where the route was driven again
+│   │                    and no keyframe was added, placed by the keyframe `anchor`; with keyframes.csv the whole
+│   │                    trajectory)
 │   ├── edges.csv        type,from,to,measurement,info_dim,information
 │   ├── clouds/<id>.pcd  per-keyframe cloud (binary PCD v0.7: x y z [rgb], float32), in the frame `cloud_frame` names
 │   ├── depth_clouds/<id>.pcd  a planar scanner's keyframe with a camera: the depth image's cloud, x y z [rgb], in
@@ -37,7 +40,7 @@ not finite, a quaternion that is not unit, a cloud, payload or edge of a keyfram
     └── global_cloud.pcd        all floor clouds in the map frame (binary PCD; ADR-0039)
 ```
 
-`visual/`, `lidar/`, `clouds/`, `depth_clouds/` and `floor_cloud.pcd` are optional: a reader must accept a floor
+`visual/`, `lidar/`, `clouds/`, `depth_clouds/`, `revisits.csv` and `floor_cloud.pcd` are optional: a reader must accept a floor
 without them (a camera + LiDAR map whose loops are closed by the camera has no `lidar/`, a LiDAR-only map no
 `visual/`).
 

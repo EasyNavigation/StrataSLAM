@@ -16,6 +16,19 @@
 
 namespace strataslam {
 
+/// A scan where the map already had a keyframe, placed by the keyframe it was anchored on
+/// (ADR-0135): the route driven again, which added no keyframe, stays in the trajectory.
+struct RevisitRecord {
+  Timestamp stamp_ns = 0;
+  KeyframeId anchor = 0;
+  Eigen::Vector3d t = Eigen::Vector3d::Zero();            ///< in the floor frame
+  Eigen::Quaterniond q = Eigen::Quaterniond::Identity();  ///< (x, y, z, w) on disk
+
+  bool operator==(const RevisitRecord& o) const {
+    return stamp_ns == o.stamp_ns && anchor == o.anchor && t == o.t && q.coeffs() == o.q.coeffs();
+  }
+};
+
 struct KeyframeRecord {
   KeyframeId id = 0;
   Timestamp stamp_ns = 0;
@@ -76,6 +89,8 @@ struct FloorMetadata {
 struct FloorData {
   FloorMetadata metadata;
   std::vector<KeyframeRecord> keyframes;
+  /// Written only when present (`revisits.csv`).
+  std::vector<RevisitRecord> revisits;
   std::vector<EdgeRecord> edges;
   std::map<KeyframeId, PointCloud> clouds;
   /// A planar scanner's keyframes with a camera: the depth image's cloud in the keyframe's base
@@ -86,9 +101,9 @@ struct FloorData {
   std::optional<PointCloud> floor_cloud;
 
   bool operator==(const FloorData& o) const {
-    return metadata == o.metadata && keyframes == o.keyframes && edges == o.edges &&
-           clouds == o.clouds && depth_clouds == o.depth_clouds && visual == o.visual &&
-           lidar == o.lidar && floor_cloud == o.floor_cloud;
+    return metadata == o.metadata && keyframes == o.keyframes && revisits == o.revisits &&
+           edges == o.edges && clouds == o.clouds && depth_clouds == o.depth_clouds &&
+           visual == o.visual && lidar == o.lidar && floor_cloud == o.floor_cloud;
   }
 };
 

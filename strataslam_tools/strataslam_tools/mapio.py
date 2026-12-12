@@ -66,6 +66,18 @@ def _floor_problems(d: Path, listed: Any) -> list[str]:
                 problems.append(f"{d / 'edges.csv'}: keyframe {end} is not in keyframes.csv")
         if not np.isfinite(edge["measurement"] + edge["information"]).all():
             problems.append(f"{d / 'edges.csv'}: a number that is not finite")
+    try:
+        rv = read_revisits(d)
+    except ValueError as e:
+        return problems + [f"{d / 'revisits.csv'}: {e}"]
+    if not np.isfinite(rv).all():
+        problems.append(f"{d / 'revisits.csv'}: a number that is not finite")
+        return problems
+    for a in rv[:, 1].astype(np.int64):
+        if a not in known:
+            problems.append(f"{d / 'revisits.csv'}: keyframe {a} is not in keyframes.csv")
+    for a in rv[np.abs(np.linalg.norm(rv[:, 5:9], axis=1) - 1.0) > 1e-6, 1].astype(np.int64):
+        problems.append(f"{d / 'revisits.csv'}: a revisit of keyframe {a} has no unit quaternion")
     return problems
 
 
@@ -99,6 +111,25 @@ def read_keyframes(floor_dir: str | Path) -> Array:
     """Columns: id, stamp_ns, session, x, y, z, qx, qy, qz, qw."""
     rows = np.loadtxt(Path(floor_dir) / "keyframes.csv", delimiter=",", skiprows=1, ndmin=2)
     return np.asarray(rows, dtype=np.float64).reshape(-1, 10)
+
+
+def read_revisits(floor_dir: str | Path) -> Array:
+    """Columns: stamp_ns, anchor, x, y, z, qx, qy, qz, qw: the scans where the map already had a keyframe, placed by
+    the one they were anchored on (ADR-0135). Empty without `revisits.csv`."""
+    path = Path(floor_dir) / "revisits.csv"
+    if not path.exists():
+        return np.zeros((0, 9))
+    rows = np.loadtxt(path, delimiter=",", skiprows=1, ndmin=2)
+    return np.asarray(rows, dtype=np.float64).reshape(-1, 9)
+
+
+def read_trajectory(floor_dir: str | Path) -> Array:
+    """The floor's whole trajectory in time order, columns stamp_ns, x, y, z, qx, qy, qz, qw: its keyframes and the
+    route driven again, which added none (ADR-0135)."""
+    kf = read_keyframes(floor_dir)
+    rv = read_revisits(floor_dir)
+    rows = np.vstack([np.column_stack([kf[:, 1], kf[:, 3:10]]), np.column_stack([rv[:, 0], rv[:, 2:9]])])
+    return rows[np.argsort(rows[:, 0], kind="stable")]
 
 
 def read_edges(floor_dir: str | Path) -> list[dict[str, Any]]:

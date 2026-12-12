@@ -1101,16 +1101,126 @@ struct SlamSystem::Impl {
                                        in.floor, dz));
   }
 
+  /// A LiDAR keyframe on a route already mapped (ADR-0135): a keyframe of this session and floor,
+  /// old enough not to be the one just behind, stands within `revisit_distance` and
+  /// `revisit_angle_deg` of where the graph puts the scan, and the scan registers on the map around
+  /// it (its neighbours, as a loop does) within `revisit_max_correction` of that. Then no keyframe
+  /// is added: the chain is re-anchored on that keyframe, so that the next one added is linked from
+  /// it by this registration (the pose output follows it too). Before, a route driven again added
+  /// keyframes as the first time, and the memory and the loop search grew with the time driven, not
+  /// the area mapped (audit PERF-02: 290 keyframes a lap of 83 m, lap after lap). Not while a floor
+  /// change, a loss or a restart is open, nor after scans that did not observe a direction.
+  bool anchor_on_revisit(const FrontendResult& r, const std::vector<Eigen::Vector3f>& cloud,
+                         Timestamp stamp) {
+    if (!(tuning.revisit_distance > 0.0) || !last_kf || !last_kf_pose || restart_stamp == stamp)
+      return false;
+    const FloorId f = current_floor();
+    if (f < 0 || open_tr.active || pending.active || !transit_kfs.empty() ||
+        mgr.state() != FloorState::OnFloor || !unobserved_odom.isZero(0.0) || r.confined ||
+        r.quality.state != TrackingState::Good)
+      return false;
+    const auto floors = backend.floors();
+    if (std::find(floors.begin(), floors.end(), f) == floors.end()) return false;
+    const FloorGraph& g = backend.floor(f);
+    if (!g.has(*last_kf)) return false;
+    const gtsam::Pose3 X_now = g.pose(*last_kf) * last_kf_pose->between(r.T_odom_base);
+    const Timestamp min_age = static_cast<Timestamp>(std::llround(tuning.revisit_min_age_s * 1e9));
+    std::optional<KeyframeId> best;
+    double best_d = tuning.revisit_distance;
+    for (KeyframeId j : g.keyframe_ids()) {
+      const KeyframeInput& k = backend.keyframe(j);
+      if (k.session != session || k.stamp + min_age > stamp) continue;
+      const gtsam::Pose3 d = g.pose(j).between(X_now);
+      const double dist = d.translation().norm();
+      if (dist <= best_d &&
+          gtsam::Rot3::Logmap(d.rotation()).norm() * 180.0 / M_PI <= tuning.revisit_angle_deg) {
+        best_d = dist;
+        best = j;
+      }
+    }
+    if (!best) return false;
+    KeyframeInput cur;
+    // An id no keyframe takes: verify_lidar's reference residual is cached by id.
+    cur.id = std::numeric_limits<KeyframeId>::max() - 1;
+    cur.stamp = stamp;
+    cur.session = session;
+    cur.floor = f;
+    cur.cloud = cloud;
+    cur.T_base_sensor = ext.T_base_lidar;
+    const gtsam::Pose3 guess = g.pose(*best).between(X_now);
+    const auto rel = verify_lidar(cur, *best, 0.0, &g, nullptr, {}, &X_now);
+    if (!rel) return false;
+    const gtsam::Pose3 c = guess.between(*rel);
+    if (c.translation().norm() > tuning.revisit_max_correction ||
+        gtsam::Rot3::Logmap(c.rotation()).norm() * 180.0 / M_PI > tuning.revisit_max_correction_deg)
+      return false;
+    // Coming from a keyframe just added, the registration closes the loop to it: without the
+    // factor nothing would tie the route's end to the place it came back to (an anchor that
+    // follows another needs none, both are in the graph).
+    if (!anchored()) {
+      const gtsam::Pose3 T_anchor_last = *rel * r.T_odom_base.between(*last_kf_pose);
+      if (!backend.loop_consistent(*best, *last_kf, T_anchor_last).ok() ||
+          !backend.add_loop(*best, *last_kf, T_anchor_last, /*consistency_checked=*/true).ok())
+        return false;
+      since_loop = 0;
+    }
+    // The anchor's pose in this odometry frame, as the registration places the scan from it.
+    last_kf = *best;
+    last_kf_pose = r.T_odom_base * rel->inverse();
+    anchor = *best;
+    unobserved_scans = 0;  // the scans since the anchor, all observed (checked above)
+    revisits.push_back({stamp, f, *best, *rel});
+    skipped = Skipped{r, cloud, stamp, f};
+    ++revisit_skipped;
+    if (debug_channel("TRACK"))
+      log->log(LogLevel::Debug,
+               strprintf("revisit t=%.2f: no keyframe, anchored on kf %lu (%.2f m away, "
+                         "registration %.3f m from the graph)",
+                         stamp * 1e-9, static_cast<unsigned long>(*best), best_d,
+                         c.translation().norm()));
+    return true;
+  }
+  size_t revisit_skipped = 0;
+  /// The scans anchored instead of added, for the saved trajectory: where each was from its anchor.
+  struct Revisit {
+    Timestamp stamp;
+    FloorId floor;
+    KeyframeId anchor;
+    gtsam::Pose3 T_anchor_base;
+  };
+  std::vector<Revisit> revisits;
+  /// The latest keyframe not added. A floor change or a loss that starts while the chain is
+  /// anchored adds it first: they take the last keyframe of the floor as where they started, its
+  /// odometry pose and its time, and the anchor's are those of the first pass.
+  struct Skipped {
+    FrontendResult r;
+    std::vector<Eigen::Vector3f> cloud;
+    Timestamp stamp;
+    FloorId floor;
+  };
+  std::optional<Skipped> skipped;
+  void add_skipped() {
+    if (!anchored() || !skipped) return;
+    Skipped k = std::move(*skipped);
+    skipped.reset();
+    if (!revisits.empty() && revisits.back().stamp == k.stamp) revisits.pop_back();
+    if (insert_keyframe(k.r, std::move(k.cloud), ext.T_base_lidar, k.stamp, std::nullopt, k.floor))
+      --revisit_skipped;
+  }
+  std::optional<KeyframeId> anchor;  // the keyframe the chain was re-anchored on, until the next
+  /// Whether the chain goes on from a keyframe it was re-anchored on (ADR-0135).
+  bool anchored() const { return anchor && last_kf && *anchor == *last_kf && last_kf_pose; }
+
   /// False when the graph refused the keyframe (ADR-0100): it is not made, and its id goes to the
   /// next one.
   bool insert_keyframe(const FrontendResult& r, std::vector<Eigen::Vector3f> cloud,
                        const gtsam::Pose3& T_base_sensor, Timestamp stamp,
-                       std::optional<VisualKf> vis) {
+                       std::optional<VisualKf> vis, std::optional<FloorId> floor = std::nullopt) {
     KeyframeInput in;
     in.id = next_kf++;
     in.stamp = stamp;
     in.session = session;
-    in.floor = current_floor();
+    in.floor = floor ? *floor : current_floor();  // `floor`: a keyframe added late (add_skipped)
     // Restarted at this very frame (a floor event): its pose is the restart's, not the one the
     // frontend measured before it (raised by a ride's height since; on a recorded ride the first
     // keyframe of floor 1 was bridged 17.7 m under the next).
@@ -1182,6 +1292,8 @@ struct SlamSystem::Impl {
     kfs.push_back({in.id, stamp, session, in.floor, T_odom_base});
     last_kf = in.id;
     last_kf_pose = T_odom_base;
+    anchor.reset();
+    skipped.reset();
     if (in.floor >= 0) bridge_from.reset();
     ++since_loop;
     if (vis) visual_kf[in.id] = *vis;
@@ -1523,12 +1635,14 @@ struct SlamSystem::Impl {
   std::optional<gtsam::Pose3> verify_lidar(
       const KeyframeInput& cur, KeyframeId cand_id, double yaw, const FloorGraph* fg,
       const gtsam::Pose3* init_rel_base = nullptr,
-      const std::function<bool(const gtsam::Pose3&)>& admits = {}) const {
+      const std::function<bool(const gtsam::Pose3&)>& admits = {},
+      const gtsam::Pose3* cur_pose = nullptr) const {
     const gtsam::Pose3 T_lc = ext.T_base_lidar;
     std::vector<Eigen::Vector3f> submap;
     gtsam::Pose3 init_graph;
     bool have_graph_init = false;
-    if (fg && fg->has(cand_id) && fg->has(cur.id)) {
+    // `cur_pose`: where the graph would put a scan that is not one of its keyframes (ADR-0135).
+    if (fg && fg->has(cand_id) && (fg->has(cur.id) || cur_pose)) {
       const gtsam::Pose3 Xc = fg->pose(cand_id);
       const auto ids = fg->keyframe_ids();
       const auto it = std::find(ids.begin(), ids.end(), cand_id);
@@ -1543,7 +1657,7 @@ struct SlamSystem::Impl {
         const auto w = transform_points(*cl, T_cand_k_lidar.matrix());
         submap.insert(submap.end(), w.begin(), w.end());
       }
-      init_graph = (Xc * T_lc).between(fg->pose(cur.id) * T_lc);
+      init_graph = (Xc * T_lc).between((cur_pose ? *cur_pose : fg->pose(cur.id)) * T_lc);
       have_graph_init = true;
     } else {
       const auto* cl = backend.cloud(cand_id);
@@ -1687,6 +1801,7 @@ struct SlamSystem::Impl {
   // ---------------- sessions with an unknown floor ----------------
 
   void start_pending(FloorId from_floor) {
+    add_skipped();  // ADR-0135
     pending = Pending{};
     pending.active = true;
     pending.from_floor = from_floor;
@@ -2129,7 +2244,10 @@ struct SlamSystem::Impl {
     if (!last_kf || !backend.has_keyframe(*last_kf)) return *last_pose;
     const KeyframeInput& k = backend.keyframe(*last_kf);
     if (k.floor < 0) return *last_pose;
-    const gtsam::Pose3 c = backend.pose_odom(*last_kf) * k.T_odom_base.between(*last_pose);
+    // From the anchor's pose in this odometry frame: after a revisit (ADR-0135) the last keyframe
+    // is an older one, whose own odometry pose has the drift since in it.
+    const gtsam::Pose3& O = anchored() ? *last_kf_pose : k.T_odom_base;
+    const gtsam::Pose3 c = backend.pose_odom(*last_kf) * O.between(*last_pose);
     if (debug_channel("TRACK")) {
       const auto rpy = c.rotation().rpy();
       log->log(
@@ -2143,6 +2261,7 @@ struct SlamSystem::Impl {
   }
 
   void handle_lost(Timestamp stamp) {
+    add_skipped();       // ADR-0135
     last_fe_stamp = 0;   // the next rotation for the IMU mounting starts at the next valid pose
     vel_stamp = 0;       // and the next turn for the gravity tracker
     scan_poses.clear();  // the motion while lost is not known
@@ -2242,6 +2361,7 @@ struct SlamSystem::Impl {
 
   /// Returns the event as it was decided: its arrival may be revised to a level seen again.
   FloorEvent on_floor_event(FloorEvent ev) {
+    if (ev.kind != FloorEvent::Kind::None) add_skipped();  // ADR-0135
     bool seen_on_level = false;
     // A new level near an existing one: the place decides (ADR-0073).
     if (ev.kind == FloorEvent::Kind::TransitionEnded && ev.near_level >= 0 && ev.from != ev.to) {
@@ -2834,6 +2954,8 @@ void SlamSystem::add_lidar(const LidarScan& given) {
   s.learn_imu_mounting(r, scan.stamp);
   s.track_turn(r, scan.stamp);
   s.feed_manager(r, scan.stamp);
+  // A floor change starting while the chain is anchored: the keyframe not added is (ADR-0135).
+  if (s.mgr.state() != FloorState::OnFloor || s.pending.active) s.add_skipped();
   // Also in a confined scan: a sensor put on the floor sees only what is near (a recorded walk:
   // 17 s unseen, the put-down closed as a ramp and a level). In a cabin the odometry
   // sees no vertical motion, so it cannot look like a lift.
@@ -2842,6 +2964,8 @@ void SlamSystem::add_lidar(const LidarScan& given) {
   s.scan_poses.emplace_back(scan.stamp, *s.last_pose);
   constexpr Timestamp kKeepPoses = 1'000'000'000;  // ns
   while (s.scan_poses.front().first < scan.stamp - kKeepPoses) s.scan_poses.pop_front();
+  if (r.is_keyframe && s.anchor_on_revisit(r, s.lidar_fe->last_keyframe_cloud(), scan.stamp))
+    return;
   if (r.is_keyframe) {
     // The image nearest to the sweep in time, the camera where it was when it was taken
     // (ADR-0081): a ZED's newest frame is 100-240 ms older than the sweep, and until this none
@@ -2925,8 +3049,11 @@ std::optional<gtsam::Pose3> SlamSystem::floor_from_odom() const {
   // both frames are levelled by gravity, and the keyframe's own roll and pitch (a robot on a
   // ramp, 3.5 deg on a Summit XL recording) would tilt the whole odometry frame about the
   // keyframe and lift points tens of metres away by metres.
-  const gtsam::Pose3 X = g.pose(ids.back());
-  const gtsam::Pose3& O = s.backend.keyframe(ids.back()).T_odom_base;
+  // After a revisit (ADR-0135), the keyframe the chain was re-anchored on, where the registration
+  // put the odometry.
+  const bool anchored = s.anchored() && g.has(*s.last_kf);
+  const gtsam::Pose3 X = g.pose(anchored ? *s.last_kf : ids.back());
+  const gtsam::Pose3& O = anchored ? *s.last_kf_pose : s.backend.keyframe(ids.back()).T_odom_base;
   const auto yaw = [](const gtsam::Rot3& R) {
     const Eigen::Matrix3d m = R.matrix();
     return std::atan2(m(1, 0), m(0, 0));
@@ -3091,6 +3218,7 @@ std::optional<double> SlamSystem::floor_altitude(FloorId floor) const {
 const Backend& SlamSystem::backend() const { return impl_->backend; }
 size_t SlamSystem::cross_floor_candidates_seen() const { return impl_->cross_floor_seen; }
 size_t SlamSystem::ambiguous_loops_refused() const { return impl_->ambiguous_loops; }
+size_t SlamSystem::revisit_keyframes_skipped() const { return impl_->revisit_skipped; }
 size_t SlamSystem::ambiguous_relocalizations() const { return impl_->ambiguous_relocalizations; }
 size_t SlamSystem::height_lost_transitions() const { return impl_->height_lost_transitions; }
 
@@ -3154,6 +3282,17 @@ MapData SlamSystem::Impl::build_map(const std::string& profile_yaml, bool batch)
     fd.metadata.cloud_origin =
         (s.modes.odometry == OdometrySource::Lidar ? s.ext.T_base_lidar : s.ext.T_base_camera)
             .translation();
+    // The route driven again, placed by the keyframes it was anchored on (ADR-0135).
+    for (const auto& rv : s.revisits) {
+      if (rv.floor != f || !g.has(rv.anchor)) continue;
+      const gtsam::Pose3 X = pose_of(rv.anchor) * rv.T_anchor_base;
+      RevisitRecord rr;
+      rr.stamp_ns = rv.stamp;
+      rr.anchor = rv.anchor;
+      rr.t = X.translation();
+      rr.q = Eigen::Quaterniond(X.rotation().matrix());
+      fd.revisits.push_back(rr);
+    }
     std::vector<Eigen::Vector3f> merged;
     std::vector<std::array<uint8_t, 3>> merged_colors;
     bool colored = false;  // some keyframe has colours: the floor cloud is coloured, grey elsewhere

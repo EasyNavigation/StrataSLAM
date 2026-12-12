@@ -595,3 +595,32 @@ TEST(MapIo, DepthCloudsAreKeptBesideTheKeyframeClouds) {
   EXPECT_TRUE(r.value() == m);
   EXPECT_EQ(r.value().floors[0].depth_clouds.at(0).colors.size(), 300u);
 }
+
+// ADR-0135: the scans anchored on a keyframe instead of added keep the trajectory whole. Written
+// only when there are any; one anchored on a keyframe the floor does not have is an error.
+TEST(MapIo, TheRouteDrivenAgainIsSavedBesideTheKeyframes) {
+  TempDir dir;
+  MapData m = make_map(5);
+  ASSERT_TRUE(write_map(dir.str() + "/without", m).ok());
+  EXPECT_FALSE(fs::exists(dir.path() / "without" / "floor_000" / "revisits.csv"));
+  const KeyframeId anchor = m.floors[0].keyframes.front().id;
+  RevisitRecord r;
+  r.stamp_ns = 1'234'567'890'123LL;
+  r.anchor = anchor;
+  r.t = Eigen::Vector3d(1.25, -0.5, 0.123456789012);
+  r.q = Eigen::Quaterniond(Eigen::AngleAxisd(0.3, Eigen::Vector3d::UnitZ()));
+  m.floors[0].revisits = {r, r};
+  m.floors[0].revisits[1].stamp_ns += 100'000'000;
+  ASSERT_TRUE(write_map(dir.str() + "/with", m).ok());
+  EXPECT_TRUE(fs::exists(dir.path() / "with" / "floor_000" / "revisits.csv"));
+  const auto back = read_map(dir.str() + "/with");
+  ASSERT_TRUE(back.ok()) << back.error().message;
+  EXPECT_TRUE(back.value() == m);
+  m.floors[0].revisits[1].anchor = 999'999;
+  ASSERT_TRUE(write_map(dir.str() + "/unknown", m).ok());
+  const auto bad = read_map(dir.str() + "/unknown");
+  ASSERT_FALSE(bad.ok());
+  EXPECT_NE(bad.error().message.find("revisits.csv: keyframe 999999 is not in keyframes.csv"),
+            std::string::npos)
+      << bad.error().message;
+}

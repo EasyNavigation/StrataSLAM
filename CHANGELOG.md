@@ -53,6 +53,9 @@
 
 ### Fixed
 
+- A route driven again added LiDAR keyframes as the first time, so the memory and the loop search grew with the time
+  driven (ADR-0135). Where a keyframe of the map already stands and the scan registers on it, none is added: the chain
+  goes on from that keyframe, and the scan is saved in the floor's new `revisits.csv`, so the trajectory stays whole.
 - With a camera, every keyframe kept its RGB-D image until the map was saved, 2.2 MB each at 640x480, with no bound:
   a long run ran out of memory (ADR-0134). `fusion.colorize_memory_mb` (1024 MB) bounds them now; over it an image a
   newer one repeats is dropped first, then the oldest, and only the saved map's colours depend on it.

@@ -317,6 +317,41 @@ std::vector<KeyframeRecord> keyframes_from_csv(const std::string& text, const st
   return out;
 }
 
+constexpr const char* kRevisitsHeader = "stamp_ns,anchor,x,y,z,qx,qy,qz,qw";
+
+std::string revisits_to_csv(const std::vector<RevisitRecord>& rs) {
+  std::string s = std::string(kRevisitsHeader) + "\n";
+  for (const auto& r : rs) {
+    s += std::to_string(r.stamp_ns) + "," + std::to_string(r.anchor);
+    for (double v : {r.t.x(), r.t.y(), r.t.z(), r.q.x(), r.q.y(), r.q.z(), r.q.w()})
+      s += "," + fmt_double(v);
+    s += "\n";
+  }
+  return s;
+}
+
+std::vector<RevisitRecord> revisits_from_csv(const std::string& text, const std::string& where) {
+  std::istringstream in(text);
+  std::string line;
+  std::getline(in, line);
+  if (line != kRevisitsHeader) throw IoError(where + ": unexpected header");
+  std::vector<RevisitRecord> out;
+  while (std::getline(in, line)) {
+    if (line.empty()) continue;
+    const auto f = split(line, ',');
+    if (f.size() != 9) throw IoError(where + ": expected 9 columns");
+    RevisitRecord r;
+    r.stamp_ns = parse_i64(f[0], where);
+    r.anchor = parse_u64(f[1], where);
+    r.t = {parse_double(f[2], where), parse_double(f[3], where), parse_double(f[4], where)};
+    const double qx = parse_double(f[5], where), qy = parse_double(f[6], where),
+                 qz = parse_double(f[7], where), qw = parse_double(f[8], where);
+    r.q = Eigen::Quaterniond(qw, qx, qy, qz);
+    out.push_back(r);
+  }
+  return out;
+}
+
 std::string edges_to_csv(const std::vector<EdgeRecord>& edges) {
   std::string s = std::string(kEdgesHeader) + "\n";
   for (const auto& e : edges) {
@@ -360,6 +395,7 @@ void write_floor(const fs::path& dir, const FloorData& f) {
   fs::create_directories(dir / "lidar");
   write_text(dir / "metadata.yaml", metadata_to_yaml(f.metadata));
   write_text(dir / "keyframes.csv", keyframes_to_csv(f.keyframes));
+  if (!f.revisits.empty()) write_text(dir / "revisits.csv", revisits_to_csv(f.revisits));
   write_text(dir / "edges.csv", edges_to_csv(f.edges));
   for (const auto& [id, cloud] : f.clouds) {
     check(write_pcd((dir / "clouds" / (std::to_string(id) + ".pcd")).string(), cloud));
@@ -408,6 +444,12 @@ void check_floor(const FloorData& f, const fs::path& dir) {
     known(e.from, dir / "edges.csv");
     known(e.to, dir / "edges.csv");
   }
+  for (const auto& r : f.revisits) {
+    known(r.anchor, dir / "revisits.csv");
+    if (std::abs(r.q.norm() - 1.0) > 1e-6)
+      throw IoError((dir / "revisits.csv").string() + ": a revisit of keyframe " +
+                    std::to_string(r.anchor) + " has no unit quaternion");
+  }
 }
 
 /// `listed`: the manifest's count of the floor's keyframes, checked first: a row lost leaves its
@@ -422,6 +464,9 @@ FloorData read_floor(const fs::path& dir, const std::string& name, std::optional
   if (listed && *listed != f.keyframes.size())
     throw IoError("floor " + name + ": the manifest lists " + std::to_string(*listed) +
                   " keyframes, keyframes.csv has " + std::to_string(f.keyframes.size()));
+  if (fs::exists(dir / "revisits.csv"))
+    f.revisits =
+        revisits_from_csv(read_text(dir / "revisits.csv"), (dir / "revisits.csv").string());
   f.edges = edges_from_csv(read_text(dir / "edges.csv"), (dir / "edges.csv").string());
   if (fs::exists(dir / "clouds")) {
     for (const auto& e : fs::directory_iterator(dir / "clouds")) {

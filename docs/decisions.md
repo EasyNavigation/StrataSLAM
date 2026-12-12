@@ -3364,3 +3364,44 @@ thread) held 2.73 GB before saving and peaked at 2.91 GB. It now holds 1.23 GB (
 the images around colour what each keyframe's own image missed; within 1 MB none is kept and the map has its own
 images' colours only, where before every image was kept), `Rules.ColourImagesMemory` and
 `ProfileWriter.ReadsBackAsTheSameConfiguration`.
+
+## ADR-0135 · A route driven again adds no keyframes
+
+The LiDAR's keyframes were made by distance and angle (0.25 m, 10 degrees) and never removed: a route driven again
+added as many keyframes as the first time. The memory, the graph and the loop search grew with the time driven, not
+with the area mapped (audit 2026-12-08, PERF-02: 290 keyframes a lap of an 83 m ring, lap after lap; about 50 to
+95 kB a keyframe).
+
+**Decision.** A LiDAR keyframe is not added where the map already has one. The test uses a keyframe of the same
+session and floor, at least 10 s older, within 0.5 m and 20 degrees of where the graph puts the scan. The scan must
+register on the map around that keyframe (its neighbours, as a loop does) and pass the loop test (ADR-0057,
+ADR-0104: fitness, residual, no rival pose), within 0.2 m and 3 degrees of the graph. The chain is then re-anchored on that keyframe: the next keyframe added is linked
+from it by the registration, and the live pose and `floor -> odom` follow it. Coming off a keyframe just added, the
+registration also enters the graph as a loop to it, checked like any loop, so the route's end is tied to the place
+it came back to. When any test fails, the keyframe is added as before, and a larger drift is closed by the usual loop
+search. Never while a floor change, a loss or a frontend restart is open, in a confined scan (a cabin), nor after
+scans that did not observe a direction (ADR-0103). A floor change or a loss takes the floor's last keyframe as where
+it started, its odometry pose and its time; the anchor's are the first pass's. So when one starts while the chain is
+anchored, the latest keyframe the revisit did not add is added first. The thresholds are tuning (`SystemTuning::revisit_*`); `revisit_distance: 0` adds every
+keyframe.
+
+**Consequences.** A robot patrolling a mapped route keeps the map it has: the keyframes, the memory and the loop
+search stop growing with the time driven. What changed in a place since it was mapped is not added (a moved object
+stays where the first pass saw it). The route driven again stays in the saved trajectory: each scan anchored
+instead of added is written to the floor's `revisits.csv` (its stamp, its anchor and its pose in the floor frame, from
+the anchor's), about 100 bytes where a keyframe took 50 to 95 kB. `strataslam_tools.mapio.read_trajectory` merges it
+with `keyframes.csv`. Camera keyframes are unchanged.
+
+S02's ring driven four times: 319 keyframes instead of 1,204, ATE 0.021 m, no false loop. A single lap of S02 has 287
+instead of 328 (the start driven again at the end), ATE 0.015 m. Seeds 1001-1020 of the 16 scenarios: 297 of 320
+pass against 298, every scenario's mean the same but S15's ATE (0.050 to 0.052 m). S15 seed 1008 fails: a floor
+placed 5.08 degrees off the truth, the limit 5, where it was 1.05. S15's placements moved both ways (seed 1012: 4.62
+to 1.25 degrees; 1016: 1.06 to 2.77); in 1008 the revisit ended 10 s before the elevator.
+
+**Tests.** `Scenario.ARouteDrivenAgainAddsNoKeyframes`: S02's ring driven four times adds at most 1.2 times the
+keyframes of one lap (four times as many before) and meets S02's criteria; the saved map has the route driven again
+in `revisits.csv`. `FloorRevisit.TheFloorToOdometryTransformCarriesTheCorrectionOfTheGraph`: the TF follows the
+anchor (the robot drawn within 2 cm of the truth). `MapIo.TheRouteDrivenAgainIsSavedBesideTheKeyframes`,
+`test_the_trajectory_has_the_route_driven_again` and the map validation cases (an unknown anchor, a quaternion that
+is not unit). `FloorRevisit.ALossWhileAnchoredStartsFromWhereTheRobotWas`: a loss on a route walked again first adds
+the keyframe not added, where the robot was (before, the loss started from the anchor, the first pass's).

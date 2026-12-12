@@ -66,6 +66,16 @@ struct SystemTuning {
   /// A LiDAR loop or relocalization whose registration has a rival, another pose where the scan
   /// fits the candidate's submap as well, is refused: the place repeats (ADR-0104).
   LidarFrontend::RivalSearch loop_rival;
+  /// A LiDAR keyframe where a keyframe of the same session and floor, at least
+  /// `revisit_min_age_s` older, already stands (within `revisit_distance` and
+  /// `revisit_angle_deg` in the graph) is not added when the scan registers on the map there within
+  /// `revisit_max_correction` of the graph: the next keyframe is linked from that one by the
+  /// registration (ADR-0135). A route driven again adds no keyframes. 0 m: every keyframe added.
+  double revisit_distance = 0.5;  ///< m
+  double revisit_angle_deg = 20.0;
+  double revisit_min_age_s = 10.0;
+  double revisit_max_correction = 0.2;  ///< m
+  double revisit_max_correction_deg = 3.0;
 };
 
 /// The geometric test a LiDAR loop's registration must pass to be accepted (ADR-0057): enough of
@@ -151,6 +161,8 @@ class SlamSystem {
 
   /// LiDAR loops and relocalizations refused because another pose fitted as well (ADR-0104).
   size_t ambiguous_loops_refused() const;
+  /// LiDAR keyframes not added because a keyframe of the map already stood there (ADR-0135).
+  size_t revisit_keyframes_skipped() const;
   /// Lost sessions whose place verified on two floors or more: each left unplaced, a floor of its
   /// own (ADR-0105, ADR-0106).
   size_t ambiguous_relocalizations() const;

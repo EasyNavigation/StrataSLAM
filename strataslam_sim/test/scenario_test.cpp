@@ -17,6 +17,7 @@
 #include "strataslam/mapping/voxel_grid.hpp"
 #include "strataslam_sim/scenarios.hpp"
 #include "strataslam_sim/simulator.hpp"
+#include "strataslam_sim/trajectory.hpp"
 
 using namespace strataslam_sim;
 
@@ -543,4 +544,33 @@ TEST(Scenario, SavingTheMapDuringTheRunChangesNothing) {
       EXPECT_EQ(a.map.floors[f].metadata.placement, b.map.floors[f].metadata.placement);
     }
   }
+}
+
+// ADR-0135 (audit PERF-02): a route driven again adds no keyframes. Before, each lap of S02's ring
+// (84 m) added as many as the first, and the memory and the loop search grew with the time driven.
+// The laps after the first are anchored on the first's keyframes, and the map is as good.
+TEST(Scenario, ARouteDrivenAgainAddsNoKeyframes) {
+  ScenarioSpec spec = make_scenario("S02");
+  const ScenarioResult once = run_scenario(spec);
+  TrajectoryConfig tc;
+  tc.seed = spec.sim.seed;
+  TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
+  for (int lap = 0; lap < 4; ++lap) tb.walk({{29, 3}, {29, 19}, {3, 19}, {3, 3}});
+  tb.walk({{16, 3}});
+  spec.trajectory = std::make_shared<Trajectory>(tb.build());
+  const ScenarioResult four = run_scenario(spec);
+  std::cout << "keyframes: " << once.keyframes.size() << " one lap, " << four.keyframes.size()
+            << " four laps; loops " << once.loops.size() << ", " << four.loops.size() << std::endl;
+  for (const auto& [key, value] : four.report.values) std::cout << key << " " << value << "\n";
+  ASSERT_TRUE(once.passed());
+  EXPECT_LE(static_cast<double>(four.keyframes.size()), 1.2 * once.keyframes.size())
+      << once.keyframes.size() << " keyframes for one lap";
+  for (const auto& f : four.failures) ADD_FAILURE() << f;
+  // The route driven again is in the saved trajectory, placed by the keyframes it was anchored on.
+  ASSERT_EQ(four.map.floors.size(), 1u);
+  const auto& fl = four.map.floors[0];
+  EXPECT_GT(fl.keyframes.size() + fl.revisits.size(), 3 * once.keyframes.size());
+  std::set<strataslam::KeyframeId> ids;
+  for (const auto& k : fl.keyframes) ids.insert(k.id);
+  for (const auto& r : fl.revisits) EXPECT_TRUE(ids.count(r.anchor)) << r.anchor;
 }

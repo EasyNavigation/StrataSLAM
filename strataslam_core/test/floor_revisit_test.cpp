@@ -334,7 +334,8 @@ TEST(FloorRevisit, ANewLevelNearAFloorStaysWhenItsPlaceIsAnother) {
 }
 
 // The TF floor_<k> -> odom carries the graph's correction: the robot drawn from its odometry stands
-// on its latest optimized keyframe. The floor's anchor (the odometry when the floor was opened)
+// on its latest optimized keyframe, or where the keyframe its chain was anchored on puts it
+// (ADR-0135). The floor's anchor (the odometry when the floor was opened)
 // leaves it off by the drift the loop closures corrected; with a 3 cm range noise the scans drift,
 // and walking up and down room A closes loops. A Summit XL elevator recording was 4.5 m off with
 // the anchor, in the live view as in RViz. The correction is level: the keyframe's own roll and
@@ -358,18 +359,55 @@ TEST(FloorRevisit, TheFloorToOdometryTransformCarriesTheCorrectionOfTheGraph) {
   const auto anchor = w.slam->floor_anchor_from_odom();
   ASSERT_TRUE(corrected && anchor);
   const auto path = w.slam->floor_path(0);
-  const auto& kfs = w.slam->keyframes();
   ASSERT_FALSE(path.empty());
-  ASSERT_EQ(kfs.back().stamp, path.back().first);
-  const gtsam::Pose3 drawn = *corrected * kfs.back().T_odom_base;
-  const gtsam::Pose3 anchored = *anchor * kfs.back().T_odom_base;
-  // The loops moved the latest keyframe (1.7 mm here): the anchor misses it, the TF does not.
-  EXPECT_GT((anchored.translation() - path.back().second.translation()).norm(), 5e-4);
-  EXPECT_LT((drawn.translation() - path.back().second.translation()).norm(), 1e-6);
+  // Walked again, room A adds no keyframes: the chain is anchored on the first pass's (ADR-0135),
+  // and the TF follows the anchor, where the registration put the odometry.
+  ASSERT_GT(w.slam->revisit_keyframes_skipped(), 0u);
+  const auto odom = w.slam->current_pose_odom();
+  ASSERT_TRUE(odom);
+  const gtsam::Pose3 drawn = *corrected * *odom;
+  const gtsam::Pose3 anchored = *anchor * *odom;
+  // Against the truth, from the first keyframe (where the walk started, standing).
+  const gtsam::Pose3 start(gtsam::Rot3::Yaw(M_PI), gtsam::Point3(-0.5, 0, 0));
+  const gtsam::Pose3 now(gtsam::Rot3::Yaw(w.yaw), gtsam::Point3(w.x, 0, 0));
+  const Eigen::Vector3d truth = start.between(now).translation();
+  const auto off = [&](const gtsam::Pose3& p) {
+    const Eigen::Vector3d d = path.front().second.between(p).translation() - truth;
+    return Eigen::Vector2d(d.x(), d.y()).norm();
+  };
+  // The loops and the anchor corrected the drift: the anchor of the floor misses it, the TF not.
+  EXPECT_LT(off(drawn), 0.02);
+  EXPECT_GT((anchored.translation() - drawn.translation()).norm(), 5e-4);
   // Heading and position only: the keyframe's roll and pitch would tilt the whole odometry frame.
   EXPECT_LT(
       (corrected->rotation().matrix() * Eigen::Vector3d::UnitZ() - Eigen::Vector3d::UnitZ()).norm(),
       1e-9);
+}
+
+// ADR-0135: a loss that starts while the chain is anchored on the first pass's keyframes first adds
+// the keyframe the revisit did not add: a loss (as a floor change) starts from the last keyframe of
+// the floor, its pose and its time, and the anchor's are the first pass's, 10 s and more before.
+TEST(FloorRevisit, ALossWhileAnchoredStartsFromWhereTheRobotWas) {
+  Walk w;
+  w.stand(2);
+  w.walk_to(-7);
+  w.turn_round();
+  w.walk_to(-0.5);
+  w.turn_round();
+  w.walk_to(-6);
+  const size_t kfs = w.slam->keyframes().size(), skipped = w.slam->revisit_keyframes_skipped();
+  ASSERT_GT(skipped, 0u);
+  const auto here = w.slam->current_pose_odom();
+  ASSERT_TRUE(here);
+  LidarScan s;  // too few points to register: lost
+  s.stamp = 1'000'000'000LL + static_cast<Timestamp>(std::llround(w.t * 1e9));
+  for (int k = 0; k < 5; ++k) s.points.push_back(Eigen::Vector3f(1.0f + k, 0.5f, 0.2f));
+  w.slam->add_lidar(s);
+  ASSERT_EQ(w.slam->keyframes().size(), kfs + 1);
+  EXPECT_EQ(w.slam->revisit_keyframes_skipped(), skipped - 1);
+  const auto& added = w.slam->keyframes().back();
+  EXPECT_LT((added.T_odom_base.translation() - here->translation()).norm(), 0.3);
+  EXPECT_GT(added.stamp, s.stamp - 1'000'000'000LL);
 }
 
 // A hand-held sensor picked up from the floor (0.3 m to 1.3 m above it in 0.7 s) opens a

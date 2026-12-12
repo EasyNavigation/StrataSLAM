@@ -38,6 +38,21 @@ def test_validate_and_read(tmp_path: Path) -> None:
     assert edges[0]["type"] == "odometry" and edges[0]["info_dim"] == 1 and edges[0]["information"] == [2.5]
 
 
+def test_the_trajectory_has_the_route_driven_again(tmp_path: Path) -> None:
+    """ADR-0135: the scans anchored on a keyframe instead of added are in the trajectory, in time order."""
+    root = make_map(tmp_path / "map")
+    assert mapio.read_revisits(root / "floor_000").shape == (0, 9)
+    assert mapio.read_trajectory(root / "floor_000")[:, 0].tolist() == [1e9, 2e9]
+    (root / "floor_000" / "revisits.csv").write_text(
+        "stamp_ns,anchor,x,y,z,qx,qy,qz,qw\n3000000000,0,0.1,0,1.2,0,0,0,1\n1500000000,1,0.5,0,1.2,0,0,0,1\n"
+    )
+    assert mapio.validate_map(root) == []
+    traj = mapio.read_trajectory(root / "floor_000")
+    assert traj.shape == (4, 8)
+    assert traj[:, 0].tolist() == [1e9, 1.5e9, 2e9, 3e9]
+    assert traj[1, 1] == 0.5 and traj[3, 1] == 0.1
+
+
 def test_unknown_format_version_and_missing_files(tmp_path: Path) -> None:
     root = make_map(tmp_path / "map")
     (root / "manifest.yaml").write_text("strataslam_version: x\nformat_version: 99\nfloors: []\n")
@@ -60,6 +75,10 @@ def test_a_map_whose_files_disagree_is_invalid(tmp_path: Path) -> None:
                                         (r / "floor_000" / "clouds" / "7.pcd").write_text("")),
         "keyframe 9 is not": lambda r: (r / "floor_000" / "edges.csv").write_text(
             "type,from,to,measurement,info_dim,information\nodometry,0,9,1;0;0;0;0;0;1,1,2.5\n"),
+        "revisits.csv: keyframe 5 is not": lambda r: (r / "floor_000" / "revisits.csv").write_text(
+            "stamp_ns,anchor,x,y,z,qx,qy,qz,qw\n3000000000,5,0,0,1.2,0,0,0,1\n"),
+        "revisit of keyframe 0 has no unit": lambda r: (r / "floor_000" / "revisits.csv").write_text(
+            "stamp_ns,anchor,x,y,z,qx,qy,qz,qw\n3000000000,0,0,0,1.2,0,0,0,2\n"),
         "transition with a number": lambda r: (r / "transitions.yaml").write_text(
             "transitions:\n  - {type: stairs, from: 0, to: 0, delta_z: .nan, covariance: [], relative: ~}\n"),
     }
