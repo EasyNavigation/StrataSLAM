@@ -62,6 +62,18 @@ TEST(Scenario, S15_ElevatorUpStairsDown) { check("S15"); }
 TEST(Scenario, S16_IdenticalFloorsRamp) { check("S16"); }
 TEST(Scenario, S17_IdenticalFloorsGentleRamp) { check("S17"); }
 
+// S09's seed 1003 loses the camera halfway up the atrium while the drone turns, 8.6 deg in the
+// blind time: the gyroscope's turn was taken for a change of the odometry's frame, and the
+// transition then put the floor reached 9.9 deg off, where the node published it (ADR-0140).
+TEST(Scenario, AFlightThatLosesTheCameraWhileTurningKeepsTheTurnInItsTransition) {
+  std::map<std::string, double> v;
+  for (const auto& [key, value] : run_scenario(make_scenario("S09", 1003)).report.values)
+    v[key] = value;
+  ASSERT_TRUE(v.count("published_placement_rot_deg"));
+  EXPECT_LT(v["published_placement_rot_deg"], 3.0);
+  EXPECT_LT(v["published_placement_err_m"], 0.3);
+}
+
 // A LiDAR whose clock is 50 ms late against its IMU (audit FUS-15: the ATE doubled, without a
 // word): its `time_offset` puts its scans back on the IMU's clock, and the run is as good as one
 // without the offset.

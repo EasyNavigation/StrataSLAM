@@ -2253,6 +2253,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                         std::optional<double> arrival_z = std::nullopt) {
     if (!odom_fe || !last_pose) return;
     gtsam::Pose3 start = corrected_last_pose();
+    gtsam::Pose3 before = *last_pose;  // the last pose, turned as the body turned meanwhile
     if (const auto turn = gyro_turn(last_pose_stamp, frame_stamp)) {
       if (debug_channel("TRACK"))
         log->log(LogLevel::Debug,
@@ -2260,6 +2261,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                            gtsam::Rot3::Logmap(*turn).norm() * 180.0 / M_PI,
                            (frame_stamp - last_pose_stamp) * 1e-9));
       start = gtsam::Pose3(start.rotation() * *turn, start.translation());
+      before = gtsam::Pose3(before.rotation() * *turn, before.translation());
     }
     // On stairs or a ramp the visible "ground" is the slope: only the IMU may re-level there.
     const gtsam::Pose3 corrected = level ? relevel(start, !mgr.in_observed_transition()) : start;
@@ -2270,9 +2272,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const gtsam::Pose3 restart(corrected.rotation(),
                                corrected.translation() + gtsam::Point3(0, 0, climb_dz + rebase));
     odom_fe->reset(restart);
-    // The frame changed: a transition's poses from before follow it.
+    // The frame changed: a transition's poses from before follow it. The turn the gyroscope
+    // measured is the body's, not the frame's: counted as the frame's, a flight that lost the
+    // camera while turning had its floor placed 9 deg off by its transition.
     for (auto* f : {&tr_frame, &open_tr.frame})
-      if (*f) (*f)->restarted(*last_pose, restart);
+      if (*f) (*f)->restarted(before, restart);
     held_drift = heading_drift();
     heading_obs.clear();  // another frame
     scan_poses.clear();

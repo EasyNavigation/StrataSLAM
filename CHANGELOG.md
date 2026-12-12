@@ -15,6 +15,9 @@
 - A floor's height in the fusion no longer counts the keyframes of the rides and stairs it is in: those of an
   elevator cabin or of the steps of a ramp put the floor at the height of the ride, and its height was rejected
   (ADR-0139).
+- A transition whose odometry restarts while the robot turns keeps the turn: the gyroscope's turn in the blind time
+  was taken for a change of the odometry's frame, and the floor reached was placed off by it (9.9 deg in a simulated
+  flight; ADR-0140).
 
 ## [0.7.0] - 2026-12-12
 

@@ -3552,3 +3552,24 @@ height of the ride), `LiveFloorPlacement.TheFusedPlacementsReplaceTheFixedOnes`,
 its level, not at the cabin's or the ramp's, and every constraint accepted; before, its height was rejected),
 `Fusion.AFloorPlacedByTheHeightPriorAloneIsSaid` (that flight: the transition rejected, the floor said),
 `Fusion.AFloorAnotherMeasurementPlacesIsNotPlacedByThePriorAlone`.
+
+## ADR-0140 · A restart in a transition keeps the body's turn out of the frame's change
+
+When the odometry restarts during a transition (ADR-0086), the poses of the transition from before the restart follow
+the change of the odometry's frame, `restart * last_pose^-1`. The restart pose carries the turn the gyroscope measured
+in the blind time: that turn is the body's motion, and it was counted as the frame's. The transition's relative pose
+then lacked it, and the floor reached was placed off by it (the simulated flight through the atrium, seed 1003: the
+camera lost halfway up while the drone turned 8.6 deg, the floor 9.9 deg off once the live map placed it by its
+transition, ADR-0139; the saved map's fusion the same).
+
+**Decision.** The frame's change is taken against the last pose turned by the gyroscope's turn, as the restart pose is:
+the correction of the graph and the re-levelling are the frame's, the turn is the body's.
+
+**Consequences.** A transition whose odometry restarts while the robot turns keeps the turn in its relative pose. A
+restart without a gyroscope, or without a turn, is unchanged. The gyroscope's error over the blind time now reaches
+the transition as it already reached the odometry: in the simulated elevator ride with a camera and an IMU, where the
+body does not turn, the floor is placed where the odometry placed it, 0.61 deg off on average over 20 seeds (0.40 with
+the turn dropped, which removed that error by chance).
+
+**Tests.** `Scenario.AFlightThatLosesTheCameraWhileTurningKeepsTheTurnInItsTransition` (S09 seed 1003: the floor 1.3
+deg off; before, 9.9 deg).
