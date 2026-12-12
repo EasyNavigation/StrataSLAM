@@ -126,6 +126,9 @@ def test_node_publishes_odometry_and_saves_a_valid_map(name: str, tmp_path: Path
         assert mapio.validate_map(map_dir) == []
         manifest = mapio.read_manifest(map_dir)
         assert len(manifest["floors"]) >= 1
+        # The jumps of the robot published in map, for a scorer (ADR-0137): the header at least.
+        jumps = (Path(map_dir) / "output_jumps.csv").read_text().splitlines()
+        assert jumps[0] == "stamp_ns,from_floor,to_floor,horizontal_m,vertical_m,yaw_deg", jumps[:1]
 
         if name == "handheld_camera_imu":  # manual floor change
             r = node.call(node.mark, MarkFloorChange.Request(transition_type="elevator", target_floor=-1))

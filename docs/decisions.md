@@ -3455,3 +3455,47 @@ basement: two transitions, the first at the plateau's height),
 `FloorRevisit.ANewLevelNearAFloorStaysWhenItsPlaceIsAnother` covers the arrival on the plateau's keyframe (one
 transition recorded instead of two without it). Tests whose robot stood still at the top now walk on before the
 floor is checked.
+
+## ADR-0137 · The jumps of the robot published in `map` are measured
+
+The robot the node publishes in `map` (`map -> floor_<k> -> odom -> base_frame`) moves at once when the correction
+changes: a loop closure, a route driven again (ADR-0135), a floor reached again, which keeps the placement it was
+given when it appeared (ADR-0075), so the drift its loop closures corrected shows there in one step. `odom` does not
+jump with them, and a controller that works in it does not see it, but a planner or a costmap in `map` does. The
+scores measured where the map puts the keyframes (ATE, floor heights, placements), never how the published robot
+moved between two outputs: a change that made it jump more passed every check. A remark on the project's
+PlotJuggler video asked about it (Z snaps around stairwells that look fine in the ATE).
+
+**Decision.** At each output, the robot's odometry pose is carried into `map` by this output's `map -> odom` and by
+the previous one's; the distance between the two is how far the robot jumped without moving (horizontal, vertical
+and heading). Jumps on one floor and jumps where the floor changed are kept apart (`OutputContinuity`). The node's
+placement of the floors (ADR-0075) moves to the core as `LiveFloorPlacement`, unchanged, so that the node and the
+simulator publish the same:
+- the node logs at the end of a run the largest jump on a floor, its 99th percentile and heading, and the largest
+  where the floor changed (its vertical part too), and writes each jump of 0.05 m or 1 degree and more to
+  `output_jumps.csv` beside the map;
+- every simulated scenario reports `output_jump_max_m`, `output_jump_p99_m`, `output_jump_max_yaw_deg`,
+  `output_floor_change_jump_m` and `output_floor_change_jump_vertical_m`, after each LiDAR or camera frame as the
+  node publishes; `scripts/run_seeds.py` lists them for every scenario (the floor change ones for the multi-floor);
+- the Summit XL campaign's score (outside this repository) reads the file.
+No bound is set yet: the numbers below are the reference a change is compared with.
+
+**Consequences.** Nothing published changes: the TF and the maps are the same (the seeds' other values are
+identical). A map saved by the node has one file more, optional for a reader.
+
+**Results.** Seeds 1001-1020 of the 16 scenarios: every value reported before is the same, seed by seed (297 of 320
+pass, as before). On a floor, the largest jump is 0.0-0.3 m on average per scenario (worst 0.98 m, S15), S12's 1.1 m
+(the session joined again after the camera's blackout); the 99th percentile is under 0.04 m everywhere. Where the
+floor changed it is 0 in every scenario but S15, where the walk comes back down to floors it left: 0.34 m on average,
+0.61 m at worst. The Summit XL recordings and NUFR-M3F ISEC map as before, and show what the seeds do not: on the
+four elevator recordings the robot jumps by 1.3-4.3 m on a floor and 1.1-2.4 m (0.1-0.4 m of it vertical) where the
+floor changes, with 46-105 jumps of 0.1 m and more per recording; on the two ramp recordings by 0.14 and 0.22 m, none
+where the floor changes; on ISEC by 3.1 m on a floor and 3.5 m, all vertical, where the floor changes. The 99th
+percentile stays at 0.02-0.06 m: these are a few large corrections, not noise.
+
+**Tests.** `LiveFloorPlacement.*` (the first floor is `map`; a new floor goes where the floor left has the robot; a
+floor reached again keeps its placement; a floor without its anchor waits for it), `OutputContinuity.*` (a fixed
+correction does not jump; a correction changed on a floor is a jump of the robot, a 2 degree turn 5 m away 0.17 m;
+a jump where the floor changed is kept apart; an output of a floor not placed is not measured; the 99th percentile;
+the CSV). `Scenario.TheRobotPublishedInTheMapIsMeasuredAtEveryFloorChange` (S03: the outputs are measured, the floor
+changes seen, the values reported). `test_node_with_profiles.py`: the saved map has `output_jumps.csv`.

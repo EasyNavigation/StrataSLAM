@@ -66,6 +66,7 @@
 #include "strataslam/frontend/feature_extractor.hpp"
 #include "strataslam/fusion/fusion.hpp"
 #include "strataslam/io/map_io.hpp"
+#include "strataslam/pipeline/live_output.hpp"
 #include "strataslam/pipeline/slam_system.hpp"
 #include "strataslam/sensors/input_checks.hpp"
 #include "strataslam_msgs/msg/camera_view.hpp"
@@ -1962,25 +1963,18 @@ class StrataslamNode : public rclcpp::Node {
       // on without a jump (ADR-0075). The floors' anchors would carry the odometry's drift since
       // the start (1.4 m of height on a Summit XL recording). `strataslam fuse` refines it
       // offline.
-      if (map_from_floor_.empty()) {
-        map_from_floor_[cur] = gtsam::Pose3();
-      } else if (!map_from_floor_.count(cur) && map_from_floor_.count(placed_floor_) &&
-                 corrected_floor_odom_.count(placed_floor_)) {
-        if (const auto anchor = slam_->floor_anchor_from_odom())
-          map_from_floor_[cur] = map_from_floor_.at(placed_floor_) *
-                                 corrected_floor_odom_.at(placed_floor_) * anchor->inverse();
-      }
-      if (map_from_floor_.count(cur)) placed_floor_ = cur;
-      corrected_floor_odom_[cur] = *fo;
+      placement_.update(cur, *fo, [&] { return slam_->floor_anchor_from_odom(); });
+      const auto& map_from_floor = placement_.map_from_floor();
       if (pose) {
+        continuity_.add(stamp_ns_value, cur, placement_.map_from_odom(cur), *pose);
         last_robot_ = std::make_pair(cur, (*fo) * (*pose));
         publish_robot(/*force=*/false);
-        if (map_from_floor_.count(cur))
-          publish_level(st.floor, st.num_floors,
-                        (map_from_floor_.at(cur) * last_robot_->second).z(), stamp);
+        if (map_from_floor.count(cur))
+          publish_level(st.floor, st.num_floors, (map_from_floor.at(cur) * last_robot_->second).z(),
+                        stamp);
       }
       if (tf_tree) {
-        for (const auto& [k, T_map_floor] : map_from_floor_) {
+        for (const auto& [k, T_map_floor] : map_from_floor) {
           geometry_msgs::msg::TransformStamped tm;
           tm.header.stamp = stamp;
           tm.header.frame_id = cfg_.robot.map_frame;
@@ -2474,6 +2468,23 @@ class StrataslamNode : public rclcpp::Node {
     res->success = static_cast<bool>(w);
     res->message = w ? dir : w.error().message;
     if (w) keyframes_at_last_save_ = slam_->keyframes().size();
+    // The jumps of the robot as published in map (ADR-0137): beside the map, for a scorer.
+    if (w) {
+      std::ofstream jumps(std::filesystem::path(dir) / "output_jumps.csv");
+      jumps << continuity_.csv();
+      if (!jumps)
+        RCLCPP_WARN(get_logger(), "save_map: could not write %s/output_jumps.csv", dir.c_str());
+    }
+    if (end_of_run) {
+      const auto c = continuity_.stats();
+      RCLCPP_INFO(
+          get_logger(),
+          "output continuity: the robot published in %s jumped by up to %.2f m (p99 %.3f m, "
+          "%.1f deg) on a floor and %.2f m (%.2f m vertical) at %zu floor change(s), over "
+          "%zu outputs",
+          cfg_.robot.map_frame.c_str(), c.max_m, c.p99_m, c.max_yaw_deg, c.floor_change_max_m,
+          c.floor_change_max_vertical_m, c.floor_changes, c.outputs);
+    }
     RCLCPP_INFO(
         get_logger(),
         "save_map: %s (%zu keyframes, %zu loop closures accepted, lidar scans received: %zu)",
@@ -2533,9 +2544,9 @@ class StrataslamNode : public rclcpp::Node {
   }
 
   /// Where the building's views place each floor: as the fusion did at the end of a bag (with a
-  /// viewer), and otherwise live, as the TF tree does (map_from_floor_).
+  /// viewer), and otherwise live, as the TF tree does (placement_).
   const std::map<int, gtsam::Pose3>& view_placement() const {
-    return fused_from_floor_.empty() ? map_from_floor_ : fused_from_floor_;
+    return fused_from_floor_.empty() ? placement_.map_from_floor() : fused_from_floor_;
   }
 
   /// A viewer listens to the building (its cloud, markers, top view or the robot).
@@ -2647,10 +2658,8 @@ class StrataslamNode : public rclcpp::Node {
   rclcpp::Subscription<strataslam_msgs::msg::Instance>::SharedPtr instance_sub_;
   bool refused_ = false;
   std::optional<bool> robot_odom_tf_;
-  std::map<int, gtsam::Pose3>
-      map_from_floor_;  ///< T_map_floor of every floor, fixed when it appears
-  std::map<int, gtsam::Pose3> corrected_floor_odom_;  ///< latest T_floor_odom (with the correction)
-  int placed_floor_ = 0;  ///< the latest floor with a placement: where a new floor is placed from
+  strataslam::LiveFloorPlacement placement_;  ///< `map -> floor_<k>` (ADR-0075)
+  strataslam::OutputContinuity continuity_;   ///< the published robot's jumps (ADR-0137)
   bool tf_mode_logged_ = false, odom_conflict_warned_ = false;
   size_t keyframes_at_last_save_ =
       0;  ///< keyframes of the pipeline when the map was last saved  ///< the robot publishes odom

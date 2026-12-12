@@ -4,6 +4,12 @@
 
 ### Added
 
+- How far the robot published in `map` jumps without moving (ADR-0137). A loop closure, a route driven again or a
+  floor reached again moves it at once; `odom` does not jump, but a planner in `map` sees it. The node logs the
+  largest jump on a floor and where the floor changed at the end of a run, and writes each jump of 0.05 m or 1 deg
+  and more to `output_jumps.csv` in the map. Every simulated scenario reports the same (`output_jump_max_m`,
+  `output_jump_p99_m`, `output_floor_change_jump_m`, ...), and `scripts/run_seeds.py` lists them, so that a change
+  that makes the published robot jump more shows on the seeds even when the map's error does not.
 - The whole building for any ROS viewer (ADR-0096). `/strataslam/map_cloud` (`PointCloud2`, latched) is every
   floor's cloud as one, in `map`, with the floor of each point (`floor`) and its floor's colour (`rgb`);
   `/strataslam/map_cloud_camera`, the same with the camera's colours (`fusion.colorize_cloud`). `/strataslam/transitions` (`strataslam_msgs/Transition`, latched) is one

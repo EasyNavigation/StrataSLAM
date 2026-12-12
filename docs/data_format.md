@@ -16,6 +16,8 @@ not finite, a quaternion that is not unit, a cloud, payload or edge of a keyfram
 ├── calibration.yaml     the calibration the run used (optional, ADR-0102): extrinsics (xyz, rpy_deg) and what was learned of the IMU
 ├── transitions.yaml     list of transition records
 ├── global_cloud.pcd     every floor cloud placed by its `placement`: the building as the live view showed it (ADR-0064)
+├── output_jumps.csv     stamp_ns,from_floor,to_floor,horizontal_m,vertical_m,yaw_deg (optional, written by the node,
+│                        ADR-0137): each jump of 0.05 m or 1 deg and more of the robot it published in `map`
 ├── floor_000/
 │   ├── metadata.yaml    floor_id, gravity, ground_normal, reference_pressure_pa, sensors,
 │   │                    sessions, alignment_residual_rad, altitude_m, cloud_frame, placement,

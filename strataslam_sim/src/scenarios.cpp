@@ -542,6 +542,21 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
   const auto save_every = static_cast<int64_t>(spec.save_every_s * 1e9);
   std::optional<int64_t> last_save;
   size_t saves = 0;
+  // The robot as the node publishes it after each frame (ADR-0137): the floor it is drawn on is the
+  // robot's, or the last one it stood on while a transition is open.
+  strataslam::LiveFloorPlacement placement;
+  strataslam::OutputContinuity continuity;
+  int output_floor = 0;
+  const auto output = [&](int64_t stamp) {
+    const auto pose = slam.current_pose_odom();
+    const auto st = slam.floor_status();
+    if (const auto fo = slam.floor_from_odom()) {
+      const int cur = std::max(0, st.floor < 0 ? output_floor : static_cast<int>(st.floor));
+      placement.update(cur, *fo, [&] { return slam.floor_anchor_from_odom(); });
+      if (pose) continuity.add(stamp, cur, placement.map_from_odom(cur), *pose);
+    }
+    if (st.floor >= 0) output_floor = st.floor;
+  };
   for (const auto& ev : sim.events()) {
     if (save_every > 0) {
       if (!last_save) last_save = ev.stamp;
@@ -563,14 +578,17 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
         break;
       case T::Rgbd:
         slam.add_rgbd(sim.rgbd(ev.index));
+        output(ev.stamp);
         break;
       case T::Lidar:
         slam.add_lidar(sim.lidar(ev.index));
+        output(ev.stamp);
         break;
     }
   }
   ScenarioResult r;
   r.saves = saves;
+  r.output = continuity.stats();
   // A simulated run has no profile file: profile.yaml says where its configuration comes from
   // (audit A6-04: it was empty).
   r.map = slam.finalize(
@@ -1004,7 +1022,12 @@ void assess(const ScenarioSpec& spec, const Simulator& sim, ScenarioResult& r) {
                      {"placement_err_m", m.placement.worst_translation},
                      {"placement_rot_deg", m.placement.worst_rotation_deg},
                      {"placement_height_err_m", m.placement.worst_height},
-                     {"true_levels", double(m.true_levels)}};
+                     {"true_levels", double(m.true_levels)},
+                     {"output_jump_max_m", r.output.max_m},
+                     {"output_jump_p99_m", r.output.p99_m},
+                     {"output_jump_max_yaw_deg", r.output.max_yaw_deg},
+                     {"output_floor_change_jump_m", r.output.floor_change_max_m},
+                     {"output_floor_change_jump_vertical_m", r.output.floor_change_max_vertical_m}};
   apply_acceptance_criteria(spec, sim, m, r);
 }
 

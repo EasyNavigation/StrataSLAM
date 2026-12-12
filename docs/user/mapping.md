@@ -87,6 +87,12 @@ and nothing starts.
   shows it as "No transform from [floor_0]": view it with the fixed frame `floor_0` (a second view or window), or in
   the viewer (`viewer:=true`), which draws it on its own. To let StrataSLAM localize the navigation instead, stop the
   other localizer and keep `publish_tf: true`.
+  **Jumps in `map`.** `odom` does not jump with the corrections, but the robot in `map` does: a loop closure, a
+  route driven again or a floor reached again (which keeps where it was placed) moves it at once by what was
+  corrected. A controller that works in `odom` does not see it; a planner or a costmap in `map` does. At the end of
+  a run the log says how far (`output continuity: ...`: the largest jump on a floor, its 99th percentile, and the
+  largest where the floor changed), and the saved map lists each jump of 0.05 m or 1 deg and more in
+  `output_jumps.csv` (ADR-0137).
 - **Viewers.** Best effort and latest
   message only: `/strataslam/scan` (the current LiDAR scan), `/strataslam/depth_cloud` (the current depth image as
   points) and `/strataslam/camera_view` (the image with its keypoints coloured by use). The camera view also goes

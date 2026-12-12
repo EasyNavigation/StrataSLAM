@@ -192,6 +192,25 @@ TEST(Scenario, TheSavedBuildingIsContinuousAcrossTheStairs) {
   EXPECT_GE(checked, 1u);
 }
 
+TEST(Scenario, TheRobotPublishedInTheMapIsMeasuredAtEveryFloorChange) {
+  // ADR-0137: after each frame, the robot as the node publishes it in map (map -> floor_<k> -> odom
+  // -> base); its jumps without moving are reported, those where the floor changed apart.
+  const ScenarioResult r = run_scenario(make_scenario("S03"));
+  size_t changes = 0;
+  for (const auto& t : r.transitions) changes += t.from != t.to;
+  ASSERT_GE(changes, 1u);
+  EXPECT_GT(r.output.outputs, 100u);
+  EXPECT_GE(r.output.floor_changes, 1u);
+  EXPECT_LE(r.output.floor_changes, changes);
+  EXPECT_GE(r.output.max_m, r.output.p99_m);
+  for (const char* key : {"output_jump_max_m", "output_jump_p99_m", "output_jump_max_yaw_deg",
+                          "output_floor_change_jump_m", "output_floor_change_jump_vertical_m"}) {
+    bool found = false;
+    for (const auto& [k, v] : r.report.values) found = found || k == key;
+    EXPECT_TRUE(found) << key;
+  }
+}
+
 TEST(Scenario, ARideTheOdometryDidNotSeeIsCountedOnce) {
   // An elevator whose height a sensor measured (barometer, IMU), the tracking lost in the cabin:
   // the transition's keyframe after the ride stands, in the saved building, as high over the one
