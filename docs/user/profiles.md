@@ -107,6 +107,11 @@ Rules (validated before anything starts, all errors reported at once as `config 
   prior) away, the node looks for the place on the level near it and, if the LiDAR or the camera finds it there at
   the same height, the arrival is that level (ADR-0073); otherwise a new level, which `strataslam fuse --same-level`
   can still join.
+- Without `floor_height_prior` the landing half-way up a storey's stairs is as high as `min_vertical_change`: a
+  climb walked to that height is a level once the robot walks `plateau_travel_m` (10 m) on it, or leaves it the
+  other way (back down after a short corridor), not while it waits there (ADR-0136). A robot that stops at the top
+  of the stairs keeps its transition open until it moves on; the end of the run closes it. A ride by elevator is a
+  level when it settles, as before. With a prior this does not apply: half a storey is no whole number of floors.
 - `fusion.colorize_cloud` gives the map the camera's colours: a LiDAR's points take the colour of the pixel they
   project to in the image taken with the scan, a camera's depth points the colour of their own pixel (ADR-0068).
   When the map is saved, a LiDAR's points that image did not see are coloured from the images of the keyframes

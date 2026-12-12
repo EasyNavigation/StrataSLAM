@@ -280,6 +280,16 @@ struct Walk {
     stand(6);
     walk_to(kFootB);
   }
+  /// Up and down room B, some 16 m: without a prior a floor reached by a climb walked is walked on
+  /// before its transition ends (ADR-0136).
+  void about_room_b() {
+    walk_to(kRoomB + 7);
+    turn_round();
+    walk_to(kRoomB + 2);
+    turn_round();
+    walk_to(kRoomB + 6);
+    stand(8);
+  }
 };
 
 }  // namespace
@@ -287,8 +297,7 @@ struct Walk {
 TEST(FloorRevisit, AFloorReachedAgainByLongerStairsIsPutBackOnItByThePlace) {
   Walk w;
   w.to_the_foot_of_ramp_b();
-  w.walk_to(kRoomB + 3);
-  w.stand(8);
+  w.about_room_b();
   ASSERT_EQ(w.slam->transitions().size(), 2u);
   EXPECT_EQ(w.slam->transitions()[0].to, 1);
   EXPECT_NEAR(*w.slam->transitions()[0].delta_z, 3.0, 0.3);
@@ -324,8 +333,7 @@ TEST(FloorRevisit, AtTheEndOfTheRunTheOpenTransitionReachesTheFloorItsPlaceIsOn)
 TEST(FloorRevisit, ANewLevelNearAFloorStaysWhenItsPlaceIsAnother) {
   Walk w(/*same_room=*/false);
   w.to_the_foot_of_ramp_b();
-  w.walk_to(kRoomB + 3);
-  w.stand(8);
+  w.about_room_b();
   ASSERT_EQ(w.slam->transitions().size(), 2u);
   EXPECT_TRUE(w.messages->said("from floor 0: not seen as the same place"));
   EXPECT_FALSE(w.messages->said("reached again"));

@@ -567,11 +567,12 @@ TEST(FloorManager, AFloorReachedAgainByOtherStairsIsFlaggedNearItAndCanBeRevised
   Rig r(c);
   r.stand(3);
   r.climb(3.0, 9.0, true);
+  r.walk(15.0);  // walked on: a floor (ADR-0136; the plateau starts some 2 m on)
   r.stand(10);
   ASSERT_EQ(r.mgr.floor(), 1);
   EXPECT_EQ(r.events.back().near_level, -1) << "a storey above: never the same level";
-  r.walk(10.0);
   r.climb(-3.7, 9.0, true);
+  r.walk(15.0);
   r.stand(10);
   ASSERT_EQ(r.mgr.floor(), 2);
   EXPECT_EQ(r.events.back().near_level, 0);
@@ -581,6 +582,7 @@ TEST(FloorManager, AFloorReachedAgainByOtherStairsIsFlaggedNearItAndCanBeRevised
   EXPECT_EQ(r.mgr.num_floors(), 2u);
   r.walk(10.0);
   r.climb(3.0, 9.0, true);
+  r.walk(15.0);
   r.stand(10);
   EXPECT_EQ(r.mgr.floor(), 1);
   EXPECT_EQ(r.mgr.num_floors(), 2u);
@@ -705,8 +707,69 @@ TEST(FloorManager, WithoutAPriorTheMinimumVerticalChangeDecides) {
   r.stand(2);
   r.climb(3.4, 9.0, true);
   r.stand(8);  // settle time is longer without a prior
+  EXPECT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 0) << "standing still, it may be a landing";
+  r.walk(12);  // walked on: a floor (ADR-0136)
+  r.stand(6);
   ASSERT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 1);
   EXPECT_EQ(r.mgr.floor(), 1);
+}
+
+// Without a prior, the landing half-way up the stairs of a storey of 3.0-4.0 m is 1.5-2.0 m up, a
+// level's height: a wait of 10 s on it opened a level there and the storey was mapped as two
+// (audit MULTI-13). Waits of 10, 20 and 60 s: one floor change of a whole storey (ADR-0136).
+TEST(FloorManager, WithoutAPriorAWaitOnTheLandingIsNoFloor) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  for (const double storey : {3.0, 3.4, 4.0})
+    for (const double wait : {10.0, 20.0, 60.0}) {
+      SCOPED_TRACE(::testing::Message() << "storey " << storey << " m, wait " << wait << " s");
+      Rig r(c);
+      r.stand(3);
+      r.walk(2);
+      r.climb(0.5 * storey, 0.5 * storey / 0.6, /*stepped=*/true);
+      r.walk(1);
+      r.stand(wait);
+      EXPECT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 0) << "closed on the landing";
+      r.climb(0.5 * storey, 0.5 * storey / 0.6, /*stepped=*/true);
+      r.walk(12);
+      r.stand(6);
+      ASSERT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 1);
+      EXPECT_EQ(r.ended()->to, 1);
+      EXPECT_NEAR(r.ended()->delta_z, storey, 0.2);
+      EXPECT_EQ(r.mgr.num_floors(), 2u);
+    }
+}
+
+// Without a prior, a level reached by stairs and left the other way after a corridor shorter than
+// plateau_travel_m, down other stairs, was a level: a landing lies between two flights the same
+// way. Closed where it was, at its height, and the way down is a transition of its own (ADR-0136).
+// Up from a basement and back down too.
+TEST(FloorManager, WithoutAPriorAPlateauLeftTheOtherWayIsALevel) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  for (const double sign : {1.0, -1.0}) {
+    SCOPED_TRACE(sign > 0 ? "up and down" : "down and up");
+    Rig r(c);
+    r.stand(3);
+    r.walk(2);
+    r.climb(sign * 3.0, 9.0, /*stepped=*/true);
+    r.walk(6);  // shorter than plateau_travel_m
+    EXPECT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 0);
+    r.climb(-sign * 3.0, 9.0, /*stepped=*/true);
+    r.walk(12);
+    r.stand(6);
+    std::vector<FloorEvent> ends;
+    for (const auto& e : r.events)
+      if (e.kind == FloorEvent::Kind::TransitionEnded) ends.push_back(e);
+    ASSERT_EQ(ends.size(), 2u);
+    EXPECT_EQ(ends[0].to, 1);
+    EXPECT_NEAR(ends[0].delta_z, sign * 3.0, 0.2) << "at the plateau's height, not the way down's";
+    EXPECT_NEAR(r.mgr.level_altitude(1) - r.mgr.level_altitude(0), sign * 3.0, 0.2);
+    EXPECT_EQ(ends[1].from, 1);
+    EXPECT_EQ(ends[1].to, 0);
+    EXPECT_EQ(r.mgr.floor(), 0);
+    EXPECT_EQ(r.mgr.num_floors(), 2u);
+  }
 }
 
 // The run ends on the stairs, before the height settles: `finish` decides the transition now (audit
@@ -810,7 +873,7 @@ TEST(FloorManager, WithoutAHeightPriorTheMinimumVerticalChangeDecides) {
     r.stand(3);
     r.walk(2);
     r.climb(2.0, 6.0, /*stepped=*/true);
-    r.walk(3);
+    r.walk(12);  // walked on: a floor (ADR-0136)
     r.stand(8);
     EXPECT_EQ(r.mgr.floor(), 1);
     EXPECT_NEAR(r.mgr.level_altitude(1), 2.0, 0.15);
@@ -1234,7 +1297,7 @@ TEST(FloorManager, BackDownTheStairsFromALevelTheImuMeasuredIsTheLevelItLeft) {
   ASSERT_EQ(r.mgr.floor(), 1);
   r.walk(3);
   r.climb(-15.7, 40.0, /*stepped=*/true);  // the stairs, all the way down
-  r.walk(3);
+  r.walk(12);                              // walked on: a floor (ADR-0136)
   r.stand(8);
   EXPECT_EQ(r.mgr.floor(), 0);
   EXPECT_EQ(r.mgr.num_floors(), 2u);

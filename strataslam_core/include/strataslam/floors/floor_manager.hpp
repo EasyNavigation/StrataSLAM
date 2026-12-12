@@ -20,7 +20,10 @@ enum class FloorState { OnFloor, InTransition, Lost };
 /// Thresholds of the floor manager. All have documented defaults and are overridable.
 struct FloorManagerConfig {
   std::optional<double> floor_height_prior = 3.0;  ///< m
-  double min_vertical_change = 1.5;                ///< m, used when there is no prior
+  /// m, used when there is no prior. A stair's landing is as high: a climb walked to that height
+  /// is a level once the robot walks plateau_travel_m on it or leaves it the other way, not when it
+  /// waits there (ADR-0136).
+  double min_vertical_change = 1.5;
   double level_tolerance_factor = 0.4;  ///< a level matches within this x prior (or x min change)
   double depart_dz = 0.30;              ///< m of odometry height change that opens a transition
   double baro_depart = 0.50;            ///< m of barometric height change that opens a transition
@@ -121,6 +124,10 @@ struct FloorEvent {
   bool height_lost = false;
   /// Its last jump: the samples from there on are on the floor it is unknown (0: none).
   Timestamp height_lost_at = 0;
+  /// TransitionEnded at a plateau the climb left the other way (ADR-0136): the last sample on it.
+  /// What was mapped until then is on the floor reached; the way back opens its own transition at
+  /// the next sample, before a keyframe can be taken on that floor (0: an ordinary end).
+  Timestamp arrival_until = 0;
 };
 
 /// State machine OnFloor / InTransition(type) / Lost. Pure logic over scalar signals, so it is
@@ -200,9 +207,12 @@ class FloorManager {
     /// `progress_alt`): max_transition_s counts from the latest of them and t0.
     Timestamp settled_at = 0, progress_at = 0;
     double progress_alt = 0;
-    Timestamp plateau_since = 0;    ///< start of the current plateau (no climb, height kept)
-    double plateau_h0 = 0;          ///< s_h at that moment
-    double plateau_alt = 0;         ///< altitude at that moment
+    Timestamp plateau_since = 0;  ///< start of the current plateau (no climb, height kept)
+    double plateau_h0 = 0;        ///< s_h at that moment
+    double plateau_alt = 0;       ///< altitude at that moment
+    /// The barometric height at that moment.
+    std::optional<double> plateau_baro;
+    Timestamp plateau_last = 0;     ///< the last sample on it
     std::optional<double> ground0;  ///< the floor seen under a hand-held rig before it opened
     bool unobserved = false;        ///< opened by baro/IMU while the odometry stayed put
     double odom_drift = 0;          ///< m, the odometry's height taken out for the barometer's
@@ -241,7 +251,12 @@ class FloorManager {
   bool valid_level_change(double dz) const;
   FloorEvent close_transition(const FloorSample& s, bool plateau = false);
   /// The decision of a settled (or forced) transition; nothing when it must keep waiting.
-  FloorEvent decide_transition(const FloorSample& s, bool forced);
+  /// `left_plateau`: decided at the plateau the climb has just left the other way (ADR-0136).
+  FloorEvent decide_transition(const FloorSample& s, bool forced, bool left_plateau = false);
+  /// Without a prior, a climb walked (not a ride, nor an aerial platform's flight) whose height is
+  /// a level's may still be a stair's landing (ADR-0136). `dz_odom`: the odometry's part of `dz`,
+  /// at least elevator_static_ratio of it when walked.
+  bool landing_possible(double dz, double dz_odom) const;
   /// The transition ends on the floor it left, the floor's reference at the current height.
   FloorEvent end_on_floor(const FloorSample& s, double dz);
   /// An IMU ride that was none: the transition goes back to the odometry.

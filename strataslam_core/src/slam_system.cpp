@@ -1410,6 +1410,48 @@ struct SlamSystem::Impl {
     transit_kfs.clear();
   }
 
+  /// A transition closed at a plateau the robot left the other way (ADR-0136): the way back opens
+  /// its own transition at the next sample, before a keyframe can be taken on the floor reached,
+  /// and the transition was never recorded (its keyframes stayed in transit). The last keyframe of
+  /// the climb taken on the plateau, by `until`, is that floor's first: the climb before it is
+  /// placed as a transition's keyframes are, those taken after it stay for the way back.
+  void arrive_on_plateau(Timestamp until) {
+    std::vector<KeyframeId> after;
+    while (!transit_kfs.empty() && backend.keyframe(transit_kfs.back()).stamp > until) {
+      after.insert(after.begin(), transit_kfs.back());
+      transit_kfs.pop_back();
+    }
+    const auto keep_in_transit = [&] {
+      transit_kfs.insert(transit_kfs.end(), after.begin(), after.end());
+    };
+    if (transit_kfs.empty() || !open_tr.active) {
+      keep_in_transit();
+      return;
+    }
+    const KeyframeId id = transit_kfs.back();
+    KeyframeInput first = backend.keyframe(id);
+    first.floor = open_tr.to;
+    std::optional<KeyframeId> link = bridge_from;
+    if (!link && last_kf_in_graph.count(first.floor)) link = last_kf_in_graph[first.floor];
+    if (open_tr.on_level) level_arrival(first);
+    if (const auto r = backend.promote_to_floor({id}, first.floor, link); !r) {
+      log->log(LogLevel::Error, r.error().message);
+      keep_in_transit();
+      return;
+    }
+    transit_kfs.pop_back();
+    for (auto& k : kfs)
+      if (k.id == id) k.floor = first.floor;
+    if (!level_kf.count(first.floor)) level_kf[first.floor] = id;
+    register_place(id);
+    last_kf_on_floor[first.floor] = id;
+    last_kf_in_graph[first.floor] = id;
+    bridge_from.reset();
+    finish_open_transition(first);
+    place_transit_keyframes(first);
+    transit_kfs = after;
+  }
+
   void finish_open_transition(const KeyframeInput& first_on_new_floor) {
     if (!open_tr.active || first_on_new_floor.floor != open_tr.to) return;
     TransitionRecord t;
@@ -2498,6 +2540,9 @@ struct SlamSystem::Impl {
       ++session;
       backend.start_session(session, 0.0);  // restarted where it was: not blind
     }
+    if (ev.arrival_until != 0 && ev.continuous_tracking && !ev.needs_frontend_reset &&
+        !pending.active)
+      arrive_on_plateau(ev.arrival_until);
     if (pending.active && pending.in_transition && ev.continuous_tracking && ev.from != ev.to) {
       // Lost and restarted in the middle of this climb: its keyframes are the rest of the climb, so
       // they are transit keyframes, placed by height when the first keyframe of the new floor

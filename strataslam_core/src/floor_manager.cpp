@@ -840,12 +840,42 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
       acc_.unobserved ||
       (acc_.plateau_since != 0 && std::abs(altitude_ - acc_.plateau_alt) > cfg_.depart_dz);
   if (off_plateau) {
+    // Without a prior, a plateau a level's height up is a level or a stair's landing, and a landing
+    // lies between two flights the same way (ADR-0136): left the other way, back down after a
+    // short corridor or up from a basement's, it was a level. Closed there, at its height and
+    // barometer; the way back opens its own transition from it at the next sample. It had to have
+    // been kept settle_s: the plateau starts some 2 s after the last step (the slope windows), and
+    // a turn on a landing is over by then. Not the 2.5 x of a close without a prior: a corridor of
+    // 6 m walked at 1 m/s and its level were lost, the whole excursion no floor change. Up to a
+    // landing, a wait there and back down is a level, as it was before.
+    if (acc_.plateau_since != 0 && !acc_.unobserved && s.tracking_ok) {
+      const double climb = acc_.plateau_alt - acc_.alt0;
+      const double away = altitude_ - acc_.plateau_alt;
+      if (away * climb < 0 && valid_level_change(climb) && landing_possible(climb, climb) &&
+          (s.stamp - acc_.plateau_since) * 1e-9 >= cfg_.settle_s) {
+        if (debug_channel("FLOORS"))
+          log_->log(LogLevel::Debug,
+                    strprintf("plateau left the other way: %.2f m up from the start, %.2f m away",
+                              climb, away));
+        FloorSample at = s;
+        if (acc_.had_baro) at.baro_height = acc_.plateau_baro;
+        altitude_ = acc_.plateau_alt;
+        ev = decide_transition(at, false, /*left_plateau=*/true);
+        altitude_ += away;
+        if (ev.kind != FloorEvent::Kind::None) {
+          if (ev.from != ev.to) ev.arrival_until = acc_.plateau_last;
+          return ev;
+        }
+      }
+    }
     acc_.plateau_since = 0;
   } else if (acc_.plateau_since == 0 && calm) {
     acc_.plateau_since = s.stamp;
     acc_.plateau_h0 = acc_.s_h;
     acc_.plateau_alt = altitude_;
+    acc_.plateau_baro = s.baro_height;
   }
+  if (acc_.plateau_since != 0) acc_.plateau_last = s.stamp;
   // A ride the IMU measures ends when the cabin stops: braked and the acceleration calm. Closed
   // there, with the height integrated up to there (the zero-velocity update at that end removes a
   // constant bias exactly): the odometry's calm comes much later on a person who walks out of the
@@ -1033,7 +1063,16 @@ constexpr double kBaroAgreeM = 1.5;
 constexpr double kBaroAgreeShare = 0.25;
 }  // namespace
 
-FloorEvent FloorManager::decide_transition(const FloorSample& s, bool forced) {
+bool FloorManager::landing_possible(double dz, double dz_odom) const {
+  // A ride the barometer measured in a transition the odometry opened (its drift, a ramp's foot)
+  // is no climb walked: the odometry followed under half of it, as close_transition tells an
+  // elevator.
+  return !cfg_.floor_height_prior && !cfg_.aerial_platform && !acc_.unobserved &&
+         std::abs(dz_odom) >= cfg_.elevator_static_ratio * std::abs(dz) &&
+         acc_.s_h >= cfg_.aerial_max_horizontal * std::max(std::abs(dz), 0.1);
+}
+
+FloorEvent FloorManager::decide_transition(const FloorSample& s, bool forced, bool left_plateau) {
   FloorEvent ev;
   const double dz_odom = altitude_ - acc_.alt0;
   const double dz_baro = (acc_.had_baro && s.baro_height) ? (*s.baro_height - acc_.baro0) : 0.0;
@@ -1074,7 +1113,16 @@ FloorEvent FloorManager::decide_transition(const FloorSample& s, bool forced) {
     if (back.height_lost) back.height_lost_at = acc_.last_jump;
     return back;
   }
-  if (valid_level_change(dz) || forced) return close_transition(s);
+  // Without a prior, any height from min_vertical_change up is a level, and the landing half-way up
+  // the stairs of a storey of 3.0-4.0 m is that high: a wait of 10 s on it opened a level there
+  // (audit MULTI-13). A climb walked is a level once it is walked on at its height, as a floor is
+  // and a landing is not, or left the other way (update_in_transition); a ride, where the robot
+  // stands in the cabin, is one when it settles (ADR-0136).
+  const bool walked_on =
+      acc_.plateau_since != 0 && acc_.s_h - acc_.plateau_h0 >= cfg_.plateau_travel_m;
+  if (forced || (valid_level_change(dz) &&
+                 (!landing_possible(dz, altitude_ - acc_.alt0) || walked_on || left_plateau)))
+    return close_transition(s);
   // A plateau lived on (a stair landing lasts a few seconds, a floor is walked on) is a level from
   // plateau_min_change up; below it, the floor left. A hand-held rig picked up slowly while its
   // bearer walked off, which no lift detection saw, kept its transition open for the walk and the

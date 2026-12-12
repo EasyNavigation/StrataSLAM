@@ -56,6 +56,10 @@
 
 ### Fixed
 
+- Without `floor_height_prior`, a wait of 10 s on the landing half-way up a storey's stairs opened a level there,
+  and the storey was mapped as two (ADR-0136). A climb walked to a level's height is a level once the robot walks
+  `plateau_travel_m` (10 m) on it or leaves it the other way (back down after a short corridor); the end of the
+  run closes it too. A ride by elevator is decided as before. With a prior nothing changes.
 - A route driven again added LiDAR keyframes as the first time, so the memory and the loop search grew with the time
   driven (ADR-0135). Where a keyframe of the map already stands and the scan registers on it, none is added: the chain
   goes on from that keyframe, and the scan is saved in the floor's new `revisits.csv`, so the trajectory stays whole.

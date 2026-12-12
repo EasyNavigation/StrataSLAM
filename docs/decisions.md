@@ -3405,3 +3405,53 @@ anchor (the robot drawn within 2 cm of the truth). `MapIo.TheRouteDrivenAgainIsS
 `test_the_trajectory_has_the_route_driven_again` and the map validation cases (an unknown anchor, a quaternion that
 is not unit). `FloorRevisit.ALossWhileAnchoredStartsFromWhereTheRobotWas`: a loss on a route walked again first adds
 the keyframe not added, where the robot was (before, the loss started from the anchor, the first pass's).
+
+## ADR-0136 · Without a prior, a climb walked is a level once it is walked on or left the other way
+
+Without a floor height prior, a change of `min_vertical_change` (1.5 m) or more that settles is a level. The landing
+half-way up the stairs of a storey of 3.0-4.0 m is 1.5-2.0 m up: a wait of 10 s on it opened a level there, and the
+storey was mapped as two (audit 2026-12-08, MULTI-13, a probe of the manager: waits of 3 and 6 s were right, 10 s
+gave three levels for two). Five of the seven profiles have no prior. Raising `min_vertical_change` does not help:
+storeys of 4 m have landings at 2 m. A first rule (a climb walked is a level only once `plateau_travel_m` is walked
+on it) broke seven tests: up the stairs, along a corridor shorter than that and down other stairs, the upper level
+never closed and the whole excursion was no floor change.
+
+**Decision.** Without a prior, a climb walked (not a ride, where the robot stands in the cabin and the odometry
+follows under half of the height, nor an aerial platform's vertical flight) whose height is a level's is decided by
+what follows it, as a landing lies between two flights the same way:
+- walked on for `plateau_travel_m` (10 m) at its height: a level;
+- left the other way (back down after a short corridor, up from a basement's): a level, closed at the plateau's
+  height and barometer, once the plateau has been kept `settle_s` (2 s; it starts some 2 s after the last step).
+  The way back opens a transition of its own at the next sample, before a keyframe can be taken on the floor
+  reached: the last keyframe taken on the plateau becomes that floor's first (`FloorEvent::arrival_until`), the
+  climb before it is placed as a transition's keyframes are, and those after it go with the way back;
+- left the same way: a landing, and the transition goes on;
+- forced (`max_transition_s`, the end of the run): decided as before.
+A ride is a level when it settles, as before; with a prior nothing changes (half a storey is no whole number of
+floors).
+
+**Consequences.** A climb without a prior ends some 10 m after the top of the stairs, or where the robot turns back,
+instead of 5 s after it settles: the keyframes taken meanwhile are transit keyframes until then, and go to the floor
+reached. A robot that stops at the top keeps the transition open until it moves on or the run ends. Up to a landing,
+a wait there and back down the same stairs is a level, as it was before this rule. A ride the barometer measured
+inside a transition the odometry's drift had opened was first taken for a climb walked
+(`ElevatorRide.AFloorReachedAgainTakesItsLevelNotTheOdometrysDrift`): the odometry's share of the height tells them
+apart, as `close_transition` tells an elevator.
+
+**Results.** The simulated scenarios have a prior: seeds 1001-1020 of every scenario are as before (297/320). On the
+Summit recordings, whose profile has no prior, E1-E4 and R2 (and their fused maps) are as before, and so are the
+six rides of NUFR-M3F ISEC with the VN-100. R1, up the ramp, goes through the building's outdoor mezzanine, more
+than 10 m of it, before the last climb to P2: before, the level closed 5 s after the ramp's top, and the last
+0.52 m fell within the level tolerance, so the mezzanine and P2's floor were one floor. Now the mezzanine is a
+level, closed once walked on, and P2 another, 0.60 m above it by the odometry (fused: +3.16 and +4.20 m, P2 being
+3.92 m). The campaign's score counts P1 and P2 only (the mezzanine's height was never measured), and reads three
+levels for two. Closing a level walked on at its plateau's start instead gave the same fused map.
+
+**Tests.** `FloorManager.WithoutAPriorAWaitOnTheLandingIsNoFloor` (storeys of 3.0, 3.4 and 4.0 m, waits of 10, 20
+and 60 s on the landing: one floor change of a whole storey; failed before),
+`FloorManager.WithoutAPriorAPlateauLeftTheOtherWayIsALevel` (up 3 m, a 6 m corridor, down again, and the same from a
+basement: two transitions, the first at the plateau's height),
+`FloorManager.WithoutAPriorTheMinimumVerticalChangeDecides` (no level while standing at the top).
+`FloorRevisit.ANewLevelNearAFloorStaysWhenItsPlaceIsAnother` covers the arrival on the plateau's keyframe (one
+transition recorded instead of two without it). Tests whose robot stood still at the top now walk on before the
+floor is checked.
