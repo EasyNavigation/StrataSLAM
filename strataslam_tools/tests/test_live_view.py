@@ -517,3 +517,32 @@ def test_a_saved_map_shows_its_fused_building_in_a_tab_of_its_own(tmp_path: Path
     assert any("Fused building" in text for text, _ in events)
     # The real layout takes the tab (Rerun builds it without complaint).
     live_view.LiveView._send_blueprint(view, camera=False)
+
+
+def test_the_imu_is_plotted_as_means_over_each_window(tmp_path: Path) -> None:
+    """An IMU sample by sample (here 200 Hz) is drawn as its means over 1 / IMU_PLOT_HZ: each axis of the angular
+    velocity and of the acceleration a line. Its plots join the layout with the first sample."""
+    require_module("rerun", "pip install rerun-sdk, the optional extra `viewer`")
+    view = live_view.LiveView(save=tmp_path / "run.rrd")
+    sent: list[bool] = []
+    view._send_blueprint = lambda camera: sent.append(view._imu)  # type: ignore[method-assign]
+    logged: list[tuple[str, float]] = []
+    view._scalar = lambda path, value: logged.append((path, value))  # type: ignore[method-assign]
+    for i in range(21):  # 0.1 s: two windows of 0.05 s closed, the last sample opens a third
+        t = 100.0 + i / 200.0
+        view.imu(t, (float(i), 0.0, -1.0), (0.0, 2.0 * i, 9.8))
+    assert sent == [True]  # once, with the first sample
+    gyro_x = [v for path, v in logged if path == "imu/gyro/x"]
+    accel_y = [v for path, v in logged if path == "imu/accel/y"]
+    assert gyro_x == pytest.approx([4.5, 14.5])  # means of samples 0-9 and 10-19
+    assert accel_y == pytest.approx([9.0, 29.0])
+    assert {path for path, _ in logged} == {f"imu/{k}/{a}" for k in ("gyro", "accel") for a in "xyz"}
+
+
+def test_the_layout_with_the_imu_and_the_camera_is_accepted(tmp_path: Path) -> None:
+    """The real layout with every view (Rerun builds it without complaint): the plots over the whole run, the time
+    panel folded."""
+    require_module("rerun", "pip install rerun-sdk, the optional extra `viewer`")
+    view = live_view.LiveView(save=tmp_path / "run.rrd")
+    view._imu = True
+    live_view.LiveView._send_blueprint(view, camera=True)

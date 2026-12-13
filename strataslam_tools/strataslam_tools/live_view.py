@@ -31,6 +31,11 @@ LOST_COLOUR = (160, 160, 160)
 LOST = -2
 # The robot and its path must stand out on clouds of any floor colour.
 ROBOT_COLOUR = (255, 215, 0)
+# The IMU's angular velocity and acceleration, each axis a line (x red, y green, z blue, as the axes are drawn), in
+# the IMU's own frame as it sends them. Averaged over 1 / IMU_PLOT_HZ: a 200-400 Hz IMU drawn sample by sample filled
+# the recording and the plot with vibration.
+IMU_AXIS_COLOURS = ((230, 60, 60), (60, 180, 75), (60, 120, 230))
+IMU_PLOT_HZ = 20.0
 PATH_COLOUR = (245, 245, 245)
 SENSOR_COLOUR = (255, 64, 255)  # what the sensors see right now (and the barometer in the level line)
 # Keypoints of the camera view by what the tracking did with them (`use` of strataslam_msgs/CameraView).
@@ -195,6 +200,8 @@ class LiveView:
         elif spawn:
             rr.spawn()
         self._camera = False
+        self._imu = False  # the IMU plots appear with its first sample
+        self._imu_window: tuple[float, NDArray[np.float64], int] | None = None  # start, sum of (gyro, accel), count
         # The fused building of the saved map (points, colours), in a 3D tab of its own once the map is saved.
         self._fused: tuple[NDArray[np.float32], NDArray[np.uint8]] | None = None
         self._floor_clouds: dict[int, NDArray[np.float32]] = {}  # latest cloud of each floor (sent again on reopen)
@@ -285,25 +292,37 @@ class LiveView:
             # odometry left it, one tab behind to compare (Rerun 0.22 cannot hide the floors under `world` for it).
             live = rrb.Tabs(rrb.Spatial3DView(origin="/fused", name="Fused building (strataslam fuse)"), live,
                             active_tab=0)
+        # The plots from the start of the run up to the time shown, fitted to the data as it comes (by default a
+        # plot followed the time panel's range, a few seconds around the cursor).
+        whole_run = rrb.TimeAxis(link=rrb.components.LinkAxis.Independent,
+                                 view_range=self.rr.TimeRange(start=rrb.TimeRangeBoundary.infinite(),
+                                                              end=rrb.TimeRangeBoundary.cursor_relative()))
+        side: list[Any] = [rrb.Spatial2DView(origin="/topdown", name="Top view"),
+                           rrb.TimeSeriesView(origin="/levels", name="Level line (z over time)", axis_x=whole_run,
+                                              plot_legend=rrb.PlotLegend(corner=rrb.Corner2D.LeftBottom))]
+        if self._imu:
+            side += [rrb.TimeSeriesView(origin="/imu/gyro", name="IMU angular velocity (rad/s)", axis_x=whole_run,
+                                        plot_legend=rrb.PlotLegend(corner=rrb.Corner2D.LeftBottom)),
+                     rrb.TimeSeriesView(origin="/imu/accel", name="IMU acceleration (m/s²)", axis_x=whole_run,
+                                        plot_legend=rrb.PlotLegend(corner=rrb.Corner2D.LeftBottom))]
         self.rr.send_blueprint(rrb.Blueprint(
             rrb.Vertical(
                 rrb.Horizontal(
                     live,
-                    rrb.Vertical(
-                        rrb.Spatial2DView(origin="/topdown", name="Top view"),
-                        rrb.TimeSeriesView(origin="/levels", name="Level line (z over time)",
-                                           plot_legend=rrb.PlotLegend(corner=rrb.Corner2D.LeftBottom)),
-                    ),
+                    rrb.Vertical(*side, row_shares=[3, 2, 2, 2] if self._imu else [3, 2]),
                     column_shares=[3, 2],
                 ),
                 bottom,
-                row_shares=[3, 2] if camera else [4, 1],
+                # The log and the camera's images in a short row: the room goes to the 3D view.
+                row_shares=[5, 2] if camera else [6, 1],
             ),
             # Left panel open: its entity tree has an eye per item to show or hide it (all floor clouds at
             # once with `floors`, or one floor, the path, the robot); the selection panel stays closed.
             rrb.BlueprintPanel(state="expanded"),
             rrb.SelectionPanel(state="collapsed"),
-            rrb.TimePanel(state="expanded"),  # the streams show when each floor, transition and log line happened
+            # The time panel folded to its play bar: its streams (when each floor, transition and log line happened)
+            # unfold from it.
+            rrb.TimePanel(state="collapsed"),
         ))
 
     # ---- time and plots ----
@@ -779,6 +798,29 @@ class LiveView:
                                                radii=self._radius(KEYPOINT_RADIUS), draw_order=DRAW_ROBOT), static=True)
         if depth is not None:
             rr.log("depth/image", rr.DepthImage(depth, meter=1.0, colormap="turbo"), static=True)
+
+    def imu(self, t: float, gyro: tuple[float, float, float], accel: tuple[float, float, float]) -> None:
+        """An IMU sample: angular velocity (rad/s) and acceleration (m/s²), x y z in the IMU's frame. Plotted as
+        their means over each 1 / IMU_PLOT_HZ."""
+        if not self._imu:  # the plots appear with the first sample
+            self._imu = True
+            for kind in ("gyro", "accel"):
+                for axis, colour in zip("xyz", IMU_AXIS_COLOURS):
+                    self._series_style(f"imu/{kind}/{axis}", colour, axis)
+            self._send_blueprint(camera=self._camera)
+        sample = np.array([*gyro, *accel], dtype=np.float64)
+        if self._imu_window is None or t < self._imu_window[0]:
+            self._imu_window = (t, sample, 1)
+            return
+        start, total, n = self._imu_window
+        if t - start < 1.0 / IMU_PLOT_HZ - 1e-6:  # a microsecond short: a stamp on the boundary closes the window
+            self._imu_window = (start, total + sample, n + 1)
+            return
+        self._time(start)
+        mean = total / n
+        for i, (kind, axis) in enumerate((k, a) for k in ("gyro", "accel") for a in "xyz"):
+            self._scalar(f"imu/{kind}/{axis}", float(mean[i]))
+        self._imu_window = (t, sample, 1)
 
     def baro(self, t: float, z: float) -> None:
         """Barometric height at `t`, already in the robot's height reference: a line of its own in the level line."""

@@ -18,7 +18,7 @@ import strataslam_ros.viewer as viewer_mod
 from geometry_msgs.msg import Quaternion, Transform
 from nav_msgs.msg import Odometry
 from rcl_interfaces.msg import Log
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import Image, Imu
 from std_msgs.msg import String
 from strataslam_ros.viewer import (
     Viewer,
@@ -38,6 +38,7 @@ class FakeView:
         self.poses: list[tuple[float, tuple[float, float, float], int]] = []
         self.headings: list[tuple[float, float] | None] = []
         self.baros: list[tuple[float, float]] = []
+        self.imus: list[tuple] = []
         self.frames: list[tuple] = []
         self.clouds: dict[int, np.ndarray] = {}
         self.transitions: list[tuple] = []
@@ -67,6 +68,9 @@ class FakeView:
 
     def baro(self, t, z) -> None:
         self.baros.append((t, z))
+
+    def imu(self, t, gyro, accel) -> None:
+        self.imus.append((t, gyro, accel))
 
     def saved_map(self, t, map_dir) -> None:
         self.saved.append((t, map_dir))
@@ -552,3 +556,14 @@ def test_where_the_node_saved_the_map_is_passed_to_the_view(viewer) -> None:
     v.on_map_saved(String(data="/tmp/maps/run2"))
     assert v.view.saved == [(0.0, Path("/tmp/maps/run")), (7.0, Path("/tmp/maps/run2"))]
 
+
+
+def test_the_imu_reaches_the_view(viewer) -> None:
+    """/strataslam/imu (the IMU as the node read it, also from a bag it reads itself): its angular velocity and
+    acceleration go to the plots under the level line."""
+    m = Imu()
+    m.header.stamp.sec, m.header.stamp.nanosec = 12, 500_000_000
+    m.angular_velocity.x, m.angular_velocity.y, m.angular_velocity.z = 0.1, -0.2, 0.3
+    m.linear_acceleration.x, m.linear_acceleration.y, m.linear_acceleration.z = 0.5, 0.0, 9.8
+    viewer.on_imu(m)
+    assert viewer.view.imus == [(12.5, (0.1, -0.2, 0.3), (0.5, 0.0, 9.8))]

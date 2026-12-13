@@ -14,7 +14,8 @@ What the sensors see right now (/strataslam/scan, /strataslam/depth_cloud) is dr
 `sensor`, with an eye in the entity tree to show or hide it. With a camera, /strataslam/camera_view adds
 its image with the keypoints coloured by their use and the depth image used; with a barometer, its
 height (in /strataslam/floor_state) is a magenta line in the level line, aligned with the robot's height
-at its first reading.
+at its first reading; with an IMU, its angular velocity and acceleration (/strataslam/imu) are plotted
+under the level line.
 
 The log panel shows the node's own log (/rosout: transitions with their type and height, loop closures,
 relocalizations, losses) and two things read from the floor state: whether a transition goes up or down,
@@ -40,7 +41,7 @@ from rcl_interfaces.msg import Log
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
-from sensor_msgs.msg import PointCloud2
+from sensor_msgs.msg import Imu, PointCloud2
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
@@ -148,6 +149,7 @@ class Viewer(Node):
         self.create_subscription(PointCloud2, "strataslam/depth_cloud", lambda m: self.on_sensor("camera", m),
                                  qos_profile_sensor_data)
         self.create_subscription(CameraView, "strataslam/camera_view", self.on_camera, qos_profile_sensor_data)
+        self.create_subscription(Imu, "strataslam/imu", self.on_imu, qos_profile_sensor_data)
         self.create_subscription(TFMessage, "/tf", self.on_tf, reliable)
         rosout = QoSProfile(depth=1000, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(Log, "/rosout", self.on_log, rosout)
@@ -313,6 +315,11 @@ class Viewer(Node):
         uv = np.stack([np.asarray(m.u, dtype=np.float32), np.asarray(m.v, dtype=np.float32)], axis=1)
         use = np.frombuffer(bytes(m.use), dtype=np.uint8)
         self.view.camera(t, image_array(m.image), depth_array(m.depth), uv, use)
+
+    def on_imu(self, m: Imu) -> None:
+        """The IMU as the node read it (also from a bag it reads itself): its plots under the level line."""
+        w, a = m.angular_velocity, m.linear_acceleration
+        self.view.imu(stamp_s(m.header.stamp), (w.x, w.y, w.z), (a.x, a.y, a.z))
 
     def on_path(self, m: PathMsg) -> None:
         """The floor's optimized keyframes (in `floor_<k>`), placed in map as its cloud is. A gap of more than

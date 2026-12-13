@@ -25,6 +25,9 @@
 
 - The simulated scenarios hold the floor placement the node publishes at the end to the bounds of the live map's
   (1 m, 5 deg, the scenario's height bound).
+- The live viewer plots the IMU's angular velocity and acceleration (x, y, z) under the level line. The plots show the
+  whole run from its start; the timeline starts folded and the log and camera row is narrower, so the 3D view is
+  larger.
 
 ## [0.7.0] - 2026-12-12
 

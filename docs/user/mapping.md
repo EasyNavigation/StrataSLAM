@@ -194,6 +194,9 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=tr
   one line: each stretch reaches the first pose of the next, so a ride's cyan climbs to the floor it ends on. With a
   barometer, its filtered height is a magenta line, aligned with the robot's height at its first reading: in each
   transition it shows whether the barometer agrees with the odometry, and how much it drifts on a floor.
+- **IMU angular velocity** and **IMU acceleration**, under the level line when the IMU is enabled: x, y and z (red,
+  green, blue) in the IMU's frame, from `/strataslam/imu`, as means over 50 ms. Like the level line, the plots show the
+  whole run from its start and widen as it goes on, so a ride's push or a turn stays in view.
 - **Log**: the node's log (transitions with their type and height change, loop closures, relocalizations, losses),
   when a transition starts going up or down, and whether the floor it ends on is new or an already mapped one
   recognised as the same level. Floors that *could* be one level (a drift of the odometry in z split it) appear as
@@ -215,7 +218,9 @@ the output of `strataslam fuse`. With `output.fuse_on_save: true`, once the map 
 fusion's warnings in the log (a transition it rejected, a stacking it could not decide: where that building may be
 wrong). The panel on
 the left lists what is drawn, with an eye to show or hide each item: every floor cloud at once (`floors`), one
-floor, the path or the robot. The timeline at the bottom rewinds the robot, the level line and the log; the clouds,
+floor, the path or the robot. The 3D view takes most of the window, the log and the camera images a narrow row under
+it. The timeline at the bottom starts folded (its play controls and time bar only; unfold it to see each stream) and
+rewinds the robot, the level line and the log; the clouds,
 the path and the camera images show their latest state (keeping every refresh of them would take gigabytes on a long run). With a bag, processing waits for the window (up to 30 s) so it sees every pose, and
 the floor cloud is refreshed every second at most (it is a view's cloud: up to 1.5 million points, the voxel
 growing with the floor, while the saved map keeps the profile's `voxel_size`); the map is the same as without the viewer.
