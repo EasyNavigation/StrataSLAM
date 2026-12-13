@@ -3604,3 +3604,30 @@ score as before.
 
 **Tests.** `Scenario.AFlightThatLosesTheCameraAtTheTakeOffClimbsInItsTransition` (S09 seed 1005: every keyframe on its
 floor, the published floor 0.11 m off in height; before, 96 % and 0.37 m).
+
+## ADR-0142 · The barometer's veto of a walked climb is set by the two sensors' uncertainties
+
+With a barometer, a walked transition whose odometry height exceeds the barometer's by more than 1.5 m plus a quarter of
+the odometry's height is the odometry's drift (ADR-0090): the transition takes the barometer's height. The fixed margin
+was set for a 3D LiDAR without an IMU drifting 15-27 m on one floor. A Summit XL with camera and wheel odometry (E4b,
+2026-12-03) drifted 1.83 m down over 70 m of its first corridor while the barometer read +0.08 m: 1.91 m of difference,
+under the 1.96 m margin. The slow drift crossed the climb detector's long slope (2.5 %), the transition closed as a ramp
+to a floor that is not there, and the run mapped six levels for three. 0.6.0 had the same drift and stayed under the
+slope by chance.
+
+**Decision.** The odometry and the barometer disagree when their difference exceeds three standard deviations of it: the
+barometer's reading (`kBaroRideM`, 0.3 m, ADR-0109) and its weather drift over the transition (1 m an hour), and the
+odometry's climb (`kOdomClimbRelError`, 7 % of its height, ADR-0108). The constants move to file scope, shared by the
+level assignment and the veto. A 1.83 m drift is now vetoed (margin 0.98 m); stairs of 3 m with the barometer 0.4 m
+short are still 3 m (margin 1.10 m); the drifts of ADR-0090 are vetoed as before.
+
+**Consequences.** A walked climb the barometer measured more than about 1 m short (3 m stairs) to 2.3 m short (10 m)
+takes the barometer's height and the altitude drops the difference. Without a barometer nothing changes.
+
+**Results.** E4b: three levels for three (six before), the height error at the marks 0.23 m (2.35 m before; fused, 0.033
+m against 1.76 m). The other 25 real recordings of the campaign (Summit XL E1-E4, R1, R2, E3b, RR, ramps and elevators;
+the hand-held rig; Tiago; NUFR-M3F ISEC; Odyssey; VBR) and the 16 Elevator-VIGS sequences end as before, transition for
+transition. Seeds 1001-1020 of every scenario: 297/320, every run identical.
+
+**Tests.** `FloorManager.ASlowDriftTheBarometerDoesNotSeeOpensNoRamp` (1.9 m of drift over 65 m with the barometer flat:
+one floor; before, a ramp to a second).

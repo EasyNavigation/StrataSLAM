@@ -15,6 +15,18 @@ constexpr Timestamp kAzHistory = 60'000'000'000;
 /// m/s^2, spread of the vertical acceleration over 1 s that a cabin stays under (0.1-0.4 on
 /// recorded rides; the steps of a walk or a stair jolt it by 0.5-4.4).
 constexpr double kCabinSpread = 0.45;
+/// A climb the odometry measures is as uncertain: stairs measured by the odometry differ by a
+/// fifth of a storey (ADR-0073), the simulator's LiDAR odometry measures them 6-8 % short (audit
+/// MULTI-06); a level reached by stairs after stairs is known to the sum of them.
+constexpr double kOdomClimbRelError = 0.07;
+/// m, a height the barometer measures is read within a few tenths of a metre, whatever its length:
+/// the doors and the shaft's draught move the pressure as the cabin moves (13 recorded rides
+/// 3.9-7.8 m long: 0.01-0.60 m off, RMS 0.24 m). Taken as exact, a ride back down read 0.68 m
+/// short of the floor it had left opened a level of its own (ADR-0109).
+constexpr double kBaroRideM = 0.3;
+/// m/s, the weather's drift of the barometer's height over a transition: 1 m an hour, a pressure
+/// change of 0.12 hPa an hour, beyond what a front moves it by.
+constexpr double kBaroWeatherMPerS = 1.0 / 3600.0;
 double rate(const std::deque<std::pair<Timestamp, double>>& h) {
   if (h.size() < 2) return 0.0;
   const double dt = (h.back().first - h.front().first) * 1e-9;
@@ -391,15 +403,6 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
   // had started: 0.68 m off, over the 0.6 m tolerance, it opened a third level instead of coming
   // back to the first.
   constexpr double kImuRideRelError = 0.05;
-  // A climb the odometry measures is as uncertain: stairs measured by the odometry differ by a
-  // fifth of a storey (ADR-0073), the simulator's LiDAR odometry measures them 6-8 % short (audit
-  // MULTI-06); a level reached by stairs after stairs is known to the sum of them.
-  constexpr double kOdomClimbRelError = 0.07;
-  // A ride the barometer measures is read within a few tenths of a metre, whatever its length: the
-  // doors and the shaft's draught move the pressure as the cabin moves (13 recorded rides 3.9-7.8
-  // m long: 0.01-0.60 m off, RMS 0.24 m). Taken as exact, a ride back down read 0.68 m short of
-  // the floor it had left opened a level of its own (ADR-0109).
-  constexpr double kBaroRideM = 0.3;
   double sigma = level_sigma_.at(static_cast<size_t>(from));
   if (elevator_imu) sigma = std::hypot(sigma, kImuRideRelError * dz);
   if (elevator_baro) sigma = std::hypot(sigma, kBaroRideM);
@@ -1055,14 +1058,6 @@ bool FloorManager::base_still(const FloorSample& s) const {
   return open_run_ - it->second < kStillRunM;
 }
 
-namespace {
-// The odometry's height of a walked transition against the barometer's: they agree within this
-// (m) plus this share of the height (the barometer's noise and the weather over a transition, the
-// odometry's drift over a long ramp).
-constexpr double kBaroAgreeM = 1.5;
-constexpr double kBaroAgreeShare = 0.25;
-}  // namespace
-
 bool FloorManager::landing_possible(double dz, double dz_odom) const {
   // A ride the barometer measured in a transition the odometry opened (its drift, a ramp's foot)
   // is no climb walked: the odometry followed under half of it, as close_transition tells an
@@ -1086,9 +1081,16 @@ FloorEvent FloorManager::decide_transition(const FloorSample& s, bool forced, bo
   // one floor, the barometer under 1 m, and opened stairs to floors that are not there. Beyond what
   // the barometer's noise and the odometry's own drift explain, the barometer's height is taken and
   // the altitude follows it. Not the other way round: in an elevator the odometry sees no climb
-  // and the barometer measures it.
+  // and the barometer measures it. They disagree beyond three standard deviations of the two
+  // heights' difference: the barometer's (its reading, the weather over the transition) and the
+  // odometry's (a share of the climb). A fixed 1.5 m plus a quarter of the climb let a camera and
+  // wheel odometry drifting 1.83 m down over 70 m of corridor, the barometer 0.08 m, open a ramp to
+  // a floor that is not there (ADR-0142).
+  const double baro_odom_sigma =
+      std::hypot(std::hypot(kBaroRideM, kBaroWeatherMPerS * (s.stamp - acc_.t0) * 1e-9),
+                 kOdomClimbRelError * dz_odom);
   if (acc_.had_baro && s.baro_height && std::abs(dz_odom) > std::abs(dz_baro) &&
-      std::abs(dz_odom - dz_baro) > kBaroAgreeM + kBaroAgreeShare * std::abs(dz_odom)) {
+      std::abs(dz_odom - dz_baro) > 3.0 * baro_odom_sigma) {
     const double drift = dz_odom - dz_baro;
     if (debug_channel("FLOORS"))
       log_->log(LogLevel::Debug,

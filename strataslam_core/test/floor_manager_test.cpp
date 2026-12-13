@@ -218,6 +218,27 @@ TEST(FloorManager, AClimbTheBarometerDoesNotSeeIsTheOdometrysDrift) {
   EXPECT_NEAR(e->delta_z, 3.0, 0.1);  // the odometry's height: within what the barometer agrees
 }
 
+// The odometry drifts 1.9 m down over 65 m of corridor, steeply enough to open a ramp (camera and
+// wheel odometry on a recorded run: 1.83 m over 70 m), while the barometer stays on the floor. The
+// difference is under a fixed 1.5 m plus a quarter of the climb, far beyond what the barometer's
+// and the odometry's uncertainties explain: drift, no ramp to a floor that is not there.
+TEST(FloorManager, ASlowDriftTheBarometerDoesNotSeeOpensNoRamp) {
+  Rig r;
+  r.use_baro = true;
+  r.stand(3);
+  r.walk(5);
+  r.climb(-1.9, 65.0, /*stepped=*/false);
+  r.walk(10);
+  r.stand(4);
+  EXPECT_EQ(r.mgr.num_floors(), 1u);
+  EXPECT_EQ(r.mgr.floor(), 0);
+  for (const auto& e : r.events) {
+    if (e.kind == FloorEvent::Kind::TransitionEnded) {
+      EXPECT_EQ(e.to, e.from);
+    }
+  }
+}
+
 TEST(FloorManager, ElevatorWithoutHeightSensorsIsInvisibleToTheManager) {
   Rig r;
   r.stand(3);

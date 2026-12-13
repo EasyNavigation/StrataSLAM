@@ -20,6 +20,10 @@
   flight; ADR-0140).
 - A loss shortly before a floor change, on a floor a height sensor says the robot kept, no longer puts the change into
   the floor reached: the session's keyframes are the floor's it left, the climb is the transition's (ADR-0141).
+- With a barometer, an odometry drifting slowly on one floor no longer opens a ramp to a floor that is not there: the
+  odometry's height is taken for drift when it differs from the barometer's by more than the two sensors' uncertainties
+  explain, not by a fixed 1.5 m plus a quarter (1.83 m of drift on a Summit XL corridor made six levels for three;
+  ADR-0142).
 
 ### Added
 
