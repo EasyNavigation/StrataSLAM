@@ -36,6 +36,15 @@
   whole run from its start; the timeline starts folded and the log and camera row is narrower, so the 3D view is
   larger.
 
+### Known issues
+
+- Two levels a few tenths of a metre apart (a mezzanine reached again after several climbs) can be mapped as three: an
+  arrival that could be either is a level of its own (ADR-0108). `strataslam fuse --same-level` joins them
+  ([troubleshooting](docs/user/troubleshooting.md)).
+- Without a barometer, a slow vertical drift of the odometry while a floor change is open can close as a ramp of 1.5-2 m
+  that is not there (a hand-held rig's basement: the IMU opened the change on a false push).
+- A hand-held LiDAR without a working IMU or barometer can climb tens of metres in a stairwell from its odometry alone.
+
 ## [0.7.0] - 2026-12-12
 
 ### Added
