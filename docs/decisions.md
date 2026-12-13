@@ -3661,3 +3661,17 @@ identical.
 
 **Tests.** `FloorManager.ASplitLevelAboveATallClimbIsNotTheLevelItLeft` (12 m up, a deck, 1.2 m up to a split level:
 three levels; before, the split level was the deck).
+
+## ADR-0144 · The coverage is built at -O1
+
+The coverage job built the core at -O0. Its tests took 2 h 10 min on a runner with the 0.7.0 tests and were cut at 150
+min (the job now has 300); one scenario test took 59 min. At -O0 the core's own code is slow, and so is small_gicp's,
+compiled with it.
+
+**Decision.** `STRATASLAM_ENABLE_COVERAGE` builds at -O1. GCC 13 then reports a maybe-uninitialized warning on an
+inlined `std::optional`, a false positive: it stays a warning, not an error, as under the sanitizers.
+
+**Results.** The same tests on the same machine (the 0.8.0 core, 408 tests, three at a time): 3045 s at -O1 against
+15415 s at -O0, a common test 8.2 times faster on average. Line coverage 93.1 % at -O1, 92.8 % at -O0: inlining merges a
+few lines, and both are above the 92.5 % of 0.7.0. Every test passes with both. Built from scratch as the job builds it,
+then tested three at a time: 410 tests in 32 min, 93.1 %.

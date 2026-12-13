@@ -92,7 +92,9 @@ if(STRATASLAM_ENABLE_SANITIZERS)
   target_link_options(strataslam_core PUBLIC ${_san})
 endif()
 if(STRATASLAM_ENABLE_COVERAGE)
-  target_compile_options(strataslam_core PUBLIC --coverage -O0 -g)
+  # -O1, not -O0: the same lines covered within 0.3 % and the tests 8 times faster (ADR-0144). GCC 13
+  # then warns maybe-uninitialized on an inlined std::optional, a false positive: kept a warning.
+  target_compile_options(strataslam_core PUBLIC --coverage -O1 -g -Wno-error=maybe-uninitialized)
   target_link_options(strataslam_core PUBLIC --coverage)
 endif()
 
