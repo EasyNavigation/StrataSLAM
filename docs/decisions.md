@@ -3573,3 +3573,34 @@ the turn dropped, which removed that error by chance).
 
 **Tests.** `Scenario.AFlightThatLosesTheCameraWhileTurningKeepsTheTurnInItsTransition` (S09 seed 1003: the floor 1.3
 deg off; before, 9.9 deg).
+
+## ADR-0141 · A session pending on the floor it kept is that floor's when the robot leaves it
+
+After a tracking loss the session's floor is pending until a place decides it (ADR-0013, ADR-0105). When a height sensor
+was sending all along, or the robot was blind too briefly for a floor change, the floor is known to be the one it was
+on; the session still waits for a place to join it to that floor's graph. If the robot starts a floor change first, the
+climb's keyframes joined the pending session, and when the change ended the whole session went to the floor reached, its
+first keyframe, still on the floor left, taken as that floor's first and as the transition's arrival. The floor reached
+then had the climb in its own frame: its level was measured halfway up, and the fusion put it a storey off (the
+simulated flight through the atrium, seed 1005: the camera lost at the take-off, the floor 2.7 m low in the fusion, the
+live map kept from it only by ADR-0139's guard).
+
+**Decision.** When a floor change starts while a session is pending on a floor it is known to have kept (`floor_kept`,
+the same test the relocalization uses) and leaves that floor, the pending keyframes are committed to it, joined to its
+last keyframe. The climb's keyframes are then the transition's, as without the loss, and the floor reached starts with
+its first keyframe on its level.
+
+**Consequences.** A loss shortly before a floor change, with a height sensor or a short blindness, no longer puts the
+change into the floor reached. A session pending without that knowledge is unchanged: which floor it was on is still
+unknown when the change starts.
+
+**Results.** Seeds 1001-1020 of every scenario: 297/320 as before, no run passes or fails differently. Two scenarios
+change. S09 seed 1005 is the case above. S05 (two identical floors, an elevator, camera and barometer: a session is
+pending when the ride starts, on a floor the barometer kept) changes on every seed: the ATE goes from 0.045 to 0.030 m
+and the published placement from 0.20 to 0.08 m and from 1.3 to 0.7° (means). The robot's published pose now moves 0.06
+m (at most 0.11 m) when the floor changes, where it moved none: before, the floor reached took the ride in its own
+frame. The Summit recordings E1-E4, R1 and R2 (and their fused maps) and the six rides of NUFR-M3F ISEC with the VN-100
+score as before.
+
+**Tests.** `Scenario.AFlightThatLosesTheCameraAtTheTakeOffClimbsInItsTransition` (S09 seed 1005: every keyframe on its
+floor, the published floor 0.11 m off in height; before, 96 % and 0.37 m).

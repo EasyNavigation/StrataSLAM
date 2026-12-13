@@ -74,6 +74,18 @@ TEST(Scenario, AFlightThatLosesTheCameraWhileTurningKeepsTheTurnInItsTransition)
   EXPECT_LT(v["published_placement_err_m"], 0.3);
 }
 
+// S09's seed 1005 loses the camera at the take-off: the session pending on the ground floor took
+// the climb's keyframes, and the floor reached took the first of them, on the ground, as its first.
+// Its level was then measured halfway up, and the fusion put the floor a storey off (ADR-0141).
+TEST(Scenario, AFlightThatLosesTheCameraAtTheTakeOffClimbsInItsTransition) {
+  std::map<std::string, double> v;
+  const ScenarioResult r = run_scenario(make_scenario("S09", 1005));
+  for (const auto& [key, value] : r.report.values) v[key] = value;
+  EXPECT_TRUE(r.passed()) << (r.failures.empty() ? "" : r.failures.front());
+  EXPECT_DOUBLE_EQ(v["floor_accuracy_all"], 1.0);
+  EXPECT_LT(v["published_placement_height_err_m"], 0.2);
+}
+
 // A LiDAR whose clock is 50 ms late against its IMU (audit FUS-15: the ATE doubled, without a
 // word): its `time_offset` puts its scans back on the IMU's clock, and the run is as good as one
 // without the offset.

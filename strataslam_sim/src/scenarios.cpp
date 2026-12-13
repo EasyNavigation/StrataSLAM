@@ -795,6 +795,17 @@ void apply_acceptance_criteria(const ScenarioSpec& spec, const Simulator& sim, c
     if (!(m.placement.worst_height <= height_limit))
       fail("floor placement height error " + std::to_string(m.placement.worst_height) + " > " +
            std::to_string(height_limit) + " m");
+    // Where the node publishes the floors at the end (ADR-0139), held to the same bounds.
+    if (!(m.published.worst_translation <= kPlacementM))
+      fail("published floor placement error " + std::to_string(m.published.worst_translation) +
+           " > " + std::to_string(kPlacementM) + " m");
+    if (!(m.published.worst_rotation_deg <= kPlacementDeg))
+      fail("published floor placement rotation error " +
+           std::to_string(m.published.worst_rotation_deg) + " > " + std::to_string(kPlacementDeg) +
+           " deg");
+    if (!(m.published.worst_height <= height_limit))
+      fail("published floor placement height error " + std::to_string(m.published.worst_height) +
+           " > " + std::to_string(height_limit) + " m");
   }
   const auto check_ate = [&](double limit) {
     if (!(m.pooled_ate <= limit))

@@ -18,6 +18,13 @@
 - A transition whose odometry restarts while the robot turns keeps the turn: the gyroscope's turn in the blind time
   was taken for a change of the odometry's frame, and the floor reached was placed off by it (9.9 deg in a simulated
   flight; ADR-0140).
+- A loss shortly before a floor change, on a floor a height sensor says the robot kept, no longer puts the change into
+  the floor reached: the session's keyframes are the floor's it left, the climb is the transition's (ADR-0141).
+
+### Added
+
+- The simulated scenarios hold the floor placement the node publishes at the end to the bounds of the live map's
+  (1 m, 5 deg, the scenario's height bound).
 
 ## [0.7.0] - 2026-12-12
 

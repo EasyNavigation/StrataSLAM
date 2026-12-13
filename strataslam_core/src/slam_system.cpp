@@ -2430,6 +2430,17 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                            ev.near_level));
       }
     }
+    // A session pending after a loss on a floor it is known to have kept (a height sensor sending,
+    // or blind too briefly for a floor change): the robot leaves that floor now, so the session's
+    // keyframes so far are that floor's. Left pending, the climb's keyframes joined them, and the
+    // floor reached took the first of them, still on the floor left, as its own (a flight that lost
+    // its camera at the take-off: the climb in the floor reached, a storey off in the fusion).
+    if (ev.kind == FloorEvent::Kind::TransitionStarted && pending.active && !pending.kfs.empty() &&
+        ev.from == pending.from_floor && floor_kept())
+      commit_pending(pending.from_floor,
+                     last_kf_on_floor.count(pending.from_floor)
+                         ? std::optional<KeyframeId>(last_kf_on_floor[pending.from_floor])
+                         : std::nullopt);
     if (ev.kind == FloorEvent::Kind::TransitionStarted && !tr_frame)
       tr_frame = TransitionFrame{gtsam::Pose3(), last_pose ? *last_pose : gtsam::Pose3()};
     // Ended: the frame goes with the transition it closes (open_tr), or nowhere.
