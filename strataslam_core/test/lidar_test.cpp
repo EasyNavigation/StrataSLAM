@@ -1,9 +1,11 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <deque>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <random>
 
@@ -124,6 +126,74 @@ TEST(Voxel, DownsampleAveragesAndIsDeterministic) {
   EXPECT_NEAR(out[0].x(), 0.02f, 1e-6);
   EXPECT_NEAR(out[1].x(), 1.015f, 1e-6);
   EXPECT_EQ(voxel_downsample(pts, 0.5), out);
+}
+
+// PERF-08: the floor cloud built keyframe by keyframe is the one downsampled from all the points.
+TEST(Voxel, PointsAddedAsTheyComeGiveTheCloudOfAllThePoints) {
+  std::mt19937 rng(3);
+  std::uniform_real_distribution<float> u(-2.0f, 2.0f);
+  std::uniform_int_distribution<int> c(0, 255);
+  const Eigen::Matrix4d T =
+      gtsam::Pose3(gtsam::Rot3::Ypr(0.4, 0.1, -0.2), gtsam::Point3(1.5, -0.7, 0.3)).matrix();
+  VoxelAccumulator acc(0.25);
+  std::vector<Vector3f> all;
+  std::vector<std::array<uint8_t, 3>> all_colors;
+  for (int k = 0; k < 4; ++k) {
+    std::vector<Vector3f> pts(500);
+    std::vector<std::array<uint8_t, 3>> colors(pts.size());
+    for (size_t i = 0; i < pts.size(); ++i) {
+      pts[i] = {u(rng), u(rng), u(rng)};
+      colors[i] = {static_cast<uint8_t>(c(rng)), static_cast<uint8_t>(c(rng)),
+                   static_cast<uint8_t>(c(rng))};
+    }
+    const std::array<uint8_t, 3> grey{128, 128, 128};
+    const bool own = k % 2 == 0;  // a keyframe with no colours of its own: grey
+    acc.add(pts, T, own ? colors : std::vector<std::array<uint8_t, 3>>(), grey);
+    const auto w = transform_points(pts, T);
+    all.insert(all.end(), w.begin(), w.end());
+    if (own)
+      all_colors.insert(all_colors.end(), colors.begin(), colors.end());
+    else
+      all_colors.insert(all_colors.end(), pts.size(), grey);
+  }
+  // The centroid and the mean colour of each voxel's points, in the order the voxels are reached.
+  PointCloud ref;
+  {
+    std::map<std::array<int64_t, 3>, size_t> slot;
+    std::vector<Eigen::Vector3d> sum;
+    std::vector<Eigen::Vector3d> col;
+    std::vector<int> n;
+    for (size_t i = 0; i < all.size(); ++i) {
+      const std::array<int64_t, 3> key{static_cast<int64_t>(std::floor(all[i].x() * 4.0)),
+                                       static_cast<int64_t>(std::floor(all[i].y() * 4.0)),
+                                       static_cast<int64_t>(std::floor(all[i].z() * 4.0))};
+      const auto [it, fresh] = slot.try_emplace(key, sum.size());
+      if (fresh) {
+        sum.emplace_back(Eigen::Vector3d::Zero());
+        col.emplace_back(Eigen::Vector3d::Zero());
+        n.push_back(0);
+      }
+      sum[it->second] += all[i].cast<double>();
+      col[it->second] += Eigen::Vector3d(all_colors[i][0], all_colors[i][1], all_colors[i][2]);
+      ++n[it->second];
+    }
+    for (size_t j = 0; j < sum.size(); ++j) {
+      ref.points.push_back((sum[j] / n[j]).cast<float>());
+      const Eigen::Vector3d m = col[j] / n[j];
+      ref.colors.push_back({static_cast<uint8_t>(std::lround(m.x())),
+                            static_cast<uint8_t>(std::lround(m.y())),
+                            static_cast<uint8_t>(std::lround(m.z()))});
+    }
+  }
+  ASSERT_GT(ref.points.size(), 100u);
+  EXPECT_LT(ref.points.size(), all.size());
+  EXPECT_EQ(acc.size(), ref.points.size());
+  const PointCloud got = acc.colored();
+  EXPECT_EQ(got.points, ref.points);
+  EXPECT_EQ(got.colors, ref.colors);
+  EXPECT_EQ(acc.points(), ref.points);
+  EXPECT_EQ(voxel_downsample_colored(all, all_colors, 0.25).colors, ref.colors);
+  EXPECT_EQ(voxel_downsample(all, 0.25), ref.points);
 }
 
 // ---------------- Scan Context ----------------

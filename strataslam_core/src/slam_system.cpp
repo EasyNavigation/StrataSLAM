@@ -3179,26 +3179,25 @@ size_t SlamSystem::Impl::thinning(const FloorGraph& g, size_t max_points) const 
 std::vector<Eigen::Vector3f> SlamSystem::floor_cloud(FloorId floor, double voxel,
                                                      size_t max_points) const {
   const auto& s = *impl_;
-  std::vector<Eigen::Vector3f> merged;
   const auto fl = s.backend.floors();
-  if (std::find(fl.begin(), fl.end(), floor) == fl.end()) return merged;
+  if (std::find(fl.begin(), fl.end(), floor) == fl.end()) return {};
   const FloorGraph& g = s.backend.floor(floor);
   const size_t k = s.thinning(g, max_points);
+  VoxelAccumulator acc(voxel);  // not every point held first (PERF-08)
+  const auto add = [&](const std::vector<Eigen::Vector3f>& pts, const Eigen::Matrix4d& T) {
+    if (k > 1)
+      acc.add(every_kth(pts, k), T, {}, {0, 0, 0});
+    else
+      acc.add(pts, T, {}, {0, 0, 0});
+  };
   for (KeyframeId id : g.keyframe_ids()) {
     const auto* cloud = s.backend.cloud(id);
     if (!cloud || cloud->empty()) continue;
-    const Eigen::Matrix4d T = (g.pose(id) * s.backend.keyframe(id).T_base_sensor).matrix();
-    const auto w = k > 1 ? transform_points(every_kth(*cloud, k), T) : transform_points(*cloud, T);
-    merged.insert(merged.end(), w.begin(), w.end());
+    add(*cloud, (g.pose(id) * s.backend.keyframe(id).T_base_sensor).matrix());
     const auto d = s.depth_clouds.find(id);
-    if (d != s.depth_clouds.end()) {
-      const Eigen::Matrix4d Td = g.pose(id).matrix();
-      const auto wd = k > 1 ? transform_points(every_kth(d->second.points, k), Td)
-                            : transform_points(d->second.points, Td);
-      merged.insert(merged.end(), wd.begin(), wd.end());
-    }
+    if (d != s.depth_clouds.end()) add(d->second.points, g.pose(id).matrix());
   }
-  return voxel_downsample(merged, voxel);
+  return acc.points();
 }
 
 PointCloud SlamSystem::floor_cloud_colored(FloorId floor, double voxel, size_t max_points) const {
@@ -3208,45 +3207,34 @@ PointCloud SlamSystem::floor_cloud_colored(FloorId floor, double voxel, size_t m
   if (std::find(fl.begin(), fl.end(), floor) == fl.end()) return out;
   const FloorGraph& g = s.backend.floor(floor);
   const size_t k = s.thinning(g, max_points);
-  std::vector<Eigen::Vector3f> merged;
-  std::vector<std::array<uint8_t, 3>> colors;
+  VoxelAccumulator acc(voxel);  // not every point held first (PERF-08)
   bool any = false;
   const std::array<uint8_t, 3> grey{128, 128, 128};
+  const std::vector<std::array<uint8_t, 3>> none;
   for (KeyframeId id : g.keyframe_ids()) {
     const auto* cloud = s.backend.cloud(id);
     if (cloud && !cloud->empty()) {
       const auto pts = k > 1 ? every_kth(*cloud, k) : *cloud;
-      const auto w =
-          transform_points(pts, (g.pose(id) * s.backend.keyframe(id).T_base_sensor).matrix());
-      merged.insert(merged.end(), w.begin(), w.end());
       const auto kc = s.keyframe_colors.find(id);
-      if (kc != s.keyframe_colors.end() && kc->second.rgb.size() == cloud->size()) {
-        any = true;
-        const auto rgb = k > 1 ? every_kth(kc->second.rgb, k) : kc->second.rgb;
-        colors.insert(colors.end(), rgb.begin(), rgb.end());
-      } else {
-        colors.insert(colors.end(), pts.size(), grey);
-      }
+      const bool own = kc != s.keyframe_colors.end() && kc->second.rgb.size() == cloud->size();
+      any = any || own;
+      acc.add(pts, (g.pose(id) * s.backend.keyframe(id).T_base_sensor).matrix(),
+              own ? (k > 1 ? every_kth(kc->second.rgb, k) : kc->second.rgb) : none, grey);
     }
     const auto d = s.depth_clouds.find(id);
     if (d != s.depth_clouds.end() && !d->second.points.empty()) {
       const auto pts = k > 1 ? every_kth(d->second.points, k) : d->second.points;
-      const auto wd = transform_points(pts, g.pose(id).matrix());
-      merged.insert(merged.end(), wd.begin(), wd.end());
-      if (d->second.colors.size() == d->second.points.size()) {
-        any = true;
-        const auto rgb = k > 1 ? every_kth(d->second.colors, k) : d->second.colors;
-        colors.insert(colors.end(), rgb.begin(), rgb.end());
-      } else {
-        colors.insert(colors.end(), pts.size(), grey);
-      }
+      const bool own = d->second.colors.size() == d->second.points.size();
+      any = any || own;
+      acc.add(pts, g.pose(id).matrix(),
+              own ? (k > 1 ? every_kth(d->second.colors, k) : d->second.colors) : none, grey);
     }
   }
   if (!any) {
-    out.points = voxel_downsample(merged, voxel);
+    out.points = acc.points();
     return out;
   }
-  return voxel_downsample_colored(merged, colors, voxel);
+  return acc.colored();
 }
 
 void SlamSystem::new_session() {
@@ -3435,9 +3423,11 @@ MapData SlamSystem::Impl::build_map(const std::string& profile_yaml, bool batch)
       rr.q = Eigen::Quaterniond(X.rotation().matrix());
       fd.revisits.push_back(rr);
     }
-    std::vector<Eigen::Vector3f> merged;
-    std::vector<std::array<uint8_t, 3>> merged_colors;
+    // The floor cloud, voxel by voxel as the keyframes come: not every point of the floor held
+    // first, which doubled the memory at the save (PERF-08).
+    VoxelAccumulator floor_acc(s.cfg.output.voxel_size);
     bool colored = false;  // some keyframe has colours: the floor cloud is coloured, grey elsewhere
+    bool colors_fit = true;  // and each one's colours are one per point (else none, as before)
     const std::array<uint8_t, 3> grey{128, 128, 128};
     for (KeyframeId id : g.keyframe_ids()) {
       const FloorGraph::Node& node = g.node(id);
@@ -3458,18 +3448,14 @@ MapData SlamSystem::Impl::build_map(const std::string& profile_yaml, bool batch)
         // Saved in the keyframe's base frame (`cloud_frame: base`): placed by its pose alone.
         PointCloud pc;
         pc.points = transform_points(*cloud, s.backend.keyframe(id).T_base_sensor.matrix());
-        const auto w =
-            transform_points(*cloud, (X * s.backend.keyframe(id).T_base_sensor).matrix());
-        merged.insert(merged.end(), w.begin(), w.end());
         // Its colours: a LiDAR's points from the camera image taken at the same time and from
         // the images around it, a camera's from their own pixels (ADR-0068, ADR-0069); kept with
         // the keyframe's cloud as well.
         std::vector<std::array<uint8_t, 3>> c = s.map_colors(g, pose_of, id, *cloud);
-        if (c.empty()) {
-          merged_colors.insert(merged_colors.end(), cloud->size(), grey);
-        } else {
+        floor_acc.add(*cloud, (X * s.backend.keyframe(id).T_base_sensor).matrix(), c, grey);
+        if (!c.empty()) {
           colored = true;
-          merged_colors.insert(merged_colors.end(), c.begin(), c.end());
+          colors_fit = colors_fit && c.size() == cloud->size();
           pc.colors = std::move(c);
         }
         fd.clouds[id] = std::move(pc);
@@ -3496,26 +3482,21 @@ MapData SlamSystem::Impl::build_map(const std::string& profile_yaml, bool batch)
       // A planar scanner's keyframe: the camera's depth, the 3D of the floor cloud (ADR-0068).
       const auto dc = s.depth_clouds.find(id);
       if (dc != s.depth_clouds.end() && !dc->second.points.empty()) {
-        const auto w = transform_points(dc->second.points, X.matrix());
-        merged.insert(merged.end(), w.begin(), w.end());
-        if (dc->second.colors.size() == dc->second.points.size()) {
-          colored = true;
-          merged_colors.insert(merged_colors.end(), dc->second.colors.begin(),
-                               dc->second.colors.end());
-        } else {
-          merged_colors.insert(merged_colors.end(), dc->second.points.size(), grey);
-        }
+        const bool own = dc->second.colors.size() == dc->second.points.size();
+        floor_acc.add(dc->second.points, X.matrix(),
+                      own ? dc->second.colors : std::vector<std::array<uint8_t, 3>>(), grey);
+        colored = colored || own;
         fd.depth_clouds[id] = dc->second;
         fd.metadata.depth_origin = s.ext.T_base_camera.translation();
       }
     }
     fd.edges = g.edge_records();
-    if (!merged.empty()) {
-      if (colored && merged_colors.size() == merged.size()) {
-        fd.floor_cloud = voxel_downsample_colored(merged, merged_colors, s.cfg.output.voxel_size);
+    if (floor_acc.size() > 0) {
+      if (colored && colors_fit) {
+        fd.floor_cloud = floor_acc.colored();
       } else {
         PointCloud fc;
-        fc.points = voxel_downsample(merged, s.cfg.output.voxel_size);
+        fc.points = floor_acc.points();
         fd.floor_cloud = std::move(fc);
       }
     }

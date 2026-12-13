@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The save takes about a third less memory at its peak: the floor cloud is built voxel by voxel as the keyframes
+  come, not from all the floor's points held at once (ADR-0147; on a simulated floor of 1.2 M points, 52 MB on top of
+  the run where it took 79). The map saved is the same.
+
 ## [0.8.0] - 2026-12-13
 
 ### Changed

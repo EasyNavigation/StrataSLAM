@@ -50,6 +50,10 @@ if(STRATASLAM_BUILD_TESTS)
   add_executable(strataslam_scenario_tests test/scenario_test.cpp)
   target_link_libraries(strataslam_scenario_tests PRIVATE strataslam_sim GTest::gtest_main)
   gtest_discover_tests(strataslam_scenario_tests DISCOVERY_TIMEOUT 600 DISCOVERY_MODE PRE_TEST PROPERTIES LABELS integration TIMEOUT 1800)
+  # The save's memory (PERF-08): counts every allocation, so a binary of its own.
+  add_executable(strataslam_save_memory_test test/save_memory_test.cpp)
+  target_link_libraries(strataslam_save_memory_test PRIVATE strataslam_sim GTest::gtest_main)
+  gtest_discover_tests(strataslam_save_memory_test DISCOVERY_TIMEOUT 120 DISCOVERY_MODE PRE_TEST PROPERTIES LABELS integration TIMEOUT 1800)
 endif()
 
 find_package(benchmark QUIET)
@@ -70,7 +74,8 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/strataslam_simConfig.cmake DESTINATION
 
 # Same warning policy as the library for every tool, test and benchmark (spec 12.9; audit AUD-019).
 foreach(t strataslam_probe_lidar strataslam_probe_visual strataslam_probe_scenario strataslam_dump_scenario
-          strataslam_probe_pairs strataslam_sim_tests strataslam_scenario_tests strataslam_benchmarks)
+          strataslam_probe_pairs strataslam_sim_tests strataslam_scenario_tests strataslam_save_memory_test
+          strataslam_benchmarks)
   if(TARGET ${t})
     target_compile_options(${t} PRIVATE -Wall -Wextra -Werror)
   endif()

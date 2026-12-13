@@ -3675,3 +3675,25 @@ inlined `std::optional`, a false positive: it stays a warning, not an error, as 
 15415 s at -O0, a common test 8.2 times faster on average. Line coverage 93.1 % at -O1, 92.8 % at -O0: inlining merges a
 few lines, and both are above the 92.5 % of 0.7.0. Every test passes with both. Built from scratch as the job builds it,
 then tested three at a time: 410 tests in 32 min, 93.1 %.
+
+## ADR-0147 · The floor cloud is built voxel by voxel at the save
+
+The save (`finalize`, `snapshot`) took twice the memory of the run at its peak (audit 2026-12-08, PERF-08: 1.7 to 2.2
+times the resident memory before it). Besides the map it returns, it gathered every point of a floor, moved into the
+floor's frame, with a colour each, and downsampled them at the end through a hash map node a voxel, the map reserved for
+as many voxels as points. On S02's ring driven twice with every keyframe kept (1.2 M points, a floor cloud of 0.5 M),
+the save held 79 MB at its peak on top of a 48 MB run, of which 23 MB the map returned.
+
+**Decision.** The floor cloud is built as the keyframes come (`VoxelAccumulator`): each voxel keeps the sum of its
+points and colours, not the points, in a table that does not move them as it grows (about 52 bytes a voxel, 110
+before). The sums are added in the same order as before: the floor cloud is the same, point for point. The live view's
+floor clouds (`floor_cloud`, `floor_cloud_colored`) are built the same way.
+
+**Consequences.** The save takes the map it returns and one floor's voxel sums: 52 MB at its peak in the case above
+(79 before), 29 MB beyond the map (56). The map itself still holds a copy of the keyframes' clouds, in the base frame
+the files keep; a save that does not copy them would write the files from the pipeline's own clouds.
+
+**Tests.** `SaveMemory.TheSaveHoldsLittleMoreThanTheMapItReturns`, a binary of its own that counts every allocation:
+under 80 bytes a voxel of the floor cloud beyond the map (57; 110 before). `Voxel.PointsAddedAsTheyComeGiveTheCloudOfAllThePoints`:
+points added keyframe by keyframe, moved and coloured or grey, give the cloud an independent reference computes from
+all of them, point for point.
