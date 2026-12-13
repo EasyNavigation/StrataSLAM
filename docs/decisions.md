@@ -3676,6 +3676,24 @@ inlined `std::optional`, a false positive: it stays a warning, not an error, as 
 few lines, and both are above the 92.5 % of 0.7.0. Every test passes with both. Built from scratch as the job builds it,
 then tested three at a time: 410 tests in 32 min, 93.1 %.
 
+## ADR-0145 · A route driven back the other way is still not anchored (considered, rejected)
+
+ADR-0135 anchors a LiDAR scan on a keyframe within `revisit_angle_deg` (20 degrees) of its heading: a robot that drives
+back along the corridors it came by, as the Summit XL does on its recordings, adds a keyframe every 0.25 m on the way
+back as on the way out. Considered: a 3D LiDAR's scan anchored on a keyframe facing the other way too, when the scan and
+the keyframe registered on each other both ways each see at least 95 % of the other. On a simulated ring driven there
+and back the second lap was anchored (300 keyframes for 578), and with a LiDAR that sees 270 degrees none of it was.
+
+**Rejected.** On the real recordings the gate does not hold the anchors it was meant to. The Summit's front laser sees
+270 degrees, and scans 155 to 180 degrees from their keyframe passed the 95 % in corridors and on the spot where the
+robot turns (E2: 8 anchors on its first keyframe, turned 42 to 155 degrees). The fused heights got worse on four of five
+recordings (E1 0.038 to 0.049 m, E2 0.082 to 0.136, E4 0.051 to 0.061, E3b 0.033 to 0.038; E3 the same), the NUFR-M3F
+ISEC run closed 35 loops for 51, and the keyframes saved were few (2 of 2500 on the Summit, 4 % at ISEC). A first
+version took the nearest keyframe whatever its heading, and one facing the other way whose overlap fell short lost the
+anchor a keyframe facing the scan's way gave (Elevator-VIGS' Residential3, 0.27 to 0.86 m); preferring the latter fixed
+that, not the heights. A route driven back the other way adds its keyframes, as in 0.8.0: the memory grows with the
+time driven both ways, not only with the area.
+
 ## ADR-0147 · The floor cloud is built voxel by voxel at the save
 
 The save (`finalize`, `snapshot`) took twice the memory of the run at its peak (audit 2026-12-08, PERF-08: 1.7 to 2.2
