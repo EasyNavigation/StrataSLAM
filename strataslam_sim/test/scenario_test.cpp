@@ -617,3 +617,111 @@ TEST(Scenario, ARouteDrivenAgainAddsNoKeyframes) {
   for (const auto& k : fl.keyframes) ids.insert(k.id);
   for (const auto& r : fl.revisits) EXPECT_TRUE(ids.count(r.anchor)) << r.anchor;
 }
+
+namespace {
+
+std::map<std::string, double> values(const ScenarioResult& r) {
+  std::map<std::string, double> v;
+  for (const auto& [key, value] : r.report.values) v[key] = value;
+  return v;
+}
+
+/// The map saved and read back, as a later run would load it.
+std::shared_ptr<const strataslam::MapData> saved(const strataslam::MapData& m,
+                                                 const std::string& name) {
+  const std::string dir = ::testing::TempDir() + "/" + name;
+  const auto w = strataslam::write_map(dir, m);
+  EXPECT_TRUE(w) << (w ? "" : w.error().message);
+  auto r = strataslam::read_map(dir);
+  EXPECT_TRUE(r) << (r ? "" : r.error().message);
+  return std::make_shared<const strataslam::MapData>(r ? std::move(r.value()) : m);
+}
+
+}  // namespace
+
+// ARQ-04, ADR-0146: S02's ring mapped by a first run, which stops after one lap; a second run,
+// started 20 s later and elsewhere on the ring, loads the saved map and is placed on it by
+// relocalization. The map it saves has both runs, on one floor, each keyframe where it truly was;
+// the loaded keyframes stay where the first run left them.
+TEST(Scenario, ASavedMapIsContinuedByALaterRun) {
+  ScenarioSpec spec = make_scenario("S02");
+  TrajectoryConfig tc;
+  tc.seed = spec.sim.seed;
+  TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
+  tb.walk({{29, 3}, {29, 19}, {3, 19}, {3, 3}});
+  const double lap = tb.build().duration();
+  tb.walk({{29, 3}, {29, 19}, {3, 19}, {3, 3}, {16, 3}});
+  spec.trajectory = std::make_shared<Trajectory>(tb.build());
+  ScenarioSpec first = spec;
+  first.stop_at_s = lap;
+  const ScenarioResult a = run_scenario(first);
+  ASSERT_TRUE(a.passed()) << a.failures.front();
+  ScenarioSpec second = spec;
+  second.load_map = saved(a.map, "continued_s02");
+  second.start_at_s = lap + 20.0;
+  const ScenarioResult b = run_scenario(second);
+  const auto v = values(b);
+  std::cout << a.keyframes.size() << " keyframes in the first run, " << b.keyframes.size()
+            << " in the map continued; ATE " << v.at("ate_rmse_m") << " m, "
+            << v.at("inter_session_loops") << " loops between the runs" << std::endl;
+  ASSERT_EQ(b.map.floors.size(), 1u);
+  EXPECT_LT(v.at("ate_rmse_m"), 0.1);
+  EXPECT_GT(v.at("inter_session_loops"), 0.0);
+  size_t later = 0;
+  for (const auto& k : b.map.floors[0].keyframes)
+    later += k.session > a.map.floors[0].keyframes.back().session;
+  EXPECT_GT(later, 50u);
+  std::map<strataslam::KeyframeId, Eigen::Vector3d> before;
+  for (const auto& k : a.map.floors[0].keyframes) before[k.id] = k.t;
+  size_t kept = 0;
+  for (const auto& k : b.map.floors[0].keyframes)
+    if (before.count(k.id)) {
+      ++kept;
+      EXPECT_LT((k.t - before[k.id]).norm(), 0.02) << "keyframe " << k.id;
+    }
+  EXPECT_EQ(kept, before.size());
+  EXPECT_EQ(b.map.floors[0].clouds.size(), b.map.floors[0].keyframes.size());
+}
+
+// ARQ-04, ADR-0146: S11's three floors look alike; a later run on floor 1, which the operator says
+// (`start_floor`), is placed on floor 1 and its keyframes join it. The map keeps its three floors.
+TEST(Scenario, ASavedMapIsContinuedFromTheFloorTheOperatorGives) {
+  const ScenarioSpec spec = make_scenario("S11");
+  const ScenarioResult a = run_scenario(spec);
+  ASSERT_TRUE(a.passed()) << a.failures.front();
+  // Well into the walk round floor 1, after the stairs.
+  const Simulator sim(spec.building, spec.trajectory, spec.sim);
+  double on_one = -1;
+  for (double t = 0; t < spec.trajectory->duration(); t += 1.0)
+    if (sim.true_floor(spec.sim.start_stamp_ns + static_cast<int64_t>(t * 1e9)) == 1) {
+      on_one = t;
+      break;
+    }
+  ASSERT_GT(on_one, 0.0);
+  ScenarioSpec second = spec;
+  second.load_map = saved(a.map, "continued_s11");
+  second.start_floor = 1;
+  second.start_at_s = on_one + 15.0;
+  second.stop_at_s = on_one + 60.0;
+  second.run_fusion = false;
+  const ScenarioResult b = run_scenario(second);
+  const auto v = values(b);
+  std::cout << "floors " << b.map.floors.size() << ", ATE " << v.at("ate_rmse_m")
+            << " m, floor accuracy " << v.at("floor_accuracy") << std::endl;
+  EXPECT_EQ(b.map.floors.size(), a.map.floors.size());
+  const strataslam::SessionId first_runs = [&] {
+    strataslam::SessionId s = 0;
+    for (const auto& f : a.map.floors)
+      for (const auto& k : f.keyframes) s = std::max(s, k.session);
+    return s;
+  }();
+  size_t later = 0;
+  for (const auto& f : b.map.floors)
+    for (const auto& k : f.keyframes)
+      if (k.session > first_runs) {
+        ++later;
+        EXPECT_EQ(f.metadata.id, 1) << "keyframe " << k.id;
+      }
+  EXPECT_GT(later, 20u);
+  EXPECT_LT(v.at("ate_rmse_m"), 0.15);
+}

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- A run can continue a saved map (`output.load_map`; `output.start_floor` for floors built alike): the run starts
+  with its floors, keyframes, transitions and levels, is placed on it by relocalization, and the map it saves has both
+  runs (ADR-0146). Maps of the LiDAR's odometry.
+
 ### Changed
 
 - The save takes about a third less memory at its peak: the floor cloud is built voxel by voxel as the keyframes

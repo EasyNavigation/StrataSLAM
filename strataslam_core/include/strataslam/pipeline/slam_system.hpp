@@ -228,6 +228,16 @@ class SlamSystem {
   /// stays open in the run: the keyframes of a transition not finished and of a session not
   /// relocalized yet (their number is `undecided_keyframes()`).
   MapData snapshot(const std::string& profile_yaml = "") const;
+  /// Before the first sample: the run continues the saved map `map` (ADR-0146). Its floors, their
+  /// keyframes and clouds, its transitions and its levels are the run's from the start, the
+  /// keyframes held at their saved poses: the map loaded is the reference. The run's first session
+  /// is placed on it by relocalization, on any floor; until then its keyframes wait, as after a
+  /// tracking loss, and a session that does not relocalize gets a floor of its own. With
+  /// `start_floor` the run starts on that floor: placed by relocalization on it, or kept on it,
+  /// unlinked, until a loop links it. The map saved at the end has both. Supported for a map of
+  /// the LiDAR's odometry, run with the LiDAR's odometry; the camera's places are not loaded. After
+  /// an error the system may hold part of the map: it is not to be run (the node stops).
+  Result<void> load_map(const MapData& map, std::optional<FloorId> start_floor = std::nullopt);
   /// Keyframes still waiting for a floor: those of an open transition or of a session not
   /// relocalized yet. The cabin's keyframes of a ride that ended are on no floor and not counted:
   /// they stay out of the map for good.

@@ -808,7 +808,7 @@ Config unusual_config() {
   c.multifloor.split_on_tracking_loss = false;
   c.multifloor.tracking_loss_timeout = 0.5;
   c.multifloor.min_vertical_change = 1.2;
-  c.output = {"/maps/x", 0.1, 0.5, 15.0, false, true, 120.0};
+  c.output = {"/maps/x", 0.1, 0.5, 15.0, false, true, 120.0, "/maps/old", 2};
   c.runtime = {18446744073709551615ULL, 1};
   return c;
 }

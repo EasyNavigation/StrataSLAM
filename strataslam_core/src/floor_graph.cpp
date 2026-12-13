@@ -159,6 +159,55 @@ Result<void> FloorGraph::add_keyframe(
   return {};
 }
 
+Result<void> FloorGraph::load(const std::vector<Node>& nodes,
+                              const std::vector<EdgeRecord>& edges) {
+  if (!nodes_.empty()) return Error{"a map is loaded into an empty floor graph only"};
+  if (nodes.empty()) return Error{"no keyframe to load"};
+  gtsam::NonlinearFactorGraph fg;
+  gtsam::Values vals;
+  std::map<KeyframeId, Node> loaded;
+  for (const Node& n : nodes) {
+    if (!finite(n.initial))
+      return Error{strprintf("keyframe %lu: pose not finite", (unsigned long)n.id)};
+    if (!loaded.emplace(n.id, n).second)
+      return Error{strprintf("keyframe %lu given twice", (unsigned long)n.id)};
+    vals.insert(key(n.id), n.initial);
+    fg.add(gtsam::PriorFactor<gtsam::Pose3>(key(n.id), n.initial,
+                                            diag_model(cfg_.map_sigma_rot, cfg_.map_sigma_trans)));
+  }
+  std::vector<EdgeRecord> kept;
+  for (const EdgeRecord& e : edges) {
+    if (!loaded.count(e.from) || !loaded.count(e.to)) continue;
+    if (e.measurement.size() != 7 || e.info_dim != 6 || e.information.size() != 21)
+      return Error{strprintf("edge %lu -> %lu: not a pose measurement", (unsigned long)e.from,
+                             (unsigned long)e.to)};
+    const Eigen::Quaterniond q(e.measurement[6], e.measurement[3], e.measurement[4],
+                               e.measurement[5]);
+    if (!std::isfinite(q.norm()) || q.norm() < 1e-9)
+      return Error{strprintf("edge %lu -> %lu: rotation not usable", (unsigned long)e.from,
+                             (unsigned long)e.to)};
+    const gtsam::Pose3 m(gtsam::Rot3(q.normalized().toRotationMatrix()),
+                         gtsam::Point3(e.measurement[0], e.measurement[1], e.measurement[2]));
+    Eigen::Matrix<double, 6, 6> info;
+    for (int i = 0, k = 0; i < 6; ++i)
+      for (int j = i; j < 6; ++j, ++k) info(i, j) = info(j, i) = e.information[k];
+    if (!info.allFinite() ||
+        Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 6, 6>>(info).eigenvalues().minCoeff() <=
+            0)
+      return Error{strprintf("edge %lu -> %lu: information not positive definite",
+                             (unsigned long)e.from, (unsigned long)e.to)};
+    fg.add(gtsam::BetweenFactor<gtsam::Pose3>(key(e.from), key(e.to), m,
+                                              gtsam::noiseModel::Gaussian::Information(info)));
+    kept.push_back(e);
+  }
+  if (auto r = commit(fg, vals); !r) return r;
+  nodes_ = std::move(loaded);
+  for (const Node& n : nodes) order_.push_back(n.id);
+  sort_by_stamp();
+  edges_ = std::move(kept);
+  return {};
+}
+
 // The odometry of a new session starts where the last one ended, but the body went on moving while
 // the frontend was blind (a lost tracking's timeout, a relocalization that failed): a fixed 1 m
 // left a 10 s blackout's 12 m and 47 deg so unlikely that the Mahalanobis gate refused every right

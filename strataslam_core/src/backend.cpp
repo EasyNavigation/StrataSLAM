@@ -40,6 +40,30 @@ Result<void> Backend::add_keyframe(const KeyframeInput& kf, std::optional<Keyfra
   return {};
 }
 
+Result<void> Backend::load_floor(FloorId floor, const gtsam::Pose3& T_odom_floor,
+                                 const std::vector<KeyframeInput>& kfs,
+                                 const std::vector<EdgeRecord>& edges) {
+  if (floor < 0) return Error{"a loaded floor has an id of 0 or more"};
+  if (graphs_.count(floor)) return Error{strprintf("floor %d is already in the map", floor)};
+  std::vector<FloorGraph::Node> nodes;
+  for (const KeyframeInput& kf : kfs) {
+    if (registry_.count(kf.id))
+      return Error{strprintf("keyframe %lu is already in the map", (unsigned long)kf.id)};
+    if (kf.floor != floor)
+      return Error{strprintf("keyframe %lu is not of floor %d", (unsigned long)kf.id, floor)};
+    nodes.push_back({kf.id, kf.stamp, kf.session, T_odom_floor.between(kf.T_odom_base)});
+  }
+  auto g = std::make_unique<FloorGraph>(floor, T_odom_floor, cfg_);
+  if (auto r = g->load(nodes, edges); !r)
+    return Error{strprintf("floor %d not loaded: %s", floor, r.error().message.c_str())};
+  graphs_.emplace(floor, std::move(g));
+  for (const KeyframeInput& kf : kfs) {
+    registry_[kf.id] = kf;
+    order_.push_back(kf.id);
+  }
+  return {};
+}
+
 Result<void> Backend::insert_into_graph(const KeyframeInput& kf,
                                         std::optional<KeyframeId> odom_from,
                                         const gtsam::Pose3& odom_rel,

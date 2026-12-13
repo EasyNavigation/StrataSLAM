@@ -28,6 +28,14 @@ struct ScenarioSpec {
   /// A map saved during the run every this many seconds of it (`SlamSystem::snapshot`), as
   /// `~/save_map` or an autosave would; 0: none. The run must be the same as without (ADR-0101).
   double save_every_s = 0;
+  /// The run continues this saved map (`SlamSystem::load_map`, ADR-0146), from `start_floor` if
+  /// given: a map made by an earlier run, updated by this one.
+  std::shared_ptr<const strataslam::MapData> load_map;
+  std::optional<strataslam::FloorId> start_floor;
+  /// s of the trajectory: the sensors before `start_at_s` and after `stop_at_s` (0: none after) are
+  /// not fed. A run that maps part of a trajectory, and one that continues its map later on.
+  double start_at_s = 0;
+  double stop_at_s = 0;
 };
 
 /// Builds a scenario. Unknown ids throw std::invalid_argument.

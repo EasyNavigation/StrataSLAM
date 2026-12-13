@@ -3694,6 +3694,49 @@ anchor a keyframe facing the scan's way gave (Elevator-VIGS' Residential3, 0.27 
 that, not the heights. A route driven back the other way adds its keyframes, as in 0.8.0: the memory grows with the
 time driven both ways, not only with the area.
 
+## ADR-0146 · A run continues a saved map
+
+A saved map was read only by `strataslam fuse` and the Python tools: no run could start from it (audit 2026-12-08,
+ARQ-04; the adverse scenario 13, a map updated by a later run). Each run made a map of its own, and two runs of one
+building were two maps.
+
+**Decision.** `output.load_map` names a saved map; `SlamSystem::load_map` loads it before the run's first sample. Each
+floor's graph is made from its saved keyframes and edges, the floor placed in the run's odometry frame where the map
+placed it (`metadata.placement`, the lowest floor at the origin), and each keyframe held at its saved pose by a prior of
+1 mm and 1 mrad: the map loaded is the reference the run adds to (the gravity, plane and barometer factors were not
+saved, ARQ-07, and the edges alone would not give back the same poses). The keyframes' clouds come back in the LiDAR's
+frame by the profile's mounting, and their places are computed again from them, as the run's own are; their colours
+and depth clouds are kept. The floor manager takes the saved levels: their heights, and for each the level and the
+variance of the first transition that reached it (ADR-0143). The transitions and the route driven again (ADR-0135) are
+the run's from the start; keyframe and session ids follow the map's. The run's first session is then a session whose
+floor is not known, as after a tracking loss: placed by relocalization on any floor, its height becoming that level's;
+not relocalized after as many keyframes as a loss waits, it gets a floor of its own. `output.start_floor` says the floor
+the run starts on: placed on that floor only, or kept on it until a loop links it. Supported for maps of the LiDAR's
+odometry, continued with it; the camera's saved places are not loaded, a map of the camera's odometry or with its clouds
+in the sensor's frame (before `cloud_frame`) is refused, and so is a level with no height. The relocalization on the
+loaded map is the LiDAR's whatever `loop_closure_from` says: the map keeps the camera's keypoints but not its
+intrinsics, and with a camera and a LiDAR the loops are the camera's by default (the first version found no place, and
+a later run on S11 was linked to floor 1's last keyframe, 6.7 m off).
+
+**Consequences.** The map saved at the end of a run that loaded one has both runs, in a new folder. The loaded part
+does not move: a loop from the run corrects the run, not the map. A route driven again over the loaded map adds its
+keyframes (ADR-0135 anchors on the run's own keyframes only). The whole map is in memory from the start. A run whose
+loops are the camera's alone is tied to the loaded keyframes by its relocalization only: its later loops with them,
+which the map's images cannot verify, are not searched. A session kept on the floor the operator gave, not relocalized,
+is linked to that floor's last keyframe, as a session after a short loss is, until a loop places it.
+
+**Results.** S02, a first run of one lap continued 20 s later: 284 keyframes, then 557, ATE 0.014 m, 34 loops between
+the two runs. S11, a later run on floor 1 with `start_floor: 1`: relocalized on floor 1, its keyframes there, three
+floors, ATE 0.025 m. The node continues a map saved by a run of a simulated bag (S02, 20 s) and saves both runs in a new
+map; a map it cannot load stops it at its start.
+
+**Tests.** `Scenario.ASavedMapIsContinuedByALaterRun` (S02's ring, a first run of one lap, a second run 20 s later
+elsewhere on the ring: one floor, both runs within 0.1 m of the truth, loops between them, the loaded keyframes where
+the first run left them). `Scenario.ASavedMapIsContinuedFromTheFloorTheOperatorGives` (S11's three floors built alike,
+a later run on floor 1 with `start_floor: 1`, which closes its loops by the camera: relocalized on floor 1, its keyframes
+there, three floors, ATE under 0.15 m). `test_continue_map.py`: the node, a saved map continued and a missing one. `MapLoad.*`: the levels, a
+floor's graph and the backend from saved keyframes and edges, what is refused, the profile.
+
 ## ADR-0147 · The floor cloud is built voxel by voxel at the save
 
 The save (`finalize`, `snapshot`) took twice the memory of the run at its peak (audit 2026-12-08, PERF-08: 1.7 to 2.2

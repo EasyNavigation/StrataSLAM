@@ -245,6 +245,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     /// Opened by a floor change whose height the odometry lost, back at the height it left
     /// (audit PIPE-04): not lost, but its floor no more known than after a loss.
     bool height_lost = false;
+    /// The run's first session on a loaded map (ADR-0146): placed on its level when relocalized.
+    bool on_loaded_map = false;
+    /// And the operator said its floor (`start_floor`): kept on it.
+    bool floor_given = false;
   } pending;
 
   static FloorManagerConfig floor_config(const Config& c, FloorManagerConfig base) {
@@ -1872,7 +1876,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// have seen it, there is no other floor, or the session went without a keyframe for less than
   /// the shortest one takes (`SystemTuning::min_floor_change_s`).
   bool floor_kept() const {
-    return (pending.height_cues && height_cues_live()) || !cfg.multifloor.enabled ||
+    return pending.floor_given || (pending.height_cues && height_cues_live()) ||
+           !cfg.multifloor.enabled ||
            (pending.kf_before && !pending.height_lost &&
             pending.blind_s < tuning.min_floor_change_s);
   }
@@ -1979,7 +1984,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // The camera's odometry relocalizes by the camera, as before (its keyframes' clouds are the
     // camera's).
     const bool lidar_kf = lidar_fe && modes.odometry == OdometrySource::Lidar && !cur.cloud.empty();
-    const bool lidar_reloc = lidar_kf && modes.loop_closure != LoopSource::Camera;
+    // On a loaded map by the LiDAR too: its keyframes keep their clouds, not what the camera needs
+    // (the map has no intrinsics), ADR-0146.
+    const bool lidar_reloc =
+        lidar_kf && (modes.loop_closure != LoopSource::Camera || pending.on_loaded_map);
     const bool camera_reloc =
         vis && tuning.vocabulary && (modes.loop_closure != LoopSource::Lidar || !lidar_kf);
     // Each floor's first verified candidate. A place that verifies on two floors or more does not
@@ -2149,7 +2157,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         backend.pose_odom(cand) * rel * backend.keyframe(cur).T_odom_base.inverse();
     for (KeyframeId id : pending.kfs)
       backend.correct_session(backend.keyframe(id).session, T_odom_session);
-    mgr.set_floor(target);
+    // On a loaded map the run's height starts at no level: it is the level's it is placed on.
+    if (pending.on_loaded_map)
+      mgr.place_on_level(target);
+    else
+      mgr.set_floor(target);
     commit_pending(target,
                    last_kf_on_floor.count(target) ? std::optional<KeyframeId>(cand) : std::nullopt);
     if (const auto added = backend.add_loop(cand, cur, rel)) {
@@ -3348,6 +3360,138 @@ FloorMetadata SlamSystem::Impl::floor_metadata(FloorId f, const Pose4& root_orig
   md.placement =
       Eigen::Vector4d(X.theta(), X.translation().x(), X.translation().y(), X.translation().z());
   return md;
+}
+
+Result<void> SlamSystem::load_map(const MapData& map, std::optional<FloorId> start_floor) {
+  auto& s = *impl_;
+  if (s.last_pose || !s.kfs.empty() || !s.backend.keyframe_ids().empty())
+    return Error{"a map is loaded before the run's first sample"};
+  if (map.floors.empty()) return Error{"the map has no floor"};
+  if (!s.lidar_fe || s.modes.odometry != OdometrySource::Lidar)
+    return Error{"a map is loaded for a run of the LiDAR's odometry only"};
+  // The floors in the order of their ids; the lowest is the map frame (ADR-0064).
+  std::vector<const FloorData*> floors;
+  floors.reserve(map.floors.size());
+  for (const auto& f : map.floors) floors.push_back(&f);
+  std::sort(floors.begin(), floors.end(),
+            [](const FloorData* a, const FloorData* b) { return a->metadata.id < b->metadata.id; });
+  if (floors.front()->metadata.id != 0) return Error{"the map has no floor 0"};
+  const FloorId last = floors.back()->metadata.id;
+  if (start_floor && (*start_floor < 0 || *start_floor > last))
+    return Error{strprintf("start floor %d is not a floor of the map", *start_floor)};
+  KeyframeId next = 0;
+  SessionId session = 0;
+  for (const FloorData* fd : floors) {
+    const FloorMetadata& md = fd->metadata;
+    if (md.cloud_frame != "base")
+      return Error{
+          strprintf("floor %d: its clouds are in the sensor's frame (a map written before "
+                    "`cloud_frame`), not loadable",
+                    md.id)};
+    if (!md.sensors.empty() && md.sensors.front() != "lidar")
+      return Error{strprintf("floor %d was mapped by the camera's odometry, not loadable", md.id)};
+    if (!md.placement && floors.size() > 1)
+      return Error{
+          strprintf("floor %d has no placement (a map written before it), not loadable", md.id)};
+    if (fd->keyframes.empty()) return Error{strprintf("floor %d has no keyframe", md.id)};
+    for (const auto& k : fd->keyframes) {
+      next = std::max(next, k.id + 1);
+      session = std::max(session, k.session + 1);
+    }
+  }
+  // The levels: each floor's height above floor 0, the level it was first reached from and that
+  // transition's height variance (as the floor manager keeps them, ADR-0143).
+  std::vector<double> heights(static_cast<size_t>(last) + 1, std::nan(""));
+  std::vector<FloorId> parents(heights.size(), 0);
+  std::vector<double> variances(heights.size(), 0.0);
+  parents[0] = -1;
+  for (const FloorData* fd : floors) {
+    const FloorMetadata& md = fd->metadata;
+    heights[static_cast<size_t>(md.id)] =
+        md.altitude_m ? *md.altitude_m : (md.placement ? (*md.placement)[3] : 0.0);
+  }
+  heights[0] = 0.0;
+  for (size_t f = 1; f < heights.size(); ++f) {
+    for (const TransitionRecord& t : map.transitions) {
+      if (t.to != static_cast<FloorId>(f) || t.from < 0 || static_cast<size_t>(t.from) >= f)
+        continue;
+      parents[f] = t.from;
+      variances[f] = t.covariance(3, 3);
+      // A level no keyframe reached: placed by the transition that opened it.
+      if (std::isnan(heights[f]) && t.delta_z && !std::isnan(heights[static_cast<size_t>(t.from)]))
+        heights[f] = heights[static_cast<size_t>(t.from)] + *t.delta_z;
+      break;
+    }
+    if (std::isnan(heights[f])) return Error{strprintf("level %zu has no height in the map", f)};
+  }
+  if (!s.mgr.restore_levels(heights, parents, variances))
+    return Error{"the map's levels are not a tree from floor 0"};
+  // Each floor's keyframes at their saved poses, their clouds in the LiDAR's frame as the run's
+  // scans are (the profile's mounting: the map keeps them in the base frame).
+  const gtsam::Pose3 T_lb = s.ext.T_base_lidar.inverse();
+  const auto pose = [](const Eigen::Vector3d& t, const Eigen::Quaterniond& q) {
+    return gtsam::Pose3(gtsam::Rot3(q.normalized().toRotationMatrix()), gtsam::Point3(t));
+  };
+  for (const FloorData* fd : floors) {
+    const FloorMetadata& md = fd->metadata;
+    const Eigen::Vector4d p = md.placement ? *md.placement : Eigen::Vector4d::Zero();
+    const gtsam::Pose3 T_map_floor(gtsam::Rot3::Yaw(p[0]), gtsam::Point3(p[1], p[2], p[3]));
+    std::vector<KeyframeInput> in;
+    for (const auto& k : fd->keyframes) {
+      KeyframeInput kf;
+      kf.id = k.id;
+      kf.stamp = k.stamp_ns;
+      kf.session = k.session;
+      kf.floor = md.id;
+      kf.T_odom_base = T_map_floor * pose(k.t, k.q);
+      kf.T_base_sensor = s.ext.T_base_lidar;
+      if (const auto c = fd->clouds.find(k.id); c != fd->clouds.end())
+        kf.cloud = transform_points(c->second.points, T_lb.matrix());
+      in.push_back(std::move(kf));
+    }
+    if (auto r = s.backend.load_floor(md.id, T_map_floor, in, fd->edges); !r) return r;
+    const FloorGraph& g = s.backend.floor(md.id);
+    for (KeyframeId id : g.keyframe_ids()) {
+      const KeyframeInput& kf = s.backend.keyframe(id);
+      s.kfs.push_back({kf.id, kf.stamp, kf.session, kf.floor, kf.T_odom_base});
+      s.register_place(id);
+      // The LiDAR's place, which the relocalization on a loaded map uses whatever closes the loops.
+      if (s.modes.loop_closure == LoopSource::Camera && !kf.cloud.empty()) {
+        ScanContext sc = make_scan_context(kf.cloud, s.tuning.scan_context);
+        s.sc_for(kf.floor).add(kf.id, sc);
+        s.sc_of[kf.id] = std::move(sc);
+      }
+      if (const auto c = fd->clouds.find(id); c != fd->clouds.end() &&
+                                              c->second.colors.size() == c->second.points.size() &&
+                                              !c->second.colors.empty())
+        s.keyframe_colors[id] = {c->second.colors,
+                                 std::vector<bool>(c->second.colors.size(), true)};
+      if (const auto d = fd->depth_clouds.find(id); d != fd->depth_clouds.end())
+        s.depth_clouds[id] = d->second;
+    }
+    s.level_kf[md.id] = g.keyframe_ids().front();
+    s.last_kf_on_floor[md.id] = g.keyframe_ids().back();
+    for (const auto& r : fd->revisits)
+      if (g.has(r.anchor))
+        s.revisits.push_back(
+            {r.stamp_ns, md.id, r.anchor, g.pose(r.anchor).between(pose(r.t, r.q))});
+  }
+  s.transitions = map.transitions;
+  s.next_kf = next;
+  s.session = session;
+  // The run's first session waits for its relocalization on the map, as after a loss.
+  s.pending = Impl::Pending{};
+  s.pending.active = true;
+  s.pending.on_loaded_map = true;
+  s.pending.from_floor = start_floor.value_or(0);
+  s.pending.floor_given = start_floor.has_value();
+  if (start_floor) s.mgr.place_on_level(*start_floor);
+  s.log->log(LogLevel::Info,
+             strprintf("map loaded: %zu floor(s), %zu keyframes; the run is placed on it by "
+                       "relocalization%s",
+                       floors.size(), s.kfs.size(),
+                       start_floor ? strprintf(" on floor %d", *start_floor).c_str() : ""));
+  return {};
 }
 
 MapData SlamSystem::Impl::placement_map() const {

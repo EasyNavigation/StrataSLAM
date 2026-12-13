@@ -59,6 +59,13 @@ class Backend {
   /// error (a pose that is not finite, a graph update refused) nothing of it is kept (ADR-0100).
   Result<void> add_keyframe(const KeyframeInput& kf, std::optional<KeyframeId> odom_from,
                             const gtsam::Pose3& odom_rel, std::optional<KeyframeId> bridge_from);
+  /// A saved floor (ADR-0146): its graph, new, placed at `T_odom_floor` in the run's odometry
+  /// frame, its keyframes at their saved poses (`kfs[i].T_odom_base` is `T_odom_floor` times the
+  /// keyframe's pose in the floor), and its saved edges. An error, and nothing kept, for a floor
+  /// already in the backend or a keyframe id already used.
+  Result<void> load_floor(FloorId floor, const gtsam::Pose3& T_odom_floor,
+                          const std::vector<KeyframeInput>& kfs,
+                          const std::vector<EdgeRecord>& edges);
   void add_gravity(KeyframeId id, const Eigen::Vector3d& up_body, double sigma_rad);
 
   /// Assigns keyframes that were registered without a floor (a session whose floor was pending) to

@@ -40,6 +40,10 @@ struct BackendConfig {
   double plane_sigma = 0.01;           ///< m, planar mode: height of the base in the floor frame
   double plane_attitude_sigma = 0.01;  ///< rad, planar mode: roll and pitch of the base
   double mahalanobis_chi2 = 22.46;     ///< chi2(6 dof) at 0.999
+  /// A loaded map's keyframes are held at their saved poses by a prior of these sigmas: the map
+  /// loaded is the reference the run adds to (ADR-0146).
+  double map_sigma_rot = 1e-3;    ///< rad
+  double map_sigma_trans = 1e-3;  ///< m
 };
 
 /// Pose graph of one floor (submap): keyframe poses in the floor frame, iSAM2 incremental
@@ -78,6 +82,11 @@ class FloorGraph {
       std::optional<double> bridge_blind_s = std::nullopt,
       std::optional<double> bridge_travel_m = std::nullopt,
       const std::optional<Eigen::Matrix<double, 6, 6>>& odom_shape = std::nullopt);
+  /// A saved map's keyframes (`initial`: their poses in the floor frame) and its edges, into an
+  /// empty graph (ADR-0146). Each keyframe is held at its pose (`map_sigma_*`); the edges between
+  /// two of them are added as they were saved, their information as written. Nothing is kept on
+  /// an error.
+  Result<void> load(const std::vector<Node>& nodes, const std::vector<EdgeRecord>& edges);
   /// Gravity-attitude prior on one keyframe: `up_body` is the measured up direction (any length
   /// but zero; refused when zero or not finite).
   Result<void> add_gravity(KeyframeId id, const Eigen::Vector3d& up_body, double sigma_rad);

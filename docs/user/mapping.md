@@ -160,6 +160,28 @@ with `features_topic:=`) is paired with the depth image of the closest stamp wit
 `camera_info`. Use the colour camera's `camera_info`: some drivers publish the depth one without K, and the node then
 warns and drops the frames. The log ends with the number of messages, LiDAR scans and camera frames processed.
 
+## Continuing a saved map
+
+A later run can continue a map saved before: set `output.load_map` to its folder.
+
+```yaml
+output: {load_map: "~/strataslam_maps/20261213_101500", map_dir: "~/strataslam_maps/{date}_{time}"}
+```
+
+The run starts with the saved floors, their keyframes, their transitions and their levels, and the saved keyframes keep
+their poses: the map loaded is the reference the run adds to. The run is placed on it by relocalization, as after a
+tracking loss: its first keyframes wait until one is recognised on a floor of the map, then join that floor. The map
+saved at the end (in `map_dir`, a new folder; the loaded one is not changed) has both runs. If the run starts where the
+map has no place, it is not relocalized and gets a floor of its own, unlinked to the others. On floors built alike a
+place verifies on several floors and does not tell which one the robot is on: then say it, with `output.start_floor`.
+The run is then placed on that floor only, and if it starts in a part of it not mapped yet, it is kept on that floor,
+linked to the floor's last saved keyframe as after a short loss, until a loop places it. It supports maps made with the
+LiDAR's odometry, continued with the LiDAR's odometry; a map from the camera's odometry is refused. The run is placed on
+the map by the LiDAR, whatever `fusion.loop_closure_from` says: the camera's places are saved but not loaded (the map
+has no intrinsics). With a camera and a LiDAR the loops are the camera's by default, and then the run's later loops with
+the loaded keyframes are not searched: set `loop_closure_from: both` to have them. A map is loaded as a whole: a large
+one takes as much memory as the run that made it.
+
 ## Watching a run live
 
 ```bash

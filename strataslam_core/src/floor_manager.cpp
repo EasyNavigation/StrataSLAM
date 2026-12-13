@@ -329,6 +329,40 @@ double FloorManager::climb_rate() const {
   return rate(alt_hist_);  // last second of tracked altitude
 }
 
+bool FloorManager::restore_levels(const std::vector<double>& heights,
+                                  const std::vector<FloorId>& parents,
+                                  const std::vector<double>& variances) {
+  const size_t n = heights.size();
+  if (started_ || n == 0 || parents.size() != n || variances.size() != n || heights[0] != 0.0 ||
+      parents[0] != -1)
+    return false;
+  for (size_t i = 0; i < n; ++i) {
+    if (!std::isfinite(heights[i]) || !std::isfinite(variances[i]) || variances[i] < 0.0)
+      return false;
+    // Each level's parent is an earlier one: a tree from level 0, no cycle.
+    if (i > 0 && (parents[i] < 0 || static_cast<size_t>(parents[i]) >= i)) return false;
+  }
+  levels_ = heights;
+  level_parent_ = parents;
+  level_var_ = variances;
+  floor_ = 0;
+  return true;
+}
+
+void FloorManager::place_on_level(FloorId f) {
+  floor_ = f;
+  state_ = FloorState::OnFloor;
+  if (!started_) return;  // the first sample starts at the level
+  const double level = levels_.at(static_cast<size_t>(f));
+  altitude_offset_ += level - altitude_;
+  altitude_ = level;
+  ref_alt_ = level;
+  alt_hist_.clear();
+  slope_win_.clear();
+  climbing_long_ = false;
+  climbing_ = false;
+}
+
 FloorId FloorManager::open_new_floor() {
   // An unobservable change: assume one floor up (the direction is unknowable; the operator or the
   // anchors can correct it). The altitude continues from that level.
@@ -486,8 +520,10 @@ FloorEvent FloorManager::update(const FloorSample& s) {
 void FloorManager::ingest_height_sensors(const FloorSample& s) {
   if (!started_) {
     started_ = true;
-    altitude_offset_ = s.tracking_ok ? -s.position.z() : 0.0;  // floor 0 is altitude 0
-    ref_alt_ = 0.0;
+    // Floor 0 is altitude 0; the run starts on its floor's level (level 0 but on a loaded map).
+    const double start = levels_.at(static_cast<size_t>(floor_));
+    altitude_offset_ = s.tracking_ok ? start - s.position.z() : start;
+    ref_alt_ = start;
     levels_[0] = 0.0;
   }
   if (s.ground_z) {

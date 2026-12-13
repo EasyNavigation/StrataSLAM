@@ -212,7 +212,9 @@ std::string profile_to_yaml(const Config& c) {
     << "  keyframe_rotation_deg: " << num(out.keyframe_rotation_deg) << "\n"
     << "  publish_tf: " << boolean(out.publish_tf) << "\n"
     << "  fuse_on_save: " << boolean(out.fuse_on_save) << "\n"
-    << "  autosave_period_s: " << num(out.autosave_period_s) << "\n";
+    << "  autosave_period_s: " << num(out.autosave_period_s) << "\n"
+    << "  load_map: " << str(out.load_map) << "\n"
+    << "  start_floor: " << out.start_floor << "\n";
 
   o << "runtime:\n"
     << "  seed: " << c.runtime.seed << "\n"

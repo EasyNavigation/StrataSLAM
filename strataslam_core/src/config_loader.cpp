@@ -416,6 +416,11 @@ void parse_output(Section s, OutputConfig& o, Diagnostics* d) {
   s.get("publish_tf", o.publish_tf);
   s.get("fuse_on_save", o.fuse_on_save);
   s.get("autosave_period_s", o.autosave_period_s);
+  s.get("load_map", o.load_map);
+  s.get("start_floor", o.start_floor);
+  if (o.start_floor < -1) d->error(s.child_path("start_floor"), "must be -1 (any) or a floor id");
+  if (o.start_floor >= 0 && o.load_map.empty())
+    d->error(s.child_path("start_floor"), "is the floor of a loaded map: set load_map");
   if (o.map_dir.empty()) d->error(s.child_path("map_dir"), "must not be empty");
   if (!(o.voxel_size >= 0.005 && o.voxel_size <= 1.0)) {
     d->error(s.child_path("voxel_size"), "must be in [0.005, 1.0]");

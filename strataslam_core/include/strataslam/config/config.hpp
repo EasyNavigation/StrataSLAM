@@ -180,6 +180,12 @@ struct OutputConfig {
   /// when the first one is written; the map saved when the node stops goes there too. 0: never.
   /// Each one pauses the processing while the map is copied (as `~/save_map` does).
   double autosave_period_s = 0.0;
+  /// A saved map the run continues (ADR-0146): its folder, the run's first session placed on it by
+  /// relocalization, and the map saved at the end holding both. Empty: a new map.
+  std::string load_map;
+  /// With `load_map`, the floor the run starts on (the operator knows it): placed on that floor
+  /// only, or kept on it until a loop links it. -1: any floor, by relocalization.
+  int start_floor = -1;
 };
 
 struct RuntimeConfig {

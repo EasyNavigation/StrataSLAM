@@ -183,6 +183,14 @@ class FloorManager {
   /// The level the last transition reached was its `near_level` after all (ADR-0073): the new level
   /// it opened is withdrawn. Only that level, and only until the next transition starts.
   bool revise_arrival(FloorId level);
+  /// A saved map's levels (ADR-0146), before the first sample: their heights above level 0 (the
+  /// first is 0), the level each was first reached from (-1 for level 0) and the variance of that
+  /// transition (m^2). False, and nothing changed, when they do not make a level tree.
+  bool restore_levels(const std::vector<double>& heights, const std::vector<FloorId>& parents,
+                      const std::vector<double>& variances);
+  /// The robot is on level `f`, which it did not reach by a transition this run measured (a
+  /// session placed on a loaded map, ADR-0146): its altitude becomes the level's.
+  void place_on_level(FloorId f);
   /// Re-assigns the current floor (after a relocalization).
   void set_floor(FloorId f) {
     floor_ = f;

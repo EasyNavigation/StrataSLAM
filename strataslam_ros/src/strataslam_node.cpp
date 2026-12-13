@@ -598,6 +598,16 @@ class StrataslamNode : public rclcpp::Node {
     if (cfg_.sensors.camera.features == strataslam::FeatureType::Xfeat) {
       RCLCPP_WARN(get_logger(), "XFeat is not built in this version; using ORB");
     }
+    // A saved map to continue (ADR-0146): read now, so that a map that cannot be read stops the
+    // node at its start; loaded into the pipeline when it starts.
+    if (!cfg_.output.load_map.empty()) {
+      const std::string dir = expand_home(cfg_.output.load_map);
+      auto m = strataslam::read_map(dir);
+      if (!m) throw std::runtime_error("output.load_map: " + m.error().message);
+      map_to_load_ = std::make_unique<strataslam::MapData>(std::move(m.value()));
+      RCLCPP_INFO(get_logger(), "map to continue: %s (%zu floor(s))", dir.c_str(),
+                  map_to_load_->floors.size());
+    }
     orb_ = strataslam::make_orb_extractor(cfg_.sensors.camera.max_features);
   }
 
@@ -623,6 +633,7 @@ class StrataslamNode : public rclcpp::Node {
   bool ensure_system(const std::string& camera_frame, const std::string& lidar_frame,
                      const std::string& imu_frame) {
     if (slam_) return true;
+    if (startup_failed_timer_) return false;  // the map to continue was refused: stopping
     if (cfg_.sensors.camera.enabled && camera_frame.empty()) return false;
     if (cfg_.sensors.lidar.enabled && lidar_frame.empty()) return false;
     // An enabled IMU is waited for: its frame comes with its first message, and the extrinsics are
@@ -651,6 +662,20 @@ class StrataslamNode : public rclcpp::Node {
     ext_ = ext;
     slam_ = std::make_unique<strataslam::SlamSystem>(cfg_, ext, tuning_,
                                                      std::make_shared<RclcppLogger>(get_logger()));
+    if (map_to_load_) {
+      const auto loaded = slam_->load_map(
+          *map_to_load_, cfg_.output.start_floor >= 0
+                             ? std::optional<strataslam::FloorId>(cfg_.output.start_floor)
+                             : std::nullopt);
+      map_to_load_.reset();  // the pipeline holds it now
+      if (!loaded) {
+        RCLCPP_FATAL(get_logger(), "output.load_map: %s", loaded.error().message.c_str());
+        slam_.reset();
+        startup_failed_timer_ =
+            create_wall_timer(std::chrono::milliseconds(500), [] { rclcpp::shutdown(); });
+        return false;
+      }
+    }
     for (const auto& m : imu_backlog_)
       slam_->add_imu(m);  // data that arrived while the TF tree filled in
     if (last_baro_reference_)
@@ -2715,6 +2740,8 @@ class StrataslamNode : public rclcpp::Node {
   strataslam::SystemTuning tuning_;
   std::unique_ptr<strataslam::FeatureExtractor> orb_;
   std::unique_ptr<strataslam::SlamSystem> slam_;
+  std::unique_ptr<strataslam::MapData>
+      map_to_load_;  ///< output.load_map, until the pipeline starts
   std::deque<strataslam::ImuSample> imu_backlog_;
   std::deque<strataslam::BaroSample> baro_backlog_;
   std::string camera_frame_, lidar_frame_, imu_frame_;

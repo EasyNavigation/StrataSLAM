@@ -547,6 +547,14 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
   if (std::getenv("STRATASLAM_VERBOSE") || strataslam::any_debug_channel())
     logger = std::make_shared<StderrLogger>();
   strataslam::SlamSystem slam(spec.slam, spec.sim.extrinsics, spec.tuning, logger);
+  if (spec.load_map) {
+    if (const auto loaded = slam.load_map(*spec.load_map, spec.start_floor); !loaded)
+      throw std::runtime_error("load_map: " + loaded.error().message);
+  }
+  // Seconds of the trajectory, as the sensors' stamps count them.
+  const auto start_at = spec.sim.start_stamp_ns + static_cast<int64_t>(spec.start_at_s * 1e9);
+  const auto stop_at =
+      spec.stop_at_s > 0 ? spec.sim.start_stamp_ns + static_cast<int64_t>(spec.stop_at_s * 1e9) : 0;
   using T = SensorEvent::Type;
   const auto save_every = static_cast<int64_t>(spec.save_every_s * 1e9);
   std::optional<int64_t> last_save;
@@ -572,6 +580,8 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
     if (st.floor >= 0) output_floor = st.floor;
   };
   for (const auto& ev : sim.events()) {
+    if (ev.stamp < start_at) continue;
+    if (stop_at > 0 && ev.stamp > stop_at) break;
     if (save_every > 0) {
       if (!last_save) last_save = ev.stamp;
       if (ev.stamp - *last_save >= save_every) {
