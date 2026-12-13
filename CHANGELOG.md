@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-13
+
 ### Changed
 
 - Live, the floors are placed in `map` by all their transitions, as in the saved map (ADR-0139). Each floor was
@@ -44,6 +46,8 @@
 - Without a barometer, a slow vertical drift of the odometry while a floor change is open can close as a ramp of 1.5-2 m
   that is not there (a hand-held rig's basement: the IMU opened the change on a false push).
 - A hand-held LiDAR without a working IMU or barometer can climb tens of metres in a stairwell from its odometry alone.
+- Still open from 0.7.0: a ramp climbed slowly without a barometer can stay one floor with the floor it leads to
+  (MULTI-17).
 
 ## [0.7.0] - 2026-12-12
 
