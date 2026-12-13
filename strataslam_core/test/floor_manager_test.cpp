@@ -567,6 +567,21 @@ TEST(FloorManager, ALongPlateauAfterAClimbThatIsNotAWholeFloorIsALevel) {
   EXPECT_EQ(r.mgr.floor(), 1);
 }
 
+// A car park: 12 m up its ramps, a deck, then 1.2 m up to a split level and along it. The deck's
+// height carries 7 % of the 12 m, but the split level is measured from the deck: 1.2 m up is known
+// to 7 % of 1.2 m, a level of its own, not the deck again (Odyssey ParkingGarage1 and 3: 1.03 m).
+TEST(FloorManager, ASplitLevelAboveATallClimbIsNotTheLevelItLeft) {
+  Rig r;
+  r.stand(3);
+  r.climb(12.0, 200.0, false);
+  r.walk(60.0);
+  ASSERT_EQ(r.mgr.floor(), 1);
+  r.climb(1.2, 15.0, false);
+  r.walk(60.0);
+  EXPECT_EQ(r.mgr.floor(), 2);
+  EXPECT_EQ(r.mgr.num_floors(), 3u);
+}
+
 TEST(FloorManager, AShortLandingIsNotAPlateau) {
   Rig r;
   r.stand(3);

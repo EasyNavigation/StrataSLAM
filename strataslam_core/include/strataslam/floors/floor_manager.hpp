@@ -273,13 +273,17 @@ class FloorManager {
   bool base_still(const FloorSample& s) const;
   FloorSample last_sample_;
   double median_slope() const;
-  FloorId assign_level(double altitude, double tol_override = -1.0, double sigma = 0.0);
+  FloorId assign_level(double altitude, double tol_override, FloorId from, double sigma);
+  /// m^2, the variance of the difference of two levels' heights: of the transitions between them.
+  double level_var_between(FloorId a, FloorId b) const;
 
   FloorManagerConfig cfg_;
   FloorState state_ = FloorState::OnFloor;
   FloorId floor_ = 0;
   std::vector<double> levels_;
-  std::vector<double> level_sigma_;  ///< m, how well each level's altitude is known
+  std::vector<FloorId>
+      level_parent_;               ///< the level each level was first reached from (-1: level 0)
+  std::vector<double> level_var_;  ///< m^2, the variance of the transition that first reached it
   double altitude_ = 0;
   double altitude_offset_ = 0;
   Timestamp last_tracked_ = 0;  ///< stamp of the last sample with valid odometry

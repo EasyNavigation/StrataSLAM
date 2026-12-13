@@ -40,7 +40,8 @@ void push(std::deque<std::pair<Timestamp, double>>& h, Timestamp t, double v, do
 
 FloorManager::FloorManager(const FloorManagerConfig& config) : cfg_(config) {
   levels_.push_back(0.0);
-  level_sigma_.push_back(0.0);
+  level_parent_.push_back(-1);
+  level_var_.push_back(0.0);
 }
 
 /// Trimmed mean (without the 20 % highest and the 20 % lowest) of the vertical acceleration over
@@ -218,9 +219,34 @@ bool FloorManager::valid_level_change(double dz) const {
   return a >= cfg_.min_vertical_change;
 }
 
-/// The level at `altitude`, known within `sigma` (m, one standard deviation), or a new one. Two
-/// levels match within the tolerance, or within twice their combined uncertainty when that is
-/// larger: a level reached by an IMU-measured ride is only known to a few percent of the ride.
+double FloorManager::level_var_between(FloorId a, FloorId b) const {
+  // Each level was reached from another by one transition, with its own error: the levels are a
+  // tree from level 0, and two levels differ by the transitions on the path between them. What
+  // they share, the transitions to their common ancestor, is in both heights and not in their
+  // difference.
+  std::vector<std::pair<FloorId, double>>
+      up;  // a's ancestors, a included, and the variance to each
+  double v = 0.0;
+  for (FloorId x = a; x >= 0; x = level_parent_[static_cast<size_t>(x)]) {
+    up.emplace_back(x, v);
+    v += level_var_[static_cast<size_t>(x)];
+  }
+  double w = 0.0;
+  for (FloorId y = b; y >= 0; y = level_parent_[static_cast<size_t>(y)]) {
+    for (const auto& [x, vx] : up)
+      if (x == y) return vx + w;
+    w += level_var_[static_cast<size_t>(y)];
+  }
+  return v + w;  // not reached: every level descends from level 0
+}
+
+/// The level at `altitude`, reached from `from` by a transition known within `sigma` (m, one
+/// standard deviation), or a new one. Two levels match within the tolerance, or within twice the
+/// arrival's uncertainty against that level when that is larger: the transition's, and the
+/// transitions between `from` and that level (level_var_between). A level reached by an
+/// IMU-measured ride is only known to a few percent of the ride; a level reached from a level is
+/// known against it to the transition alone, however uncertain both are against level 0 (a split
+/// level 1 m above a car park's deck 12 m up was the deck again, its 7 % of 12 m counted twice).
 /// The nearest level is the arrival's only while the arrival is known well enough to tell it from
 /// the levels around it: twice its uncertainty under half the way to each. Otherwise wherever it
 /// lands it could as well be the other one, and it is a level of its own (audit MULTI-06: stairs
@@ -228,21 +254,24 @@ bool FloorManager::valid_level_change(double dz) const {
 /// 0.5 m over floor 0 and was put on it). Where it lands does not decide: that arrival, half its
 /// uncertainty from floor 0, looked surer of it than a shorter one, known better, that lands
 /// farther from the floor it did reach.
-FloorId FloorManager::assign_level(double altitude, double tol_override, double sigma) {
+FloorId FloorManager::assign_level(double altitude, double tol_override, FloorId from,
+                                   double sigma) {
   const double tol = tol_override > 0 ? tol_override : tolerance();
   assign_ambiguous_ = false;
   FloorId best = -1;
   double best_d = 1e9;
   for (size_t i = 0; i < levels_.size(); ++i) {
     const double d = std::abs(levels_[i] - altitude);
-    if (d < std::max(tol, 2.0 * std::hypot(sigma, level_sigma_[i])) && d < best_d) {
+    const double u =
+        2.0 * std::sqrt(sigma * sigma + level_var_between(from, static_cast<FloorId>(i)));
+    if (d < std::max(tol, u) && d < best_d) {
       best_d = d;
       best = static_cast<FloorId>(i);
     }
   }
   if (best >= 0) {
     const double l = levels_[static_cast<size_t>(best)];
-    const double u = 2.0 * std::hypot(sigma, level_sigma_[static_cast<size_t>(best)]);
+    const double u = 2.0 * std::sqrt(sigma * sigma + level_var_between(from, best));
     for (size_t j = 0; j < levels_.size(); ++j) {
       if (static_cast<FloorId>(j) == best) continue;
       if (u >= 0.5 * std::abs(levels_[j] - l)) {
@@ -257,7 +286,8 @@ FloorId FloorManager::assign_level(double altitude, double tol_override, double 
     if (!assign_ambiguous_) return best;
   }
   levels_.push_back(altitude);
-  level_sigma_.push_back(sigma);
+  level_parent_.push_back(from);
+  level_var_.push_back(sigma * sigma);
   return static_cast<FloorId>(levels_.size() - 1);
 }
 
@@ -307,7 +337,8 @@ FloorId FloorManager::open_new_floor() {
   altitude_offset_ += new_alt - altitude_;
   altitude_ = new_alt;
   levels_.push_back(altitude_);
-  level_sigma_.push_back(level_sigma_.at(static_cast<size_t>(floor_)));
+  level_parent_.push_back(floor_);
+  level_var_.push_back(0.0);
   floor_ = static_cast<FloorId>(levels_.size() - 1);
   state_ = FloorState::OnFloor;
   ref_alt_ = altitude_;
@@ -403,14 +434,14 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
   // had started: 0.68 m off, over the 0.6 m tolerance, it opened a third level instead of coming
   // back to the first.
   constexpr double kImuRideRelError = 0.05;
-  double sigma = level_sigma_.at(static_cast<size_t>(from));
+  double sigma = 0.0;  // the transition's own: the level it left is known against the others apart
   if (elevator_imu) sigma = std::hypot(sigma, kImuRideRelError * dz);
   if (elevator_baro) sigma = std::hypot(sigma, kBaroRideM);
   if (!elevator) sigma = std::hypot(sigma, kOdomClimbRelError * dz);
   const size_t n_levels = levels_.size();
   const FloorId to =
       (elevator || valid_level_change(dz) || plateau)
-          ? assign_level(target, plateau ? 0.5 * cfg_.plateau_min_change : -1.0, sigma)
+          ? assign_level(target, plateau ? 0.5 * cfg_.plateau_min_change : -1.0, from, sigma)
           : from;
   // A new level: is an existing one nearer than a whole level's change? Two identical floors
   // stacked are a storey apart and never this near; a level reached again by other stairs is
@@ -1184,7 +1215,8 @@ bool FloorManager::revise_arrival(FloorId level) {
       static_cast<size_t>(floor_) + 1 != levels_.size())
     return false;
   levels_.pop_back();
-  level_sigma_.pop_back();
+  level_parent_.pop_back();
+  level_var_.pop_back();
   floor_ = level;
   near_level_ = -1;
   return true;
@@ -1219,7 +1251,8 @@ FloorEvent FloorManager::mark_floor_change(TransitionType type, FloorId target, 
   const double step = cfg_.floor_height_prior ? *cfg_.floor_height_prior : cfg_.min_vertical_change;
   if (to < 0) {
     levels_.push_back(levels_.at(static_cast<size_t>(from)) + (below ? -step : step));
-    level_sigma_.push_back(level_sigma_.at(static_cast<size_t>(from)));
+    level_parent_.push_back(from);
+    level_var_.push_back(0.0);
     to = static_cast<FloorId>(levels_.size() - 1);
   }
   // The operator says the robot is now on `to`: continue the altitude from that level.

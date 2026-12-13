@@ -3631,3 +3631,33 @@ transition. Seeds 1001-1020 of every scenario: 297/320, every run identical.
 
 **Tests.** `FloorManager.ASlowDriftTheBarometerDoesNotSeeOpensNoRamp` (1.9 m of drift over 65 m with the barometer flat:
 one floor; before, a ramp to a second).
+
+## ADR-0143 · Two levels differ by the transitions between them
+
+ADR-0108 gave each level an uncertainty against level 0: that of the level it was reached from and of the transition. An
+arrival matched a level within twice the hypotenuse of its own uncertainty and that level's. Both carry the transitions
+they share: an arrival from a level, compared with that same level, counted the level's uncertainty twice, though their
+difference is the transition alone. The Odyssey car parks climb 12 m of ramps to a deck (7 % of it, 0.86 m) and then
+1.03 m to a split level, a plateau lived on: 0.6.0 opened a level for it, 0.7.0 matched it to the deck (within 2.4 m)
+and kept the split level's keyframes on the deck's floor, its heights 1 m off (ParkingGarage1 ATE 0.92 to 1.50 m).
+
+**Decision.** The levels are a tree from level 0: each level keeps the level it was first reached from and the variance
+of that transition. An arrival from level a against level b is uncertain by its transition and the transitions on the
+path between a and b (`level_var_between`); what both share, the path to their common ancestor, is not in their
+difference. Against an ancestor of the level left, as for a ride back to the floor a ride left (ADR-0109) or a ride down
+stairs climbed one by one (MULTI-06), nothing changes; against the level left, only the transition counts; against
+levels on another branch, their shared transitions no longer count. A level opened without a measure (an unobservable
+change, a mark) is its parent's level, with no variance of its own.
+
+**Consequences.** Fewer arrivals are taken as their own level or as ambiguous: those that were by a double count. A
+level reached again keeps its place in the tree.
+
+**Results.** Odyssey: ParkingGarage1, 2 and 3 have their split level again, three levels each (two in 0.7.0); the ATE
+against the public reference is 0.98, 0.47 and 0.62 m (1.50, 0.50 and 0.63 m in 0.7.0; 0.92, 0.47 and 0.55 m in 0.6.0).
+The hand-held rig's 1117 recording (four floors) maps six levels for seven: its ride down from the false ramp's level
+(ADR-0142's case without a barometer) no longer opens one of its own and lands on that level. The other real recordings
+of the campaign and the 16 Elevator-VIGS sequences end as before; seeds 1001-1020 of every scenario: 297/320, every run
+identical.
+
+**Tests.** `FloorManager.ASplitLevelAboveATallClimbIsNotTheLevelItLeft` (12 m up, a deck, 1.2 m up to a split level:
+three levels; before, the split level was the deck).

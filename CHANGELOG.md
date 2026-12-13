@@ -24,6 +24,9 @@
   odometry's height is taken for drift when it differs from the barometer's by more than the two sensors' uncertainties
   explain, not by a fixed 1.5 m plus a quarter (1.83 m of drift on a Summit XL corridor made six levels for three;
   ADR-0142).
+- A split level reached from a floor high above the start is a level of its own again: the floor's uncertainty,
+  accumulated on the way up, was counted twice against the arrival, and a 1 m split level 12 m up a car park was taken
+  for the floor it left (ADR-0143).
 
 ### Added
 
