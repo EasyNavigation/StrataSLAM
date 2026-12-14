@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-14
+
+### Fixed
+
+- The core builds with GCC 15 (ROS 2 Lyrical): a test of 0.9.0 (`map_load_test.cpp`) filled a cloud from an initializer
+  list, which GCC 15 takes for a maybe-uninitialized read, an error under `-Werror`. No change to the library.
+
 ## [0.9.0] - 2026-12-14
 
 ### Added
