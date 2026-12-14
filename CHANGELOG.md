@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-14
+
 ### Added
 
 - A run can continue a saved map (`output.load_map`; `output.start_floor` for floors built alike): the run starts

@@ -1,3 +1,3 @@
 """Command-line tools, evaluation and export for strataslam."""
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
