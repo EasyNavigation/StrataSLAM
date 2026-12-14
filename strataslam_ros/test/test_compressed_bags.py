@@ -25,7 +25,8 @@ def test_a_bag_compressed_file_by_file_is_mapped(tmp_path: Path) -> None:
         f"output_bags:\n- uri: {packed}\n  storage_id: mcap\n  compression_mode: file\n  compression_format: zstd\n"
         f"  topics: [{', '.join(topics)}]\n"
     )
-    rosbag2_py.bag_rewrite([rosbag2_py.StorageOptions(uri=str(bag))], str(options))
+    # `ros2 bag convert`, not rosbag2_py.bag_rewrite: its arguments differ between Jazzy and Lyrical.
+    subprocess.run(["ros2", "bag", "convert", "-i", str(bag), "-o", str(options)], check=True, capture_output=True)
     assert list(packed.glob("*.mcap.zstd")), sorted(p.name for p in packed.iterdir())
     assert rosbag2_py.Info().read_metadata(str(packed), "").message_count == info.message_count
     text = (out / "profile.yaml").read_text()

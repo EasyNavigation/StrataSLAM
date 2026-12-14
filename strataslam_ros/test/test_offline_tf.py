@@ -39,7 +39,8 @@ def test_a_mounting_the_bag_lacks_is_taken_from_a_static_publisher(tmp_path: Pat
     stripped = tmp_path / "stripped"
     options = tmp_path / "convert.yaml"
     options.write_text(f"output_bags:\n- uri: {stripped}\n  storage_id: mcap\n  topics: [{', '.join(topics)}]\n")
-    rosbag2_py.bag_rewrite([rosbag2_py.StorageOptions(uri=str(bag))], str(options))
+    # `ros2 bag convert`, not rosbag2_py.bag_rewrite: its arguments differ between Jazzy and Lyrical.
+    subprocess.run(["ros2", "bag", "convert", "-i", str(bag), "-o", str(options)], check=True, capture_output=True)
     assert not static_transforms(stripped)
     text = (out / "profile.yaml").read_text()
     map_dir = tmp_path / "map"
