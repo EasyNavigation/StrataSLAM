@@ -492,6 +492,53 @@ TEST(Scenario, StairsWhoseHeightA16BeamLidarLosesDoNotDrawTwoFloorsAsOne) {
   }
 }
 
+// A loss relocalized on another floor climbs on from that floor. Three floors told apart by their
+// textures, a camera and a LiDAR but no IMU and no barometer, both blind up the stairs from floor 0
+// to floor 1, both floors mapped before: the session is relocalized on floor 1 with the odometry's
+// height still floor 0's, and the climb on to floor 2 is a floor of its own, not floor 1 reached
+// again: a level is placed from the level the transition left, not at the altitude (AUD-007).
+TEST(Scenario, ALossRelocalizedOnAnotherFloorClimbsOnFromThatFloor) {
+  ScenarioSpec spec = make_scenario("S11");
+  BuildingConfig bc;
+  bc.seed = 42;
+  bc.num_floors = 3;
+  bc.identical_floors = false;
+  bc.with_elevator = false;
+  spec.building = std::make_shared<Building>(bc);
+  TrajectoryConfig tc;
+  tc.seed = 42;
+  TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
+  tb.walk({{29, 3}, {29, 19}, {3, 19}, {3, 3}, {11.0, 3}, {11.0, 0.8}}).stairs(0, true);
+  tb.walk({{13.2, 3}, {29, 3}, {29, 19}, {3, 19}, {3, 3}, {13.2, 3}, {13.2, 0.8}}).stairs(0, false);
+  tb.walk({{11.0, 3}, {3, 3}, {11.0, 3}, {11.0, 0.8}});
+  const double up = tb.build().duration();
+  tb.stairs(0, true);
+  const double above = tb.build().duration();
+  tb.walk({{13.2, 3}, {29, 3}, {29, 19}, {3, 19}, {3, 3}, {11.0, 3}, {11.0, 0.8}}).stairs(1, true);
+  tb.walk({{13.2, 3}, {29, 3}, {29, 19}, {3, 19}});
+  spec.trajectory = std::make_shared<Trajectory>(tb.build());
+  spec.sim.lidar_blackouts = {{up - 1.0, above + 2.0}};
+  spec.sim.camera_blackouts = spec.sim.lidar_blackouts;
+  spec.sim.imu = false;
+  spec.slam.sensors.imu.enabled = false;
+  spec.slam.sensors.barometer.enabled = false;
+  spec.slam.multifloor.floor_height_prior = 3.0;
+  spec.run_fusion = false;
+  const ScenarioResult r = run_scenario(spec);
+  const Simulator sim(spec.building, spec.trajectory, spec.sim);
+  std::cout << "blind " << above + 3.0 - up << " s; floors " << r.map.floors.size()
+            << "; transitions";
+  for (const auto& t : r.transitions) std::cout << " " << t.from << ">" << t.to;
+  std::cout << std::endl;
+  EXPECT_EQ(r.map.floors.size(), 3u);
+  for (const auto& f : r.map.floors) {
+    std::set<int> levels;
+    for (const auto& k : f.keyframes)
+      if (const int l = sim.true_floor(k.stamp_ns); l >= 0) levels.insert(l);
+    EXPECT_LE(levels.size(), 1u) << "map floor " << f.metadata.id << " holds several";
+  }
+}
+
 // An elevator ride with a camera and a barometer, there and back (audit MULTI-18, its X02b). The
 // camera is lost in the cabin before each ride; the keyframes taken in it before the ride up stay
 // on the floor reached, under its level, where the cabin was. Back in the cabin upstairs, the
