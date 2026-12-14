@@ -36,7 +36,9 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp/serialization.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
+#include <rosbag2_compression/sequential_compression_reader.hpp>
 #include <rosbag2_cpp/reader.hpp>
+#include <rosbag2_storage/metadata_io.hpp>
 #include <rosbag2_storage/topic_metadata.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/fluid_pressure.hpp>
@@ -1309,7 +1311,18 @@ class StrataslamNode : public rclcpp::Node {
       // A viewer subscribes to its topics one after the other: the rest of them, before the bag.
       if (viewer_listens()) std::this_thread::sleep_for(std::chrono::seconds(1));
     }
-    rosbag2_cpp::Reader reader;
+    // A bag compressed file by file (`ros2 bag record --compression-mode file`, its files
+    // `*.mcap.zstd`) is read through rosbag2's decompressing reader, as `ros2 bag play` does; the
+    // plain reader did not open it. Compressed message by message, the storage reads it itself.
+    bool file_compressed = false;
+    if (rosbag2_storage::MetadataIo io; io.metadata_file_exists(bag_path_)) {
+      const auto md = io.read_metadata(bag_path_);
+      file_compressed = !md.compression_format.empty() && md.compression_mode == "FILE";
+    }
+    rosbag2_cpp::Reader reader(
+        file_compressed ? std::unique_ptr<rosbag2_cpp::reader_interfaces::BaseReaderInterface>(
+                              std::make_unique<rosbag2_compression::SequentialCompressionReader>())
+                        : std::make_unique<rosbag2_cpp::readers::SequentialReader>());
     reader.open(bag_path_);
     const auto& s = cfg_.sensors;
     warn_missing_topics(reader.get_all_topics_and_types());

@@ -3758,3 +3758,20 @@ the files keep; a save that does not copy them would write the files from the pi
 under 80 bytes a voxel of the floor cloud beyond the map (57; 110 before). `Voxel.PointsAddedAsTheyComeGiveTheCloudOfAllThePoints`:
 points added keyframe by keyframe, moved and coloured or grey, give the cloud an independent reference computes from
 all of them, point for point.
+
+## ADR-0148 · An offline bag compressed file by file is read through rosbag2's decompressing reader
+
+The node read offline bags with rosbag2's plain sequential reader, which opens each storage file as it is: a bag
+recorded with `ros2 bag record --compression-mode file` keeps its files as `*.mcap.zstd`, and the storage plugin
+refused them ("invalid magic bytes in Header"). Such bags play with `ros2 bag play`, so a user had no reason to expect
+the node not to read them. Bags compressed message by message were read already: the storage decompresses each message.
+
+**Decision.** Before opening the bag the node reads its `metadata.yaml`: compressed file by file (`compression_mode`
+`FILE` with a format) it opens it through `rosbag2_compression::SequentialCompressionReader`, the reader `ros2 bag
+play` uses for it; otherwise through the plain reader as before. The zstd plugin is a run dependency of the package.
+
+**Consequences.** As with `ros2 bag play`, rosbag2 decompresses each file next to it and leaves it there: reading such a
+bag needs that disk space in its folder.
+
+**Tests.** `test_compressed_bags.py`: a simulated bag rewritten compressed file by file (its messages counted) is
+mapped offline; with the plain reader the node could not open it.

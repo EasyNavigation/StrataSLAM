@@ -14,6 +14,13 @@
   come, not from all the floor's points held at once (ADR-0147; on a simulated floor of 1.2 M points, 52 MB on top of
   the run where it took 79). The map saved is the same.
 
+### Fixed
+
+- Offline, a bag compressed file by file (`ros2 bag record --compression-mode file`, its files `*.mcap.zstd`) is read
+  as `ros2 bag play` reads it: the node could not open it. Bags compressed message by message were read already. As
+  with `ros2 bag play`, rosbag2 leaves each file decompressed next to it (`*.mcap`): it needs that disk space
+  (ADR-0148).
+
 ## [0.8.0] - 2026-12-13
 
 ### Changed

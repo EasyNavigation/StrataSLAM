@@ -24,6 +24,8 @@ find_package(std_srvs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 find_package(rosbag2_cpp REQUIRED)
+find_package(rosbag2_compression REQUIRED)
+find_package(rosbag2_storage REQUIRED)
 find_package(ament_index_cpp REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter Development)
 set(PYBIND11_FINDPYTHON ON)
@@ -38,7 +40,8 @@ target_link_libraries(strataslam_node PUBLIC strataslam::core)
 # The packages' exported targets, not ament_target_dependencies (gone in ROS 2 Lyrical).
 target_link_libraries(strataslam_node PUBLIC rclcpp::rclcpp rclcpp_components::component ${sensor_msgs_TARGETS}
   ${nav_msgs_TARGETS} ${geometry_msgs_TARGETS} ${visualization_msgs_TARGETS} tf2_ros::tf2_ros ${tf2_msgs_TARGETS} ${diagnostic_msgs_TARGETS} message_filters::message_filters
-  ${std_srvs_TARGETS} ${std_msgs_TARGETS} ${strataslam_msgs_TARGETS} rosbag2_cpp::rosbag2_cpp ament_index_cpp::ament_index_cpp)
+  ${std_srvs_TARGETS} ${std_msgs_TARGETS} ${strataslam_msgs_TARGETS} rosbag2_cpp::rosbag2_cpp rosbag2_compression::rosbag2_compression
+  rosbag2_storage::rosbag2_storage ament_index_cpp::ament_index_cpp)
 target_compile_options(strataslam_node PRIVATE ${STRATASLAM_WARNINGS})
 rclcpp_components_register_node(strataslam_node PLUGIN "strataslam_ros::StrataslamNode" EXECUTABLE strataslam_node_exe)
 install(TARGETS strataslam_node LIBRARY DESTINATION lib ARCHIVE DESTINATION lib RUNTIME DESTINATION bin)
@@ -102,6 +105,7 @@ if(BUILD_TESTING)
     ament_add_pytest_test(test_autosave test/test_autosave.py TIMEOUT 300)
     ament_add_pytest_test(test_live_input test/test_live_input.py TIMEOUT 300)
     ament_add_pytest_test(test_continue_map test/test_continue_map.py TIMEOUT 600)
+    ament_add_pytest_test(test_compressed_bags test/test_compressed_bags.py TIMEOUT 300)
   endif()
 endif()
 
