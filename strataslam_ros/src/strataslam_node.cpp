@@ -313,7 +313,14 @@ class StrataslamNode : public rclcpp::Node {
       return;
     }
     tf_buffer_ = std::make_unique<tf2_ros::Buffer>(get_clock());
-    if (bag_path_.empty()) tf_listener_ = std::make_unique<tf2_ros::TransformListener>(*tf_buffer_);
+    // Offline the TF comes from the bag; a sensor's mounting the bag lacks can be given live by a
+    // static publisher (`ros2 run tf2_ros static_transform_publisher`): only /tf_static is heard,
+    // the bag's own transforms set after it win.
+    if (bag_path_.empty())
+      tf_listener_ = std::make_unique<tf2_ros::TransformListener>(*tf_buffer_);
+    else
+      tf_static_listener_ = std::make_unique<tf2_ros::TransformListener>(
+          *tf_buffer_, /*spin_thread=*/true, /*static_only=*/true);
     tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
 
     odom_pub_ = create_publisher<nav_msgs::msg::Odometry>("strataslam/odometry",
@@ -620,6 +627,15 @@ class StrataslamNode : public rclcpp::Node {
       return true;
     }
     try {
+      // Offline, a mounting not in the bag waits once for a static publisher (up to 3 s, while the
+      // bag waits): taken from whichever message came first, the run would depend on the timing.
+      // The wall clock, not the buffer's timeout: with use_sim_time the node's clock may read 0.
+      if (!bag_path_.empty() && tf_waited_.insert(frame).second) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (rclcpp::ok() && !tf_buffer_->canTransform(base, frame, tf2::TimePointZero) &&
+               std::chrono::steady_clock::now() < until)
+          std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
       const auto t = tf_buffer_->lookupTransform(base, frame, tf2::TimePointZero);
       *out = to_pose(t.transform);
       return true;
@@ -2766,6 +2782,8 @@ class StrataslamNode : public rclcpp::Node {
 
   std::unique_ptr<tf2_ros::Buffer> tf_buffer_;
   std::unique_ptr<tf2_ros::TransformListener> tf_listener_;
+  std::unique_ptr<tf2_ros::TransformListener> tf_static_listener_;  ///< offline: /tf_static only
+  std::set<std::string> tf_waited_;  ///< offline: the frames already waited for (`lookup`)
   std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub_;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;

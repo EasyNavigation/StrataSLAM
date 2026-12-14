@@ -6,7 +6,7 @@
 | `strataslam: cannot find 'strataslam_fuse'` | the command line was installed with pip but the C++ build is not found: source the colcon workspace, or build the core (`cmake -S superbuild -B build`) in the same checkout, or put the folder holding `strataslam_fuse` on `PATH` |
 | `strataslam doctor needs ROS 2` | doctor reads topics and rosbags through rclpy and rosbag2_py: source ROS 2 and the workspace |
 | `config error: ...` at launch | the profile is wrong; the message names the key |
-| "waiting for TF base_link -> ..." | the sensor mounting transforms are not published; run the doctor |
+| "waiting for TF base_link -> ..." | the sensor mounting transforms are not published; run the doctor. Offline, a mounting the bag lacks can be published while it runs: `ros2 run tf2_ros static_transform_publisher --x .. --frame-id base_link --child-frame-id imu_link` (the node waits up to 3 s for it) |
 | "waiting for the IMU on ... (sensors.imu.enabled)" | the IMU's topic has no messages: check the remapping and that its driver runs, or set `sensors.imu.enabled: false` |
 | "IMU: the motion puts its mounting N deg from the TF ... the TF is kept" | the gyroscope's turns do not match the odometry's with the IMU's TF: check the TF `base -> imu` (and the LiDAR's or camera's). The motion may see only part of the error; the map is written with the TF |
 | "IMU: its gravity is N deg from the floors the LiDAR sees ... a TF is off" | the turns put the IMU off the LiDAR too: one of the two TFs is wrong, not the accelerometer. "an accelerometer offset, more likely": calibrate `sensors.imu.accel_bias` (or leave `auto`) |

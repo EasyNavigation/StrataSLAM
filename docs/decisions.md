@@ -3775,3 +3775,23 @@ bag needs that disk space in its folder.
 
 **Tests.** `test_compressed_bags.py`: a simulated bag rewritten compressed file by file (its messages counted) is
 mapped offline; with the plain reader the node could not open it.
+
+## ADR-0149 · Offline, a mounting the bag lacks is taken from a static publisher
+
+Offline the node took the TF from the bag alone (`/tf`, `/tf_static` read from it) and listened to no topic: a bag whose
+TF lacks a sensor's mounting could not be completed by publishing that transform alongside, as one does when playing it
+with `ros2 bag play`. The Summit XL's 2024 recordings have no IMU frame in their TF; with the IMU enabled the node waited
+for that transform forever.
+
+**Decision.** Offline the node also listens to `/tf_static` (not `/tf`: the robot's motion comes from the bag), into the
+same buffer as the bag's transforms. The first time a sensor's mounting is looked up it waits up to 3 s of wall time
+for it, while the bag waits: the publisher's transform otherwise arrived at a moment that depends on the machine, and
+so did whether the pipeline started with it. The wait is measured on the wall clock, not the buffer's: with
+`use_sim_time` the node's clock may read 0 with no `/clock` playing.
+
+**Consequences.** A mounting in neither the bag nor a publisher costs 3 s once per sensor before the usual "waiting for
+TF" warning. A publisher's transform and the bag's for the same frames: the last set wins, as in a live TF tree.
+
+**Tests.** `test_offline_tf.py`: a simulated bag stripped of its `/tf_static`, whose transforms are published by
+`static_transform_publisher` processes alongside, is mapped offline; without the listener the node never got the
+LiDAR's mounting and saved no map.

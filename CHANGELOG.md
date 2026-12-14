@@ -20,6 +20,9 @@
   as `ros2 bag play` reads it: the node could not open it. Bags compressed message by message were read already. As
   with `ros2 bag play`, rosbag2 leaves each file decompressed next to it (`*.mcap`): it needs that disk space
   (ADR-0148).
+- Offline, a sensor's mounting the bag lacks (the Summit XL's 2024 recordings have no IMU frame in their TF) can be
+  given by a static publisher run alongside: the node took the TF from the bag alone and waited for it forever
+  (ADR-0149).
 
 ## [0.8.0] - 2026-12-13
 

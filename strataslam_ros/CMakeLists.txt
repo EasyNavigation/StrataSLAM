@@ -106,6 +106,7 @@ if(BUILD_TESTING)
     ament_add_pytest_test(test_live_input test/test_live_input.py TIMEOUT 300)
     ament_add_pytest_test(test_continue_map test/test_continue_map.py TIMEOUT 600)
     ament_add_pytest_test(test_compressed_bags test/test_compressed_bags.py TIMEOUT 300)
+    ament_add_pytest_test(test_offline_tf test/test_offline_tf.py TIMEOUT 300)
   endif()
 endif()
 
