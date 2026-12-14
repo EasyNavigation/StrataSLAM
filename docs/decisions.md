@@ -3795,3 +3795,77 @@ TF" warning. A publisher's transform and the bag's for the same frames: the last
 **Tests.** `test_offline_tf.py`: a simulated bag stripped of its `/tf_static`, whose transforms are published by
 `static_transform_publisher` processes alongside, is mapped offline; without the listener the node never got the
 LiDAR's mounting and saved no map.
+
+## ADR-0150 · Optional UWB ranging: base stations per floor, range factors and floor identification (proposed)
+
+Proposed in the UWB ranging issue, with the maintainer. Optional UWB ranging cuts localization drift in GNSS-denied
+industrial sites; the goal that matters most is the floor: base stations are fixed on one floor, so the set of stations
+the robot hears says which floor it is on. That helps where floors look alike (S16/S17, a floor matched 90 deg off) and
+when a robot returns to a floor already mapped. This ADR fixes the design before any code; each part lands as its own
+small PR.
+
+**Base stations and floor graphs.** A base station belongs to exactly one floor and sits in that floor's frame
+(`floor_<k>`, gravity-aligned, origin at the graph's origin). A station map, referenced by `sensors.uwb.stations_file`,
+lists per station an `id`, a `floor` and a position in metres; `config_loader` validates it (unique ids, finite
+positions, floors that exist). It is site data, not a profile default, as `anchors.yaml` is for fusion. A range to a
+station of floor k enters only floor k's `FloorGraph`, and only the keyframes of sessions on that floor, so a factor
+still joins nodes of one graph (ADR-0040). The station position is a constant, so the factor is unary on the robot's
+`Pose3` — unlike the barometric factor, which is binary to keep atmospheric drift out of the map, the UWB reference is
+absolute, and that is what cuts the drift. The tag's mounting comes from the TF like the other sensors' (waited for once,
+ADR-0149), as `T_base_uwb` in `Extrinsics`.
+
+**The ranging message.** ROS 2 has no standard message for multi-station ranging. `sensor_msgs/Range` is refused: it
+carries no station identity (one topic per station, or the id hidden in `frame_id`), its semantics are a single beam,
+and it has no field for the driver's noise estimate or an NLOS flag. The proposal is one small message,
+`strataslam_msgs/msg/UwbRange.msg`: `header` (the measurement's stamp), `uint32 station`, `float64 range` (m),
+`float64 std` (the driver's estimate, 0 when unknown), `bool nlos` (the driver's flag, false when unknown). One message
+per station per epoch is how DW1000/DW3000 drivers emit ranges; per-measurement messages keep the node's per-sample
+path — input checks, `InputRejections`, a bad sample costs that sample (ADR-0100) — and the section takes `time_offset`
+like every sensor (ADR-0126). Batched arrays were refused: they hide per-measurement flags and need their own
+aggregation.
+
+**A station heard through the slab.** A slab adds delay, so a range to a station on another floor is biased long (of the
+order of 0.5-2 m through concrete) and never constrains the current floor's graph: a biased factor would pull the pose,
+and cross-floor factors are refused by design (ADR-0040). It is floor evidence instead. Detection alone is weak, because
+slabs transmit: each floor is scored by how well its stations' measured ranges agree with the ranges predicted from the
+robot's current estimate, and the score enters the floor manager beside the barometer and the level tree (`FloorSample`'s
+optional signals). When a transition moves the hypothesis to that floor, its stations' ranges begin to constrain that
+floor's graph. Heard-but-unused ranges are counted by cause in the diagnostics, so slab-crossing activity stays visible.
+
+**NLOS and outliers.** Each range carries a sigma: the driver's estimate when it reports one, otherwise the section's
+`uwb_sigma` (default 0.1 m). The factor wraps its noise model in a Cauchy robust kernel (`uwb_cauchy_k`, the loops'
+precedent) and is gated on its normalised residual, chi-square written `!(m2 <= chi2)` so a NaN fails (ADR-0100). A
+driver that flags NLOS has those measurements dropped at ingestion by the input checks; a driver that does not is left to
+the Cauchy kernel, which downweights the bias. A two-component LOS/NLOS noise model is deferred to the real-data stage.
+With no station in range nothing changes: no factor, no state move, floor identification falls back to the barometer,
+the IMU and the levels, and UWB alone never opens a "lost" state.
+
+**Terminology.** The repository already uses "anchor" for three established things: structural fusion points
+(ADR-0034, ADR-0049), a floor's TF anchor, and a revisit's keyframe anchor (ADR-0135). To keep the decision log
+unambiguous, the fixed infrastructure is called a *base station* here; the industry's "anchor" is the same object.
+
+**Optionality and determinism.** With the section absent or `enabled: false` (ADR-0002) there is no subscription, no core
+object and `add_uwb` returns before touching state — the barometer's pattern — so a run is bit-identical with UWB off,
+over the 320-run baseline (ADR-0029, ADR-0100). In the simulator the UWB noise is a pure function of (seed, sensor,
+index) on its own stream, so it cannot shift another sensor's noise. No new dependency: GTSAM is already the core's, the
+message is a small `.msg`, and drivers stay external — the node consumes topics.
+
+**PR order.** (1) This ADR. (2) Simulator: `SimConfig` knobs (rate, range sigma, NLOS bias from the slab geometry,
+packet loss like the blackouts), a `Uwb` event stream, stations placed per floor in the `Building`, with tests.
+(3) Config and ingestion: the profile section, `UwbSample`, `add_uwb`, input checks, `strataslam doctor`, the profiles
+page and the templates' every-option invariant, with tests. (4) The factor: `UwbRangeFactor` with its exact Jacobian
+(mounting offset included, ADR-0008's convention), backend sigmas and gate, edges of type `uwb` (ADR-0005), with tests
+under the factors coverage gate. (5) Floor identification: the floor-manager signal, a `FloorState` extension
+(`has_uwb`), scenarios comparing UWB on and off on S16/S17 and on revisits, `docs/user/`, CHANGELOG, results.
+(6) Real data: a DW1000/DW3000 recording over at least two floors, added to the validation runs before any of it goes
+to main.
+
+**Consequences.** A user who does not enable UWB sees nothing change, to the last bit. A user who enables it gets less
+drift along a floor and a floor signal that works where floors look alike. The station map is site work, like
+`anchors.yaml` for fusion. Slab-crossing ranges stay visible in the diagnostics instead of silently biasing the map.
+
+**Test plan.** Per PR, in the repository's behaviour-named style: `Config.Uwb...` (the section parses, the station map
+validates); `UwbRangeFactor.RecoversAPoseFromRanges`, `.DownweightsANlosBiasedRange`, `.RefusesAFarOutlier`;
+`InputChecks.Uwb...`; `FloorManager.AHeardStationSetConfirmsTheFloor`, `.ASlabCrossingHearIsWeakEvidence`;
+`Scenario.S16WithUwbIdentifiesTheFloor` (on/off over 20 seeds); the simulator's
+`Uwb.NoiseIsIndependentOfTheOtherSensors`; and the 320-run baseline unchanged with the section off.
