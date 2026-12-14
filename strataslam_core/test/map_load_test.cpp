@@ -35,7 +35,8 @@ std::vector<KeyframeInput> line(FloorId floor, int n, const gtsam::Pose3& T_odom
     k.stamp = 1'000'000'000LL * (i + 1);
     k.floor = floor;
     k.T_odom_base = T_odom_floor * gtsam::Pose3(gtsam::Rot3::Yaw(0.1 * i), gtsam::Point3(i, 0, 0));
-    k.cloud = {Eigen::Vector3f(1, 0, 0)};
+    // push_back, not an initializer list: GCC 15 takes its Eigen copy for maybe-uninitialized.
+    k.cloud.push_back(Eigen::Vector3f(1, 0, 0));
     kfs.push_back(k);
   }
   return kfs;
@@ -79,7 +80,8 @@ MapData saved_map(int floors) {
       k.t = Eigen::Vector3d(i, 0, 0);
       fd.keyframes.push_back(k);
       PointCloud c;
-      c.points = {Eigen::Vector3f(2, 0, 1), Eigen::Vector3f(0, 2, 1)};
+      c.points.push_back(Eigen::Vector3f(2, 0, 1));
+      c.points.push_back(Eigen::Vector3f(0, 2, 1));
       fd.clouds[id] = c;
     }
     fd.edges.push_back(odometry_edge(id - 2, id - 1, gtsam::Pose3(gtsam::Rot3(), {1, 0, 0})));
