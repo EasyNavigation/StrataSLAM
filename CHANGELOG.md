@@ -24,6 +24,15 @@
   given by a static publisher run alongside: the node took the TF from the bag alone and waited for it forever
   (ADR-0149).
 
+### Known issues
+
+- A route driven back the other way adds its keyframes as the first time (ADR-0145, considered and rejected): the
+  Summit XL, which returns along the corridors it came by, anchors few of its scans, and the memory grows with the time
+  driven both ways. Keyframes are not pruned yet (audit ARQ-05).
+- On the Summit XL's recordings the barometer measures the rides up 0.4-0.6 m longer than the rides down, and the
+  maps show a pitch of about 1.3 degrees along the floors; both are under study.
+- Still open from 0.8.0: a ramp climbed slowly without a barometer (MULTI-17).
+
 ## [0.8.0] - 2026-12-13
 
 ### Changed
