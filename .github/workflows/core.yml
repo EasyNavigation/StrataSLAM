@@ -20,7 +20,7 @@ jobs:
     # Core + simulator, installed exactly as docs/user/install.md says: unit tests and the integration scenarios
     # S01..S17 (seed 42).
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120  # 46 min on 2026-12-15 12:40; a slow runner cut it at 60 with three tests left, all passing
     steps:
       - uses: actions/checkout@v5
       - run: scripts/install_deps.sh core
