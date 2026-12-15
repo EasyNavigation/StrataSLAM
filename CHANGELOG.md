@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-15
+
 ### Fixed
 
 - A hand-held rig put down or picked up at the top of a walked climb no longer closes the level there, at the last
