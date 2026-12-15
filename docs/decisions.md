@@ -3795,3 +3795,57 @@ TF" warning. A publisher's transform and the bag's for the same frames: the last
 **Tests.** `test_offline_tf.py`: a simulated bag stripped of its `/tf_static`, whose transforms are published by
 `static_transform_publisher` processes alongside, is mapped offline; without the listener the node never got the
 LiDAR's mounting and saved no map.
+
+## ADR-0150 · A hand-held rig moved over a plateau is not the plateau left
+
+ADR-0136 closes a climb walked without a prior at a plateau the robot leaves the other way, at the last sample on it.
+A hand-held rig's sensor leaves its height without the robot leaving anything: put down after a climb, it went 0.3 m
+down, the plateau was left the other way at once, and the level closed at the last keyframe before the put-down. On
+Elevator-VIGS Station2 (a walked climb of 4.6 m back to the start floor, then the sensor put down 1.15 m) the floor
+was reached 0.62 m off the odometry's height instead of 0.35, two loop closures fewer were accepted, and the round
+trip's error went from 0.21 to 1.21 m (bisected from 0.6.0 to 0.9.1: 59222d8, ADR-0136).
+
+**Decision.** For a hand-held platform the plateau records the floor its LiDAR sees under the rig when it starts
+(`FloorSample::ground_z`). Off the plateau's height with the floor under the rig within 0.2 m of that (a stair's riser
+is 0.15-0.20 m), the sensor moved and not the floor: the plateau is neither left nor kept, its last sample stays the
+one before, and nothing is decided at the sensor's height, for up to 5 s, the lift detection's give-up. The lift
+detection (ADR-0076) measures it then and takes it out of the altitude, and the plateau goes on. Going back down the stairs takes the floor under the rig along and
+leaves the plateau the other way as before. Without a floor under the rig, nothing changes.
+
+**Consequences.** A put-down or pick-up on a plateau no longer closes a level there; the level closes once walked on
+(`plateau_travel_m`), or when the rig goes back down. A rig moved over a floor it does not see is decided as before.
+
+**Results.** Elevator-VIGS real, 16 sequences: Station2's round trip 0.25 m instead of 1.21 (0.6.0: 0.12), the mean
+error 0.31 m instead of 0.37, the same levels on every sequence. The other real bags, hand-held ones included, decide
+the same floors. Turning the LiDAR front end's IMU height carry off as well (it carries the height over a put-down too)
+gave Station2 0.06 m but the mean error 0.69 m (Office3, Residential3 and Station1 over 1.3 m, a third level on
+Station1): rejected.
+
+**Tests.** `FloorManager.AHandHeldRigPutDownOnAPlateauIsNotThePlateauLeft` (up 3 m, 4 m walked on the plateau, the
+sensor put down 1.12 m over the same floor: one floor change, closed once walked on, not as left the other way; failed
+before. Down the same stairs with the floor under the rig following: the level closes at the plateau as in ADR-0136).
+
+
+## ADR-0152 · A ride the run ends in before its brake is no floor change
+
+A ride the IMU measures, the odometry seeing none (ADR-0118), closes when the cabin brakes: the zero-velocity update at
+the brake takes the accelerometer's bias out of the integrated height. A run that ends during such a ride is decided by
+`finish()` as any open transition, with the height integrated so far: no brake, no zero-velocity update, and the bias
+integrated twice over the whole ride. A hand-held recording (portable_20261113_125206) ends with an IMU "ride" of
+0.03 m/s pushed, still open when the bag ends: it was closed as a 7.9 m elevator ride down, and a level that was never
+there.
+
+**Decision.** At the end of the run, a ride the IMU measures without a barometer and not yet braked (the cabin has not
+lost the speed it gained, the same test as the ride's own end) ends on the floor it started from. Every other open
+transition is decided as before.
+
+**Consequences.** A real ride cut by the end of a recording before its cabin stops is not counted; its floor is not
+reached in the map either, the same as a ride the recording never had. A ride braked before the end is decided as
+before.
+
+**Results.** portable_20261113_125206 no longer ends with the 7.9 m ride; a VBR sequence ends with a 0.64 m ramp on the
+same floor no more. Every other real bag and Elevator-VIGS sequence decides the same floors. With the IMU height carry
+off (ADR-0150's rejected variant), portable_20261117 ended with a 19.8 m ride the same way.
+
+**Tests.** `FloorManager.ARideTheRunEndsBeforeItsBrakeIsNoFloorChange` (an IMU-only ride pushed and never braked: the
+run's end gives no floor change; failed before. The same ride braked: one level, as before).

@@ -9,6 +9,9 @@
 namespace strataslam {
 
 namespace {
+
+constexpr double kRideMinSpeed = 0.3;  // m/s pushed: slower is not a cabin moving
+constexpr double kBrakeShare = 0.6;    // of the push, braked: the cabin has stopped
 /// ns of vertical acceleration kept on a floor: a ride whose push stayed under the departure
 /// threshold is found back from its brake (a gentle start: 17 s before it on a recorded ride).
 constexpr Timestamp kAzHistory = 60'000'000'000;
@@ -296,6 +299,7 @@ void FloorManager::odometry_rebased(double dz) {
   for (auto& g : ground_win_) g.second += dz;
   if (ground_floor_) *ground_floor_ += dz;
   if (acc_.ground0) *acc_.ground0 += dz;
+  if (acc_.plateau_ground) *acc_.plateau_ground += dz;
   shift_altitude(dz);
 }
 
@@ -830,12 +834,10 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
   // integrated from the onset cannot say it: a bias and the tilt of the gravity estimate make it
   // drift (a recorded 33 m ride: 0.03 m/s^2, 0.94 m/s left when it stopped), the pulses can.
   const bool imu_ride = acc_.unobserved && !acc_.had_baro && s.imu_vertical_accel.has_value();
-  constexpr double kRideMinSpeed = 0.3;  // m/s pushed: slower is not a cabin moving
   // m/s^2: the 1 s mean of a cabin starting or braking (0.39-0.9 on recorded rides), over the
   // vibration of a cruising cabin (+-0.16 on one, which counted as push and brake alike kept its
   // 50 m ride from ever stopping).
   constexpr double kPulseAccel = 0.2;
-  constexpr double kBrakeShare = 0.6;  // of the push, braked: the cabin has stopped
   // Its accelerations are measured from the one before the onset, what the bias estimate left: it
   // drifts while the person walks (a recorded ride: to -0.13 m/s^2 in 70 s, the cabin then read
   // +0.12 at rest, never calm, and a -18 m ride was integrated through the walk out, -4.1 m).
@@ -881,12 +883,7 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
     }
     const double a1 = az_mean(s.stamp, 1.0) - acc_.ride_ref;
     pulse(s.stamp, a1);
-    // Braked: the cabin lost the speed it gained, no less and no more. A brake far stronger than
-    // the push is no cabin stopping (a rig handled in a cabin standing: 0.66 m/s pushed, 1.36
-    // braked, a 2.1 m ride and a level; the rides measured brake within 0.9-1.3 times their
-    // push).
-    braked = acc_.ride_push >= kRideMinSpeed && acc_.ride_brake >= kBrakeShare * acc_.ride_push &&
-             acc_.ride_brake <= acc_.ride_push / kBrakeShare;
+    braked = ride_braked();
     if (debug_channel("FLOORS") && s.stamp - last_ride_dbg_ >= 1'000'000'000) {
       last_ride_dbg_ = s.stamp;
       log_->log(LogLevel::Debug,
@@ -909,6 +906,29 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
   const bool off_plateau =
       acc_.unobserved ||
       (acc_.plateau_since != 0 && std::abs(altitude_ - acc_.plateau_alt) > cfg_.depart_dz);
+  // A hand-held rig put down or picked up on the plateau moves the sensor and not the floor under
+  // it, which going back down the stairs takes along (ADR-0150): the plateau is not left. A
+  // put-down of 1.15 m after a walked climb of 4.6 m closed the level there, at the last keyframe
+  // before it, and the floor reached was placed 0.6 m low (Elevator-VIGS Station2). Held, without a
+  // decision, until the lift detection measures it (device_lifted takes it out of the altitude) or
+  // for as long as that detection waits for the sensor to settle.
+  constexpr double kGroundKept = 0.2;            // m: a stair's riser is 0.15-0.20 m
+  constexpr Timestamp kHoldMax = 5'000'000'000;  // the lift detection's give-up
+  bool held = false;
+  if (off_plateau && cfg_.handheld_platform && !acc_.unobserved && acc_.plateau_ground &&
+      s.ground_z && std::abs(*s.ground_z - *acc_.plateau_ground) <= kGroundKept) {
+    if (acc_.plateau_held_since == 0) acc_.plateau_held_since = s.stamp;
+    held = s.stamp - acc_.plateau_held_since <= kHoldMax;
+    if (held && debug_channel("FLOORS"))
+      log_->log(LogLevel::Debug,
+                strprintf("plateau held: the sensor moved %.2f m over the floor it stands on",
+                          altitude_ - acc_.plateau_alt));
+  }
+  if (!off_plateau) acc_.plateau_held_since = 0;
+  // Neither left nor kept, and nothing decided at a height that is the sensor's and not the floor's
+  // (a level closed meanwhile was placed by the put-down's height): its last sample stays the one
+  // before the sensor moved.
+  if (held) return ev;
   if (off_plateau) {
     // Without a prior, a plateau a level's height up is a level or a stair's landing, and a landing
     // lies between two flights the same way (ADR-0136): left the other way, back down after a
@@ -939,13 +959,15 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
       }
     }
     acc_.plateau_since = 0;
+    acc_.plateau_held_since = 0;
   } else if (acc_.plateau_since == 0 && calm) {
     acc_.plateau_since = s.stamp;
     acc_.plateau_h0 = acc_.s_h;
     acc_.plateau_alt = altitude_;
     acc_.plateau_baro = s.baro_height;
+    acc_.plateau_ground = s.ground_z ? s.ground_z : ground_now();
   }
-  if (acc_.plateau_since != 0) acc_.plateau_last = s.stamp;
+  if (acc_.plateau_since != 0 && !held) acc_.plateau_last = s.stamp;
   // A ride the IMU measures ends when the cabin stops: braked and the acceleration calm. Closed
   // there, with the height integrated up to there (the zero-velocity update at that end removes a
   // constant bias exactly): the odometry's calm comes much later on a person who walks out of the
@@ -1273,8 +1295,25 @@ FloorEvent FloorManager::end_on_floor(const FloorSample& s, double dz) {
   return ev;
 }
 
+bool FloorManager::ride_braked() const {
+  // Braked: the cabin lost the speed it gained, no less and no more. A brake far stronger than the
+  // push is no cabin stopping (a rig handled in a cabin standing: 0.66 m/s pushed, 1.36 braked, a
+  // 2.1 m ride and a level; the rides measured brake within 0.9-1.3 times their push).
+  return acc_.ride_push >= kRideMinSpeed && acc_.ride_brake >= kBrakeShare * acc_.ride_push &&
+         acc_.ride_brake <= acc_.ride_push / kBrakeShare;
+}
+
 FloorEvent FloorManager::finish() {
   if (state_ != FloorState::InTransition || !started_) return {};
+  // A ride the IMU measures, the odometry seeing none, still unbraked when the run ends (ADR-0152):
+  // its height is the accelerometer's double integral without the zero-velocity update of its
+  // brake, which takes out its bias. Not a floor change: a hand-held recording that ended with the
+  // rig carried took 19.8 m down from it, and a level.
+  if (acc_.unobserved && !acc_.had_baro && last_sample_.imu_vertical_accel && !ride_braked()) {
+    if (debug_channel("FLOORS"))
+      log_->log(LogLevel::Debug, "the run ends during a ride the IMU has not seen brake: no level");
+    return end_on_floor(last_sample_, 0.0);
+  }
   return decide_transition(last_sample_, /*forced=*/true);
 }
 

@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A hand-held rig put down or picked up at the top of a walked climb no longer closes the level there, at the last
+  keyframe before it (ADR-0150): its floor was reached up to 1 m off. Bisected from 0.6.0: a regression of 0.7.0
+  (ADR-0136). On Elevator-VIGS Station2 the round trip's error went from 1.21 to 0.25 m, the real sequences' mean
+  error from 0.37 to 0.31 m.
+- A run that ends during an elevator ride measured by the IMU alone, before the cabin brakes, no longer counts a floor
+  change from the unbraked height (ADR-0152): a hand-held recording ended with a 7.9 m ride that was never there.
+
 ## [0.9.1] - 2026-12-14
 
 ### Fixed

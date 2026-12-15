@@ -808,6 +808,67 @@ TEST(FloorManager, WithoutAPriorAPlateauLeftTheOtherWayIsALevel) {
   }
 }
 
+// A hand-held rig put down on the plateau a walked climb reached moves the sensor, not the floor
+// under it (ADR-0150): the plateau is not left the other way. Its level closes once walked on, at
+// the plateau's height, as without the put-down. Going back down the stairs moves the floor under
+// it too, and still closes the level at the plateau (ADR-0136).
+TEST(FloorManager, AHandHeldRigPutDownOnAPlateauIsNotThePlateauLeft) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  c.handheld_platform = true;
+  Rig r(c);
+  r.ground = 0.0;
+  r.stand(3);
+  r.walk(2);
+  r.ground.reset();  // the stairs: no floor under the rig
+  r.climb(3.0, 9.0, /*stepped=*/true);
+  r.ground = 3.0;
+  r.walk(4);  // the plateau kept settle_s, shorter than plateau_travel_m
+  ASSERT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 0);
+  const Timestamp lift_start = r.t;
+  for (int i = 1; i <= 8; ++i) r.step(r.pos - Vector3d(0, 0, 0.14));  // 1.12 m down in 0.8 s
+  r.stand(0.5);
+  const FloorEvent lifted = r.mgr.device_lifted(-1.12, lift_start);
+  if (lifted.kind != FloorEvent::Kind::None) r.events.push_back(lifted);
+  r.walk(12);
+  r.stand(3);
+  std::vector<FloorEvent> ends;
+  for (const auto& e : r.events)
+    if (e.kind == FloorEvent::Kind::TransitionEnded) ends.push_back(e);
+  ASSERT_EQ(ends.size(), 1u) << "the put-down closed the level and opened a way back";
+  EXPECT_EQ(ends[0].from, 0);
+  EXPECT_EQ(ends[0].to, 1);
+  EXPECT_EQ(ends[0].arrival_until, 0) << "closed as left the other way";
+  EXPECT_NEAR(ends[0].delta_z, 3.0, 0.2);
+  EXPECT_EQ(r.mgr.floor(), 1);
+
+  Rig back(c);
+  back.ground = 0.0;
+  back.stand(3);
+  back.walk(2);
+  back.ground.reset();
+  back.climb(3.0, 9.0, /*stepped=*/true);
+  back.ground = 3.0;
+  back.walk(4);
+  // Back down the same way, the floor under the rig following the steps.
+  for (int i = 1; i <= 90; ++i) {
+    back.ground = 3.0 - 3.0 * i / 90.0;
+    back.step(back.pos + Vector3d(-0.1, 0, -3.0 / 90.0));
+  }
+  back.ground = 0.0;
+  back.walk(12);
+  back.stand(6);
+  std::vector<FloorEvent> back_ends;
+  for (const auto& e : back.events)
+    if (e.kind == FloorEvent::Kind::TransitionEnded) back_ends.push_back(e);
+  ASSERT_EQ(back_ends.size(), 2u);
+  EXPECT_EQ(back_ends[0].to, 1);
+  EXPECT_NEAR(back_ends[0].delta_z, 3.0, 0.2);
+  EXPECT_NE(back_ends[0].arrival_until, 0);
+  EXPECT_EQ(back_ends[1].to, 0);
+  EXPECT_EQ(back.mgr.floor(), 0);
+}
+
 // The run ends on the stairs, before the height settles: `finish` decides the transition now (audit
 // AUD-022: an open transition at the end left its keyframes out of the map). A whole floor climbed
 // closes on the new level; a climb that is not a whole floor stays on its floor; with nothing open
@@ -979,6 +1040,35 @@ TEST(FloorManager, ALongElevatorRideIsIntegratedFromItsStart) {
   ASSERT_NE(e, nullptr);
   EXPECT_EQ(e->type, TransitionType::Elevator);
   EXPECT_NEAR(e->delta_z, 14.0, 0.3);
+}
+
+// The run ends during a ride the IMU measures, before its brake (ADR-0152): its height is the
+// accelerometer's integral without the zero-velocity update at its end, and a hand-held recording
+// that ended with the rig carried took a level 19.8 m down from it. No floor change. A ride that
+// braked is one, the run ending or not.
+TEST(FloorManager, ARideTheRunEndsBeforeItsBrakeIsNoFloorChange) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  Rig r(c);
+  for (int i = 0; i < 30; ++i) r.step(r.pos, std::nullopt, 0.0);
+  for (int i = 0; i < 20; ++i) r.step(r.pos, std::nullopt, 0.5);  // pushed to 1 m/s
+  for (int i = 0; i < 50; ++i) r.step(r.pos, std::nullopt, 0.0);  // 5 s at 1 m/s: the run ends
+  ASSERT_EQ(r.mgr.state(), FloorState::InTransition);
+  const FloorEvent e = r.mgr.finish();
+  ASSERT_EQ(e.kind, FloorEvent::Kind::TransitionEnded);
+  EXPECT_EQ(e.to, e.from);
+  EXPECT_EQ(r.mgr.floor(), 0);
+  EXPECT_EQ(r.mgr.num_floors(), 1u);
+
+  Rig braked(c);
+  for (int i = 0; i < 30; ++i) braked.step(braked.pos, std::nullopt, 0.0);
+  ride(braked, braked.pos, 0.5, 2.0, 1.0, true);  // 3 m up, braked: the run ends at once
+  if (braked.mgr.state() == FloorState::InTransition) {
+    const FloorEvent b = braked.mgr.finish();
+    ASSERT_EQ(b.kind, FloorEvent::Kind::TransitionEnded);
+    EXPECT_NEAR(b.delta_z, 3.0, 0.3);
+  }
+  EXPECT_EQ(braked.mgr.floor(), 1);
 }
 
 // Two rides with a stop of a few seconds between them, up and up or up and down (audit MULTI-03):

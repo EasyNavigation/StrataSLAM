@@ -219,7 +219,12 @@ class FloorManager {
     double plateau_alt = 0;       ///< altitude at that moment
     /// The barometric height at that moment.
     std::optional<double> plateau_baro;
-    Timestamp plateau_last = 0;     ///< the last sample on it
+    Timestamp plateau_last = 0;  ///< the last sample on it
+    /// The floor seen under a hand-held rig when the plateau started (ADR-0150).
+    std::optional<double> plateau_ground;
+    /// A hand-held rig left the plateau's height over the floor it started on: since then the
+    /// sensor moved, not the floor (put down or picked up), until the lift is measured (0: no).
+    Timestamp plateau_held_since = 0;
     std::optional<double> ground0;  ///< the floor seen under a hand-held rig before it opened
     bool unobserved = false;        ///< opened by baro/IMU while the odometry stayed put
     double odom_drift = 0;          ///< m, the odometry's height taken out for the barometer's
@@ -266,6 +271,8 @@ class FloorManager {
   bool landing_possible(double dz, double dz_odom) const;
   /// The transition ends on the floor it left, the floor's reference at the current height.
   FloorEvent end_on_floor(const FloorSample& s, double dz);
+  /// A ride the IMU measures has braked: the cabin lost the speed it gained (ADR-0152).
+  bool ride_braked() const;
   /// An IMU ride that was none: the transition goes back to the odometry.
   void drop_ride();
   /// The transition sits on a plateau it has lived on: plateau_s long, plateau_travel_m walked.
