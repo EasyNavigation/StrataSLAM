@@ -111,7 +111,9 @@ and nothing starts.
   the map as it stands and leaves the run as it was: a floor change still under way (an elevator ride, stairs)
   is not in that map yet, and the node says how many keyframes it leaves out; the map saved when the node stops
   has it.
-- **Floors.** The system never closes a loop between two different floors. Stairs, ramps, elevators (with
+- **Floors.** The system never closes a loop between two floors it has told apart. A floor change it does not
+  detect (a slow ramp, a ride it discards, a height sensor that goes silent during the ride) leaves two floors in
+  one submap, and loops can then join them: see the known limitations in [troubleshooting](troubleshooting.md). Stairs, ramps, elevators (with
   a barometer or an IMU) and vertical flight are detected and recorded. With neither an IMU nor a
   barometer an elevator ride is unobservable: a new floor is opened when the session cannot relocalize and the
   transition is recorded as `unknown`; give anchors when fusing (see [fusion](fusion.md)).

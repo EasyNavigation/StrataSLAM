@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The README and `docs/user/mapping.md` said that no loop is ever closed between two floors. That holds for two
+  floors the system tells apart; a floor change it misses (a slow ramp, a discarded ride, a height sensor silent
+  during the ride) leaves two floors in one submap, and loops can join them (re-audit 2026-12-15). The
+  troubleshooting entry of the slow ramp now says that a barometer does not prevent it.
+
 ## [0.9.2] - 2026-12-15
 
 ### Fixed

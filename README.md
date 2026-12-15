@@ -34,7 +34,8 @@ Status: **v0.9.2**. Licensed under Apache-2.0; third-party dependencies are in [
 When a robot changes floor (elevator, stairs, ramp, drone) current SLAM systems lose the height (an
 elevator cabin moves with the sensor), close false loops between identical-looking floors, or reset the
 origin in a dark stairwell. StrataSLAM keeps **one submap per floor** (no online code path accepts a loop
-between two floors), detects and classifies each transition, and fuses the floors offline with the
+between two floors it tells apart; a floor change it misses leaves two floors in one submap, see the
+[known limitations](docs/user/troubleshooting.md)), detects and classifies each transition, and fuses the floors offline with the
 transition constraints, the barometer, structural anchors and a weak floor-height prior.
 
 ## Quick start
