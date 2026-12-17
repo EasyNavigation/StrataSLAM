@@ -76,7 +76,7 @@ class Building {
 
   double ramp_x1() const { return 32.4 + config_.ramp_length; }  ///< end of the flights
   double ramp_land_x1() const { return ramp_x1() + 3.1; }        ///< end of the landing
-  double ramp_slope() const { return kStairRise / config_.ramp_length; }
+  double ramp_slope() const { return stair_rise() / config_.ramp_length; }
   double level_height(int level) const { return level * config_.floor_height; }
   /// Walking surface height of the free path at (x, y) on the stairs/ramp annexes; nullopt
   /// elsewhere.
@@ -96,7 +96,12 @@ class Building {
 
   // Layout constants shared with the trajectory builder (world frame, level 0).
   static constexpr double kSizeX = 32.0, kSizeY = 22.0, kSlab = 0.2;
-  static constexpr double kStairRise = 1.5, kStairTread = 0.27;
+  static constexpr double kStairTread = 0.27;
+  /// m: each flight of the stairs, and of the ramp, climbs half a storey (two flights of 8 steps a
+  /// floor): the stairs reach the floor above whatever `floor_height` is (`--floor-height`). The
+  /// annex keeps its length, so a taller storey has steeper stairs (42 deg at 3.9 m, 34 at 3.0).
+  double stair_rise() const { return 0.5 * config_.floor_height; }
+  double riser() const { return stair_rise() / 8.0; }  ///< m, one step
 
  private:
   void build_level(int level);
