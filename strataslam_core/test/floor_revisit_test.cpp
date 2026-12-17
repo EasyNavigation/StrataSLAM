@@ -683,6 +683,71 @@ TEST(FloorRevisit, ASessionLostAfterAHeightSensorFellSilentIsNotKeptOnItsFloor) 
   }
 }
 
+// The same sensor sending when the session was lost and again before it was found, silent for
+// 5 s in between: the ride may have been then (re-audit C4: an IMU silent for the 7 s of a ride,
+// from 1 s before it to 1 s after, was sending when the session tried to relocalize, which took it
+// for no floor change). A sensor silent at any time of the loss sees no change.
+TEST(FloorRevisit, AHeightSensorSilentInTheMiddleOfALossDoesNotKeepTheSessionOnItsFloor) {
+  for (const bool imu : {true, false}) {
+    const std::string name = imu ? "IMU" : "barometer";
+    Walk w(/*same_room=*/true, imu, !imu);
+    bool& sends = imu ? w.imu_sends : w.baro_sends;
+    w.stand(2);
+    w.walk_to(-7);
+    w.turn_round();
+    w.walk_to(-1);
+    w.x = 3 * kFar;  // a cabin the LiDAR sees nothing of: the odometry is lost
+    w.stand(1);
+    sends = false;  // the doors close, it rides, the sensor silent
+    w.stand(5);
+    sends = true;  // back before the doors open
+    w.stand(2);
+    w.x = kFar - 1;  // and out of it, in a room it never saw
+    w.stand(3);
+    w.walk_to(kFar - 9);
+    w.slam->finalize();
+    SCOPED_TRACE(name);
+    EXPECT_TRUE(w.messages->said(name + ": no data for"));
+    EXPECT_TRUE(w.messages->said(name + ": data again"));
+    EXPECT_FALSE(w.messages->said("session kept on its floor"));
+    EXPECT_TRUE(w.messages->said("opened a new floor (unobservable change)"));
+    EXPECT_EQ(w.slam->floor_status().num_floors, 2u);
+  }
+}
+
+// Blind for longer than a floor change takes and no height sensor to say whether one happened, the
+// session is found again where it was lost: its place verifies on the floor it left, the only one
+// in the map. So it would on another floor built alike (re-audit C4: an elevator ride with the IMU
+// silent, "relocalized" on the floor it left, 38 loops between two real floors). Its floor is
+// unknown: a floor of its own, said. Blind for less, it is kept on its floor and placed there.
+TEST(FloorRevisit, ALossThatCouldHideAFloorChangeIsNotPlacedOnTheFloorLeftByItsPlaceAlone) {
+  for (const double blind : {3.0, 8.0}) {
+    Walk w;
+    w.stand(2);
+    w.walk_to(-7);
+    w.turn_round();
+    w.walk_to(-1);
+    w.x = 3 * kFar;  // the LiDAR sees nothing: the odometry is lost
+    w.stand(blind);
+    w.x = -1;  // found again where it was lost
+    w.stand(3);
+    w.turn_round();
+    w.walk_to(-7);
+    w.slam->finalize();
+    SCOPED_TRACE(blind);
+    if (blind < SystemTuning().min_floor_change_s) {
+      EXPECT_TRUE(w.messages->said("relocalized: session placed on its floor"));
+      EXPECT_EQ(w.slam->unknown_floor_relocalizations(), 0u);
+      EXPECT_EQ(w.slam->floor_status().num_floors, 1u);
+    } else {
+      EXPECT_FALSE(w.messages->said("relocalized"));
+      EXPECT_TRUE(w.messages->said("the place verifies only on floor 0, the one left"));
+      EXPECT_EQ(w.slam->unknown_floor_relocalizations(), 1u);
+      EXPECT_EQ(w.slam->floor_status().num_floors, 2u);
+    }
+  }
+}
+
 // The operator names the floor reached (audit MULTI-07): the mark back to floor 0 opened a third
 // floor, never joined to the first visit. A floor that does not exist, or the current one, is
 // refused and changes nothing.

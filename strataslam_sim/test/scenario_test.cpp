@@ -891,6 +891,29 @@ TEST(Scenario, ARampWalkedSlowlyIsAFloorChange) {
   }
 }
 
+// Re-audit C4, MULTI-05 = FUS-04 (ADR-0165): the IMU, S06's only height sensor, silent from 1 s
+// before its ride to 1 s after. The session lost in the cabin was "relocalized" on the floor it
+// left, the only one in the map and built as the one reached: one floor for two, 38 loops between
+// them. Its floor is unknown: a floor of its own, no loop to the floor left. The ride is Unknown,
+// as nothing measured it: what is not asked of the run is an elevator transition.
+TEST(Scenario, AnElevatorRideWithTheImuSilentIsNoSameFloor) {
+  auto spec = strataslam_sim::make_scenario("S06", 42);
+  double t0 = -1, t1 = -1;
+  for (const auto& s : spec.trajectory->samples())
+    if (s.true_floor < 0) {
+      if (t0 < 0) t0 = s.t;
+      t1 = s.t;
+    }
+  ASSERT_GT(t0, 0.0);
+  spec.sim.imu_gaps = {{t0 - 1.0, t1 + 1.0}};
+  const auto r = strataslam_sim::run_scenario(spec);
+  EXPECT_EQ(r.map.floors.size(), 2u);
+  ASSERT_EQ(r.transitions.size(), 1u);
+  EXPECT_EQ(r.transitions.front().type, strataslam::TransitionType::Unknown);
+  for (const auto& f : r.failures)
+    EXPECT_NE(f.find("no elevator transition recorded"), std::string::npos) << f;
+}
+
 TEST(Scenario, APressureStepOrSpikeOnAFloorDrawsNoFloor) {
   for (const double width : {static_cast<double>(INFINITY), 0.05}) {
     auto spec = strataslam_sim::make_scenario("S05", 42);

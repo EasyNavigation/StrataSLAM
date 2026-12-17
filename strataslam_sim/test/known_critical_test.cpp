@@ -37,19 +37,11 @@ void expect_right(const ScenarioSpec& spec, const std::string& what) {
 
 }  // namespace
 
-// C4, MULTI-05 = FUS-04: the IMU silent for the ten seconds of S06's ride; its floors became one
-// and 38 loops joined them, the session "relocalized" on the floor it left.
-TEST(KnownCritical, C4AnElevatorRideWithTheImuSilentIsNoSameFloor) {
-  auto spec = strataslam_sim::make_scenario("S06", 42);
-  const auto [t0, t1] = ride_window(spec);
-  ASSERT_GT(t0, 0.0);
-  spec.sim.imu_gaps = {{t0 - 1.0, t1 + 1.0}};
-  expect_right(spec, "IMU silent in the ride");
-}
-
 // C4, FUS-20: no camera frames during S06's ride (the cabin dark, a driver stalled): 37 false loops
 // and no warning. The audit's window, 110-120 s for a ride of 112.2-117.0 s: blind from 2 s before
-// the ride to 3 s after it.
+// the ride to 3 s after it. The floors are now right and no loop joins them (the IMU measures the
+// ride); what fails is the arriving floor's placement after 12 s blind, 1.06 m for the criterion's
+// 1.0 m: MULTI-18's part of C8 (a placement after a blind stretch, its sigma 0.5 m).
 TEST(KnownCritical, C4AnElevatorRideWithTheCameraBlindIsNoSameFloor) {
   auto spec = strataslam_sim::make_scenario("S06", 42);
   const auto [t0, t1] = ride_window(spec);
