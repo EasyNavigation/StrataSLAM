@@ -702,3 +702,21 @@ TEST(FloorRevisit, AManualMarkTakesTheRobotToTheFloorItNames) {
   ASSERT_FALSE(w.slam->keyframes().empty());
   EXPECT_EQ(w.slam->keyframes().back().floor, 0);
 }
+
+// Known limitation B-4: a hand-held rig without a barometer is told at start that its odometry's
+// drift and a gentle ramp look alike; with a barometer, or on another platform, nothing is said.
+TEST(FloorRevisit, AHandHeldRigWithoutABarometerIsToldOfTheDriftLimitation) {
+  auto said = [](Platform platform, bool baro) {
+    Config cfg;
+    cfg.robot.platform = platform;
+    cfg.sensors.lidar.enabled = true;
+    cfg.sensors.imu.enabled = true;
+    cfg.sensors.barometer.enabled = baro;
+    auto m = std::make_shared<Messages>();
+    SlamSystem slam(cfg, Extrinsics(), SystemTuning(), m);
+    return m->said("known limitation B-4");
+  };
+  EXPECT_TRUE(said(Platform::Handheld, false));
+  EXPECT_FALSE(said(Platform::Handheld, true));
+  EXPECT_FALSE(said(Platform::Ground, false));
+}

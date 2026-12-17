@@ -10,6 +10,7 @@
 #include <set>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "strataslam/config/config_loader.hpp"
@@ -609,6 +610,38 @@ TEST(Scenario, AFloorPlacedWrongFailsTheCriteria) {
   EXPECT_TRUE(same.passed());
 }
 
+// One ride the map called Unknown exempted every floor of the run from the placement criteria
+// (audit CIERRE-16): a floor misplaced by 3 m passed if any ride of the run was Unknown. Only the
+// floors placed through an Unknown ride are exempt; a floor a measured ride joins to the lowest
+// floor is still judged.
+TEST(Scenario, AnUnknownRideExemptsOnlyTheFloorsPlacedThroughIt) {
+  const ScenarioSpec spec = make_scenario("S05");
+  const ScenarioResult r = run_scenario(spec);
+  ASSERT_TRUE(r.passed()) << r.failures.front();
+  ASSERT_EQ(r.map.floors.size(), 2u);
+  ASSERT_FALSE(r.transitions.empty());
+  strataslam::TransitionRecord unknown = r.transitions.front();
+  unknown.type = strataslam::TransitionType::Unknown;
+  ScenarioResult bad = r;
+  auto& upper = bad.map.floors[0].metadata.id == 0 ? bad.map.floors[1] : bad.map.floors[0];
+  ASSERT_TRUE(upper.metadata.placement.has_value());
+  *upper.metadata.placement += Eigen::Vector4d(0, 3, 0, 0);
+  bad.transitions.push_back(unknown);
+  assess_scenario(spec, bad);
+  const auto names_placement = [](const ScenarioResult& x) {
+    bool named = false;
+    for (const auto& f : x.failures) named = named || f.find("placement") != std::string::npos;
+    return named;
+  };
+  EXPECT_TRUE(names_placement(bad)) << "a floor 3 m off, joined by a measured ride, passed";
+  // With the measured ride gone the upper floor is placed only through the Unknown one: the fusion
+  // places it, and its live placement is not judged.
+  ScenarioResult exempt = bad;
+  exempt.transitions = {unknown};
+  assess_scenario(spec, exempt);
+  EXPECT_FALSE(names_placement(exempt));
+}
+
 // Saving the map during the run left the run changed (audit ROB-01, MULTI-16): a save in an
 // elevator or on the stairs closed the floor change there, and the rest of the run went on from it
 // (a ghost floor, a floor at the wrong height, keyframes out of the map). A map saved during the
@@ -771,4 +804,105 @@ TEST(Scenario, ASavedMapIsContinuedFromTheFloorTheOperatorGives) {
       }
   EXPECT_GT(later, 20u);
   EXPECT_LT(v.at("ate_rmse_m"), 0.15);
+}
+
+// Re-audit G0-4: a building whose floors are not 3 m apart, the profile's prior left at 3 m.
+TEST(Scenario, AVariationBuildsTheFloorsAtTheHeightAsked) {
+  const auto level_gap = [](const strataslam_sim::ScenarioSpec& s) {
+    double z0 = 0, z1 = 0;
+    int n0 = 0, n1 = 0;
+    for (const auto& p : s.trajectory->samples()) {
+      if (p.true_floor == 0) z0 += p.p.z(), ++n0;
+      if (p.true_floor == 1) z1 += p.p.z(), ++n1;
+    }
+    return z1 / n1 - z0 / n0;
+  };
+  const auto plain = strataslam_sim::make_scenario("S05", 42);
+  strataslam_sim::ScenarioVariation v;
+  v.floor_height = 4.2;
+  const auto tall = strataslam_sim::make_scenario("S05", 42, v);
+  EXPECT_DOUBLE_EQ(plain.building->config().floor_height, 3.0);
+  EXPECT_DOUBLE_EQ(tall.building->config().floor_height, 4.2);
+  EXPECT_NEAR(level_gap(plain), 3.0, 0.05);
+  EXPECT_NEAR(level_gap(tall), 4.2, 0.05);
+  EXPECT_DOUBLE_EQ(tall.slam.multifloor.floor_height_prior.value_or(0), 3.0);
+}
+
+// Re-audit FUS-06 and CIERRE-02 (ADR-0155): a step of the air pressure with the robot on a floor
+// drew a phantom floor 2.5 m up, and a single impossible pressure inside 30-120 kPa bent a floor by
+// tens of degrees. Both are injected in S05 (two floors, elevator, camera + barometer) at 60 s,
+// while the robot walks the ground floor.
+// VERIFY-01 (ADR-0157): a run that starts moving, S11 fed from 185 s, 23 s before the elevator from
+// floor 1 to 2 (208-215 s), height by the IMU alone. The IMU's gravity was not trusted for 31 s
+// and the ride went unmeasured: one floor for two, in silence. Fed from 170 s it was right.
+TEST(Scenario, AnElevatorInTheFirstHalfMinuteOfARunThatStartsMovingIsMeasured) {
+  for (const double from : {185.0, 195.0}) {
+    auto spec = strataslam_sim::make_scenario("S11", 42);
+    spec.start_at_s = from;
+    spec.run_fusion = false;
+    const auto r = strataslam_sim::run_scenario(spec);
+    const auto levels = std::find_if(r.report.values.begin(), r.report.values.end(),
+                                     [](const auto& kv) { return kv.first == "true_levels"; });
+    ASSERT_NE(levels, r.report.values.end());
+    EXPECT_EQ(levels->second, 2.0) << "only the floors stood on once fed";
+    EXPECT_EQ(r.map.floors.size(), 2u) << "from " << from << " s";
+    size_t rides = 0;
+    for (const auto& t : r.transitions)
+      if (t.type == strataslam::TransitionType::Elevator && t.delta_z &&
+          std::abs(*t.delta_z - 3.0) < 0.5)
+        ++rides;
+    EXPECT_EQ(rides, 1u) << "from " << from << " s";
+  }
+}
+
+// Re-audit MULTI-01 and MULTI-12 (ADR-0158): floors 4.4 m apart with the profile's 3.0 m prior. An
+// elevator the IMU measured (S06) was dropped as no floor change, its 4.4 m being no whole number
+// of floors: one floor for two. Measured by the barometer (S05), the transition never closed and
+// the rest of the run had no keyframes. A ride has no landing half-way: it is a level as measured.
+TEST(Scenario, ARideOffTheFloorHeightPriorIsALevelAsMeasured) {
+  strataslam_sim::ScenarioVariation tall;
+  tall.floor_height = 4.4;
+  for (const char* id : {"S06", "S05"}) {
+    const auto spec = strataslam_sim::make_scenario(id, 42, tall);
+    ASSERT_DOUBLE_EQ(spec.slam.multifloor.floor_height_prior.value_or(0), 3.0);
+    const auto r = strataslam_sim::run_scenario(spec);
+    EXPECT_EQ(r.map.floors.size(), 2u) << id;
+    size_t rides = 0;
+    for (const auto& t : r.transitions)
+      if (t.type == strataslam::TransitionType::Elevator && t.delta_z &&
+          std::abs(*t.delta_z - 4.4) < 0.5)
+        ++rides;
+    EXPECT_EQ(rides, 1u) << id;
+    EXPECT_TRUE(r.passed()) << id << ": " << (r.failures.empty() ? "" : r.failures.front());
+  }
+}
+
+// Re-audit C7, MULTI-02 = MULTI-17 (ADR-0162): a ramp climbed slowly opened no transition. The
+// audit's cases, seed 9101: S17's ramp at 0.4 m/s (one floor for two, 44 false loops) and S16's at
+// 0.25 m/s (38 false loops).
+TEST(Scenario, ARampWalkedSlowlyIsAFloorChange) {
+  for (const auto& [id, speed] : {std::pair<const char*, double>{"S17", 0.4}, {"S16", 0.25}}) {
+    strataslam_sim::ScenarioVariation slow;
+    slow.walk_speed = speed;
+    const auto r = strataslam_sim::run_scenario(strataslam_sim::make_scenario(id, 9101, slow));
+    EXPECT_EQ(r.map.floors.size(), 2u) << id;
+    EXPECT_TRUE(r.passed()) << id << " at " << speed
+                            << " m/s: " << (r.failures.empty() ? "" : r.failures.front());
+  }
+}
+
+TEST(Scenario, APressureStepOrSpikeOnAFloorDrawsNoFloor) {
+  for (const double width : {static_cast<double>(INFINITY), 0.05}) {
+    auto spec = strataslam_sim::make_scenario("S05", 42);
+    const double pa = std::isinf(width) ? -30.0 : 95000.0 - spec.sim.base_pressure_pa;
+    spec.sim.baro_faults = {{60.0, 60.0 + width, pa}};
+    const auto r = strataslam_sim::run_scenario(spec);
+    const auto it = std::find_if(r.report.values.begin(), r.report.values.end(),
+                                 [](const auto& kv) { return kv.first == "true_levels"; });
+    ASSERT_NE(it, r.report.values.end());
+    EXPECT_EQ(static_cast<double>(r.map.floors.size()), it->second)
+        << (std::isinf(width) ? "step" : "spike");
+    EXPECT_TRUE(r.passed()) << (std::isinf(width) ? "step" : "spike") << ": "
+                            << (r.failures.empty() ? "" : r.failures.front());
+  }
 }

@@ -96,10 +96,14 @@ class FloorGraph {
   /// Loop closure measurement T_from_to between two keyframes of this floor.
   Result<void> add_loop(KeyframeId from, KeyframeId to, const gtsam::Pose3& T_from_to,
                         bool check_consistency);
-  /// Squared Mahalanobis distance of a loop measurement against the current estimate.
-  double loop_mahalanobis2(KeyframeId from, KeyframeId to, const gtsam::Pose3& T_from_to) const;
-  /// The joint covariance of two keyframes' poses (12 x 12, `a` first, each [rot, trans]).
-  gtsam::Matrix joint_covariance(KeyframeId a, KeyframeId b) const;
+  /// Squared Mahalanobis distance of a loop measurement against the current estimate. `exact`:
+  /// with the whole graph's marginals instead of iSAM2's Bayes tree (a measurement, re-audit
+  /// CIERRE-04: the debug channel GATE logs both).
+  double loop_mahalanobis2(KeyframeId from, KeyframeId to, const gtsam::Pose3& T_from_to,
+                           bool exact = false) const;
+  /// The joint covariance of two keyframes' poses (12 x 12, `a` first, each [rot, trans]); `exact`
+  /// as above.
+  gtsam::Matrix joint_covariance(KeyframeId a, KeyframeId b, bool exact = false) const;
 
   bool has(KeyframeId id) const { return nodes_.count(id) > 0; }
   size_t size() const { return nodes_.size(); }

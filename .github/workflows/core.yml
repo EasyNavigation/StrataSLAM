@@ -1,8 +1,8 @@
 name: core
 
 # The core library, the simulator and the Python tools without ROS: built as docs/user/install.md says, unit tests and
-# the scenarios (seed 42), coverage, sanitizers. The ROS 2 builds are ros-jazzy.yml and ros-lyrical.yml, the static
-# checks lint.yml.
+# the scenarios (seed 42, and five seeds of the multi-floor ones), coverage, sanitizers. The ROS 2 builds are
+# ros-jazzy.yml and ros-lyrical.yml, the static checks lint.yml.
 
 on:
   push:
@@ -45,6 +45,36 @@ jobs:
             build/strataslam_core/strataslam_write_sample_clouds
             build/strataslam_core/strataslam_eval_tool
             build/strataslam_sim/strataslam_scenario_runner
+
+  seeds:
+    # Five seeds of the multi-floor scenarios on every push (ADR-0153, re-audit G0-2): seed 42 alone let floors placed
+    # 12-46 m off reach main. Severe runs only (docs/known_failures.json lists the known ones): five seeds are too few
+    # for a pass rate, which the nightly checks on twenty.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    needs: build-test
+    steps:
+      - uses: actions/checkout@v5
+      - run: scripts/install_deps.sh runtime
+      - uses: actions/download-artifact@v4
+        with:
+          name: core-binaries
+          path: bin
+      - run: find bin -mindepth 2 -type f -exec mv -t bin {} + && chmod +x bin/*
+      # run_seeds.py exits 1 on any failed criterion; the gate below decides which failures block.
+      - run: |
+          mkdir -p seeds
+          python3 scripts/run_seeds.py --runner bin/strataslam_scenario_runner --seeds 1001-1005 \
+            --scenarios S05,S06,S11,S15,S17 --jobs 4 --out seeds/seeds.jsonl --table seeds/seeds.md || true
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/bin
+          OMP_NUM_THREADS: "1"
+      - run: python3 scripts/seed_gate.py --seeds seeds/seeds.jsonl --known docs/known_failures.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: seeds
+          path: seeds
 
   tools:
     # The Python tools' tests, on the binaries the build-test job made.
@@ -89,7 +119,7 @@ jobs:
       - run: scripts/install_deps.sh core && sudo apt-get install -y --no-install-recommends gcovr
       - run: cmake -S strataslam_core -B build -DCMAKE_BUILD_TYPE=Debug -DSTRATASLAM_ENABLE_COVERAGE=ON
       - run: cmake --build build -j 2  # two jobs: a GTSAM translation unit takes over 1 GB; -j alone ran the 16 GB runner out of memory
-      - run: ctest --test-dir build --output-on-failure -j4 --timeout 7200  # one test per core; the slowest took 59 min at -O0 on a loaded machine
+      - run: ctest --test-dir build --output-on-failure -j4 --timeout 7200 -LE known_critical  # one test per core; the slowest took 59 min at -O0 on a loaded machine; the known CRITICAL ones run in build-test
       - run: python3 scripts/check_coverage.py build strataslam_core
       # The same lines for Codecov (the README badge), with paths relative to the repository. The gate is the step
       # above; an upload that fails (no CODECOV_TOKEN secret yet, Codecov down) does not fail the job.
@@ -116,4 +146,4 @@ jobs:
       # took 10-25 min each instead of 1-2 min, past the job's hour four at a time.
       - run: cmake -S strataslam_core -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSTRATASLAM_ENABLE_SANITIZERS=ON
       - run: cmake --build build -j 2  # two jobs: a GTSAM translation unit takes over 1 GB; -j alone ran the 16 GB runner out of memory
-      - run: ctest --test-dir build --output-on-failure -j4  # one test per core of the runner
+      - run: ctest --test-dir build --output-on-failure -j4 -LE known_critical  # one test per core of the runner

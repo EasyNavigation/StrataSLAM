@@ -287,6 +287,12 @@ std::optional<Eigen::Vector3d> GravityTracker::up() const {
   return up_;
 }
 
+std::optional<Eigen::Vector3d> GravityTracker::up_provisional() const {
+  const double since = (last_ - first_) * 1e-9;
+  if (!up_ || since < settle_s_ || gyro_n_) return std::nullopt;
+  return up_;
+}
+
 bool TiltOffset::add(const Eigen::Vector3d& d, double yaw) {
   samples_.push_back({d.x(), d.y(), yaw});
   while (samples_.size() > keep_) samples_.pop_front();

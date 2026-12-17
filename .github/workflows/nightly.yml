@@ -59,15 +59,10 @@ jobs:
       - run: scripts/make_results.sh build data results
         env:
           STRATASLAM_RESULTS_STEPS: none
-      # Regression gate of the multi-seed acceptance (ADR-0035): no scenario may pass on fewer seeds than
-      # the baseline recorded in docs/seeds_baseline.json.
-      - run: |
-          python3 - <<'PY'
-          import json, sys
-          base = json.load(open("docs/seeds_baseline.json")); now = json.load(open("results/seeds_baseline.json"))
-          worse = [f"{s}: {now.get(s, 0):.0%} < {r:.0%}" for s, r in base.items() if now.get(s, 0) + 1e-9 < r]
-          print("\n".join(worse) or "no scenario below its baseline"); sys.exit(1 if worse else 0)
-          PY
+      # Regression gate of the multi-seed acceptance (ADR-0035, ADR-0153): no scenario may pass on fewer seeds than
+      # the baseline recorded in docs/seeds_baseline.json, and no run may be severe (a crash, a wrong floor count, a
+      # false loop, a floor placed over 5 m or 10 deg off) unless docs/known_failures.json lists it.
+      - run: python3 scripts/seed_gate.py --seeds results/seeds.jsonl --baseline docs/seeds_baseline.json --known docs/known_failures.json
       # Real data: an ATE more than 10 % above docs/real_data_baseline.json is a regression (spec 12.6).
       - run: |
           python3 - <<'PY'

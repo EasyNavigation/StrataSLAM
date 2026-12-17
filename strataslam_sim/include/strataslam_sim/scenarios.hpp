@@ -38,8 +38,19 @@ struct ScenarioSpec {
   double stop_at_s = 0;
 };
 
+/// A change applied to every scenario's building before its trajectory is scripted (re-audit G0-4):
+/// what a real building has and the scenarios assumed away. Empty: the scenario as written.
+struct ScenarioVariation {
+  /// m, floor top to floor top (the scenarios' 3 m otherwise). The profile's floor height prior is
+  /// left at its value, as a user who did not measure the building would leave it.
+  std::optional<double> floor_height;
+  /// m/s, the walking speed, ramps and stairs included (1 m/s otherwise): a slow climb (MULTI-02).
+  std::optional<double> walk_speed;
+};
+
 /// Builds a scenario. Unknown ids throw std::invalid_argument.
-ScenarioSpec make_scenario(const std::string& id, uint64_t seed = 42);
+ScenarioSpec make_scenario(const std::string& id, uint64_t seed = 42,
+                           const ScenarioVariation& variation = {});
 
 struct ScenarioResult {
   strataslam::MapData map;

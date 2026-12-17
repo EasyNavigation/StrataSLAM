@@ -1,5 +1,6 @@
 #include "strataslam/sensors/barometer.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -31,14 +32,19 @@ std::optional<double> BaroFilter::to_pa(double pressure, const std::optional<dou
   return pressure * *scale;
 }
 
-BaroFilter::BaroFilter(double temperature_k, double settle_time_s)
-    : temperature_k_(temperature_k), tau_s_(settle_time_s / std::log(100.0)) {}
+BaroFilter::BaroFilter(double temperature_k, double settle_time_s, const BaroJumpGate& gate)
+    : temperature_k_(temperature_k), tau_s_(settle_time_s / std::log(100.0)), gate_(gate) {}
 
 void BaroFilter::reset() {
   p_ref_.reset();
   height_.reset();
   base_station_ref_.reset();
   last_stamp_ = 0;
+  prev_raw_.reset();
+  prev_raw_stamp_ = 0;
+  offset_m_ = 0.0;
+  jump_.reset();
+  outcome_ = Outcome::Taken;
 }
 
 void BaroFilter::set_base_station(double base_pressure) {
@@ -64,7 +70,41 @@ double BaroFilter::update(Timestamp stamp, double pressure) {
   // Differential altitude: weather-induced pressure changes seen by the base station are removed.
   double p = pressure_pa;
   if (base_station_pa_ && base_station_ref_) p *= *base_station_ref_ / *base_station_pa_;
-  const double h = hypsometric_height(*p_ref_, p, temperature_k_);
+  double h = hypsometric_height(*p_ref_, p, temperature_k_) - offset_m_;
+  outcome_ = Outcome::Taken;
+  if (gate_.max_vertical_speed > 0.0 && prev_raw_) {
+    const double dt = (stamp - prev_raw_stamp_) * 1e-9;
+    const double step = h - *prev_raw_;
+    prev_raw_ = h;
+    prev_raw_stamp_ = stamp;
+    // Written so that a NaN counts as a jump.
+    if (!(std::abs(step) <= gate_.max_vertical_speed * std::max(dt, 0.0) + gate_.margin_m)) {
+      if (!jump_) jump_ = Jump{stamp, 0.0};
+      jump_->m += step;
+      if (std::abs(jump_->m) <= gate_.margin_m) {
+        jump_.reset();  // a spike that came back: this sample is on the level it left
+      } else {
+        outcome_ = Outcome::Held;
+        return height_.value_or(std::numeric_limits<double>::quiet_NaN());
+      }
+    } else if (jump_) {
+      if ((stamp - jump_->since) * 1e-9 < gate_.step_confirm_s) {
+        outcome_ = Outcome::Held;
+        return height_.value_or(std::numeric_limits<double>::quiet_NaN());
+      }
+      // The jump stayed: a step of the air pressure, not a motion. The height goes on from where
+      // it was.
+      offset_m_ += jump_->m;
+      h -= jump_->m;
+      prev_raw_ = h;
+      last_step_m_ = jump_->m;
+      outcome_ = Outcome::StepTaken;
+      jump_.reset();
+    }
+  } else {
+    prev_raw_ = h;
+    prev_raw_stamp_ = stamp;
+  }
   if (!height_) {
     height_ = h;
   } else {

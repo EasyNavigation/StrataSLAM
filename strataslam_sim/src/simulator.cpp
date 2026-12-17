@@ -37,6 +37,16 @@ Simulator::Simulator(std::shared_ptr<const Building> b, std::shared_ptr<const Tr
   add(Type::Odom, cfg_.external_odom, cfg_.odom_hz);
   add(Type::Rgbd, cfg_.camera, cfg_.camera_hz);
   add(Type::Lidar, cfg_.lidar, cfg_.lidar_hz);
+  if (!cfg_.imu_gaps.empty())
+    events_.erase(std::remove_if(events_.begin(), events_.end(),
+                                 [&](const SensorEvent& e) {
+                                   if (e.type != Type::Imu) return false;
+                                   const double t = e.index / cfg_.imu_hz;
+                                   for (const auto& w : cfg_.imu_gaps)
+                                     if (t >= w.first && t < w.second) return true;
+                                   return false;
+                                 }),
+                  events_.end());
   std::stable_sort(events_.begin(), events_.end(), [](const SensorEvent& a, const SensorEvent& b) {
     if (a.stamp != b.stamp) return a.stamp < b.stamp;
     return static_cast<int>(a.type) < static_cast<int>(b.type);
@@ -111,12 +121,26 @@ strataslam::CameraIntrinsics Simulator::intrinsics() const {
 
 strataslam::ImuSample Simulator::imu(size_t i) const {
   const double t = i / cfg_.imu_hz;
+  for (const auto& w : cfg_.imu_freezes) {
+    if (t >= w.first && t < w.second) {  // a frozen driver: the last sample before, newly stamped
+      const double first = std::ceil(w.first * cfg_.imu_hz);
+      if (first < 1.0) break;  // frozen from the start: nothing to repeat, the true sample
+      strataslam::ImuSample m = imu(static_cast<size_t>(first) - 1);
+      m.stamp = stamp_at(t);
+      return m;
+    }
+  }
   const TrajectorySample s = trajectory_->state_at(t);
   Rng rng(stream_seed(cfg_.seed, 1, i));
   const double sa = cfg_.accel_noise_density * std::sqrt(cfg_.imu_hz),
                sg = cfg_.gyro_noise_density * std::sqrt(cfg_.imu_hz);
   // Sample's R / omega come from the nearest 200 Hz sample; use the extrinsic for non-base IMUs.
-  const Eigen::Matrix3d Rib = cfg_.extrinsics.T_base_imu.rotation().matrix();
+  // The mounting the samples are taken in: the TF's, or the TF's turned (a mounting error).
+  Eigen::Matrix3d Rib = cfg_.extrinsics.T_base_imu.rotation().matrix();
+  if (!cfg_.imu_mount_error_deg.isZero()) {
+    const Vector3d e = cfg_.imu_mount_error_deg * M_PI / 180.0;
+    Rib = gtsam::Rot3::RzRyRx(e.x(), e.y(), e.z()).matrix() * Rib;
+  }
   strataslam::ImuSample m;
   m.stamp = stamp_at(t);
   const Vector3d f_base = s.R.transpose() * (s.a + Vector3d(0, 0, cfg_.gravity));
@@ -124,6 +148,16 @@ strataslam::ImuSample Simulator::imu(size_t i) const {
             sa * Vector3d(rng.normal(), rng.normal(), rng.normal());
   m.gyro = Rib.transpose() * s.omega_body + gyro_bias_[i] +
            sg * Vector3d(rng.normal(), rng.normal(), rng.normal());
+  if (!cfg_.gyro_bias_extra.isZero()) m.gyro += cfg_.gyro_bias_extra;
+  if (cfg_.vibration_accel > 0.0) {
+    const double w = 2.0 * M_PI * cfg_.vibration_hz * t;
+    m.accel += cfg_.vibration_accel * Vector3d(std::sin(w), std::sin(w + 2.0 * M_PI / 3.0),
+                                               std::sin(w + 4.0 * M_PI / 3.0));
+  }
+  if (cfg_.accel_saturation > 0.0)
+    m.accel = m.accel.cwiseMax(-cfg_.accel_saturation).cwiseMin(cfg_.accel_saturation);
+  if (cfg_.gyro_saturation > 0.0)
+    m.gyro = m.gyro.cwiseMax(-cfg_.gyro_saturation).cwiseMin(cfg_.gyro_saturation);
   return m;
 }
 
@@ -131,7 +165,10 @@ strataslam::BaroSample Simulator::baro(size_t i) const {
   const double t = i / cfg_.baro_hz;
   const double z = trajectory_->pose_at(t).z();
   Rng rng(stream_seed(cfg_.seed, 2, i));
-  return {stamp_at(t), pressure_at(z) + baro_drift_[i] + cfg_.baro_sigma_pa * rng.normal()};
+  double p = pressure_at(z) + baro_drift_[i] + cfg_.baro_sigma_pa * rng.normal();
+  for (const auto& f : cfg_.baro_faults)
+    if (t >= f.t0 && t < f.t1) p += f.pa;
+  return {stamp_at(t), p};
 }
 
 strataslam::OdomMeasurement Simulator::odom(size_t i) const {

@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <bitset>
 #include <cmath>
 
@@ -225,4 +226,91 @@ TEST(Simulator, PreintegrationPredictsTheStateTwoSecondsAhead) {
   // Resetting discards the integration.
   pim.reset(gtsam::imuBias::ConstantBias());
   EXPECT_EQ(pim.delta_t(), 0.0);
+}
+
+// Re-audit G0-4: the faults that break floors in the field, injectable; off, nothing changes.
+TEST(Simulator, ABarometerFaultAddsItsOffsetOnlyInItsWindow) {
+  Fixture f;
+  SimConfig sc;
+  sc.baro = true;
+  SimConfig faulty = sc;
+  faulty.baro_faults = {{2.0, 2.5, 40.0}, {5.0, INFINITY, -12.0}};  // a spike and a step
+  Simulator a(f.b, f.t, sc), b(f.b, f.t, faulty);
+  const auto at = [&](const Simulator& s, double t) {
+    return s.baro(static_cast<size_t>(std::lround(t * sc.baro_hz))).pressure_pa;
+  };
+  EXPECT_EQ(at(a, 1.95), at(b, 1.95));
+  EXPECT_NEAR(at(b, 2.0) - at(a, 2.0), 40.0, 1e-9);
+  EXPECT_NEAR(at(b, 2.45) - at(a, 2.45), 40.0, 1e-9);
+  EXPECT_EQ(at(a, 2.5), at(b, 2.5));
+  EXPECT_NEAR(at(b, 5.0) - at(a, 5.0), -12.0, 1e-9);
+  EXPECT_NEAR(at(b, 9.0) - at(a, 9.0), -12.0, 1e-9);
+}
+
+TEST(Simulator, AFrozenImuRepeatsTheSampleBeforeTheWindowNewlyStamped) {
+  Fixture f;
+  SimConfig sc;
+  SimConfig faulty = sc;
+  faulty.imu_freezes = {{3.0, 4.0}};
+  Simulator a(f.b, f.t, sc), b(f.b, f.t, faulty);
+  const size_t before = static_cast<size_t>(3.0 * sc.imu_hz) - 1, inside = before + 50,
+               after = static_cast<size_t>(4.0 * sc.imu_hz);
+  EXPECT_EQ(b.imu(inside).accel, a.imu(before).accel);
+  EXPECT_EQ(b.imu(inside).gyro, a.imu(before).gyro);
+  EXPECT_EQ(b.imu(inside).stamp, a.imu(inside).stamp);
+  EXPECT_NE(b.imu(inside).accel, a.imu(inside).accel);
+  EXPECT_EQ(b.imu(after).accel, a.imu(after).accel);
+}
+
+// G0-3 (ADR-0159): an IMU gone quiet sends nothing in its window, the other sensors untouched; a
+// held gyroscope bias adds to every sample; an IMU mounted off its TF measures the base's gravity
+// and turns in its own, turned frame.
+TEST(Simulator, AnImuGapABiasAndAMountingErrorAreInjected) {
+  Fixture f;
+  SimConfig sc;
+  SimConfig gap = sc, biased = sc, turned = sc;
+  gap.imu_gaps = {{3.0, 4.0}};
+  biased.gyro_bias_extra = Eigen::Vector3d(0.02, 0.0, 0.0);
+  turned.imu_mount_error_deg = Eigen::Vector3d(0.0, 5.0, 0.0);
+  Simulator a(f.b, f.t, sc), g(f.b, f.t, gap), b(f.b, f.t, biased), m(f.b, f.t, turned);
+  const auto count = [](const Simulator& s, SensorEvent::Type type, double from, double to) {
+    size_t n = 0;
+    for (const auto& e : s.events())
+      if (e.type == type && e.stamp >= s.imu(0).stamp + static_cast<int64_t>(from * 1e9) &&
+          e.stamp < s.imu(0).stamp + static_cast<int64_t>(to * 1e9))
+        ++n;
+    return n;
+  };
+  EXPECT_EQ(count(g, SensorEvent::Type::Imu, 3.0, 4.0), 0u);
+  EXPECT_EQ(count(g, SensorEvent::Type::Imu, 5.0, 6.0), count(a, SensorEvent::Type::Imu, 5.0, 6.0));
+  EXPECT_EQ(count(g, SensorEvent::Type::Rgbd, 3.0, 4.0),
+            count(a, SensorEvent::Type::Rgbd, 3.0, 4.0));
+  EXPECT_TRUE((b.imu(100).gyro - a.imu(100).gyro).isApprox(Eigen::Vector3d(0.02, 0.0, 0.0), 1e-12));
+  EXPECT_EQ(b.imu(100).accel, a.imu(100).accel);
+  // Standing still at the start: gravity, read 5 deg off the IMU's up in its frame.
+  const Eigen::Vector3d up_true = a.imu(10).accel.normalized(),
+                        up_turned = m.imu(10).accel.normalized();
+  EXPECT_NEAR(std::acos(std::clamp(up_true.dot(up_turned), -1.0, 1.0)) * 180.0 / M_PI, 5.0, 0.3);
+}
+
+TEST(Simulator, ImuSaturationClipsAndVibrationAddsItsSinusoid) {
+  Fixture f;
+  SimConfig sc;
+  SimConfig clipped = sc, shaken = sc;
+  clipped.accel_saturation = 5.0;  // gravity alone reads 9.8 on the up axis
+  clipped.gyro_saturation = 1e-4;
+  shaken.vibration_accel = 0.8;
+  shaken.vibration_hz = 30.0;
+  Simulator a(f.b, f.t, sc), c(f.b, f.t, clipped), v(f.b, f.t, shaken);
+  const auto m = c.imu(100);
+  EXPECT_LE(m.accel.cwiseAbs().maxCoeff(), 5.0);
+  EXPECT_NEAR(m.accel.cwiseAbs().maxCoeff(), 5.0, 1e-12);
+  EXPECT_LE(m.gyro.cwiseAbs().maxCoeff(), 1e-4);
+  const size_t i = 101;
+  const double w = 2.0 * M_PI * 30.0 * (i / sc.imu_hz);
+  const Vector3d d = v.imu(i).accel - a.imu(i).accel;
+  EXPECT_NEAR(d.x(), 0.8 * std::sin(w), 1e-9);
+  EXPECT_NEAR(d.y(), 0.8 * std::sin(w + 2.0 * M_PI / 3.0), 1e-9);
+  EXPECT_NEAR(d.z(), 0.8 * std::sin(w + 4.0 * M_PI / 3.0), 1e-9);
+  EXPECT_EQ(v.imu(i).gyro, a.imu(i).gyro);
 }

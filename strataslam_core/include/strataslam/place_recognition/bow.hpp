@@ -61,16 +61,20 @@ class BowDatabase {
   explicit BowDatabase(std::shared_ptr<const BowVocabulary> vocabulary)
       : vocab_(std::move(vocabulary)) {}
 
-  void add(KeyframeId id, SessionId session, Timestamp stamp, const BowVector& vec);
+  /// `path_m`: the path the session had travelled at the keyframe, m.
+  void add(KeyframeId id, SessionId session, Timestamp stamp, const BowVector& vec,
+           double path_m = 0.0);
 
   struct Candidate {
     KeyframeId id;
     double score;
   };
   /// Best candidates by score. Entries of the same session within `exclude_recent_s` seconds of the
-  /// query are skipped; entries of other sessions are always eligible.
+  /// query, or within `exclude_recent_m` of path (`path_m`: the session's at the query), are
+  /// skipped; entries of other sessions are always eligible.
   std::vector<Candidate> query(const BowVector& q, SessionId session, Timestamp stamp,
-                               double exclude_recent_s, double min_score, size_t max_results) const;
+                               double exclude_recent_s, double min_score, size_t max_results,
+                               double path_m = 0.0, double exclude_recent_m = 0.0) const;
   size_t size() const { return entries_.size(); }
 
  private:
@@ -78,6 +82,7 @@ class BowDatabase {
     KeyframeId id;
     SessionId session;
     Timestamp stamp;
+    double path_m;
   };
   std::shared_ptr<const BowVocabulary> vocab_;
   std::vector<Entry> entries_;
