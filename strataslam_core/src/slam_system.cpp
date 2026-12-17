@@ -10,6 +10,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "strataslam/common/version.hpp"
@@ -62,6 +63,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool imu_checked = false;             // the start-up check of gravity against the TF has run
   bool imu_trusted = false;  // its samples are used: the TF agreed, or the mounting was learned
   bool imu_learned = false;  // the mounting was learned from the motion (no more checks)
+  bool provisional_up_said = false;  // rides measured on a provisional vertical (ADR-0157)
+  bool gyro_bias_said = false;       // a gyroscope bias left in the integration was said (ADR-0156)
   // Height sensors still sending: a sample since the last frame, and the frame time (the frontend's
   // clock, not the sensor's) when one last came. A silent IMU or barometer sees no floor change.
   bool imu_since_frame = false, baro_since_frame = false;
@@ -127,6 +130,15 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::map<FloorId, ScanContextDatabase> sc_db;
   std::map<KeyframeId, ScanContext> sc_of;
   std::map<FloorId, BowDatabase> bow_db;
+  // The path each session had travelled at each of its keyframes, m, between keyframes' odometry
+  // positions: a loop closes a way gone and come back, not the last metres (ADR-0162).
+  std::unordered_map<KeyframeId, double> path_at;
+  struct PathEnd {
+    SessionId session = 0;
+    Eigen::Vector3d position = Eigen::Vector3d::Zero();
+    double path_m = 0;
+    bool set = false;
+  } path_end;
   struct VisualKf {
     std::vector<RgbKeypoint> keypoints;
     std::vector<std::optional<Eigen::Vector3d>> p_cam;
@@ -269,6 +281,17 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         backend(t.backend, log),
         mgr(floor_config(c, t.floors)) {
     mgr.set_logger(log);
+    // Known limitation B-4 (docs/user/troubleshooting.md): a carried rig's odometry height drifts
+    // 2-5 cm a metre walked, as fast as a gentle ramp climbs, and the odometry alone cannot tell
+    // them apart; a barometer can.
+    if (cfg.multifloor.enabled && cfg.robot.platform == Platform::Handheld &&
+        !cfg.sensors.barometer.enabled && log)
+      log->log(
+          LogLevel::Warn,
+          "floors: a hand-held rig without a barometer: the odometry's height drift (2-5 cm "
+          "a metre walked) looks like a gentle ramp, and after a walked climb the floor change "
+          "may stay open or the level reached be misplaced (known limitation B-4, "
+          "docs/user/troubleshooting.md). A barometer tells them apart");
     keyframe_images =
         ColorImageStore(static_cast<std::size_t>(std::max(1, cfg.fusion.colorize_memory_mb)) << 20);
     if (const auto& b = cfg.sensors.imu.accel_bias)
@@ -313,8 +336,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
     if (cfg.sensors.imu.enabled) imu_mount = std::make_unique<ImuMount>(ext.T_base_imu.rotation());
     if (cfg.sensors.barometer.enabled)
-      baro_filter = std::make_unique<BaroFilter>(cfg.sensors.barometer.temperature_k,
-                                                 cfg.sensors.barometer.settle_time_s);
+      baro_filter = std::make_unique<BaroFilter>(
+          cfg.sensors.barometer.temperature_k, cfg.sensors.barometer.settle_time_s,
+          BaroJumpGate{cfg.sensors.barometer.max_vertical_speed,
+                       cfg.sensors.barometer.jump_margin_m, cfg.sensors.barometer.step_confirm_s});
     odom_fe = modes.odometry == OdometrySource::Camera
                   ? static_cast<OdometryFrontend*>(visual_fe.get())
                   : static_cast<OdometryFrontend*>(lidar_fe.get());
@@ -808,6 +833,22 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const auto e = imu_mount->estimate();
     if (!e) return;
     turns_off_deg = e->turns_deg;
+    // The gyroscope's bias the turns show, against the one the integration takes off (set only by a
+    // start at rest): what is left turns up as a tilt of the map, and a mounting "confirmed" by
+    // the turns says nothing of it (audit CIERRE-12: 0.02 rad/s left, a false floor at +1.96 m
+    // under "mounting confirmed"; 0.01 rad/s passed). Said once; nothing it does changes.
+    constexpr double kBiasLeft = 0.005;  // rad/s; the turns resolve it to about 0.002
+    const double bias_left = (e->R_base_imu.matrix() * e->gyro_bias - gravity.gyro_bias()).norm();
+    const bool bias_unsubtracted = bias_left > kBiasLeft;
+    if (bias_unsubtracted && !gyro_bias_said) {
+      gyro_bias_said = true;
+      log->log(LogLevel::Warn,
+               strprintf("IMU: the turns show a gyroscope bias of %.3f rad/s that the integration "
+                         "does not take off (it is measured only at a start at rest): it tilts "
+                         "the map and can draw false floors. Start at rest for a second, or "
+                         "calibrate the gyroscope",
+                         bias_left));
+    }
     if (debug_channel("IMU"))
       log->log(LogLevel::Debug,
                strprintf("IMU mounting: %.0f deg turned, %.1f deg from the TF by the turns "
@@ -838,7 +879,12 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       // and was "confirmed", and S06 got a false floor; a TF 3 deg off read 1.5 deg, clean runs at
       // most 0.5 deg), so they are said.
       constexpr double kConfirmDeg = 1.0;
-      if (e->tf_error_deg <= kConfirmDeg)
+      if (e->tf_error_deg <= kConfirmDeg && bias_unsubtracted)
+        log->log(LogLevel::Info,
+                 strprintf("IMU: mounting agrees with the TF (%.1f deg, %.0f deg of turning), but "
+                           "the gyroscope's bias above is left in",
+                           e->tf_error_deg, e->turned_deg));
+      else if (e->tf_error_deg <= kConfirmDeg)
         log->log(LogLevel::Info,
                  strprintf("IMU: mounting confirmed by the motion (%.1f deg from the TF, %.0f deg "
                            "of turning)",
@@ -1010,10 +1056,20 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::optional<double> take_vertical_accel() {
     if (!cfg.sensors.imu.floor_changes)
       imu_since_update.clear();  // the IMU gives the attitude only
-    const auto up = gravity.up();
+    // Before the gravity can be trusted for the attitude (31 s after a start that moved), its
+    // provisional up measures the rides: without it an elevator in the first half minute went
+    // unmeasured and its two floors were one, in silence (VERIFY-01, ADR-0157).
+    const auto trusted = gravity.up();
+    const auto up = trusted ? trusted : gravity.up_provisional();
     if (imu_since_update.empty() || !up) {
       imu_since_update.clear();
       return std::nullopt;
+    }
+    if (!trusted && !provisional_up_said) {
+      provisional_up_said = true;
+      log->log(LogLevel::Info,
+               "IMU: no start at rest, so its gravity settles over the first half minute; until "
+               "then floor changes are measured along a provisional vertical");
     }
     const Eigen::Matrix3d R_bi = ext.T_base_imu.rotation().matrix();
     std::vector<double> vertical;
@@ -1023,7 +1079,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     double sum = 0;
     for (double a : vertical) sum += a;
     const double az = sum / static_cast<double>(vertical.size());
-    if (vertical.size() > 1)
+    if (trusted && vertical.size() > 1)  // a provisional vertical takes in horizontal motion
       watch_vertical_noise(vertical,
                            (imu_since_update.back().stamp - imu_since_update.front().stamp) * 1e-9 /
                                static_cast<double>(vertical.size() - 1));
@@ -1298,6 +1354,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     if (in.floor >= 0 && !level_kf.count(in.floor)) level_kf[in.floor] = in.id;
     kfs.push_back({in.id, stamp, session, in.floor, T_odom_base});
+    if (!path_end.set || path_end.session != session)
+      path_end = PathEnd{session, T_odom_base.translation(), 0.0, true};
+    path_end.path_m += (T_odom_base.translation() - path_end.position).norm();
+    path_end.position = T_odom_base.translation();
+    path_at[in.id] = path_end.path_m;
     last_kf = in.id;
     last_kf_pose = T_odom_base;
     anchor.reset();
@@ -1539,7 +1600,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (it != visual_kf.end() && tuning.vocabulary) {
       std::vector<Descriptor> d;
       for (const auto& k : it->second.keypoints) d.push_back(k.descriptor);
-      bow_for(in.floor).add(in.id, in.session, in.stamp, tuning.vocabulary->transform(d));
+      const auto path = path_at.find(in.id);
+      bow_for(in.floor).add(in.id, in.session, in.stamp, tuning.vocabulary->transform(d),
+                            path != path_at.end() ? path->second : 0.0);
     }
   }
 
@@ -1636,9 +1699,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// Visual loop closure: BoW candidates (current floor only), PnP verification with >= 30 inliers.
   void try_visual_loop(const KeyframeInput& cur, const VisualKf& vis) {
     if (!tuning.vocabulary) return;
-    const auto cands = bow_for(cur.floor).query(bow_of(vis), cur.session, cur.stamp,
-                                                tuning.bow_exclude_recent_s, tuning.bow_min_score,
-                                                static_cast<size_t>(tuning.bow_max_candidates));
+    const auto path = path_at.find(cur.id);
+    const auto cands = bow_for(cur.floor).query(
+        bow_of(vis), cur.session, cur.stamp, tuning.bow_exclude_recent_s, tuning.bow_min_score,
+        static_cast<size_t>(tuning.bow_max_candidates), path != path_at.end() ? path->second : 0.0,
+        path != path_at.end() ? tuning.bow_exclude_recent_m : 0.0);
     if (debug_channel("LOOPS") && !cands.empty())
       log->log(LogLevel::Debug,
                strprintf("visual loop kf %lu: %zu BoW candidates, best score %.3f",
@@ -2826,6 +2891,15 @@ void SlamSystem::add_baro(const BaroSample& given) {
   s.baro_since_frame = true;
   s.baro_arrived = true;
   s.baro_h = s.baro_filter->update(b.stamp, b.pressure_pa);
+  if (s.baro_filter->last_outcome() == BaroFilter::Outcome::Held)
+    s.refuse(s.rejected.baro_jump,
+             "barometer: height jumped faster than any vertical motion (a spike, or a pressure "
+             "step until it holds), sample held");
+  else if (s.baro_filter->last_outcome() == BaroFilter::Outcome::StepTaken && s.log)
+    s.log->log(LogLevel::Warn,
+               strprintf("barometer: a pressure step of %.2f m of height with no motion that fast "
+                         "(a door, the ventilation) taken into its reference (ADR-0155)",
+                         s.baro_filter->last_step_m()));
   if (!unit_known && s.baro_filter->unit_scale().value_or(1.0) != 1.0 && s.log)
     s.log->log(
         LogLevel::Info,

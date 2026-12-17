@@ -460,3 +460,82 @@ TEST(Barometer, ABaseStationThatStartsLateStillCancelsTheWeather) {
   }
   EXPECT_NEAR(h, 0.0, 0.05);
 }
+
+// The barometer's rate gate (re-audit CIERRE-02, FUS-06, ADR-0155). A pressure that changes faster
+// than any vertical motion is not motion: a spike is held, a step of the air pressure is taken
+// into the reference. A ride at elevator speed passes through untouched.
+namespace {
+constexpr double kT = 288.15, kP0 = 101325.0;
+constexpr Timestamp kDt = 50'000'000;  // 20 Hz
+double pressure_at_height(double h) {
+  return kP0 * std::exp(-kStandardGravity * h / (kDryAirGasConstant * kT));
+}
+BaroJumpGate gate_on() { return BaroJumpGate{5.0, 0.6, 0.5}; }
+}  // namespace
+
+TEST(BarometerGate, ASingleImpossiblePressureIsHeld) {
+  BaroFilter on(kT, 0.5, gate_on()), off(kT, 0.5);
+  Timestamp t = 0;
+  for (int i = 0; i < 40; ++i, t += kDt) on.update(t, kP0), off.update(t, kP0);
+  // 95 kPa is a plausible pressure (inside 30-120 kPa) but 530 m above the last sample.
+  on.update(t, 95000.0);
+  EXPECT_EQ(on.last_outcome(), BaroFilter::Outcome::Held);
+  EXPECT_NEAR(*on.height(), 0.0, 1e-9);
+  off.update(t, 95000.0);
+  EXPECT_GT(*off.height(),
+            50.0);  // without the gate the low-pass takes a share of it: failed before
+  t += kDt;
+  on.update(t, kP0);
+  EXPECT_EQ(on.last_outcome(), BaroFilter::Outcome::Taken);
+  for (int i = 0; i < 40; ++i) on.update(t += kDt, kP0);
+  EXPECT_NEAR(*on.height(), 0.0, 1e-9);
+}
+
+TEST(BarometerGate, AStepOfTheAirPressureIsTakenIntoTheReferenceAndDrawsNoClimb) {
+  BaroFilter f(kT, 0.5, gate_on());
+  Timestamp t = 0;
+  for (int i = 0; i < 40; ++i, t += kDt) f.update(t, kP0);
+  // 30 Pa lower from one sample to the next, the robot still: 2.5 m of height in 50 ms.
+  bool taken = false;
+  for (int i = 0; i < 100; ++i, t += kDt) {
+    const double h = f.update(t, kP0 - 30.0);
+    EXPECT_LT(std::abs(h), 0.05) << "sample " << i;
+    taken = taken || f.last_outcome() == BaroFilter::Outcome::StepTaken;
+  }
+  EXPECT_TRUE(taken);
+  EXPECT_NEAR(f.last_step_m(), hypsometric_height(kP0, kP0 - 30.0, kT), 1e-6);
+  // A real climb after the step is measured from where the height was.
+  for (int i = 1; i <= 60; ++i, t += kDt)
+    f.update(t,
+             pressure_at_height(3.0 * i / 60.0) - 30.0 * pressure_at_height(3.0 * i / 60.0) / kP0);
+  for (int i = 0; i < 60; ++i, t += kDt) f.update(t, pressure_at_height(3.0) * (1.0 - 30.0 / kP0));
+  EXPECT_NEAR(*f.height(), 3.0, 0.05);
+}
+
+TEST(BarometerGate, AnElevatorRideAtThreeMetresASecondPassesUntouched) {
+  BaroFilter on(kT, 0.5, gate_on()), off(kT, 0.5);
+  Timestamp t = 0;
+  double z = 0.0;
+  for (int i = 0; i < 400; ++i, t += kDt) {
+    if (i >= 40 && i < 80) z += 3.0 * 0.05;  // 6 m in 2 s
+    const double p = pressure_at_height(z);
+    EXPECT_EQ(on.update(t, p), off.update(t, p)) << "sample " << i;
+    EXPECT_EQ(on.last_outcome(), BaroFilter::Outcome::Taken);
+  }
+  EXPECT_NEAR(*on.height(), 6.0, 0.01);
+}
+
+TEST(BarometerGate, TheNoiseOfAGoodSensorNeverTripsIt) {
+  BaroFilter on(kT, 2.0, gate_on()), off(kT, 2.0);
+  std::mt19937 rng(11);
+  // Pa: about 0.08 m per sample, a good MEMS barometer; two samples differ by 7 sigma before a
+  // trip.
+  std::normal_distribution<double> noise(0.0, 1.0);
+  Timestamp t = 0;
+  for (int i = 0; i < 4000; ++i, t += kDt) {
+    const double p = kP0 + noise(rng);
+    on.update(t, p);
+    off.update(t, p);
+  }
+  EXPECT_NEAR(*on.height(), *off.height(), 1e-9);
+}

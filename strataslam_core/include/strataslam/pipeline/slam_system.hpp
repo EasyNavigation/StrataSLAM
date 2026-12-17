@@ -31,7 +31,10 @@ struct SystemTuning {
   double bow_min_score = 0.04;  ///< candidate generation threshold
   int bow_max_candidates = 4;
   double bow_exclude_recent_s = 10.0;  ///< same-session keyframes this recent are not candidates
-  int visual_loop_min_inliers = 30;    ///< PnP inliers required to accept a visual loop
+  /// Nor those this little path back, m: at 0.25 m/s, 10 s are 2.5 m, and a keyframe on a ramp's
+  /// foot closed a "loop" with the corridor just walked (re-audit C7, ADR-0162).
+  double bow_exclude_recent_m = 5.0;
+  int visual_loop_min_inliers = 30;  ///< PnP inliers required to accept a visual loop
   double max_relevel_deg =
       3.0;  ///< largest attitude correction from a ground plane at a frontend restart
   double max_relevel_imu_deg = 10.0;  ///< largest one from the IMU at rest
@@ -103,6 +106,7 @@ struct InputRejections {
   size_t imu_stamp = 0;      ///< stamp not after the previous sample's
   size_t baro_invalid = 0;   ///< pressure not finite or outside 30-120 kPa (rover and base)
   size_t baro_stamp = 0;     ///< stamp not after the previous sample's
+  size_t baro_jump = 0;      ///< held: a height jump faster than any vertical motion (ADR-0155)
   size_t odom_invalid = 0;   ///< pose not finite
   size_t odom_stamp = 0;     ///< stamp not after the last one kept
   size_t rgbd_invalid = 0;   ///< image sizes that do not match, intrinsics or keypoints not finite
@@ -112,8 +116,9 @@ struct InputRejections {
   size_t frontend_pose = 0;  ///< a frontend pose that was not finite, taken as a tracking loss
   size_t keyframes = 0;      ///< keyframes the graph refused (its update undone)
   size_t total() const {
-    return imu_invalid + imu_stamp + baro_invalid + baro_stamp + odom_invalid + odom_stamp +
-           rgbd_invalid + rgbd_stamp + lidar_stamp + lidar_points + frontend_pose + keyframes;
+    return imu_invalid + imu_stamp + baro_invalid + baro_stamp + baro_jump + odom_invalid +
+           odom_stamp + rgbd_invalid + rgbd_stamp + lidar_stamp + lidar_points + frontend_pose +
+           keyframes;
   }
 };
 

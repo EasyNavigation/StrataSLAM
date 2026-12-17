@@ -93,6 +93,13 @@ struct BarometerConfig {
       reference_topic;  ///< a fixed base station (sensor_msgs/FluidPressure): differential altitude
   double temperature_k = 288.15;
   double settle_time_s = 2.0;  ///< s for the low-pass filter to settle within 1 % after a step
+  /// The rate gate (re-audit CIERRE-02, FUS-06, ADR-0155): a height change between two samples
+  /// faster than this plus `jump_margin_m` is no motion. A spike is held; a jump that stays
+  /// `step_confirm_s` is a step of the air pressure (a door, the ventilation), taken into the
+  /// reference. 0 turns the gate off.
+  double max_vertical_speed = 5.0;  ///< m/s, above any elevator a robot rides
+  double jump_margin_m = 0.6;       ///< m, the sensor's noise between two samples
+  double step_confirm_s = 0.5;      ///< s
   /// s added to the sensor's stamps: its clock against the others' (audit FUS-15, ADR-0126). A
   /// LiDAR stamped 50 ms late against its IMU takes -0.05.
   double time_offset = 0.0;

@@ -393,12 +393,17 @@ void add_height_constraints(FusionContext& c) {
         continue;
       }
       // A tenth of the height apart from what the prior says (or its sigma, if more): the prior
-      // does not describe this building, or a measured height is wrong (audit MULTI-08).
-      if (std::abs(gap - n * P) > std::max(opt.floor_height_sigma, 0.1 * n * P))
+      // does not describe this building, or a measured height is wrong (audit MULTI-08). With its
+      // 0.10 m the prior outvoted the measurement, 1.4 m off at 4.4 m (re-audit MULTI-01): it
+      // informs a height and does not veto one, so the measured height is kept (ADR-0158).
+      if (std::abs(gap - n * P) > std::max(opt.floor_height_sigma, 0.1 * n * P)) {
         res.warnings.push_back(strprintf(
             "floors %d and %d are %.2f m apart, not %g x floor_height_prior (%.2f m): the floors "
-            "are not that high, or a height was measured wrong",
+            "are not that high, or a height was measured wrong; no height prior between them, the "
+            "measured height kept",
             a, b, gap, n, n * P));
+        continue;
+      }
       Constraint h;
       h.kind = Constraint::Kind::FloorHeightPrior;
       h.label = "floors " + std::to_string(a) + "," + std::to_string(b);

@@ -286,7 +286,18 @@ Result<void> Backend::loop_consistent(KeyframeId from, KeyframeId to,
     return Error{
         "backend assertion: cross-floor loop closure factors are not allowed (keyframe not in this "
         "floor graph)"};
-  if (!(g.loop_mahalanobis2(from, to, T_from_to) <= cfg_.mahalanobis_chi2))
+  const double m2 = g.loop_mahalanobis2(from, to, T_from_to);
+  if (debug_channel("GATE")) {
+    // The same gate on the whole graph's marginals: the decisions iSAM2's shortcut changes
+    // (re-audit CIERRE-04, up to 55 % lower on a synthetic graph with noisy odometry), marked FLIP.
+    const double exact = g.loop_mahalanobis2(from, to, T_from_to, /*exact=*/true);
+    const bool tree_ok = m2 <= cfg_.mahalanobis_chi2, exact_ok = exact <= cfg_.mahalanobis_chi2;
+    log_->log(LogLevel::Debug,
+              strprintf("gate %lu->%lu d2 tree %.3f marginals %.3f chi2 %.2f%s",
+                        static_cast<unsigned long>(from), static_cast<unsigned long>(to), m2, exact,
+                        cfg_.mahalanobis_chi2, tree_ok != exact_ok ? " FLIP" : ""));
+  }
+  if (!(m2 <= cfg_.mahalanobis_chi2))
     return Error{"loop closure rejected by the Mahalanobis consistency check"};
   return {};
 }

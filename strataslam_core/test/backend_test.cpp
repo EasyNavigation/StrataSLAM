@@ -510,5 +510,11 @@ TEST(FloorGraphCovariance, TheJointOfTwoPosesIsTheWholeGraphsMarginal) {
     const gtsam::Matrix got = g.joint_covariance(a, b);
     ASSERT_EQ(got.rows(), 12);
     EXPECT_LT((got - want).norm(), 1e-6 * want.norm());
+    // The exact path, for the GATE measurement (CIERRE-04): the whole graph's marginals.
+    const gtsam::Matrix exact = g.joint_covariance(a, b, /*exact=*/true);
+    EXPECT_LT((exact - want).norm(), 1e-6 * want.norm());
+    const gtsam::Pose3 rel = truth[a].between(truth[b]) * gtsam::Pose3(gtsam::Rot3(), {0.1, 0, 0});
+    EXPECT_NEAR(g.loop_mahalanobis2(a, b, rel, /*exact=*/true), g.loop_mahalanobis2(a, b, rel),
+                1e-6 * g.loop_mahalanobis2(a, b, rel));
   }
 }

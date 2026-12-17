@@ -3849,3 +3849,326 @@ off (ADR-0150's rejected variant), portable_20261117 ended with a 19.8 m ride th
 
 **Tests.** `FloorManager.ARideTheRunEndsBeforeItsBrakeIsNoFloorChange` (an IMU-only ride pushed and never braked: the
 run's end gives no floor change; failed before. The same ride braked: one level, as before).
+
+## ADR-0153 · The acceptance gates judge each floor and each severe run
+
+The re-audit of v0.9.2 (2026-12-15) found two ways the multi-seed acceptance passed runs it should not.
+
+**One unseen ride exempted every floor (CIERRE-16).** A floor reached by a ride no sensor measured (a transition of type
+`Unknown`) has no live placement to judge: the fusion places it (S07). The criterion skipped the placement bounds of the
+whole run as soon as one such ride appeared, so a floor reached by a measured ride, placed 3 m off, passed with it. Now
+the bounds (1 m, 5 deg, 0.5 m in height; 0.75 m in S15) apply to the floors placed by measure: the lowest floor and those
+that measured transitions join to it, directly or through other such floors. A floor reached only through an `Unknown`
+ride, and every floor placed through it, is left to the fusion as before. Rejected: dropping the exemption altogether
+(S07's floor is placed by the fusion by design) and exempting only the `Unknown` ride's destination (a floor reached
+from it by a measured ride still hangs on a placement nobody measured).
+
+**The rate gate accepted any failure within the baseline (CIERRE-17).** The nightly failed only when a scenario passed on
+fewer seeds than `docs/seeds_baseline.json`. A run that failed for a severe reason inside that rate went through: on
+v0.9.2, 16 of the 320 runs placed a floor 12-46 m and about 90 deg off (S08, S13, S16, S17; MULTI-18), each within its
+scenario's baseline. `scripts/seed_gate.py` keeps the rate check and adds one per run: a run is severe when it crashed,
+found a number of floors other than the true one, accepted a false loop, or placed a floor (live or published) more
+than 5 m or 10 deg off, NaN included. A severe run fails the gate unless `docs/known_failures.json` lists it with its
+cause; a listed run that is no longer severe, or was not run, is printed as a note so the list is pruned by hand. The
+severity bounds are five times the acceptance ones: they separate a wrong floor from an imprecise one, and the list
+names every wrong one. Rejected: raising the baselines to 100 % (the scenarios that stress the system fail on some seeds
+for reasons the acceptance already counts) and failing on every failed run (the same).
+
+**Seed 42 alone on every push (G0-2).** The scenarios ran on every push with one seed; the 16 severe runs above are on
+other seeds and only the nightly saw them, after the merge. A `seeds` job in `core.yml` now runs seeds 1001-1005 of the
+multi-floor scenarios that stress the floor logic (S05, S06, S11, S15, S17) on the build job's binaries, and applies
+`seed_gate.py` without a baseline: five seeds are too few for a pass rate, so only a severe run not listed blocks. 25
+runs on four jobs, a few minutes. The nightly keeps the twenty seeds and the rate.
+
+**Consequences.** A known severe failure stays visible by name instead of inside a rate. A new one fails the nightly
+the night it appears. No release ships while the list holds a run: the release checklist asks for it empty. Rejected:
+failing the nightly on the known runs every night until they are fixed (a red nightly every night hides the new
+failure among the known ones) and the acceptance bounds as the severity bounds (0.5 m or 2 deg failed 33 more of the
+320 runs of v0.9.2, the 20 of S07, whose floor the fusion places, among them). The baselines are measured again with the per-floor criterion, which can only fail more runs.
+
+**Tests.** `Scenario.AnUnknownRideExemptsOnlyTheFloorsPlacedThroughIt` (S05 with the upper floor shifted 3 m and an
+`Unknown` copy of its ride added: placement failure; failed before. With the `Unknown` ride alone: no placement
+failure). `test_seed_gate.py`: a severe run fails within the rate, a listed one passes, a rate below the baseline and a
+missing scenario fail, a crash, a wrong floor count, a false loop and a NaN are severe, a recovered or unrun listed run
+is a note, without a baseline only severity counts, and the repository's list parses.
+
+## ADR-0154 · The simulator injects the sensor faults and the floor heights that break floors in the field
+
+The re-audit of v0.9.2 (2026-12-15, G0-4, TEST-04) found that the simulator modelled clean sensors only: white noise,
+a bias walk, blackouts and a LiDAR clock offset. The failures it found on real data and in review come from what it
+did not model: a pressure step when a door opens or the ventilation changes, a spike, an IMU driver that freezes and
+keeps publishing, an accelerometer clipped by a consumer-grade range or shaken by a motor. No scenario could show
+them, so no test could fail on them.
+
+**Decision.** `SimConfig` gains, all off by default:
+
+- `baro_faults`: a list of `{t0, t1, pa}`, the offset added to every barometer sample in [t0, t1) s. An infinite t1
+  is a step that stays; a short window, a spike.
+- `imu_freezes`: windows in which the IMU repeats the last sample before the window, with the current stamp. A
+  window that starts at the first sample has nothing to repeat and gives the true samples.
+- `accel_saturation`, `gyro_saturation`: each output axis clipped to this magnitude.
+- `vibration_accel`, `vibration_hz`: a sinusoid on each accelerometer axis, the axes a third of a period apart.
+
+The faults are deterministic and use no random draw, so each sensor's noise stream is the one it had (ADR-0035's pure
+function of seed, sensor and index), and a run with every fault off is bit-identical to one before this change.
+`strataslam_scenario_runner` takes them on the command line (`--baro-fault t0:t1:pa`, repeatable, `inf` for a step;
+`--imu-freeze t0:t1`, repeatable; `--imu-saturate accel:gyro`; `--imu-vibration amp:hz`), so `run_seeds.py
+--runner-args` sweeps them over seeds without a new scenario. A malformed value prints the usage and exits 2.
+
+The building's floor height, which every scenario left at 3 m, is varied through `make_scenario`'s new
+`ScenarioVariation` (`floor_height`, applied before the trajectory is scripted, so stairs, elevator and ramp follow) and
+the runner's `--floor-height m`. The profile's `floor_height_prior` stays at 3 m, as a user who did not measure the
+building would leave it.
+
+Not in this step: a moving start, dynamic objects and per-axis vibration spectra. A moving start needs a trajectory
+primitive that does not begin at rest; they come with the scenarios that need them.
+Rejected: random fault times drawn from the seed (a test must name the time it breaks at) and a fault model in the
+core (the core must not know it is simulated).
+
+**Consequences.** The fixes of the barometer's spikes and steps (CIERRE-02, FUS-06) and of a frozen IMU get a
+scenario that fails before them. Nothing changes for a run that injects nothing.
+
+**Tests.** `Simulator.ABarometerFaultAddsItsOffsetOnlyInItsWindow` (a 40 Pa spike in [2, 2.5) s and a -12 Pa step
+from 5 s: the exact offset inside, the same sample outside), `.AFrozenImuRepeatsTheSampleBeforeTheWindowNewlyStamped`,
+`.ImuSaturationClipsAndVibrationAddsItsSinusoid` (the gyro unchanged by the vibration);
+`Scenario.AVariationBuildsTheFloorsAtTheHeightAsked` (S05 at 4.2 m: the levels 4.2 m apart, the prior at 3 m).
+
+## ADR-0155 · A barometric height that changes faster than any motion is a spike or a pressure step
+
+The re-audit of v0.9.2 (2026-12-15) found that the barometer's filter checked a sample's range only (30-120 kPa,
+ADR-0100) and passed everything else to its low-pass. A single impossible pressure inside that range (95 kPa in S05)
+took a share of its 530 m into the height and bent a floor by 35-43 deg, with 17-29 m of ATE (CIERRE-02); a step of
+30 Pa with the robot on a floor (a door, the ventilation) read 2.5 m of climb in 50 ms and drew a phantom floor; 12 Pa
+put a quarter of the keyframes on the wrong floor (FUS-06).
+
+**Decision.** `BaroFilter` gates each sample on the change of the raw height since the previous one: more than
+`max_vertical_speed` x dt + `jump_margin_m` is a jump no motion makes. The jumps since the first are summed; when the
+sum comes back within the margin the jump was a spike, its samples are held (the height stays) and the filter goes on.
+When the height stays at the new level `step_confirm_s`, the jump is a step of the air pressure: it is taken into the
+reference (an offset in metres of height), so the height goes on from where it was and the step draws nothing. Held
+samples are counted in `InputRejections::baro_jump` and logged as the other rejections are (at 1, 10, 100...); a step
+taken is logged with its size.
+
+Defaults: 5 m/s (above the elevators a robot rides, 1-2.5 m/s), 0.6 m (a good MEMS barometer's noise between two samples
+is about 0.12 m; 0.6 m is five times that and below the 12 Pa step, 1 m) and 0.5 s. At 20 Hz a jump above 0.85 m is
+caught. A barometer read once a second catches only jumps above 5.6 m: the rate cannot tell a slow sensor's step from a
+ride, and the floor manager's cross-check with the odometry and the IMU (A-2 of the re-audit) is the answer there.
+`max_vertical_speed: 0` turns the gate off. The class's own default is off, so a filter built without the option keeps
+its plain low-pass; the profile turns it on.
+
+Rejected: a median filter (it delays every ride by half its window and still passes a step), a robust kernel on the
+barometric factor alone (the spike reaches the floor manager's height before any factor) and a fixed limit in Pa
+(the height a pascal makes depends on the pressure and the temperature).
+
+**Consequences.** A spike or a pressure step no longer reaches the floors. A run whose barometer never jumps is
+bit-identical to one before this change: the gate only reads. A real step taken into the reference is gone from the
+height for the rest of the session, as a drift cancelled by a base station is.
+
+**Tests.** `BarometerGate.ASingleImpossiblePressureIsHeld` (95 kPa: held, the height unchanged; without the gate it
+takes over 50 m: failed before), `.AStepOfTheAirPressureIsTakenIntoTheReferenceAndDrawsNoClimb` (30 Pa: the height
+within 5 cm throughout, a 3 m climb after it measured as 3 m), `.AnElevatorRideAtThreeMetresASecondPassesUntouched`
+(bit-identical to the plain filter), `.TheNoiseOfAGoodSensorNeverTripsIt`; `Scenario.APressureStepOrSpikeOnAFloorDrawsNoFloor`
+(S05 with a 30 Pa step and a 95 kPa spike at 60 s, injected as ADR-0154 allows: two floors and every criterion met).
+
+## ADR-0156 · A gyroscope bias the integration leaves in is said, and the mounting is not confirmed over it
+
+The re-audit of v0.9.2 (2026-12-15) found that with the TF right and a gyroscope bias of 0.02 rad/s, S06 drew a false
+floor at +1.96 m while the log said "mounting confirmed by the motion (0.3 deg from the TF)" (CIERRE-12; 0.01 rad/s
+passed). `ImuMount` estimates the bias with the rotation, but the estimate reached only a debug trace; the integration
+takes off the bias of `GravityTracker`, which is measured only at a start at rest. A run that starts moving keeps the
+whole bias, and the turns, which agree with the TF, confirmed a mounting that says nothing of it.
+
+**Decision.** Each time the turns give an estimate, the bias they show (turned into the base frame) is compared with
+the one the integration takes off. More than 0.005 rad/s left (the turns resolve it to about 0.002 rad/s) is said once,
+as a warning that it tilts the map and can draw false floors, with what to do: start at rest for a second, or calibrate
+the gyroscope. While it is left in, a mounting within a degree of the TF is said to agree with it, not confirmed.
+
+Bounded, as the re-audit's option b asks: only what is said changes. Taking the turns' bias into the integration is
+not done here; it would change every run that starts moving, and the bias the turns give mixes with a mounting tilt
+over turns mostly one way (ADR-0102), so it needs its own validation on the seeds and the real data.
+
+**Consequences.** A run is bit-identical to one before this change: the check only reads. The warning is the user's cue
+that the start at rest matters on that rig.
+
+**Tests.** `ImuMount.AGyroscopeBiasLeftInIsSaidAndTheMountingNotConfirmed` (a figure-of-eight walk that starts moving,
+0.02 rad/s of bias: said and not confirmed, failed before; the same walk without it: confirmed and nothing said).
+
+## ADR-0157 · Rides are measured along a provisional vertical while the IMU's gravity settles
+
+The re-audit of v0.9.2 (2026-12-15) found that a run that does not start at rest gets no vertical from the IMU for its
+first 31 s: `GravityTracker::up()` waits `settle_s + 3 tau_s` for its integral term to converge before the attitude
+may lean on it (ADR-0083), and the floor manager's vertical acceleration was taken from the same `up()`. An elevator in
+that half minute went unmeasured and its two floors became one, with nothing in the log (VERIFY-01: S11 fed from 185 s
+and 195 s, 23 and 13 s before the ride: one floor; from 170 s: two). The same gap follows every `reset()` of the
+tracker.
+
+**Decision.** `GravityTracker::up_provisional()` gives up once the settling second is over, before the integral term
+has converged; the vertical acceleration the floor manager reads (`take_vertical_accel`) uses it until `up()` is ready.
+Its tilt is at most the gyroscope's bias over the time since (0.005 rad/s for 10 s, 3 deg); along it a ride's 0.5-1
+m/s^2 is off by the horizontal acceleration times that tilt, a few hundredths, and by `g (1 - cos)`, about 0.01 m/s^2.
+The attitude bounds (the frontends' `up_base`, the tilt checks, planar mode) keep waiting for `up()`, and so does the
+estimate of the vertical noise, which a provisional vertical would inflate with the horizontal motion. The first time a
+provisional vertical is used the log says so.
+
+The scenario runner gets `--start-at s`, the start that moves of G0-4: the sensors are fed from that second of the
+trajectory on, and the floors a run is judged on (`true_levels`) are those stood on while it was fed.
+
+**Consequences.** A run that starts at rest is bit-identical: `up()` is ready from its first second, and
+`up_provisional()` returns the same. A run that starts moving measures its rides from its second second. Whether the
+provisional tilt draws a phantom ride while the robot accelerates horizontally in that half minute is not argued here:
+the seeds run with `--start-at` and the real recordings that start moving check it before the release.
+
+**Tests.** `GravityTracker.AStartThatMovesHasAProvisionalUpOnceSettled` (a start turning at 0.5 rad/s: `up()` empty at
+3 s, the provisional one within a degree; at rest both the same at once);
+`Scenario.AnElevatorInTheFirstHalfMinuteOfARunThatStartsMovingIsMeasured` (S11 from 185 s and 195 s: two floors and
+one elevator of about 3 m, two levels judged; one floor before, failed).
+
+## ADR-0158 · The floor height prior informs a ride and does not veto it; a transition closes within three limits
+
+The re-audit of v0.9.2 (2026-12-15) found two ways in which the floor height prior acted as a veto on a measurement.
+An elevator ride the IMU measured at 4.4 m, with the profile's 3.0 m prior, was dropped as no floor change, because
+4.4 m is not within 0.4 x prior of a whole number of floors: the two floors became one and 38 false loops joined them,
+with only a debug trace (MULTI-01; not a regression, 0.6.0 did the same). With a barometer the same ride never closed:
+`decide_transition` returned nothing at each settle, each settle renewed `settled_at` (ADR-0111, the fix of MULTI-02)
+and the forced close never came; 70 % of the run had no keyframes (MULTI-12, a regression of that fix: 0.6.0 closed it
+at 120 s). The dead bands with a 3.0 m prior: under 1.8 m, 4.2-4.8 m, 7.2-7.8 m.
+
+**Decision.** A ride, told as `close_transition` tells an elevator (the barometer or the IMU measured a height the
+odometry did not follow), is a level from the first level's band up, `(1 - level_tolerance_factor) x prior`, whatever
+the prior says of its height: a cabin stops at no landing half-way, which is what the multiple-of-the-prior test is
+for. `close_transition` already places an elevator's level as measured. When the height is not a whole number of floors
+the log says so and asks to check the prior. Climbs walked keep the test.
+
+Each settle restarts the wait for the forced close, as ADR-0111 has it, up to three times `max_transition_s` from the
+opening; past that the settles no longer restart it, and the forced close comes `max_transition_s` after the last one
+counted (at the defaults, within eight minutes of the opening). The wait of two and a half minutes on a landing that
+ADR-0111 was for is untouched. A forced close keeps its rule: a height that is not a whole number of floors is
+terrain, the floor stays.
+
+Without a prior, `measured_level_change` is `valid_level_change`: nothing changes there.
+
+The fusion did the same at the end of the run: between floors adjacent in altitude it added a floor height prior
+constraint, 0.10 m sigma, whatever their gap, so a level placed at 4.4 m was pulled to 3.0 m and published 1.4 m off
+(the floor message, the map, the online placement, which uses the same code). It warned, and kept the prior. Now the
+prior is left out between two floors whose gap is more than `max(floor_height_sigma, 0.1 x n x prior)` off n storeys,
+with the warning: the measured height stands. This also closes MULTI-08 (the audit of 2026-12-08: a 3.6 m storey placed
+at 3.0 m), which ADR-0133 had only made say so.
+
+**Consequences.** A ride off the prior is a level at its measured height, said in the log. A run whose rides are
+multiples of the prior and whose transitions close within six minutes is bit-identical. A climb walked to a height off
+every level, never walked on, is closed by force and stays on its floor, which is wrong but bounded: the mapping goes
+on.
+
+**Tests.** `Scenario.ARideOffTheFloorHeightPriorIsALevelAsMeasured` (S06 and S05, floors 4.4 m apart with the 3.0 m
+prior, through ADR-0154's variation: two floors, one elevator of about 4.4 m, every criterion met; S06 had one floor
+and S05 never closed: failed before; then placed 1.5 and 1.4 m low by the fusion's prior);
+`Fusion.AStoreyHeightOtherThanThePriorIsWarnedAboutAndKept` (gaps of 3.6 and 4.4 m keep their height and get no prior
+constraint, 3.2 m keeps it); `FloorManager.AHeightOffEveryLevelClosesWithinThreeTimesTheLimit` (a 4.4 m climb,
+then standing: open at 300 s, closed by 500 s; never closed before).
+
+## ADR-0159 · Every CRITICAL defect not yet fixed is a test that fails today
+
+The re-audit of v0.9.2 (2026-12-15) asked, as G0-3, for each of its CRITICAL defects to be reproduced as a test that
+fails today, with its seed and its geometry: the auditors' reproductions lived in their own tools, and a fix had no
+test in the project to turn green.
+
+**Decision.** `strataslam_sim/test/known_critical_test.cpp` holds one test per such defect, asking what a user needs of
+the run (the floors that are there, no false loop, every criterion of the scenario), not what the defect looks like.
+CTest registers it with `WILL_FAIL`: the suite is green while they fail, and a test that starts passing fails it, so
+that it moves to `scenario_test.cpp` with the fix that turned it. The label `known_critical` keeps them out of the
+coverage and sanitizer jobs (an hour of scenarios at -O0 that measure no fix); build-test runs them.
+
+The simulator gets the faults these need, all off by default (a run without them is bit-identical): an IMU gone quiet
+(`imu_gaps`, `--imu-gap`), a held gyroscope bias (`gyro_bias_extra`, `--gyro-bias`), an IMU mounted off its TF
+(`imu_mount_error_deg`, `--imu-mount-error`) and a walking speed (`ScenarioVariation::walk_speed`, `--walk-speed`).
+
+In the suite: C4 (MULTI-05 = FUS-04 = FUS-20: the IMU silent or the camera blind during S06's ride), C7 (MULTI-02: S16's
+ramp walked at 0.4 m/s), C8 (MULTI-18: S17 and S13, seed 9105), C10 (FUS-01: the IMU pitched 5 deg from its TF) and
+C11 (CIERRE-12: 0.02 rad/s of gyroscope bias; ADR-0156 only says it). Fixed with tests in `scenario_test.cpp`: C4's
+start that moves (ADR-0157), C5 and C6 (ADR-0158), C12 (ADR-0155).
+
+Not yet: C1 (PIPE-02, a featureless corridor), C2 (PIPE-01, a corridor of periodic pilasters), C3 (PIPE-05, twin rooms
+after 6 s blind) and C9 (CIERRE-09, an unidentified session's floor). They need geometry the simulator's building does
+not make (a corridor of 100 m and more, rooms that repeat); the building generator gets them with A-1, A-3 and A-5 of
+the re-audit's plan, where they are fixed.
+
+**Consequences.** The open CRITICAL defects are visible in every build, and a fix shows as a test that turned. CI
+takes the suite's few minutes more in build-test.
+
+**Tests.** `Simulator.AnImuGapABiasAndAMountingErrorAreInjected` (no IMU samples in the window and the other sensors
+untouched; the bias added; gravity read 5 deg off in the turned IMU).
+
+## ADR-0160 · A ROS test compares what the node publishes with the truth
+
+The re-audit of v0.9.2 (2026-12-15) found that no test judged what a ROS user receives (TEST-07, G0-5): the scenario
+tests judge the SLAM's own output in the core, and the node's tests check that its topics exist and are well formed.
+The node adds its own layer, the TF tree of the floors (ADR-0075), the live placement it publishes (ADR-0137) and the
+level line, and a defect there would pass every test.
+
+**Decision.** `strataslam_ros/test/test_published_vs_truth.py` runs the node on the whole of S05 (two identical floors,
+an elevator, camera and barometer) from the simulator's bag and compares, against the trajectory the simulator walked
+(`trajectory.tum`): the robot's pose in the TF tree, `map -> base_link`, once a second, brought into the truth's frame by
+the first pose, within the scenarios' placement criterion (1 m) wherever the truth stands on a floor (5 s after a ride
+allowed), between the floor left and the floor reached during the ride (the pose holds the floor it left until the
+transition closes, ADR-0137: 3.0 m off for the 7 s of S05's ride and settle), and a floor up at the end; and the floor
+`/strataslam/level` says, the truth's floor wherever the truth stands on one (5 s after a ride allowed), for most of
+the messages: the level line is sampled every 50 ms of wall time, so how many fall on the bag depends on the machine.
+
+**Consequences.** A defect in the node's placement, TF tree or floor messages fails a test. About a minute more in the ROS
+jobs, as `test_standard_topics.py`.
+
+**Tests.** The file itself: `test_the_published_pose_stays_within_the_placement_criterion`,
+`test_the_floor_said_is_the_floor_it_is_on`.
+
+## ADR-0161 · Height gained walking at a floor's slope is drift, not a climb
+
+GEODE's Stairs_Beta (a hand-held OS1-64, held out for 0.9.2) starts with its bearer going 0.46 m up a few steps, which
+opens a transition, and then along a flat corridor. There the LiDAR odometry crept 0.73 m up over 45 m (1.5-2 %), the
+floor it sees under the rig with it, and the transition stayed open: each wobble of the creep restarted the plateau. It
+closed as a level 1.19 m up, over `plateau_min_change`. The descent that followed was measured from that false level,
+and the climb back reached none: 4 levels for 2, ATE 3.95 m. On a floor the same creep is followed by the floor's
+reference (`update_on_floor`); in a transition it was added up as if climbed.
+
+**Decision.** While a transition is open, the height gained where the long slope window is known calm (3 m walked or
+more at under `calm_slope_long`, the slope the manager already takes for no climb) is counted apart (`creep`). A
+plateau is a level when what was climbed, its height less that creep, reaches `plateau_min_change`; the level's height,
+when it is one, is still the transition's. The log says when the creep alone made the plateau that high.
+
+**Consequences.** Stairs_Beta: one floor change down and one back to the start level (2 levels), ATE 1.56 m, height
+error 1.31 m RMSE (was 3.95 and 2.51 m); Stairs_Alpha and Stairs_Gamma unchanged. A real ramp under 2.5 % does not
+count towards a level, as it never opened one on a floor. The first metres of a climb seen by a window still calm count
+as creep (a few centimetres): a level just over `plateau_min_change` reached by a slow ramp may stay a plateau.
+Only creep in the climb's direction is taken out, and no more than the plateau's height: creep against it is no climb
+either, and counted as such it made S17 seed 1012's plateau, 0.90 m up after a sinking odometry, 1.07 m climbed and a
+third floor.
+
+**Tests.** `FloorManager.AHandHeldRigsDriftAfterAFewStepsIsNoLevel` (0.45 m of steps, then 0.75 m of creep over 45 m:
+one floor; two before), `FloorManager.AHandHeldRigUpAGentleRampOfALevelsHeightReachesIt` (1.2 m at 3.5 %: still a
+level), `FloorManager.DriftAgainstTheClimbMakesNoLevel` (1.1 m up, then 0.25 m of sinking over 12 m: no level).
+
+## ADR-0162 · A ramp walked slowly is a floor change
+
+The re-audit's C7 (MULTI-02 = MULTI-17): S17's ramp walked at 0.4 m/s drew one floor for two and 44 false loops, S16's
+at 0.25 m/s 38 false loops (seed 9101). The slope windows of 2 s and 8 s are measured over at least 1 m and 3 m of
+walk; at 0.25 m/s they never held them, so the slope was never measured and no transition opened. Three things made it
+whole once it did.
+
+**Decision.** (1) A slope window of a body that is moving (over 0.1 m/s across it) reaches back past its time until it
+holds its run; the history is kept 40 s for it. A body standing still is judged on its time alone, as before. (2) With
+a prior, a walked climb whose height is nearer half a storey than a whole number of them (more than a quarter of a
+storey off) may be a landing, and is a level once walked on, as without a prior (ADR-0136): S17's landing, crossed at
+0.4 m/s in 8.5 s, settled 1.94 m up for 1.5 m (the odometry reading the flight 30 % over), 0.65 storey of 3.0 m,
+inside the level's tolerance, and closed there; the second flight opened a third floor. (3) A same-session keyframe
+within 5 m of path (`bow_exclude_recent_m`), not only within 10 s, is no visual loop candidate: at 0.25 m/s, 10 s are
+2.5 m, and a keyframe on the ramp's foot, still on the floor it was leaving, closed a loop with the corridor just
+walked.
+
+**Consequences.** Both cases of C7 pass; at 1 m/s and over nothing changes (the windows hold their run in their time,
+and 10 s are 10 m). A climb that measures a quarter to three quarters of a storey off a whole number of them closes once
+walked on (10 m), not when it settles. A camera slower than 0.5 m/s gets fewer visual loops with what it has just
+passed.
+
+**Tests.** `FloorManager.ARampWalkedSlowlyIsAFloorChange`, `FloorManager.ASlowWalkOnAFloorIsNoClimb`,
+`FloorManager.ASlowlyCrossedLandingThatTheOdometryOverReadsIsNoLevel`,
+`Bow.DatabaseExcludesTheLastMetresOfAPathWalkedSlowly`; `KnownCritical.C7ARampWalkedSlowlyIsAFloorChange` moved to
+`scenario_test.cpp`.

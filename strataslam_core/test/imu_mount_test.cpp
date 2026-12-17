@@ -330,6 +330,34 @@ TEST(GravityTracker, AfterAResetItSettlesOnTheNewUp) {
   EXPECT_LT(std::acos(std::clamp(g.up()->dot(up), -1.0, 1.0)) * 180.0 / M_PI, 0.5);
 }
 
+// A start that moves (turning in its first second): up waits three time constants for the
+// attitude, but a provisional up is there once settled, within a degree of the truth when the
+// gyroscope has no bias, for the rides to be measured (VERIFY-01, ADR-0157). At rest both are
+// ready at once and the same.
+TEST(GravityTracker, AStartThatMovesHasAProvisionalUpOnceSettled) {
+  GravityTracker moving;
+  Timestamp t = 1'000'000'000;
+  for (int i = 0; i < 300; ++i, t += 10'000'000)
+    moving.add(t, Vector3d(0, 0, kStandardGravity), Vector3d(0, 0, i < 100 ? 0.5 : 0.0));
+  EXPECT_FALSE(moving.up().has_value());
+  ASSERT_TRUE(moving.up_provisional().has_value());
+  EXPECT_LT(std::acos(std::clamp(moving.up_provisional()->dot(Vector3d::UnitZ()), -1.0, 1.0)) *
+                180.0 / M_PI,
+            1.0);
+  GravityTracker early;
+  Timestamp e = 1'000'000'000;
+  for (int i = 0; i < 50; ++i, e += 10'000'000)
+    early.add(e, Vector3d(0, 0, kStandardGravity), Vector3d(0, 0, 0.5));
+  EXPECT_FALSE(early.up_provisional().has_value());  // still settling
+  GravityTracker still;
+  Timestamp r = 1'000'000'000;
+  for (int i = 0; i < 300; ++i, r += 10'000'000)
+    still.add(r, Vector3d(0, 0, kStandardGravity), Vector3d::Zero());
+  ASSERT_TRUE(still.up().has_value());
+  ASSERT_TRUE(still.up_provisional().has_value());
+  EXPECT_EQ(*still.up(), *still.up_provisional());
+}
+
 TEST(GravityTracker, FollowsATiltAndIgnoresTheRobotsOwnAcceleration) {
   GravityTracker g;
   const double hz = 100.0;
@@ -802,6 +830,7 @@ struct HandheldRig {
   std::unique_ptr<SlamSystem> slam;
   std::vector<Vector3d> world;
   Vector3d accel_offset = Vector3d::Zero();  ///< the accelerometer's own offset (m/s^2)
+  Vector3d gyro_offset = Vector3d::Zero();   ///< the gyroscope's own bias (rad/s), in run_path
   double vibration = 0;  ///< white noise on the accelerometer, per sample (m/s^2)
   std::mt19937 vibration_rng{8};
   /// `accel_bias`: the profile's calibration of it; `floor`: a floor under the walls; `bias_auto`:
@@ -883,7 +912,8 @@ struct HandheldRig {
         const Vector3d a = (Tb.translation() - 2.0 * T.translation() + Ta.translation()) / (h * h);
         ImuSample s;
         s.stamp = stamp;
-        s.gyro = gtsam::Rot3::Logmap(Ta.rotation().between(Tb.rotation())) / (2.0 * h);
+        s.gyro =
+            gtsam::Rot3::Logmap(Ta.rotation().between(Tb.rotation())) / (2.0 * h) + gyro_offset;
         s.accel = T.rotation().matrix().transpose() * (a + Vector3d(0, 0, kStandardGravity));
         slam->add_imu(s);
       }
@@ -1025,6 +1055,24 @@ TEST(ImuMount, TheMountingIsConfirmedOnlyWithinADegreeOfTheTf) {
   off.run_path(25.0, swaying_eight);
   EXPECT_FALSE(off.said("mounting confirmed"));
   EXPECT_TRUE(off.said("the TF is kept"));
+}
+
+// A gyroscope's bias that the integration does not take off (the walk starts moving, so no rest
+// measured it) is said, and the mounting is not "confirmed" while it is left in: the turns agree
+// with the TF all the same (audit CIERRE-12: 0.02 rad/s, a false floor under "mounting
+// confirmed"). Without the bias the same walk is confirmed and nothing is said (ADR-0156).
+TEST(ImuMount, AGyroscopeBiasLeftInIsSaidAndTheMountingNotConfirmed) {
+  HandheldRig biased(std::nullopt, /*floor=*/true);
+  biased.scan_period_ms = 200;
+  biased.gyro_offset = Vector3d(0.0, 0.0, 0.02);
+  biased.run_path(25.0, swaying_eight);
+  EXPECT_TRUE(biased.said("that the integration does not take off"));
+  EXPECT_FALSE(biased.said("mounting confirmed"));
+  HandheldRig clean(std::nullopt, /*floor=*/true);
+  clean.scan_period_ms = 200;
+  clean.run_path(25.0, swaying_eight);
+  EXPECT_TRUE(clean.said("IMU: mounting confirmed by the motion"));
+  EXPECT_FALSE(clean.said("that the integration does not take off"));
 }
 
 // The same walk with the offset calibrated in the profile: the IMU agrees with the floors.

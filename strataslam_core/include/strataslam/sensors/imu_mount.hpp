@@ -153,6 +153,11 @@ class GravityTracker {
            const Eigen::Vector3d& gyro_base);
   /// Up in the base frame, once it can be trusted (see the class).
   std::optional<Eigen::Vector3d> up() const;
+  /// Up once settled, before the integral term has converged (a start that moved), for what
+  /// needs only the vertical: its tilt is at most the gyroscope's bias over the time since, a few
+  /// degrees, which a ride's vertical acceleration survives (it is off by the horizontal one times
+  /// that tilt). The attitude waits for up() (VERIFY-01, ADR-0157). The same as up() once ready.
+  std::optional<Eigen::Vector3d> up_provisional() const;
   void reset() {
     up_.reset();
     lp_.reset();

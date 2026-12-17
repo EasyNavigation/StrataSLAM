@@ -300,6 +300,27 @@ TEST(Bow, DatabaseRanksTheRevisitAndHonoursTemporalExclusion) {
   EXPECT_EQ(other.front().id, 3u);
 }
 
+// A slow walk (ADR-0162): an entry 20 s back but only 2.5 m of path is no loop candidate in its own
+// session; 8 m back it is, and from another session the path does not count.
+TEST(Bow, DatabaseExcludesTheLastMetresOfAPathWalkedSlowly) {
+  BowConfig cfg;
+  cfg.branching = 10;
+  cfg.levels = 4;
+  auto vocab = std::make_shared<const BowVocabulary>(
+      BowVocabulary::train(random_descriptors(60000, 1), cfg));
+  BowDatabase db(vocab);
+  const auto place = random_descriptors(300, 200);
+  db.add(1, /*session=*/0, /*stamp=*/0, vocab->transform(place), /*path_m=*/10.0);
+  const BowVector q = vocab->transform(noisy(place, 6, 9));
+  const Timestamp later = 20LL * 1000000000LL;
+  EXPECT_TRUE(
+      db.query(q, 0, later, 10.0, 0.05, 5, /*path_m=*/12.5, /*exclude_recent_m=*/5.0).empty());
+  const auto far = db.query(q, 0, later, 10.0, 0.05, 5, 18.0, 5.0);
+  ASSERT_FALSE(far.empty());
+  EXPECT_EQ(far.front().id, 1u);
+  EXPECT_FALSE(db.query(q, 1, later, 10.0, 0.05, 5, 12.5, 5.0).empty());
+}
+
 TEST(Bow, VocabularySaveLoadRoundTripAndVersionCheck) {
   BowConfig cfg;
   cfg.branching = 6;
