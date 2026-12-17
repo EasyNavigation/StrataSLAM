@@ -6,9 +6,9 @@
 
 - The simulator injects sensor faults, from `SimConfig` or the scenario runner's command line: a pressure step or
   spike (`--baro-fault`), a frozen IMU (`--imu-freeze`), a clipped IMU (`--imu-saturate`) and an accelerometer
-  vibration (`--imu-vibration`), builds a scenario's floors at another height (`--floor-height`) and starts a run
-  moving, partway through its trajectory (`--start-at`, ADR-0157). All are off by default, and a run without them is
-  bit-identical (ADR-0154, re-audit G0-4).
+  vibration (`--imu-vibration`), builds a scenario's floors at another height (`--floor-height`; its stairs and ramp
+  climb the whole storey, steeper) and starts a run moving, partway through its trajectory (`--start-at`, ADR-0157).
+  All are off by default, and a run without them is bit-identical (ADR-0154, re-audit G0-4).
 - The simulator also silences the IMU (`--imu-gap`), holds a gyroscope bias (`--gyro-bias`), mounts the IMU off its
   TF (`--imu-mount-error`) and walks at another speed (`--walk-speed`), and each CRITICAL defect of the 2026-12-15
   re-audit not fixed yet is a test that fails today, run with `WILL_FAIL` (`known_critical_test.cpp`; ADR-0159,

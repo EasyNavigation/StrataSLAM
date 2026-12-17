@@ -40,7 +40,6 @@ namespace {
 constexpr double kStairX0 = 10.2, kStairX1 = 14.0;    // annex interior
 constexpr double kStairAx1 = 11.8, kStairBx0 = 12.4;  // flight A: [10.2, 11.8], B: [12.4, 14.0]
 constexpr double kStairY0 = -0.3, kStairLandingY = -2.46, kStairAnnexY = -4.1;
-constexpr double kRiser = 0.1875;
 constexpr double kRampX0 = 32.4;
 constexpr double kRampAy0 = 8.4, kRampAy1 = 9.8, kRampBy0 = 10.2, kRampBy1 = 11.6;
 constexpr double kElevX0 = 21.0, kElevX1 = 22.2;
@@ -222,14 +221,14 @@ void Building::build_level(int k) {
     wall(11.9, 12.3, -2.6, -0.1);  // divider between flights
     for (int i = 0; i < 8; ++i) {
       const double ya = kStairY0 - kStairTread * (i + 1), yb = kStairY0 - kStairTread * i;
-      add_box({kStairX0, ya, z0 + kRiser * i}, {kStairAx1, yb, z0 + kRiser * (i + 1)}, k);
+      add_box({kStairX0, ya, z0 + riser() * i}, {kStairAx1, yb, z0 + riser() * (i + 1)}, k);
       const double ja = kStairLandingY + kStairTread * i,
                    jb = kStairLandingY + kStairTread * (i + 1);
-      add_box({kStairBx0, ja, z0 + kStairRise + kRiser * i},
-              {kStairX1, jb, z0 + kStairRise + kRiser * (i + 1)}, k);
+      add_box({kStairBx0, ja, z0 + stair_rise() + riser() * i},
+              {kStairX1, jb, z0 + stair_rise() + riser() * (i + 1)}, k);
     }
-    add_box({kStairX0, kStairAnnexY, z0 + kStairRise - T},
-            {kStairX1, kStairLandingY, z0 + kStairRise}, k);
+    add_box({kStairX0, kStairAnnexY, z0 + stair_rise() - T},
+            {kStairX1, kStairLandingY, z0 + stair_rise()}, k);
     add_box({kStairX0, -0.3, z0 - T}, {kStairX1, 0.0, z0}, k);  // doorway lip
   }
 
@@ -248,31 +247,32 @@ void Building::build_level(int k) {
     wall(32.2, kRampLandX1 + 0.2, 11.6, 11.8);
     wall(kRampLandX1, kRampLandX1 + 0.2, 8.2, 11.8);
     wall(32.2, kRampX1 + 0.1, 9.8, 10.2);
-    const double len = std::hypot(kRampX1 - kRampX0, kStairRise), c = 1.0 / len;
+    const double len = std::hypot(kRampX1 - kRampX0, stair_rise()), c = 1.0 / len;
     {  // flight A rises toward +x
-      const Vector3d dx(kRampX1 - kRampX0, 0, kStairRise), xl = dx.normalized();
+      const Vector3d dx(kRampX1 - kRampX0, 0, stair_rise()), xl = dx.normalized();
       const Vector3d yl(0, 1, 0), zl = xl.cross(yl);
       Matrix3d R;
       R.col(0) = xl;
       R.col(1) = yl;
       R.col(2) = zl;
       const Vector3d mid(0.5 * (kRampX0 + kRampX1), 0.5 * (kRampAy0 + kRampAy1),
-                         z0 + 0.5 * kStairRise);
+                         z0 + 0.5 * stair_rise());
       add_oriented(mid - 0.1 * zl, {0.5 * len, 0.5 * (kRampAy1 - kRampAy0), 0.1}, R, k);
     }
     {  // flight B rises toward -x
-      const Vector3d xl = Vector3d(kRampX1 - kRampX0, 0, -kStairRise).normalized();
+      const Vector3d xl = Vector3d(kRampX1 - kRampX0, 0, -stair_rise()).normalized();
       const Vector3d yl(0, 1, 0), zl = xl.cross(yl);
       Matrix3d R;
       R.col(0) = xl;
       R.col(1) = yl;
       R.col(2) = zl;
       const Vector3d mid(0.5 * (kRampX0 + kRampX1), 0.5 * (kRampBy0 + kRampBy1),
-                         z0 + 1.5 * kStairRise);
+                         z0 + 1.5 * stair_rise());
       add_oriented(mid - 0.1 * zl, {0.5 * len, 0.5 * (kRampBy1 - kRampBy0), 0.1}, R, k);
     }
     (void)c;
-    add_box({kRampX1, kRampAy0, z0 + kStairRise - T}, {kRampLandX1, kRampBy1, z0 + kStairRise}, k);
+    add_box({kRampX1, kRampAy0, z0 + stair_rise() - T}, {kRampLandX1, kRampBy1, z0 + stair_rise()},
+            k);
     add_box({32.0, kRampAy0, z0 - T}, {kRampX0, kRampBy1, z0}, k);
   }
 
@@ -371,26 +371,26 @@ std::optional<double> Building::stairs_surface(int level, double x, double y) co
   const double z0 = level * config_.floor_height;
   if (x >= kStairX0 && x <= kStairAx1 && y <= 0.0 && y >= kStairAnnexY) {
     if (y >= kStairY0) return z0;
-    if (y > kStairLandingY) return z0 + kRiser * (std::floor((kStairY0 - y) / kStairTread) + 1);
-    return z0 + kStairRise;
+    if (y > kStairLandingY) return z0 + riser() * (std::floor((kStairY0 - y) / kStairTread) + 1);
+    return z0 + stair_rise();
   }
   if (x >= kStairBx0 && x <= kStairX1 && y <= 0.0 && y >= kStairAnnexY) {
-    if (y >= kStairY0) return z0 + 2 * kStairRise;
+    if (y >= kStairY0) return z0 + 2 * stair_rise();
     if (y > kStairLandingY)
-      return z0 + kStairRise + kRiser * (std::floor((y - kStairLandingY) / kStairTread) + 1);
-    return z0 + kStairRise;
+      return z0 + stair_rise() + riser() * (std::floor((y - kStairLandingY) / kStairTread) + 1);
+    return z0 + stair_rise();
   }
   if (x > kStairAx1 && x < kStairBx0 && y < kStairLandingY && y >= kStairAnnexY)
-    return z0 + kStairRise;
+    return z0 + stair_rise();
   return std::nullopt;
 }
 
 std::optional<double> Building::ramp_surface(int level, double x, double y) const {
   const double z0 = level * config_.floor_height;
   if (x < 32.0 || x > ramp_land_x1() || y < kRampAy0 || y > kRampBy1) return std::nullopt;
-  if (x >= ramp_x1()) return z0 + kStairRise;
+  if (x >= ramp_x1()) return z0 + stair_rise();
   if (y <= kRampAy1) return z0 + ramp_slope() * std::max(0.0, x - kRampX0);
-  if (y >= kRampBy0) return z0 + kStairRise + ramp_slope() * (ramp_x1() - std::max(x, kRampX0));
+  if (y >= kRampBy0) return z0 + stair_rise() + ramp_slope() * (ramp_x1() - std::max(x, kRampX0));
   return std::nullopt;
 }
 

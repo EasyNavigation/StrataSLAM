@@ -119,6 +119,21 @@ TEST(Building, SurfaceFunctions) {
   EXPECT_NEAR(*b.ramp_surface(0, 41.0, 9.5), 1.5, 1e-12);
 }
 
+// `--floor-height` (ADR-0154): the stairs and the ramp climb a whole storey whatever its height.
+// With fixed 0.1875 m steps a 3.9 m storey left the top step 0.9 m under the floor above, and the
+// simulated walk jumped it (S11's odometry broke and its climb went unmeasured).
+TEST(Building, TheStairsAndTheRampReachTheFloorAboveAtAnyStoreyHeight) {
+  for (const double h : {3.0, 3.6, 3.9, 4.2}) {
+    BuildingConfig c = cfg();
+    c.floor_height = h;
+    const Building b(c);
+    EXPECT_NEAR(*b.stairs_surface(0, 13.2, -0.3 - 0.27 * 0.5), h, 1e-9) << h;  // last step of B
+    EXPECT_NEAR(*b.stairs_surface(0, 13.2, 0.0), h, 1e-9) << h;         // out on the floor above
+    EXPECT_NEAR(*b.stairs_surface(0, 11.0, -3.5), 0.5 * h, 1e-9) << h;  // the landing
+    EXPECT_NEAR(*b.ramp_surface(0, 41.0, 9.5), 0.5 * h, 1e-9) << h;     // the ramp's landing
+  }
+}
+
 TEST(Building, LandmarksAreOnSurfaces) {
   const Building b(cfg());
   int near_surface = 0, n = 0;
