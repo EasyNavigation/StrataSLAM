@@ -156,8 +156,26 @@ class GravityTracker {
   /// Up once settled, before the integral term has converged (a start that moved), for what
   /// needs only the vertical: its tilt is at most the gyroscope's bias over the time since, a few
   /// degrees, which a ride's vertical acceleration survives (it is off by the horizontal one times
-  /// that tilt). The attitude waits for up() (VERIFY-01, ADR-0157). The same as up() once ready.
+  /// that tilt) (VERIFY-01, ADR-0157), and it bounds the attitude unless the settling was a turn
+  /// (ADR-0164). The same as up() once ready.
   std::optional<Eigen::Vector3d> up_provisional() const;
+  /// deg: how far the provisional up may be from the truth. After a start that moved, the loop
+  /// starts with no gyroscope bias: up is off by about the bias times kConvergeTauS until its
+  /// integral has learned it (a Summit XL: 2.6 deg in the first second, under 0.7 deg after 15 s).
+  /// The floor manager adds the slope it allows to the slopes that make a climb (ADR-0164).
+  static constexpr double kProvisionalTiltDeg = 1.5;
+  /// s: the loop's time constant from the settling until up() is ready, after a start that moved
+  /// (ADR-0164): fast enough for its integral to learn the gyroscope's bias in that time.
+  static constexpr double kConvergeTauS = 3.0;
+  /// After a start that moved, run the loop at kConvergeTauS until up() is ready (ADR-0164): for a
+  /// body whose accelerations are a vehicle's. A hand-held rig's gait and sway, at that time
+  /// constant, were learned as a gyroscope bias, so it keeps tau_s.
+  void set_fast_convergence(bool on) { fast_convergence_ = on; }
+  /// The body turned faster than kSettleTurnRadS on average while it settled: its provisional up
+  /// leans by a centripetal acceleration the IMU alone cannot tell from gravity (w x v; a robot
+  /// starting in a 0.9 rad/s turn at 1 m/s: 5 deg), so it does not bound the attitude (ADR-0164).
+  bool settled_turning() const { return settle_turn_ > kSettleTurnRadS; }
+  static constexpr double kSettleTurnRadS = 0.2;  ///< rad/s: 1.2 deg of lean at 1 m/s
   void reset() {
     up_.reset();
     lp_.reset();
@@ -166,6 +184,7 @@ class GravityTracker {
     first_ = last_ = 0;
     gyro_sum_.setZero();
     gyro_n_ = 0;
+    settle_turn_ = 0;
     static_start_ = still_ = true;
   }
   /// The base frame's samples turned by `dR` from now on (a mounting learned): its state is turned
@@ -210,6 +229,8 @@ class GravityTracker {
 
  private:
   double tau_s_, settle_s_;
+  bool fast_convergence_ = false;
+  double settle_turn_ = 0;  // rad/s, the mean turn while settling
   std::optional<Eigen::Vector3d> up_;
   std::optional<Eigen::Vector3d> lp_;  // the specific force, low-passed in the body frame
   Eigen::Vector3d bias_ = Eigen::Vector3d::Zero();
