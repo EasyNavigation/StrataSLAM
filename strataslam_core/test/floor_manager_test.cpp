@@ -22,6 +22,7 @@ struct Rig {
   std::vector<FloorEvent> events;
   std::vector<FloorId> floors;   // floor() after each sample
   std::optional<double> ground;  // the floor seen under a hand-held rig (FloorSample::ground_z)
+  double slope_error = 0.0;      // FloorSample::attitude_slope_error
 
   explicit Rig(FloorManagerConfig c = {}) : mgr(c) {}
 
@@ -36,6 +37,7 @@ struct Rig {
     s.baro_height = baro_h;
     s.imu_vertical_accel = az;
     s.ground_z = ground;
+    s.attitude_slope_error = slope_error;
     const FloorEvent e = mgr.update(s);
     if (e.kind != FloorEvent::Kind::None) events.push_back(e);
     floors.push_back(mgr.floor());
@@ -238,6 +240,34 @@ TEST(FloorManager, ASlowDriftTheBarometerDoesNotSeeOpensNoRamp) {
       EXPECT_EQ(e.to, e.from);
     }
   }
+}
+
+// A recording that starts as the robot drives off (re-audit A18, D-3, ADR-0164): until the IMU's
+// gravity has settled, the odometry's attitude is bounded by a provisional vertical a degree or two
+// off, and on a level floor it descends at that slope (a Summit XL: 0.03 m per metre for 20 m),
+// over calm_slope_long: a ramp opened that the same recording started at rest did not. The
+// provisional vertical's error is added to the slopes that make a climb; a ramp still climbs.
+TEST(FloorManager, ADescentWithinAProvisionalVerticalsErrorOpensNoTransition) {
+  const double provisional = std::tan(1.5 * M_PI / 180.0);
+  Rig plain;
+  plain.stand(1);
+  plain.climb(-0.6, 20.0, false);
+  plain.walk(10.0);
+  EXPECT_GE(plain.count(FloorEvent::Kind::TransitionStarted), 1);  // what it did
+  Rig r;
+  r.slope_error = provisional;
+  r.stand(1);
+  r.climb(-0.6, 20.0, false);
+  r.walk(10.0);
+  EXPECT_EQ(r.count(FloorEvent::Kind::TransitionStarted), 0);
+  EXPECT_EQ(r.mgr.num_floors(), 1u);
+  Rig ramp;  // a 1:12 ramp (4.8 deg) driven before the gravity settled
+  ramp.slope_error = provisional;
+  ramp.stand(1);
+  ramp.climb(3.0, 36.0, false);
+  ramp.walk(20.0);
+  ASSERT_NE(ramp.ended(), nullptr);
+  EXPECT_EQ(ramp.mgr.floor(), 1);
 }
 
 TEST(FloorManager, ElevatorWithoutHeightSensorsIsInvisibleToTheManager) {

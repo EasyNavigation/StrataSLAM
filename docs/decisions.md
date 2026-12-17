@@ -4172,3 +4172,37 @@ passed.
 `FloorManager.ASlowlyCrossedLandingThatTheOdometryOverReadsIsNoLevel`,
 `Bow.DatabaseExcludesTheLastMetresOfAPathWalkedSlowly`; `KnownCritical.C7ARampWalkedSlowlyIsAFloorChange` moved to
 `scenario_test.cpp`.
+
+## ADR-0164 · A start that moves bounds its attitude by the provisional vertical
+
+The re-audit's A18 (V2-02): the map depended on when the node started to receive. A Summit XL recording (E1) replayed
+from 0, 1, 2.25, 3 and 5 s after its start drew one floor from 0 and 1 s, and a false ramp or stairs to a second one
+2.6-8.7 m below from 2.25, 3 and 5 s, when the robot was already driving off. Three things did it. (1) Without a start
+at rest the IMU's gravity is trusted after 31 s (ADR-0157), and until then nothing bounded the frontends' roll and
+pitch: the LiDAR odometry pitched down 30 deg in a corridor. (2) With no rest to measure the gyroscope's bias, the
+gravity loop's integral had learned half of it when the 31 s were over, and its vertical stayed 0.5-0.8 deg off for
+minutes; on a ground robot whose IMU heading is not learned yet the bound is on the tilt's size only, and the odometry
+descended at 0.028 m per metre, over the 0.025 that keeps a climb open. (3) Before that, the provisional vertical is
+itself off by up to 2.6 deg, and the odometry descended at that slope.
+
+**Decision.** (1) On a ground robot, until the gravity is trusted, the frontends' roll and pitch are bounded by the
+IMU's provisional vertical, within the same bound, unless the body turned faster than 0.2 rad/s on average while the IMU
+settled (`GravityTracker::settled_turning`): that vertical then leans by a centripetal acceleration the IMU cannot tell
+from gravity (5 deg in a 0.9 rad/s turn at 1 m/s), and the attitude is left unbounded as before. A hand-held rig's first
+second is a gait's: its provisional vertical, bounding the odometry, drew a 1.15 m false climb in S11, so a hand-held or
+aerial start that moves keeps its attitude unbounded until the gravity is trusted, as before. (2) A ground robot's
+gravity loop runs at a 3 s time constant from the IMU's settling until its gravity is trusted, so that its integral has
+learned the bias by then; a hand-held rig keeps 10 s, at which its gait and sway are not taken for a bias. (3) While a
+ground robot's attitude is bounded by the provisional vertical, the floor manager adds the slope of its error (1.5 deg)
+to the slopes that make a climb (`FloorSample::attitude_slope_error`): a 1:12 ramp still opens a transition, a descent
+at the vertical's error does not.
+
+**Consequences.** E1 from 0, 1, 2.25, 3 and 5 s: one floor and no transition in every case, the keyframes 95 s in within
+0.15 m of each other. In the first half minute after a ground robot's start that moves, a ramp under about 3 deg (0.066
+m a metre over 2 s, 0.051 over 8 s) is not taken for a climb; steeper ramps, stairs and rides are. A start at rest, and
+a hand-held or aerial one, are unchanged. Tried and dropped: a bound 1.5 or 3 deg wider around the provisional vertical
+(E1 opened false ramps again), and judging the turn by its fastest sample (E1's vibration took every start for a turn).
+
+**Tests.** `GravityTracker.AStartThatMovesHasLearnedTheGyroscopesBiasWhenUpIsReady`,
+`GravityTracker.AStartInATurnIsSaidAndAStraightOneIsNot`,
+`FloorManager.ADescentWithinAProvisionalVerticalsErrorOpensNoTransition`.

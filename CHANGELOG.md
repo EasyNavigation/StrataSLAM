@@ -56,6 +56,12 @@
 
 ### Fixed
 
+- The map no longer depends on when the node starts to receive while the robot is moving: a Summit XL recording
+  replayed from 2-5 s after its start drew a false ramp or stairs 2.6-8.7 m down on one floor. Until the IMU's gravity
+  has settled (31 s after a start that moves), a ground robot's roll and pitch are bounded by its provisional
+  vertical (not in a turn, where it leans), its gravity learns the gyroscope's bias in that time, and the floor manager
+  allows that vertical's error in the slopes that make a climb (ADR-0164, re-audit A18, V2-02). A start at rest, and a
+  hand-held or aerial one, are unchanged.
 - The README and `docs/user/mapping.md` said that no loop is ever closed between two floors. That holds for two
   floors the system tells apart; a floor change it misses (a slow ramp, a discarded ride, a height sensor silent
   during the ride) leaves two floors in one submap, and loops can join them (re-audit 2026-12-15). The

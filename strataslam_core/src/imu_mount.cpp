@@ -254,10 +254,16 @@ void GravityTracker::add(Timestamp stamp, const Eigen::Vector3d& specific_force,
     still_ = still_ && at_rest && gyro_base.norm() < 0.05;
   } else if (gyro_n_) {  // settled: at rest all along, the mean rate is the bias
     static_start_ = still_ && gyro_n_ >= 10;
+    settle_turn_ = (gyro_sum_ / static_cast<double>(gyro_n_)).norm();
     if (static_start_) bias_ = gyro_sum_ / static_cast<double>(gyro_n_);
     gyro_n_ = 0;
   }
-  const double kp = 1.0 / (settling ? 0.2 * settle_s_ : tau_s_);
+  // After a start that moved the gyroscope's bias is unknown: until up() is ready the loop runs at
+  // kConvergeTauS, so that its integral has learned the bias by then. At tau_s_ it had learned
+  // about half, and up stayed 0.5-0.8 deg off for minutes (re-audit A18, D-3, ADR-0164).
+  const bool converging = fast_convergence_ && !settling && !static_start_ &&
+                          (stamp - first_) * 1e-9 < settle_s_ + 3.0 * tau_s_;
+  const double kp = 1.0 / (settling ? 0.2 * settle_s_ : converging ? kConvergeTauS : tau_s_);
   const double ki = settling ? 0.0 : 0.25 * kp * kp;  // critically damped
   Eigen::Vector3d w = gyro_base - bias_;
   // The specific force low-passed in the turning body (a world-fixed vector seen from it, like

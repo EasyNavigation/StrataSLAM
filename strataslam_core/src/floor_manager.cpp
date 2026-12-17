@@ -637,9 +637,10 @@ FloorManager::Motion FloorManager::update_odometry(const FloorSample& s) {
       const double run = hrun_ - std::get<1>(*it);
       return run >= min_run && std::abs(altitude_ - std::get<2>(*it)) > slope * run;
     };
-    climbing_ = slope_over(cfg_.calm_slope_window_s, 1.0, cfg_.calm_slope);
-    climbing_long_ = slope_over(cfg_.slope_long_window_s, 3.0, cfg_.calm_slope_long) &&
-                     slope_over(cfg_.calm_slope_window_s, 1.0, cfg_.calm_slope_long * 0.5);
+    const double e = s.attitude_slope_error;
+    climbing_ = slope_over(cfg_.calm_slope_window_s, 1.0, cfg_.calm_slope + e);
+    climbing_long_ = slope_over(cfg_.slope_long_window_s, 3.0, cfg_.calm_slope_long + e) &&
+                     slope_over(cfg_.calm_slope_window_s, 1.0, cfg_.calm_slope_long * 0.5 + e);
     {
       const auto it = window_start(cfg_.slope_long_window_s, 3.0);
       const double run = hrun_ - std::get<1>(*it);

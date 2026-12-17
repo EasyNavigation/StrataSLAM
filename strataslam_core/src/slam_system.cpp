@@ -281,6 +281,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         backend(t.backend, log),
         mgr(floor_config(c, t.floors)) {
     mgr.set_logger(log);
+    gravity.set_fast_convergence(cfg.robot.platform == Platform::Ground);
     // Known limitation B-4 (docs/user/troubleshooting.md): a carried rig's odometry height drifts
     // 2-5 cm a metre walked, as fast as a gentle ramp climbs, and the odometry alone cannot tell
     // them apart; a barometer can.
@@ -1051,6 +1052,23 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     if (n == 0) return std::nullopt;
     return sum / static_cast<double>(n);
+  }
+
+  /// The IMU's vertical that bounds a frontend's roll and pitch. Before its gravity has settled
+  /// after a start that moved (31 s), its provisional vertical: without any, the LiDAR odometry of
+  /// a Summit XL started 3 s into a recording pitched down 30 deg as it drove off and opened a 6 m
+  /// descent on one floor (re-audit A18, D-3, ADR-0164); started at rest, the settled gravity held
+  /// it. Not after a settling in a turn, which leans it (GravityTracker::settled_turning). Its own
+  /// error is left to the floor manager (FloorSample::attitude_slope_error).
+  void attitude_up(SensorFrame& f) const {
+    f.up_base = gravity.up();
+    if (!f.up_base && provisional_bounds()) f.up_base = gravity.up_provisional();
+  }
+  /// Whether the provisional vertical bounds the attitude: on a ground robot, whose accelerations
+  /// are a vehicle's, and not after a settling in a turn. A hand-held rig's first second is a
+  /// gait's, and its provisional vertical, bounding the odometry, made a 1.15 m false climb in S11.
+  bool provisional_bounds() const {
+    return cfg.robot.platform == Platform::Ground && !gravity.settled_turning();
   }
 
   std::optional<double> take_vertical_accel() {
@@ -2808,6 +2826,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     fs.baro_height = fresh_baro(stamp);
     fs.imu_vertical_accel = take_vertical_accel();
+    // The attitude bounded by a provisional vertical (a start that moved, ADR-0164): the odometry's
+    // slope may carry that vertical's error.
+    if (!gravity.up() && gravity.up_provisional() && provisional_bounds())
+      fs.attitude_slope_error = std::tan(GravityTracker::kProvisionalTiltDeg * M_PI / 180.0);
     // The floor the last scan saw under a hand-held rig (detect_lift): it tells the device's height
     // from the floor's.
     if (r.valid && !r.confined && !lift_hist.empty() &&
@@ -2974,7 +2996,7 @@ void SlamSystem::add_rgbd(const RgbdFrame& given) {
   if (s.planar())
     sf.up_base = s.plane_up();  // also bounds the tracking's own tilt
   else if (s.imu_trusted && s.imu_fresh(f.stamp))
-    sf.up_base = s.gravity.up();
+    s.attitude_up(sf);
   FrontendResult r = s.visual_fe->process(sf);
   s.check_frontend(r);
   s.to_plane(r);
@@ -3048,7 +3070,7 @@ void SlamSystem::add_lidar(const LidarScan& given) {
   // (out of an elevator cabin the Summit XL's odometry took 7 deg of pitch on the level, a 2.7 m
   // ramp in 55 s, on a bag too short to show the heading).
   if (!s.planar() && s.imu_trusted && s.imu_fresh(scan.stamp)) {
-    f.up_base = s.gravity.up();
+    s.attitude_up(f);
     f.up_tilt_only = s.cfg.robot.platform == Platform::Ground && !s.imu_learned;
     // The IMU's vertical, for the scans whose height the registration does not hold (ADR-0132);
     // a ground robot's base keeps to its floor (ADR-0131).

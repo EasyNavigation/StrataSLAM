@@ -358,6 +358,49 @@ TEST(GravityTracker, AStartThatMovesHasAProvisionalUpOnceSettled) {
   EXPECT_EQ(*still.up(), *still.up_provisional());
 }
 
+// A ground robot whose recording starts as it drives off (re-audit A18, D-3, ADR-0164): no rest, so
+// the gyroscope's bias is not the mean of a still first second but what the loop's integral learns.
+// At the 10 s time constant it had learned half of it when up() was ready at 31 s, and the vertical
+// stayed ~0.5 deg off (a Summit XL: its LiDAR odometry, bounded by it, descended 1 m in 100 s on a
+// level floor and opened a ramp the same recording started at rest did not).
+TEST(GravityTracker, AStartThatMovesHasLearnedTheGyroscopesBiasWhenUpIsReady) {
+  const double hz = 100.0;
+  const Vector3d bias(0.1 * M_PI / 180.0, -0.05 * M_PI / 180.0, 0.0);  // rad/s, a MEMS's
+  GravityTracker g;
+  g.set_fast_convergence(true);  // a ground robot's
+  double at_ready = -1, later = -1;
+  for (int i = 0; i <= 60 * hz; ++i) {
+    const double t = i / hz;
+    const Vector3d rate = bias + Vector3d(0, 0, t < 1.0 ? 0.3 : 0.0);  // turning as it starts
+    g.add(1'000'000'000LL + static_cast<Timestamp>(t * 1e9), Vector3d(0, 0, kStandardGravity),
+          rate);
+    const auto up = g.up();
+    if (!up) continue;
+    const double err = std::acos(std::clamp(up->dot(Vector3d::UnitZ()), -1.0, 1.0)) * 180.0 / M_PI;
+    if (at_ready < 0) at_ready = err;
+    later = std::max(later, err);
+  }
+  ASSERT_GE(at_ready, 0.0);
+  EXPECT_LT(at_ready, 0.2);  // deg
+  EXPECT_LT(later, 0.2);
+}
+
+// A start in a turn: the first second's specific force leans by the centripetal acceleration,
+// which the IMU alone cannot tell from gravity, so that provisional up does not bound the attitude
+// (ADR-0164); a start that drives straight, or turns only a little, has one that can.
+TEST(GravityTracker, AStartInATurnIsSaidAndAStraightOneIsNot) {
+  const auto settle = [](double wz) {
+    GravityTracker g;
+    Timestamp t = 1'000'000'000;
+    for (int i = 0; i < 300; ++i, t += 10'000'000)
+      g.add(t, Vector3d(0, 0, kStandardGravity), Vector3d(0.01, 0, wz));
+    return g;
+  };
+  EXPECT_TRUE(settle(0.5).settled_turning());
+  EXPECT_FALSE(settle(0.1).settled_turning());
+  EXPECT_FALSE(settle(0.0).settled_turning());
+}
+
 TEST(GravityTracker, FollowsATiltAndIgnoresTheRobotsOwnAcceleration) {
   GravityTracker g;
   const double hz = 100.0;

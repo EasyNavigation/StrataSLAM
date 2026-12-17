@@ -90,6 +90,10 @@ struct FloorSample {
   /// false: the odometry tracks but cannot see the body's vertical motion (a confined space, an
   /// elevator cabin: it tracks the cabin, which climbs with the body). Its altitude is then held.
   bool vertical_observed = true;
+  /// m/m: a slope the odometry may show from its attitude alone, beyond what the frontend's tilt
+  /// bound allows (the IMU's provisional vertical after a start that moved, ADR-0164). Added to the
+  /// slopes that make a climb.
+  double attitude_slope_error = 0.0;
 };
 
 struct FloorEvent {
