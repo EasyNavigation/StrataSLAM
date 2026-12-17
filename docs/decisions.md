@@ -4206,3 +4206,34 @@ a hand-held or aerial one, are unchanged. Tried and dropped: a bound 1.5 or 3 de
 **Tests.** `GravityTracker.AStartThatMovesHasLearnedTheGyroscopesBiasWhenUpIsReady`,
 `GravityTracker.AStartInATurnIsSaidAndAStraightOneIsNot`,
 `FloorManager.ADescentWithinAProvisionalVerticalsErrorOpensNoTransition`.
+
+## ADR-0165 · A loss that could hide a floor change is not put back on the floor it left by its place alone
+
+The re-audit's C4 (MULTI-05 = FUS-04): in S06, whose only height sensor is the IMU, the IMU silent from 1 s before the
+elevator ride to 1 s after it drew one floor for two, with 38 loops between the real floors. The camera, lost in the
+cabin, was blind for 3.5 s, found again in the moving cabin and lost again, 7 s in all. Two things kept the session on
+the floor it left. (1) Whether a height sensor sent was asked when the session was lost and when it tried to
+relocalize, not in between: an IMU silent in the middle of the loss and back by then counted as one that saw no floor
+change. (2) Once the 7 s made the change possible, every floor was a relocalization candidate, and the floor left, the
+only one in the map and built as the one reached, was the only one its place verified on. That it verifies says
+nothing on floors built alike, and the floor left is the one a place in front of the session most likely matches.
+
+**Decision.** (1) A height sensor silent at any time of a loss leaves the floor change unobservable
+(`Pending::height_cues` is updated with every frame). (2) When a floor change was possible during the loss (no height
+sensor sending all along and the session blind for `min_floor_change_s` or more), a place that verifies only on the
+floor it left does not put it back there: its floor is unknown, a floor of its own (`give_up_pending`, an `Unknown`
+transition), with a warning and the count `SlamSystem::unknown_floor_relocalizations`. A place that verifies on
+another floor alone still places it there, and on two floors or more it gets a floor of its own (ADR-0105). A run's
+first session on a loaded map relocalizes on any floor (ADR-0146). Blind for less, or with a height sensor sending, the
+session is kept on its floor and placed there as before.
+
+**Consequences.** S06 with the IMU silent in its ride: two floors, no loop between them, the ride `Unknown` (nothing
+measured it). The cost: without a height sensor, a loss of 6 s or more found again on the floor it left opens a floor
+of its own, which a floor built alike made indistinguishable anyway; the fusion places it by its anchors. The test
+of the camera blind in S06's ride (C4, FUS-20) already had its floors right and no false loop; it stays in
+`known_critical_test.cpp` for the arriving floor's placement after 12 s blind (1.06 m), which belongs to C8 (MULTI-18).
+The scenario runner gains `--camera-blackout t0:t1` to reproduce it.
+
+**Tests.** `FloorRevisit.AHeightSensorSilentInTheMiddleOfALossDoesNotKeepTheSessionOnItsFloor`,
+`FloorRevisit.ALossThatCouldHideAFloorChangeIsNotPlacedOnTheFloorLeftByItsPlaceAlone`,
+`Scenario.AnElevatorRideWithTheImuSilentIsNoSameFloor` (moved from `known_critical_test.cpp`).

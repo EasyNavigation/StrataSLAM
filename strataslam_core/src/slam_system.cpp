@@ -181,6 +181,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   size_t cross_floor_seen = 0;
   mutable size_t ambiguous_loops = 0;  // counted in verify_lidar (const)
   size_t ambiguous_relocalizations = 0;
+  size_t unknown_floor_relocalizations = 0;
   size_t height_lost_transitions = 0;
   // The odometry's attitude over the last minute of tracking out of confined spaces, in the
   // frontend's current frame (cleared at its restarts): the gyroscope's heading drift against it.
@@ -2030,6 +2031,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     watch(cfg.sensors.imu.enabled && cfg.sensors.imu.floor_changes, imu_since_frame, imu_frame,
           imu_silent, "IMU");
     watch(cfg.sensors.barometer.enabled, baro_since_frame, baro_frame, baro_silent, "barometer");
+    // A height sensor silent at any time during a loss cannot say that no floor change happened:
+    // checked only when the session tries to relocalize, a 6.8 s gap of the IMU in an elevator's
+    // cabin had ended by then, and the ride was taken for no floor change (re-audit C4, FUS-04).
+    if (pending.active) pending.height_cues = pending.height_cues && height_cues_live();
   }
 
   /// Tries to place the pending session on an existing floor (relocalization); otherwise opens a
@@ -2137,6 +2142,24 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
             found.emplace(backend.floor_of(c.id), std::make_pair(c.id, *rel));
         }
       }
+    }
+    // A floor change unobservable (no height sensor sending all along the loss, blind for as long
+    // as one takes): a place that verifies on the floor left only does not say the session is still
+    // there. Floors built alike look the same at the same spot, and the floor left, the last one
+    // seen, is the one such a place verifies on (re-audit C4: an elevator ride with the IMU silent
+    // was "relocalized" on the floor it left, and 38 loops joined two real floors). The floor is
+    // unknown: a floor of its own, as when the place verifies on two floors. Another floor alone
+    // places it there; a run on a loaded map relocalizes on any floor (ADR-0146).
+    if (!same_floor && !pending.on_loaded_map && found.size() == 1 &&
+        found.begin()->first == pending.from_floor) {
+      ++unknown_floor_relocalizations;
+      log->log(LogLevel::Warn,
+               strprintf("relocalization: the place verifies only on floor %d, the one left, but "
+                         "a floor change could go unseen (blind %.1f s, no height sensor sending "
+                         "all along): its floor is unknown, a floor of its own",
+                         pending.from_floor, pending.blind_s));
+      give_up_pending();
+      return;
     }
     if (found.size() == 1) {
       const auto& [target, match] = *found.begin();
@@ -3398,6 +3421,9 @@ size_t SlamSystem::cross_floor_candidates_seen() const { return impl_->cross_flo
 size_t SlamSystem::ambiguous_loops_refused() const { return impl_->ambiguous_loops; }
 size_t SlamSystem::revisit_keyframes_skipped() const { return impl_->revisit_skipped; }
 size_t SlamSystem::ambiguous_relocalizations() const { return impl_->ambiguous_relocalizations; }
+size_t SlamSystem::unknown_floor_relocalizations() const {
+  return impl_->unknown_floor_relocalizations;
+}
 size_t SlamSystem::height_lost_transitions() const { return impl_->height_lost_transitions; }
 
 MapData SlamSystem::finalize(const std::string& profile_yaml) {

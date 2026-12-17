@@ -171,6 +171,10 @@ class SlamSystem {
   /// Lost sessions whose place verified on two floors or more: each left unplaced, a floor of its
   /// own (ADR-0105, ADR-0106).
   size_t ambiguous_relocalizations() const;
+  /// Lost sessions whose floor change could go unseen (no height sensor sending all along, blind
+  /// for as long as one takes) and whose place verified only on the floor they left: each left
+  /// unplaced, a floor of its own (re-audit C4).
+  size_t unknown_floor_relocalizations() const;
   /// Floor changes whose height the odometry lost, back at the height they left: the session after
   /// each was placed by its place, or opened a floor of its own (audit PIPE-04).
   size_t height_lost_transitions() const;

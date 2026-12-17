@@ -15,6 +15,7 @@
   re-audit G0-3).
 - A ROS test runs the node on a simulated bag and compares the pose it puts in the TF tree and the floor it says with
   the simulator's truth (ADR-0160, re-audit G0-5).
+- The scenario runner blinds the camera for a while (`--camera-blackout t0:t1`).
 - A hand-held rig without a barometer is warned at start that its odometry's height drift looks like a gentle ramp,
   so that after a walked climb the floor change may stay open or the level reached be misplaced (known limitation
   B-4, documented in `docs/user/troubleshooting.md`).
@@ -62,6 +63,11 @@
   vertical (not in a turn, where it leans), its gravity learns the gyroscope's bias in that time, and the floor manager
   allows that vertical's error in the slopes that make a climb (ADR-0164, re-audit A18, V2-02). A start at rest, and a
   hand-held or aerial one, are unchanged.
+- A tracking loss during which a floor change could go unseen (no height sensor sending all along, blind for 6 s or
+  more) is no longer put back on the floor it left because its place verifies there alone: floors built alike look
+  the same, and an elevator ride with the IMU silent drew one floor for two, with 38 loops between them. Its floor is
+  unknown, a floor of its own, and the log says so. A height sensor silent at any time of the loss, not only at its
+  start or end, leaves the change unobservable (ADR-0165, re-audit C4, MULTI-05, FUS-04).
 - The README and `docs/user/mapping.md` said that no loop is ever closed between two floors. That holds for two
   floors the system tells apart; a floor change it misses (a slow ramp, a discarded ride, a height sensor silent
   during the ride) leaves two floors in one submap, and loops can join them (re-audit 2026-12-15). The
