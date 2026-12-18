@@ -748,6 +748,48 @@ TEST(FloorRevisit, ALossThatCouldHideAFloorChangeIsNotPlacedOnTheFloorLeftByItsP
   }
 }
 
+// Lost for 3 s in the middle of a climb with nothing measuring the turn (no gyroscope): the restart
+// takes the body as not having turned, which in a ramp's U-turn placed the floor reached 43 m and
+// 90 deg off, its heading declared known (re-audit C8, MULTI-18). The transition's heading and
+// place are unknown, the log says so, and the new floor is not placed in `map` by the odometry
+// across it: no anchor, no online placement (ADR-0168). Climbed without a loss, it is placed.
+TEST(FloorRevisit, AFloorReachedBlindWithNothingMeasuringTheTurnIsNotPlacedByIt) {
+  for (const bool lost : {false, true}) {
+    Walk w;
+    w.stand(2);
+    w.walk_to(-7);
+    w.turn_round();
+    w.walk_to(5);  // half way up ramp A
+    if (lost) {
+      const double x = w.x;
+      w.x = 3 * kFar;  // the LiDAR sees nothing: the odometry is lost
+      w.stand(3);
+      w.x = x;  // found again where it was lost
+      w.stand(1);
+    }
+    w.walk_to(kRampA + 4);
+    w.stand(6);
+    // Up and down the corridor: without a prior a floor reached by a climb walked is walked on
+    // before its transition ends (ADR-0136).
+    w.walk_to(kCorridorEnd - 1);
+    w.turn_round();
+    w.walk_to(kRampA + 2);
+    w.turn_round();
+    w.walk_to(kCorridorEnd - 3);
+    w.stand(8);
+    SCOPED_TRACE(lost ? "lost on the ramp" : "tracked up the ramp");
+    ASSERT_EQ(w.slam->floor_status().num_floors, 2u);
+    ASSERT_EQ(w.slam->current_floor(), 1);
+    ASSERT_FALSE(w.slam->transitions().empty());
+    const TransitionRecord& t = w.slam->transitions().back();
+    EXPECT_EQ(t.to, 1);
+    EXPECT_EQ(w.messages->said("with nothing measuring the turn"), lost);
+    EXPECT_EQ(t.heading_known(), !lost);
+    EXPECT_EQ(w.slam->floor_anchor_from_odom().has_value(), !lost);
+    EXPECT_EQ(w.slam->online_placement().map_from_floor.count(1), lost ? 0u : 1u);
+  }
+}
+
 // The operator names the floor reached (audit MULTI-07): the mark back to floor 0 opened a third
 // floor, never joined to the first visit. A floor that does not exist, or the current one, is
 // refused and changes nothing.
