@@ -77,6 +77,10 @@
   guess is no longer taken as exact: stairs down from it landed on the floor the session had really been on, and the
   floor below was drawn there with 16-17 loops across floors. An arrival from it that could as well be the next
   level is a floor of its own (ADR-0167, re-audit C9).
+- A floor reached across a turn nothing measured (a camera blind in a ramp's U-turn, no IMU) is no longer placed in
+  `map` by the odometry as if the body had not turned (43 m and 90 deg off, published so, its heading declared known
+  to 8.6 deg). The transition says its heading is unknown, the floor gets no `map -> floor_<k>` until the fusion or
+  anchors place it, and the log says so (ADR-0168, re-audit C8, MULTI-18).
 - The README and `docs/user/mapping.md` said that no loop is ever closed between two floors. That holds for two
   floors the system tells apart; a floor change it misses (a slow ramp, a discarded ride, a height sensor silent
   during the ride) leaves two floors in one submap, and loops can join them (re-audit 2026-12-15). The

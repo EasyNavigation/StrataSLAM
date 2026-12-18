@@ -4321,3 +4321,34 @@ second staircase measured 1.47 m of 3.0) is a measurement short of a floor chang
 **Tests.** `FloorManager.StairsDownFromAFloorOfUnknownHeightAreNeverPutOnAnotherFloor`,
 `FloorManager.AFloorOfUnknownHeightIsReachedAgainFromTheFloorsBelowIt`,
 `Scenario.StairsDownAfterALossOnFloorsBuiltAlikeAreNotPutOnAnotherFloor` (16 loops across floors without the change).
+
+## ADR-0168 · A floor reached across a turn nothing measured is not placed by it
+
+The re-audit's C8 (MULTI-18, known as ORQ-03): a camera without an IMU, blind 2.2 s in the U-turn of a ramp's landing
+(S17 and S13, seed 9105), restarts its odometry at the last pose as if the body had not turned. The transition's
+relative pose carried the missing turn, about 90 deg, and its covariance declared the heading known to 8.6 deg (the
+continuous one's widened five times). The floor reached was placed 43 m and 90 deg off in `map`, and published so;
+the log said only that the tracking was lost. Sixteen runs of the 2026-12-15 nightly over S08, S13, S16 and S17
+were this (`docs/known_failures.json`).
+
+**Decision.** A restart reports whether the gyroscope measured the turn since the last pose. A transition that lost
+track with a restart that did not (no IMU, or not trusted yet) has its heading and place unknown: yaw sigma pi and
+50 m in x and y, as an Unknown transition's; its measured height stays. `TransitionRecord::heading_known()` says
+whether a transition measured the turn (not Unknown, heading sigma under 90 deg). A floor first reached across such
+a transition, or from a floor so reached, is not placed in `map` by the odometry: `floor_anchor_from_odom()` gives
+none and the online fusion leaves it out, so the node publishes no `map -> floor_<k>` for it (`floor_<k> -> odom`
+still), and a warning says why and that anchors place it (`strataslam fuse --anchors`). Reached again later from a
+placed floor across a measured turn, it is placed from there. The scenarios judge the live placement of the floors
+measured transitions join to the lowest, as they already left out those an Unknown ride reached (ADR-0099,
+ADR-0153). The offline fusion already took no relative pose from a transition with a tracking gap; without anchors
+it still places such a floor where the odometry left it, warned as weak (left open: that constraint's heading is no
+better known than the transition's).
+
+**Consequences.** S17 and S13 seed 9105: the floor is not placed in `map`, and the run passes S17's criteria; S13's
+still fails its 0.25 m height bound by 0.26 m, the height of the climb while blind, as before. A robot on such a
+floor has no pose in `map` until the fusion or anchors place it, instead of a pose 43 m away. With an IMU the
+gyroscope's turn is taken through the restart and nothing changes; a run whose transitions kept tracking is
+unchanged.
+
+**Tests.** `Scenario.AFloorReachedAcrossAnUnmeasuredTurnIsNotPlacedByIt` (moved from `known_critical_test.cpp`),
+`TransitionRecord.ItsHeadingIsKnownOnlyWhenASensorMeasuredTheTurn`.

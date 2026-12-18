@@ -73,7 +73,9 @@ and nothing starts.
   `map -> floor_<k> -> odom -> base_frame`. `map` (`robot.map_frame`) is the first floor; every other floor hangs from
   it where the robot entered it, as the floor it came from had it on its corrected map, its height included
   (`strataslam fuse` refines that offline). `floor_<k> -> odom` carries the loop closures' correction of the odometry
-  (heading and position), so it changes with each (ADR-0075). If nothing else
+  (heading and position), so it changes with each (ADR-0075). A floor reached blind across a turn nothing measured
+  (a camera lost in a ramp's turn, no IMU) has no `map -> floor_<k>` until the fusion or anchors place it: the log
+  says so, and `floor_<k> -> odom` is still published (ADR-0168). If nothing else
   publishes `odom -> base_frame`, the node does, from its odometry; if the robot does (wheel odometry, as the Summit and
   the Tiago), the node publishes `floor_<k> -> odom` as the correction on top of it, and its own odometry
   (`/strataslam/odometry`) is in a sibling frame `strataslam_odom`. The start-up log says which. A robot's odometry

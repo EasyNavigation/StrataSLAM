@@ -776,9 +776,9 @@ Measures measure(const ScenarioSpec& spec, const Simulator& sim, const ScenarioR
 
 /// The floors whose live placement can be judged: the lowest floor and those a transition some
 /// sensor measured joins to it, directly or through other such floors. A floor reached by an
-/// Unknown transition (no sensor saw the ride) is placed by the fusion, not live, and so is every
-/// floor placed through it. Before, one Unknown ride anywhere in the run exempted every floor
-/// (audit CIERRE-16).
+/// Unknown transition (no sensor saw the ride), or across a turn nothing measured (ADR-0168), is
+/// placed by the fusion, not live, and so is every floor placed through it. Before, one Unknown
+/// ride anywhere in the run exempted every floor (audit CIERRE-16).
 std::set<strataslam::FloorId> floors_placed_by_measure(const ScenarioResult& r) {
   std::set<strataslam::FloorId> out;
   if (r.map.floors.empty()) return out;
@@ -788,7 +788,7 @@ std::set<strataslam::FloorId> floors_placed_by_measure(const ScenarioResult& r) 
   for (bool grew = true; grew;) {
     grew = false;
     for (const auto& t : r.transitions) {
-      if (t.type == strataslam::TransitionType::Unknown) continue;
+      if (!t.heading_known()) continue;
       const bool from_in = out.count(t.from) > 0, to_in = out.count(t.to) > 0;
       if (from_in == to_in) continue;
       out.insert(from_in ? t.to : t.from);

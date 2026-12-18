@@ -28,6 +28,10 @@ struct TransitionRecord {
   /// odometry was continuous (z comes from the barometer for elevators).
   std::optional<std::array<double, 4>> relative;
 
+  /// A sensor measured the turn across it: not Unknown, and its heading known to less than 90 deg
+  /// (a camera blind in a turn without a gyroscope is not, ADR-0168).
+  bool heading_known() const;
+
   bool operator==(const TransitionRecord& o) const {
     return type == o.type && from == o.from && to == o.to && kf_before == o.kf_before &&
            kf_after == o.kf_after && delta_z == o.delta_z && covariance == o.covariance &&
