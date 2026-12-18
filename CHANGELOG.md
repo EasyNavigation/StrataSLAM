@@ -57,6 +57,9 @@
 
 ### Fixed
 
+- `scripts/check_before_push.sh` checks the worktree a push is made from: the pre-push hook, which every worktree
+  of the repository shares, checked the checkout that installed it with the other worktree's file list and failed on
+  any file only that worktree has. Each checkout has its own clang-tidy compile database; `--where` prints both.
 - The map no longer depends on when the node starts to receive while the robot is moving: a Summit XL recording
   replayed from 2-5 s after its start drew a false ramp or stairs 2.6-8.7 m down on one floor. Until the IMU's gravity
   has settled (31 s after a start that moves), a ground robot's roll and pitch are bounded by its provisional
