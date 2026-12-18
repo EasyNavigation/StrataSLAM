@@ -185,6 +185,7 @@ struct Walk {
   double carry = 1.2;           ///< m, the sensor above the walking surface
   bool imu_sends = false;       ///< an IMU at rest in the vertical (100 Hz) before each scan
   bool baro_sends = false;      ///< a barometer at a constant pressure, one sample per scan
+  int imu_drop = 0;  ///< IMU samples lost in a row in each scan's 0.2 s (a driver's short gaps)
   double last_yaw = M_PI;
 
   /// `same_room`: room B is room A turned round (the place of floor 0), or another room. `imu`,
@@ -223,6 +224,7 @@ struct Walk {
     s.stamp = 1'000'000'000LL + static_cast<Timestamp>(std::llround(t * 1e9));
     if (imu_sends) {
       for (int k = 19; k >= 0; --k) {  // the 0.2 s since the last scan, turning as the scan did
+        if (k >= 10 && k < 10 + imu_drop) continue;
         ImuSample m;
         m.stamp = s.stamp - k * 10'000'000LL;
         m.accel = Vector3d(0, 0, 9.80665);
@@ -787,6 +789,35 @@ TEST(FloorRevisit, AFloorReachedBlindWithNothingMeasuringTheTurnIsNotPlacedByIt)
     EXPECT_EQ(t.heading_known(), !lost);
     EXPECT_EQ(w.slam->floor_anchor_from_odom().has_value(), !lost);
     EXPECT_EQ(w.slam->online_placement().map_from_floor.count(1), lost ? 0u : 1u);
+  }
+}
+
+// Re-audit C13, V2-01: an IMU that measures floor changes, half of it lost in gaps of a fifth of a
+// second (as with the process short of CPU: 10-23 % lost before the node, a ride unseen or measured
+// +5.4 m for +3.7). The log says that a floor change may go unseen or be mismeasured, and when the
+// IMU is complete again; a complete IMU says nothing.
+TEST(FloorRevisit, AnImuWithGapsIsSaidToMissFloorChanges) {
+  // The IMU complete; half of it lost (every other scan's 0.2 s); 20 % lost in gaps of 40 ms, too
+  // short to hide a ride's push (a recorded IMU at 400 Hz misses 10 % so, Elevator-VIGS).
+  enum class Loss { None, Half, ShortGaps };
+  for (const Loss loss : {Loss::None, Loss::Half, Loss::ShortGaps}) {
+    Walk w(/*same_room=*/true, /*imu=*/true);
+    w.stand(2);
+    w.imu_drop = loss == Loss::ShortGaps ? 4 : 0;
+    for (int k = 0; k < 75; ++k) {  // 15 s
+      w.imu_sends = loss != Loss::Half || k % 2 == 0;
+      w.scan();
+    }
+    w.imu_sends = true;
+    w.imu_drop = 0;
+    w.stand(12);
+    const bool said = loss == Loss::Half;
+    SCOPED_TRACE(loss == Loss::None   ? "the IMU complete"
+                 : loss == Loss::Half ? "half the IMU lost"
+                                      : "short gaps");
+    EXPECT_EQ(w.messages->said("of the last 10 s missing"), said);
+    EXPECT_EQ(w.messages->said("this process short of CPU"), said);
+    EXPECT_EQ(w.messages->said("IMU: complete again"), said);
   }
 }
 

@@ -61,11 +61,13 @@ and nothing starts.
   `map`, with the floor of each point), `/strataslam/transitions` (one `strataslam_msgs/Transition` per transition
   the map records) and `/strataslam/markers` (every floor's path and the transitions, as markers). Every message
   carries the time of the data it was made from, also offline.
-- **What reaches the node.** Live, the node takes every message in a thread of its own and processes them in the
+- **What reaches the node.** Live, the node takes every message in a thread of its own (the IMU, the barometer and
+  the wheel odometry in another, so that they never wait behind a cloud or an image) and processes them in the
   order they came, so that a keyframe, a loop closure or a save that takes a second loses nothing. `/diagnostics`
   (`diagnostic_msgs/DiagnosticArray`, once a second, for `rqt_runtime_monitor` or a diagnostic aggregator) has, per
   sensor, the messages received, those the node dropped (the processing a whole queue behind: 100 scans, 60 camera
-  frames) and those that never reached it (gaps in the sensor's stamps: the driver or the transport lost them). A
+  frames) and those that never reached it (gaps in the sensor's stamps: the driver or the transport lost them, or
+  the node's own process was too short of CPU to read them in time). A
   loss is also said in the log, and the counts are in the summary of every save (ADR-0123). The node subscribes to a
   sensor reliably when every publisher of the topic is reliable (as `ros2 bag record` does), best effort otherwise;
   many scans missed with a best-effort publisher point at the network, not at the SLAM.

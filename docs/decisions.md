@@ -4352,3 +4352,36 @@ unchanged.
 
 **Tests.** `Scenario.AFloorReachedAcrossAnUnmeasuredTurnIsNotPlacedByIt` (moved from `known_critical_test.cpp`),
 `TransitionRecord.ItsHeadingIsKnownOnlyWhenASensorMeasuredTheTurn`.
+
+## ADR-0169 · Frames far apart are bridged at the IMU's pace; an IMU with gaps is said
+
+The re-audit's C13 (V2-01): the node short of CPU (a 3-4 % share of a core) dropped LiDAR scans, and frames reached
+the SLAM 5-20 s apart. The floor manager stepped once a frame, with the IMU's mean since the previous one, so a ride's
+push and brake averaged out: an elevator ride went unseen, its two floors merged, or was measured +5.4 m for +3.7 m.
+In the simulator (a building's elevator ride, LiDAR and IMU with scans lost in bursts) 20 of 42 hand-held runs and 23
+of 45 ground-robot runs with wheel odometry ended wrong. The IMU's own samples were lost too, before the SLAM: the
+node read them in the same thread as the clouds.
+
+**Decision.** When the last frame the manager took is more than 0.3 s old, it is first stepped every 0.1 s through
+the IMU in between, the odometry held where the last frame left it (`FloorSample::bridged`): what the odometry did
+meanwhile is not known, and the next frame brings it as before. The IMU's departure test takes no base motion from a
+bridged step (interpolated, the robot's motion across the gap hid its rest in the cabin). A step that ends a transition (or loses track) stops the bridge: the frontend restarted and the
+altitude was rebased there, the held pose is from before, and the frame is not fed (a ride end followed by the stale
+frame was a second ride). The IMU after it goes to the next frame. The node reads the IMU, the barometer and the
+wheel odometry in a thread of their own. When over 10 % of the IMU's last 10 s is missing in gaps over 0.1 s, a
+warning says that a floor change it measures may go unseen or be mismeasured, and that the driver, the transport or
+this process short of CPU lost them; "complete again" under 3 %.
+
+**Consequences.** The sweeps: hand-held 3 of 42 wrong (two false ramps of a rig without a barometer, as before, and
+one ride missed with 30 % of the IMU lost in 0.3 s bursts), ground robot 1 of 45 (the IMU lost 1.6 s of the ride's
+push: a push measured at half the brake is no ride). On the recorded data only Elevator-VIGS Office3 changes: a
+2.05 s gap of its LiDAR in the ride down is bridged, the ride measured as before (2e-5 m apart), and the map after it
+differs by a loop closure and a keyframe; its round trip ends 0.98 m off in height for 0.84 m. Shorter IMU gaps are
+not counted: that IMU (400 Hz) misses 10 % in gaps of 10-40 ms, which hide no push, and was warned of on all 16 runs. A run whose frames are never 0.3 s
+apart is unchanged. Not done: a ride measured through an IMU with gaps is not made an unobserved transition; only the
+warning says it may be wrong.
+
+**Tests.** `ElevatorRide.ARideBetweenScansFarApartIsMeasured`,
+`Scenario.AnElevatorRideBetweenFramesFarApartIsMeasured` (a camera and a ground robot's LiDAR, 11-13 s
+without frames across the ride), `FloorRevisit.AnImuWithGapsIsSaidToMissFloorChanges`,
+`Simulator.DroppedFramesNeverCome`.

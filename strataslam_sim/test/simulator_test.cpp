@@ -262,6 +262,29 @@ TEST(Simulator, AFrozenImuRepeatsTheSampleBeforeTheWindowNewlyStamped) {
   EXPECT_EQ(b.imu(after).accel, a.imu(after).accel);
 }
 
+// C13: frames a node short of CPU dropped never come, the camera's and the LiDAR's alike; the IMU
+// goes on.
+TEST(Simulator, DroppedFramesNeverCome) {
+  Fixture f;
+  SimConfig sc;
+  sc.lidar = true;
+  SimConfig dropped = sc;
+  dropped.frame_drops = {{3.0, 5.0}};
+  const Simulator a(f.b, f.t, sc), d(f.b, f.t, dropped);
+  const auto count = [](const Simulator& s, SensorEvent::Type type, double from, double to) {
+    size_t n = 0;
+    for (const auto& e : s.events())
+      if (e.type == type && s.time_of(e.stamp) >= from && s.time_of(e.stamp) < to) ++n;
+    return n;
+  };
+  for (const auto type : {SensorEvent::Type::Rgbd, SensorEvent::Type::Lidar}) {
+    EXPECT_GT(count(a, type, 3.0, 5.0), 0u);
+    EXPECT_EQ(count(d, type, 3.0, 5.0), 0u);
+    EXPECT_EQ(count(d, type, 6.0, 7.0), count(a, type, 6.0, 7.0));
+  }
+  EXPECT_EQ(count(d, SensorEvent::Type::Imu, 3.0, 5.0), count(a, SensorEvent::Type::Imu, 3.0, 5.0));
+}
+
 // G0-3 (ADR-0159): an IMU gone quiet sends nothing in its window, the other sensors untouched; a
 // held gyroscope bias adds to every sample; an IMU mounted off its TF measures the base's gravity
 // and turns in its own, turned frame.

@@ -37,16 +37,21 @@ Simulator::Simulator(std::shared_ptr<const Building> b, std::shared_ptr<const Tr
   add(Type::Odom, cfg_.external_odom, cfg_.odom_hz);
   add(Type::Rgbd, cfg_.camera, cfg_.camera_hz);
   add(Type::Lidar, cfg_.lidar, cfg_.lidar_hz);
-  if (!cfg_.imu_gaps.empty())
+  const auto drop = [&](Type type, double hz, const std::vector<std::pair<double, double>>& gaps) {
+    if (gaps.empty()) return;
     events_.erase(std::remove_if(events_.begin(), events_.end(),
                                  [&](const SensorEvent& e) {
-                                   if (e.type != Type::Imu) return false;
-                                   const double t = e.index / cfg_.imu_hz;
-                                   for (const auto& w : cfg_.imu_gaps)
+                                   if (e.type != type) return false;
+                                   const double t = e.index / hz;
+                                   for (const auto& w : gaps)
                                      if (t >= w.first && t < w.second) return true;
                                    return false;
                                  }),
                   events_.end());
+  };
+  drop(Type::Imu, cfg_.imu_hz, cfg_.imu_gaps);
+  drop(Type::Rgbd, cfg_.camera_hz, cfg_.frame_drops);
+  drop(Type::Lidar, cfg_.lidar_hz, cfg_.frame_drops);
   std::stable_sort(events_.begin(), events_.end(), [](const SensorEvent& a, const SensorEvent& b) {
     if (a.stamp != b.stamp) return a.stamp < b.stamp;
     return static_cast<int>(a.type) < static_cast<int>(b.type);

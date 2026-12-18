@@ -84,6 +84,11 @@
   `map` by the odometry as if the body had not turned (43 m and 90 deg off, published so, its heading declared known
   to 8.6 deg). The transition says its heading is unknown, the floor gets no `map -> floor_<k>` until the fusion or
   anchors place it, and the log says so (ADR-0168, re-audit C8, MULTI-18).
+- Frames far apart (a node short of CPU dropping scans) no longer average an elevator ride's push and brake away:
+  the floor manager is stepped through the IMU in between, 0.1 s at a time. A ride between scans 5-20 s apart went
+  unseen or was measured +5.4 m for +3.7 m. The node reads the IMU, the barometer and the wheel odometry in a thread
+  of their own, and a warning says when over 10 % of the IMU's last 10 s is missing in gaps over 0.1 s (ADR-0169,
+  re-audit C13, V2-01).
 - The README and `docs/user/mapping.md` said that no loop is ever closed between two floors. That holds for two
   floors the system tells apart; a floor change it misses (a slow ramp, a discarded ride, a height sensor silent
   during the ride) leaves two floors in one submap, and loops can join them (re-audit 2026-12-15). The
