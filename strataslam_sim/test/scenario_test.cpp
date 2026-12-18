@@ -986,6 +986,47 @@ TEST(Scenario, AnElevatorRideWithTheImuSilentIsNoSameFloor) {
     EXPECT_NE(f.find("no elevator transition recorded"), std::string::npos) << f;
 }
 
+// Re-audit C13, V2-01: with the node short of CPU the frames came 5-7 s apart (it dropped the
+// rest), and the floor manager, stepped once a frame with the IMU's mean since the last one, saw a
+// ride's push and brake averaged away: the ride went unseen (two floors drawn as one) or was
+// measured +5.4 m for +3.7. No frame from 2 s before S06's ride to 2 s after it, or from 3 s
+// before to 3 s after for a ground robot's LiDAR with its IMU and wheel odometry (the robot of
+// V2-01); the IMU goes on. The ride is measured: two floors, one elevator transition, its height.
+TEST(Scenario, AnElevatorRideBetweenFramesFarApartIsMeasured) {
+  for (const bool lidar_robot : {false, true}) {
+    auto spec = strataslam_sim::make_scenario("S06", 42);
+    if (lidar_robot) {
+      spec.sim.camera = false;
+      spec.sim.lidar = true;
+      spec.sim.external_odom = true;
+      spec.slam.sensors.camera.enabled = false;
+      spec.slam.sensors.lidar.enabled = true;
+      spec.slam.sensors.lidar.topic = "/lidar";
+      spec.slam.sensors.external_odometry.enabled = true;
+      spec.slam.sensors.external_odometry.topic = "/odom";
+      spec.slam.fusion.odometry_from = strataslam::OdometryFrom::Lidar;
+      spec.slam.robot.platform = strataslam::Platform::Ground;
+    }
+    double t0 = -1, t1 = -1;
+    for (const auto& s : spec.trajectory->samples())
+      if (s.true_floor < 0) {
+        if (t0 < 0) t0 = s.t;
+        t1 = s.t;
+      }
+    ASSERT_GT(t0, 0.0);
+    const double around = lidar_robot ? 3.0 : 2.0;
+    spec.sim.frame_drops = {{t0 - around, t1 + around}};
+    const auto r = strataslam_sim::run_scenario(spec);
+    SCOPED_TRACE(lidar_robot ? "LiDAR, IMU and wheels, ground robot" : "camera and IMU");
+    EXPECT_EQ(r.map.floors.size(), 2u);
+    ASSERT_EQ(r.transitions.size(), 1u);
+    EXPECT_EQ(r.transitions.front().type, strataslam::TransitionType::Elevator);
+    ASSERT_TRUE(r.transitions.front().delta_z);
+    EXPECT_NEAR(*r.transitions.front().delta_z, 3.0, 0.3);
+    for (const auto& f : r.failures) ADD_FAILURE() << f;
+  }
+}
+
 TEST(Scenario, APressureStepOrSpikeOnAFloorDrawsNoFloor) {
   for (const double width : {static_cast<double>(INFINITY), 0.05}) {
     auto spec = strataslam_sim::make_scenario("S05", 42);

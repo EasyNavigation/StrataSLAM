@@ -1190,7 +1190,7 @@ void FloorManager::drop_ride() {
 }
 
 bool FloorManager::base_still(const FloorSample& s) const {
-  if (!cfg_.ground_platform) return true;
+  if (!cfg_.ground_platform || s.bridged) return true;
   // m over the last 2 s: a robot creeping at 0.15 m/s, or the registration's jitter at rest. Out
   // of confined spaces only: in a cabin a degenerate registration slides while the robot stands.
   constexpr double kStillRunM = 0.3;

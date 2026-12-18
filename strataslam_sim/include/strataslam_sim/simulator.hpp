@@ -51,6 +51,10 @@ struct SimConfig {
   /// Windows of the trajectory, s, in which the IMU sends nothing: a driver gone quiet (re-audit
   /// G0-3, FUS-04).
   std::vector<std::pair<double, double>> imu_gaps;
+  /// Windows of the trajectory, s, whose camera frames and LiDAR scans never reach the system: a
+  /// node short of CPU dropped them, and the next frame comes seconds later (re-audit C13, V2-01).
+  /// Unlike a blackout, nothing comes.
+  std::vector<std::pair<double, double>> frame_drops;
   /// A gyroscope bias held all run (IMU frame, rad/s), on top of the drawn one (CIERRE-12).
   Eigen::Vector3d gyro_bias_extra = Eigen::Vector3d::Zero();
   /// The IMU really mounted turned from its TF by these roll, pitch and yaw (deg, about the base's

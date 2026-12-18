@@ -94,6 +94,9 @@ struct FloorSample {
   /// bound allows (the IMU's provisional vertical after a start that moved, ADR-0164). Added to the
   /// slopes that make a climb.
   double attitude_slope_error = 0.0;
+  /// A step between two frames far apart, at the IMU's pace (frames dropped, re-audit C13): its
+  /// odometry is the last frame's, held, not measured, and says nothing of whether the base stands.
+  bool bridged = false;
 };
 
 struct FloorEvent {

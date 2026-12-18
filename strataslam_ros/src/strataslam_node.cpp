@@ -770,6 +770,12 @@ class StrataslamNode : public rclcpp::Node {
   void start_ingest() {
     ingest_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive,
                                           /*automatically_add_to_executor_with_node=*/false);
+    // The small, frequent sensors (IMU, barometer, wheel odometry) in a group and a thread of their
+    // own: in the ingest thread they waited behind the deserialization of every cloud and image,
+    // and with the process short of CPU 10-23 % of the IMU never reached the node, an elevator ride
+    // went unseen or was measured +5.4 m for +3.7 (re-audit C13, V2-01).
+    small_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive,
+                                         /*automatically_add_to_executor_with_node=*/false);
     create_subscriptions();
     diagnostics_pub_ =
         create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", rclcpp::QoS(10));
@@ -781,13 +787,18 @@ class StrataslamNode : public rclcpp::Node {
     ingest_executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
     ingest_executor_->add_callback_group(ingest_group_, get_node_base_interface());
     ingest_thread_ = std::thread([this] { ingest_executor_->spin(); });
+    small_executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
+    small_executor_->add_callback_group(small_group_, get_node_base_interface());
+    small_thread_ = std::thread([this] { small_executor_->spin(); });
   }
 
   /// When the node stops: no more input; what was received and not processed yet is said.
   void stop_ingest() {
     if (!ingest_executor_) return;
     ingest_executor_->cancel();
+    if (small_executor_) small_executor_->cancel();
     if (ingest_thread_.joinable()) ingest_thread_.join();
+    if (small_thread_.joinable()) small_thread_.join();
     if (drain_timer_) drain_timer_->cancel();
     std::lock_guard<std::mutex> lock(ingest_mutex_);
     if (!ingest_queue_.empty())
@@ -882,8 +893,10 @@ class StrataslamNode : public rclcpp::Node {
       if (missed > 0)
         RCLCPP_WARN(get_logger(),
                     "%s: %lu message(s) never reached the node in the last second (gaps in the "
-                    "stamps; %lu since the start): the driver or the transport lost them; with a "
-                    "best-effort subscription, large messages can be lost on the way",
+                    "stamps; %lu since the start): the driver or the transport lost them, or this "
+                    "process was too short of CPU to read them in time (its own share of a core: "
+                    "see the node's CPU use); with a best-effort subscription, large messages can "
+                    "be lost on the way",
                     name, static_cast<unsigned long>(missed), static_cast<unsigned long>(s.missed));
       s.reported_dropped = s.dropped;
       s.reported_missed = s.missed;
@@ -923,8 +936,9 @@ class StrataslamNode : public rclcpp::Node {
     // kept by the node (ingest), not by DDS.
     const auto qos = rclcpp::SensorDataQoS().keep_last(50);
     const auto imu_qos = rclcpp::SensorDataQoS().keep_last(1000);
-    rclcpp::SubscriptionOptions opts;
+    rclcpp::SubscriptionOptions opts, small;
     opts.callback_group = ingest_group_;
+    small.callback_group = small_group_;
     const auto& s = cfg_.sensors;
     const auto add = [this](const std::string& topic, const rclcpp::QoS& q,
                             std::function<void(const rclcpp::QoS&)> make) {
@@ -983,7 +997,7 @@ class StrataslamNode : public rclcpp::Node {
             opts);
       });
     if (s.imu.enabled)
-      add(s.imu.topic, imu_qos, [this, opts, t = s.imu.topic](const rclcpp::QoS& q) {
+      add(s.imu.topic, imu_qos, [this, small, t = s.imu.topic](const rclcpp::QoS& q) {
         imu_sub_ = create_subscription<sm::Imu>(
             t, q,
             [this](sm::Imu::ConstSharedPtr m) {
@@ -992,10 +1006,10 @@ class StrataslamNode : public rclcpp::Node {
                 guard("imu", [&] { on_imu(*m); });
               });
             },
-            opts);
+            small);
       });
     if (s.barometer.enabled)
-      add(s.barometer.topic, imu_qos, [this, opts, t = s.barometer.topic](const rclcpp::QoS& q) {
+      add(s.barometer.topic, imu_qos, [this, small, t = s.barometer.topic](const rclcpp::QoS& q) {
         baro_sub_ = create_subscription<sm::FluidPressure>(
             t, q,
             [this](sm::FluidPressure::ConstSharedPtr m) {
@@ -1004,11 +1018,11 @@ class StrataslamNode : public rclcpp::Node {
                 guard("barometer", [&] { on_baro(*m); });
               });
             },
-            opts);
+            small);
       });
     if (s.barometer.enabled && !s.barometer.reference_topic.empty())
       add(s.barometer.reference_topic, imu_qos,
-          [this, opts, t = s.barometer.reference_topic](const rclcpp::QoS& q) {
+          [this, small, t = s.barometer.reference_topic](const rclcpp::QoS& q) {
             baro_ref_sub_ = create_subscription<sm::FluidPressure>(
                 t, q,
                 [this](sm::FluidPressure::ConstSharedPtr m) {
@@ -1017,11 +1031,11 @@ class StrataslamNode : public rclcpp::Node {
                     guard("barometer reference", [&] { on_baro_reference(*m); });
                   });
                 },
-                opts);
+                small);
           });
     if (s.external_odometry.enabled && !s.external_odometry.topic.empty())
       add(s.external_odometry.topic, imu_qos,
-          [this, opts, t = s.external_odometry.topic](const rclcpp::QoS& q) {
+          [this, small, t = s.external_odometry.topic](const rclcpp::QoS& q) {
             ext_odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
                 t, q,
                 [this](nav_msgs::msg::Odometry::ConstSharedPtr m) {
@@ -1030,7 +1044,7 @@ class StrataslamNode : public rclcpp::Node {
                     guard("external odometry", [&] { on_ext_odom(*m); });
                   });
                 },
-                opts);
+                small);
           });
     // Who publishes odom -> base is decided at the first pose; a robot's odometry that starts later
     // is seen here, by a transform from odom that the node did not send (audit ROB-11).
@@ -1046,7 +1060,7 @@ class StrataslamNode : public rclcpp::Node {
             ingest(Input::ExternalOdometryTf, 0,
                    [this, m] { guard("external odometry", [&] { on_ext_tf(*m); }); });
           },
-          opts);
+          small);
   }
 
   /// Once a second: every sensor topic subscribed reliable when all its publishers are, best effort
@@ -2822,6 +2836,9 @@ class StrataslamNode : public rclcpp::Node {
   rclcpp::CallbackGroup::SharedPtr ingest_group_;
   rclcpp::executors::SingleThreadedExecutor::SharedPtr ingest_executor_;
   std::thread ingest_thread_;
+  rclcpp::CallbackGroup::SharedPtr small_group_;  ///< IMU, barometer, wheel odometry (C13)
+  rclcpp::executors::SingleThreadedExecutor::SharedPtr small_executor_;
+  std::thread small_thread_;
   std::mutex ingest_mutex_;
   std::deque<std::pair<Input, std::function<void()>>> ingest_queue_;  ///< guarded by ingest_mutex_
   std::array<InputStats, kInputs> ingest_stats_{};                    ///< guarded by ingest_mutex_

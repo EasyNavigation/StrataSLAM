@@ -75,6 +75,12 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // clock, not the sensor's) when one last came. A silent IMU or barometer sees no floor change.
   bool imu_since_frame = false, baro_since_frame = false;
   bool imu_silent = false, baro_silent = false;
+  // The IMU's gaps of the last kGapWindow (stamp, seconds missing), its period followed from its
+  // stamps, and whether too much of it is missing now (watch_imu_gaps).
+  std::deque<std::pair<Timestamp, double>> imu_gaps;
+  double imu_period_s = 0.0;
+  Timestamp imu_watch_start = 0;
+  bool imu_gappy = false;
   double imu_sign = 1.0, imu_scale = 1.0;
   Timestamp imu_frame = 0, baro_frame = 0, watch_start = 0;
   // Refused inputs (ADR-0100), and the stamp of the previous sample or frame of each stream.
@@ -108,6 +114,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // them, and 10 min at most: in `mode: single|planar` it never does and the samples grew by 39 MB
   // an hour (audit ROB-09).
   std::deque<ImuSample> imu_since_update;
+  // The floor manager's last sample: frames far apart (scans the node dropped, a slow frontend)
+  // are bridged from it at the IMU's pace (bridge_to).
+  std::optional<FloorSample> last_floor_sample;
   // A LiDAR with a camera: the frames of the last half second, for each keyframe's image (its
   // keypoints, the colours of its scan, a planar scanner's depth: ADR-0068), the one nearest to it
   // in time (ADR-0081). The newest frame is not it: a camera's stamps may run ahead of the
@@ -1151,6 +1160,51 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     return cfg.robot.platform == Platform::Ground && !gravity.settled_turning();
   }
 
+  /// The floor manager steps once a frame, with the IMU's mean since the previous one. Frames far
+  /// apart average a ride's push and brake away: with the scans 5-7 s apart (the node short of CPU
+  /// dropped them) an elevator ride went unseen, or measured +5.4 m for +3.7 (re-audit C13, V2-01).
+  /// Past kBridgeAfter since the last sample, the manager is stepped first every kBridgeStep
+  /// through the IMU in between, the odometry held where the last frame left it: what it did in
+  /// between is not known, and the next frame brings it as it did without the steps.
+  static constexpr Timestamp kBridgeStep = 100'000'000, kBridgeAfter = 300'000'000;  // ns
+  /// Returns whether a step ended a transition (or lost tracking): the steps stop there, the IMU
+  /// after it left for the next frame.
+  bool bridge_to(const FloorSample& next) {
+    if (!last_floor_sample || imu_since_update.empty() || !cfg.sensors.imu.floor_changes)
+      return false;
+    const FloorSample prev = *last_floor_sample;
+    if (next.stamp - prev.stamp <= kBridgeAfter || next.stamp <= prev.stamp) return false;
+    const auto trusted = gravity.up();
+    const auto up = trusted ? trusted : gravity.up_provisional();
+    if (!up) return false;
+    const Eigen::Matrix3d R_bi = ext.T_base_imu.rotation().matrix();
+    for (Timestamp t = prev.stamp + kBridgeStep; t + kBridgeStep / 2 < next.stamp;
+         t += kBridgeStep) {
+      double sum = 0;
+      size_t n = 0;
+      while (!imu_since_update.empty() && imu_since_update.front().stamp <= t) {
+        sum += (R_bi * imu_since_update.front().accel).dot(*up) - kStandardGravity;
+        ++n;
+        imu_since_update.pop_front();
+      }
+      if (n == 0) continue;  // the IMU lost there too: nothing to step with
+      FloorSample b = prev;
+      b.stamp = t;
+      b.tracking_ok = prev.tracking_ok && next.tracking_ok;
+      b.baro_height = next.baro_height;
+      b.ground_z.reset();
+      b.bridged = true;
+      b.imu_vertical_accel = sum / static_cast<double>(n);
+      const FloorEvent ev = mgr.update(b);
+      on_floor_event(ev);
+      // A ride ended (the frontend restarted, the altitude rebased): the steps' held pose is from
+      // before it, so they stop there; the IMU after it is the next frame's.
+      if (ev.kind == FloorEvent::Kind::TransitionEnded || ev.kind == FloorEvent::Kind::TrackingLost)
+        return true;
+    }
+    return false;
+  }
+
   std::optional<double> take_vertical_accel() {
     if (!cfg.sensors.imu.floor_changes)
       imu_since_update.clear();  // the IMU gives the attitude only
@@ -2113,6 +2167,51 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   /// Per frame: which height sensors have sent since the last one, said in the log when one falls
   /// silent and when it comes back.
+  /// An IMU that measures floor changes, missing a tenth or more of the last 10 s in gaps (each
+  /// over 2.5 periods): a ride's push or brake may fall in one, and the ride go unseen or be
+  /// mismeasured. Said when it starts and when it ends. With the node short of CPU 10-23 % of the
+  /// IMU was lost before the node, rides went unseen or read +5.4 m for +3.7, and the log blamed
+  /// only the driver or the transport (re-audit C13, V2-01). Silence (2 s or more, no sample) is
+  /// watch_height_sensors's.
+  void watch_imu_gaps(Timestamp stamp, Timestamp prev) {
+    if (!cfg.multifloor.enabled || !cfg.sensors.imu.floor_changes) return;
+    constexpr Timestamp kGapWindow = 10'000'000'000;
+    constexpr double kGappy = 0.10, kComplete = 0.03;
+    constexpr double kSilenceS = 2.0;  // a silence is watch_height_sensors's, said apart
+    // Shorter gaps hide no ride's push (a second or more): a recorded IMU at 400 Hz missed 10 % in
+    // gaps of 10-40 ms, and was warned of on all 16 Elevator-VIGS runs for nothing.
+    constexpr double kShortGapS = 0.1;
+    if (imu_watch_start == 0) imu_watch_start = stamp;
+    if (prev != 0 && stamp > prev) {
+      const double dt = (stamp - prev) * 1e-9;
+      if (imu_period_s > 0.0 && dt > 2.5 * imu_period_s) {
+        if (dt > kShortGapS && dt < kSilenceS) imu_gaps.push_back({stamp, dt - imu_period_s});
+      } else {
+        imu_period_s = imu_period_s > 0.0 ? imu_period_s + 0.05 * (dt - imu_period_s) : dt;
+      }
+    }
+    while (!imu_gaps.empty() && imu_gaps.front().first < stamp - kGapWindow) imu_gaps.pop_front();
+    if (stamp - imu_watch_start < kGapWindow) return;
+    double missing = 0.0, longest = 0.0;
+    for (const auto& g : imu_gaps) {
+      missing += g.second;
+      longest = std::max(longest, g.second);
+    }
+    const double share = missing / (kGapWindow * 1e-9);
+    if (!imu_gappy && share >= kGappy) {
+      imu_gappy = true;
+      log->log(
+          LogLevel::Warn,
+          strprintf("IMU: %.0f %% of the last 10 s missing (gaps up to %.2f s): a floor change "
+                    "it measures may go unseen or be mismeasured until it is complete again. "
+                    "The driver, the transport, or this process short of CPU lost them",
+                    100.0 * share, longest));
+    } else if (imu_gappy && share < kComplete) {
+      imu_gappy = false;
+      log->log(LogLevel::Info, "IMU: complete again");
+    }
+  }
+
   void watch_height_sensors(Timestamp stamp) {
     constexpr Timestamp kSilence = 2'000'000'000;
     if (watch_start == 0) watch_start = stamp;
@@ -2962,16 +3061,23 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       fs.up_axis = Eigen::Vector3d(r.T_odom_base.rotation().matrix().col(2));
     }
     fs.baro_height = fresh_baro(stamp);
-    fs.imu_vertical_accel = take_vertical_accel();
     // The attitude bounded by a provisional vertical (a start that moved, ADR-0164): the odometry's
     // slope may carry that vertical's error.
     if (!gravity.up() && gravity.up_provisional() && provisional_bounds())
       fs.attitude_slope_error = std::tan(GravityTracker::kProvisionalTiltDeg * M_PI / 180.0);
+    if (bridge_to(fs)) {
+      // The frame's pose is from before what the steps decided (a ride ended, the frontend
+      // restarted): fed now it would be a jump. The next frame goes on, not bridged from here.
+      last_floor_sample.reset();
+      return;
+    }
+    fs.imu_vertical_accel = take_vertical_accel();
     // The floor the last scan saw under a hand-held rig (detect_lift): it tells the device's height
     // from the floor's.
     if (r.valid && !r.confined && !lift_hist.empty() &&
         stamp - lift_hist.back().stamp < 200'000'000)
       fs.ground_z = lift_hist.back().ground;
+    last_floor_sample = fs;
     on_floor_event(mgr.update(fs));
   }
 
@@ -3018,11 +3124,13 @@ void SlamSystem::add_imu(const ImuSample& given) {
   const ImuSample& raw = on_common_clock(given, s.cfg.sensors.imu.time_offset, moved);
   if (!s.cfg.sensors.imu.enabled) return;
   // One NaN sample used to leave the mounting and the pose NaN for good (ADR-0100).
+  const Timestamp before = s.prev_imu.value_or(0);
   if (!Impl::advances(s.prev_imu, raw.stamp))
     return s.refuse(s.rejected.imu_stamp, "IMU: sample not after the previous one, dropped");
   if (!valid_imu(raw))
     return s.refuse(s.rejected.imu_invalid, "IMU: sample not finite or out of range, dropped");
   s.imu_arrived = true;
+  s.watch_imu_gaps(raw.stamp, before);
   // The accelerometer's calibration, in its own frame, before anything reads it (the mounting,
   // the gravity, the vertical acceleration): ADR-0072.
   s.imu_since_frame = true;

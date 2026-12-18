@@ -85,7 +85,8 @@ struct Ride {
   std::map<Timestamp, gtsam::Pose3> truth;  ///< the base at every scan
 
   bool baro = true;
-  double imu_scale = 1.0;  ///< the accelerometer's scale error on the cabin's acceleration
+  bool scans_lost = false;  ///< the IMU and the barometer come, the scans not (a node short of CPU)
+  double imu_scale = 1.0;   ///< the accelerometer's scale error on the cabin's acceleration
   std::function<void()> after_scan;  ///< called after every scan (a save during the run, say)
 
   /// `threads`: the pipeline's (0: automatic); 1 makes two runs of the same ride bit-identical.
@@ -134,7 +135,7 @@ struct Ride {
     if (!doors_closed)
       for (const auto& p : halls)
         if (std::abs(p.z() - floor_z) < 3.2) see(p);  // a hall's slab hides the other one
-    slam->add_lidar(s);
+    if (!scans_lost) slam->add_lidar(s);
     t += 0.2;
     if (after_scan) after_scan();
   }
@@ -265,6 +266,29 @@ TEST(ElevatorRide, AGroundRobotsRideIsMeasuredInOneFrameAndItsFloorIsNotRaisedBy
       EXPECT_NEAR(1.0 / std::sqrt(e.information[15]), 1.0, 1e-6);
     }
   EXPECT_TRUE(bridged);
+}
+
+// The node short of CPU dropped the scans of a whole ride (re-audit C13: scans 5-20 s apart): the
+// floor manager, stepped once a frame with the IMU's mean since the last one, saw the push and the
+// brake average out, and the ride went unseen. Stepped through the IMU in between, it measures it.
+TEST(ElevatorRide, ARideBetweenScansFarApartIsMeasured) {
+  Ride r(/*with_baro=*/false);
+  r.stand(2);
+  r.turn_round();
+  r.drive_to(kCabinX);
+  r.scans_lost = true;  // from the doors closing to their opening: 11 s without a scan
+  r.ride(kStorey, /*rise=*/false);
+  r.scans_lost = false;
+  r.stand(2);
+  r.drive_to(1.5, 0.2);
+  r.stand(3);
+
+  const auto& tr = r.slam->transitions();
+  ASSERT_EQ(tr.size(), 1u);
+  EXPECT_EQ(tr[0].type, TransitionType::Elevator);
+  ASSERT_TRUE(tr[0].delta_z.has_value());
+  EXPECT_NEAR(*tr[0].delta_z, kStorey, 0.15);
+  EXPECT_EQ(r.slam->current_floor(), 1);
 }
 
 // The IMU suspects a ride the LiDAR does not see (a hand-held rig walking a building did 14 times
