@@ -493,11 +493,12 @@ TEST(GravityTracker, ATurnHeldLongerThanItsTimeConstantDoesNotLeanItOnceTakenOut
   EXPECT_LT(std::acos(std::clamp(given.up()->dot(dR * up_true), -1.0, 1.0)) * 180.0 / M_PI, 0.3);
 }
 
-// A corner walked: 1.5 s of turning, too short to be taken out (the estimate's noise cost more than
-// it gave on hand-held recordings): up is exactly as without the turn known, even with a wrong
-// estimate. Not aligned yet, the accelerometer is held back meanwhile, its low-pass taking none of
-// the turn: nothing of it is left.
-TEST(GravityTracker, AShortTurnIsNotTakenOut) {
+// A corner driven: 1.5 s of turning, too short to be taken out (the estimate's noise cost more than
+// it gave), but the accelerometer is held back meanwhile, its low-pass taking none of the turn:
+// nothing of it is left, whatever the estimate's size and direction, and whether the IMU's heading
+// is known or not. Leaning with it as before, a car's starts and stops of 2-3 s at 3 m/s^2 tilted
+// up by up to 6 deg, and the LiDAR with it (ADR-0166). Unknown, up leans as before.
+TEST(GravityTracker, AShortTurnHoldsTheAccelerometerBack) {
   const double hz = 250.0, w = 1.0;
   const Vector3d gyro(0, 0, w), v(1.4, 0, 0);
   const Vector3d g_up(0, 0, kStandardGravity);
@@ -522,10 +523,128 @@ TEST(GravityTracker, AShortTurnIsNotTakenOut) {
     return std::acos(std::clamp(g.up()->z(), -1.0, 1.0)) * 180.0 / M_PI;
   };
   for (auto* g : all) ASSERT_TRUE(g->up());
-  EXPECT_LT(lean(plain), 1.5);  // 0.9 deg left by the turn, fading with the time constant
-  EXPECT_NEAR(lean(exact), lean(plain), 1e-9);
-  EXPECT_NEAR(lean(wrong), lean(plain), 1e-9);
-  EXPECT_LT(lean(held), 0.1);
+  EXPECT_GT(lean(plain), 0.5);  // 0.9 deg left by the turn, fading with the time constant
+  EXPECT_LT(lean(plain), 1.5);
+  for (const auto* g : {&exact, &wrong, &held}) EXPECT_LT(lean(*g), 0.1);
+}
+
+// A car's acceleration and braking as the odometry gives them: its velocity's change over the last
+// second, late by half of it. The specific force the tracker took before the hold started, kept
+// through it, pulled up when the hold ended: a car that stopped leaned 1.8 deg at rest on CARLA's
+// Town05, its IMU perfect (ADR-0166).
+TEST(GravityTracker, ACarThatStopsDoesNotLeanByWhatItTookBeforeTheOdometrySawIt) {
+  const double hz = 250.0;
+  const Vector3d g_up(0, 0, kStandardGravity);
+  GravityTracker g;
+  Timestamp t = 1'000'000'000;
+  const Timestamp lag = 500'000'000;
+  std::vector<std::pair<Timestamp, Vector3d>> told;  // the true acceleration, told late
+  double worst = 0;
+  const auto lean = [&] { return std::acos(std::clamp(g.up()->z(), -1.0, 1.0)) * 180.0 / M_PI; };
+  const auto run = [&](double seconds, const Vector3d& a) {
+    for (int i = 0; i < seconds * hz; ++i, t += static_cast<Timestamp>(1e9 / hz)) {
+      told.emplace_back(t, a);
+      if (i % 25 == 0) {
+        Vector3d late = Vector3d::Zero();
+        for (const auto& [s, v] : told)
+          if (s <= t - lag) late = v;
+        g.set_turn_acceleration(t, late);
+      }
+      g.add(t, g_up + a, Vector3d::Zero());
+      if (g.up()) worst = std::max(worst, lean());
+    }
+  };
+  run(2.0, Vector3d::Zero());
+  for (int lap = 0; lap < 3; ++lap) {
+    run(2.0, Vector3d(3.0, 0, 0));   // away
+    run(3.0, Vector3d::Zero());      // on at a steady speed
+    run(2.0, Vector3d(-3.0, 0, 0));  // braking
+    run(3.0, Vector3d::Zero());      // stopped
+  }
+  ASSERT_TRUE(g.up());
+  EXPECT_LT(lean(), 0.1);
+  EXPECT_LT(worst, 0.3);
+}
+
+// A car speeding up and slowing down gently, under kTurnAccel: nothing held it back, and up leaned
+// toward each acceleration with the time constant. While the odometry says the base accelerates,
+// samples that lean from up are not taken (ADR-0166).
+TEST(GravityTracker, AGentleAccelerationTheOdometrySeesDoesNotLeanIt) {
+  const double hz = 250.0;
+  const Vector3d g_up(0, 0, kStandardGravity);
+  GravityTracker g;
+  Timestamp t = 1'000'000'000;
+  const Timestamp lag = 500'000'000;
+  std::vector<std::pair<Timestamp, Vector3d>> told;
+  double worst = 0;
+  const auto lean = [&] { return std::acos(std::clamp(g.up()->z(), -1.0, 1.0)) * 180.0 / M_PI; };
+  const auto run = [&](double seconds, const Vector3d& a) {
+    for (int i = 0; i < seconds * hz; ++i, t += static_cast<Timestamp>(1e9 / hz)) {
+      told.emplace_back(t, a);
+      if (i % 25 == 0) {
+        Vector3d late = Vector3d::Zero();
+        for (const auto& [s, v] : told)
+          if (s <= t - lag) late = v;
+        g.set_turn_acceleration(t, late);
+      }
+      g.add(t, g_up + a, Vector3d::Zero());
+      if (g.up()) worst = std::max(worst, lean());
+    }
+  };
+  run(2.0, Vector3d::Zero());
+  for (int lap = 0; lap < 3; ++lap) {
+    run(6.0, Vector3d(0.25, 0, 0));
+    run(4.0, Vector3d::Zero());
+    run(6.0, Vector3d(-0.25, 0, 0));
+    run(4.0, Vector3d::Zero());
+  }
+  ASSERT_TRUE(g.up());
+  EXPECT_LT(worst, 0.2);
+}
+
+// A turn held back, the gyroscope off by its scale and axes (CARLA's leaned up 1 deg in a 3 s
+// turn), then a stop: once the odometry has been quiet for a second, up follows the accelerometer
+// within kQuietTauS, and the lean is gone before the car drives on. At the loop's time constant
+// most of it was left (ADR-0166).
+TEST(GravityTracker, WhatAHeldTurnLeftIsGoneAtTheNextStop) {
+  const double hz = 250.0;
+  const Vector3d g_up(0, 0, kStandardGravity), side(0, 2.0, 0);
+  GravityTracker g;
+  Timestamp t = 1'000'000'000;
+  const auto run = [&](double seconds, const Vector3d& a, const Vector3d& gyro_error) {
+    for (int i = 0; i < seconds * hz; ++i, t += static_cast<Timestamp>(1e9 / hz)) {
+      if (i % 25 == 0) g.set_turn_acceleration(t, a, /*aligned=*/false);
+      g.add(t, g_up + a, gyro_error);
+    }
+  };
+  const auto lean = [&] { return std::acos(std::clamp(g.up()->z(), -1.0, 1.0)) * 180.0 / M_PI; };
+  run(2.0, Vector3d::Zero(), Vector3d::Zero());
+  run(3.0, side, Vector3d(0.006, 0, 0));  // held back: the gyroscope alone, 1 deg off
+  ASSERT_TRUE(g.up());
+  EXPECT_GT(lean(), 0.8);
+  run(5.0, Vector3d::Zero(), Vector3d::Zero());  // stopped
+  EXPECT_LT(lean(), 0.3);
+}
+
+// A ground robot whose IMU vibrates (a Summit XL's: 0.06 m/s^2/sqrt(Hz)) and whose odometry's
+// acceleration is never quite quiet: its specific force leaves the tenth-of-a-second low-pass by
+// more than kQuietAccel all the time. Held back on that, up was the gyroscope's alone, and a bias
+// that came after the start tilted it (Summit E2: a false ramp of 1.25 m). The gate's threshold
+// is over the force's own noise (ADR-0166).
+TEST(GravityTracker, AVibratingImuIsNotHeldBackByItsOwnNoise) {
+  const double hz = 200.0;
+  const Vector3d g_up(0, 0, kStandardGravity);
+  std::mt19937 rng(7);
+  std::normal_distribution<double> vib(0.0, 0.06 * std::sqrt(hz)), odo(0.0, 0.12);
+  GravityTracker g;
+  Timestamp t = 1'000'000'000;
+  for (int i = 0; i < 120 * hz; ++i, t += static_cast<Timestamp>(1e9 / hz)) {
+    if (i % 20 == 0) g.set_turn_acceleration(t, Vector3d(odo(rng), odo(rng), 0));
+    const Vector3d gyro = i < 2 * hz ? Vector3d::Zero() : Vector3d(0.005, 0, 0);  // a bias after
+    g.add(t, g_up + Vector3d(vib(rng), vib(rng), vib(rng)), gyro);
+  }
+  ASSERT_TRUE(g.up());
+  EXPECT_LT(std::acos(std::clamp(g.up()->z(), -1.0, 1.0)) * 180.0 / M_PI, 1.0);
 }
 
 // A ground robot's IMU whose heading on the base is not known yet (its samples may be turned about
@@ -619,6 +738,64 @@ ImuMount::Estimate learn_tilting(double scale) {
 TEST(ImuMount, ASensorThatTiltsKeepsItsScale) {
   EXPECT_NEAR(learn_tilting(1.0).accel_scale, 1.0, 1e-3);
   EXPECT_NEAR(learn_tilting(1.05).accel_scale, 1 / 1.05, 1e-3);
+}
+
+namespace {
+
+/// A car turning at 0.3 rad/s while it speeds up and brakes at 3 m/s^2 for 3 s at a time, between
+/// 10 and 1 m/s; its IMU on its axes reporting the specific force times `scale`; the odometry
+/// reports its rotation every 0.1 s and its own acceleration over every second.
+ImuMount::Estimate learn_stop_and_go(double scale) {
+  ImuMount mount(gtsam::Rot3{});
+  const double hz = 200.0, w = 0.3;
+  const auto accel = [](double t) {
+    return std::fmod(t, 12.0) < 3.0   ? 3.0
+           : std::fmod(t, 12.0) < 6.0 ? 0.0
+           : std::fmod(t, 12.0) < 9.0 ? -3.0
+                                      : 0.0;
+  };
+  double v = 1.0;
+  Timestamp last_odom = 0, win_start = 0;
+  Vector3d win_sum = Vector3d::Zero();
+  int win_n = 0;
+  for (int i = 0; i <= 60 * hz; ++i) {
+    const double t = i / hz;
+    const Timestamp stamp = 1'000'000'000LL + static_cast<Timestamp>(t * 1e9);
+    const Vector3d a(accel(t), w * v, 0);  // its change of speed and its turn's w x v
+    v += accel(t) / hz;
+    ImuSample s;
+    s.stamp = stamp;
+    s.gyro = Vector3d(0, 0, w);
+    s.accel = scale * (a + Vector3d(0, 0, kStandardGravity));
+    mount.add_imu(s);
+    win_sum += a;
+    ++win_n;
+    if (i % 20 == 0) {
+      if (last_odom)
+        mount.add_base_rotation(last_odom, stamp, Vector3d(0, 0, w * 0.1), Vector3d::UnitZ());
+      last_odom = stamp;
+    }
+    if (i % 200 == 0) {
+      if (win_start) mount.add_base_motion(win_start, stamp, win_sum / win_n, Vector3d::UnitZ());
+      win_start = stamp;
+      win_sum.setZero();
+      win_n = 0;
+    }
+  }
+  const auto e = mount.estimate();
+  EXPECT_TRUE(e.has_value());
+  return e.value_or(ImuMount::Estimate{});
+}
+
+}  // namespace
+
+// A car's own accelerations last seconds, longer than the windows whose mean force measured
+// gravity: with them the force's size is over gravity's, and a perfect IMU in a car speeding up
+// and braking in town had its scale "learned", 0.961 (CARLA's Town05). Against the base's own
+// acceleration by the odometry it is gravity again (ADR-0166).
+TEST(ImuMount, ACarSpeedingUpAndBrakingKeepsItsScale) {
+  EXPECT_NEAR(learn_stop_and_go(1.0).accel_scale, 1.0, 5e-3);
+  EXPECT_NEAR(learn_stop_and_go(1.05).accel_scale, 1 / 1.05, 5e-3);
 }
 
 // ---------------- the whole system: LiDAR odometry and an IMU turned half around ----------------

@@ -25,6 +25,12 @@
 
 namespace strataslam {
 
+bool gravity_prior_allowed(Platform platform, const std::optional<Eigen::Vector3d>& base_accel,
+                           double sigma_rad) {
+  return platform != Platform::Ground || !base_accel ||
+         base_accel->norm() <= sigma_rad * kStandardGravity;
+}
+
 bool lidar_loop_accepted(const TrackingQuality& quality, double mean_error,
                          const SystemTuning& tuning,
                          const std::function<std::optional<double>()>& reference_error) {
@@ -88,9 +94,14 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // sum of w x v dt, sum of up dt.
   std::optional<Eigen::Vector3d> win_v0, last_v;
   std::deque<Eigen::Vector3d> recent_v;  // the last per-frame velocities: their mean is last_v
-  // The base's rate and velocity of the last frames for the gravity tracker (track_turn), and the
-  // stamp of the frame before (0 after a loss or a restart).
-  std::deque<std::pair<Eigen::Vector3d, Eigen::Vector3d>> vel_recent;
+  // The base's rate and velocity by the odometry, frame by frame over its last second, for the
+  // gravity tracker and the IMU's rest (track_motion), and the stamp of the frame before (0 after a
+  // loss or a restart).
+  struct BaseVelocity {
+    Timestamp stamp;
+    Eigen::Vector3d w, v;
+  };
+  std::deque<BaseVelocity> vel_recent;
   Timestamp vel_stamp = 0;
   Eigen::Vector3d win_w_x_v = Eigen::Vector3d::Zero(), win_up = Eigen::Vector3d::Zero();
   // The IMU since the floor manager last took it (take_vertical_accel). Kept only where it takes
@@ -752,34 +763,86 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     for (const auto& m : recent) use_imu(m);
   }
 
-  /// A ground robot's turn, w x v of its mean rate and velocity over the last five frames by the
-  /// odometry (base frame), to the gravity tracker: a sustained one is taken out of the specific
-  /// force (ADR-0089). Means of the same frames: the gyroscope's rate of the moment, times a
-  /// velocity that lags it, was noise. Taken out only while the IMU's mounting can be trusted for
-  /// it, once its heading on the base has been learned (a TF turned half around reads the turn's
-  /// acceleration the other way, and taking it out would double it); until then a fast turn only
-  /// holds the accelerometer back (on the synthetic car, 9 s of turning before the heading was
-  /// learned left a 2 deg lean, a minute to fade). Not for a hand-held or flying sensor: on
-  /// hand-held rigs every way of taking its turns out or holding the accelerometer back moved the
-  /// results both ways and opened a false level, with no gain in all.
-  void track_turn(const FrontendResult& r, Timestamp stamp) {
-    if (cfg.robot.platform != Platform::Ground) return;
+  /// The base's velocity and rate by the odometry, kept over its last second (base_acceleration).
+  /// A ground robot's own acceleration goes to the gravity tracker: w x v of its mean rate and
+  /// velocity over the last five frames, and the change of its speed (velocity_change); a
+  /// sustained turn is taken out of the specific force (ADR-0089), and while the base accelerates
+  /// the accelerometer is held back (ADR-0166). Means of the same frames: the gyroscope's rate of
+  /// the moment, times a velocity that lags it, was noise.
+  /// Taken out only while the IMU's mounting can be trusted for it, once its heading on the base
+  /// has been learned (a TF turned half around reads the turn's acceleration the other way, and
+  /// taking it out would double it); until then a fast turn only holds the accelerometer back (on
+  /// the synthetic car, 9 s of turning before the heading was learned left a 2 deg lean, a minute
+  /// to fade). Not for a hand-held or flying sensor: on hand-held rigs every way of taking its
+  /// turns out or holding the accelerometer back moved the results both ways and opened a false
+  /// level, with no gain in all.
+  void track_motion(const FrontendResult& r, Timestamp stamp) {
     const double dt = (stamp - vel_stamp) * 1e-9;
     if (vel_stamp == 0 || dt <= 1e-3 || dt > 0.5) {
       vel_recent.clear();
     } else {
       vel_recent.push_back(
-          {gtsam::Rot3::Logmap(r.delta.rotation()) / dt, r.delta.translation() / dt});
-      if (vel_recent.size() > 5) vel_recent.pop_front();
-      Eigen::Vector3d w = Eigen::Vector3d::Zero(), v = Eigen::Vector3d::Zero();
-      for (const auto& [wi, vi] : vel_recent) {
-        w += wi;
-        v += vi;
+          {stamp, gtsam::Rot3::Logmap(r.delta.rotation()) / dt, r.delta.translation() / dt});
+      constexpr Timestamp kKeep = 1'000'000'000;  // ns
+      while (vel_recent.size() > 2 && stamp - vel_recent.front().stamp > kKeep)
+        vel_recent.pop_front();
+      if (cfg.robot.platform == Platform::Ground) {
+        Eigen::Vector3d w = Eigen::Vector3d::Zero(), v = Eigen::Vector3d::Zero();
+        const size_t n = std::min<size_t>(5, vel_recent.size());
+        for (auto it = vel_recent.end() - static_cast<std::ptrdiff_t>(n); it != vel_recent.end();
+             ++it) {
+          w += it->w;
+          v += it->v;
+        }
+        Eigen::Vector3d a = (w / n).cross(v / n);
+        if (const auto dv = velocity_change()) a += *dv;
+        gravity.set_turn_acceleration(stamp, a, imu_trusted && imu_learned);
       }
-      const double n = static_cast<double>(vel_recent.size());
-      gravity.set_turn_acceleration(stamp, (w / n).cross(v / n), imu_trusted && imu_learned);
     }
     vel_stamp = stamp;
+  }
+
+  /// The change of the base's velocity by the odometry (base frame, m/s^2), over its last second
+  /// of frames: the mean of the newer half against the older's. None with fewer than six frames or
+  /// after a loss.
+  std::optional<Eigen::Vector3d> velocity_change() const {
+    if (vel_recent.size() < 6) return std::nullopt;
+    const size_t h = vel_recent.size() / 2;
+    Eigen::Vector3d v_old = Eigen::Vector3d::Zero(), v_new = Eigen::Vector3d::Zero();
+    double t_old = 0, t_new = 0;
+    const Timestamp t0 = vel_recent.front().stamp;
+    for (size_t i = 0; i < h; ++i) {
+      const auto& o = vel_recent[i];
+      const auto& n = vel_recent[vel_recent.size() - h + i];
+      v_old += o.v;
+      v_new += n.v;
+      t_old += (o.stamp - t0) * 1e-9;
+      t_new += (n.stamp - t0) * 1e-9;
+    }
+    const double span = (t_new - t_old) / static_cast<double>(h);
+    if (span < 0.2) return std::nullopt;
+    return Eigen::Vector3d((v_new - v_old) / static_cast<double>(h) / span);
+  }
+
+  /// The base's own acceleration by the odometry (base frame, m/s^2, gravity excluded): the change
+  /// of its velocity plus w x v of its mean rate and velocity over the same second.
+  std::optional<Eigen::Vector3d> base_acceleration() const {
+    const auto dv = velocity_change();
+    if (!dv) return std::nullopt;
+    Eigen::Vector3d w = Eigen::Vector3d::Zero(), v = Eigen::Vector3d::Zero();
+    for (const auto& b : vel_recent) {
+      w += b.w;
+      v += b.v;
+    }
+    const double n = static_cast<double>(vel_recent.size());
+    return Eigen::Vector3d(*dv + (w / n).cross(v / n));
+  }
+
+  /// gravity_prior_allowed by the odometry's acceleration of the base. A hand-held rig's priors are
+  /// not held back: on Elevator-VIGS that dropped the priors that kept two runs level (Office3
+  /// 0.84 -> 1.36 m, Station2 0.25 -> 0.47 m; ADR-0166).
+  bool base_still_for(double sigma_rad) const {
+    return gravity_prior_allowed(cfg.robot.platform, base_acceleration(), sigma_rad);
   }
 
   /// The odometry turned the base between the last valid pose and this one: summed over about a
@@ -950,6 +1013,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   std::optional<Eigen::Vector3d> quasi_static_up() const {
     if (imu_buf.size() < 40) return std::nullopt;
+    // The IMU alone cannot tell rest from a horizontal acceleration, which barely changes the
+    // specific force's size (1.7 m/s^2: 0.15 of 9.8): a car speeding up in a straight line passed
+    // for at rest, its prior 10 deg off (ADR-0166). The odometry's acceleration within the prior's
+    // sigma.
+    if (!base_still_for(tuning.backend.gravity_sigma)) return std::nullopt;
     std::vector<ImuSample> w(imu_buf.end() - 40, imu_buf.end());
     const auto g = estimate_gravity_from_imu(w, 0.03, 0.15);
     if (!g) return std::nullopt;
@@ -1342,7 +1410,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // cabin accelerates), nor on a ground robot whose IMU heading is not learned yet.
     if (!in.up_body && imu_now && imu_trusted && accel_bias && !mgr.in_unobserved_transition() &&
         (cfg.robot.platform != Platform::Ground || imu_learned))
-      if (const auto up = mean_up(2'000'000'000)) {
+      // Not while the base accelerates by more than the prior allows: the mean leans with it.
+      if (const auto up = mean_up(2'000'000'000);
+          up && base_still_for(tuning.moving_gravity_sigma)) {
         in.up_body = (up->normalized() - moving_tilt.offset()).normalized();  // learn_moving_offset
         in.up_sigma = tuning.moving_gravity_sigma;
       }
@@ -3039,7 +3109,7 @@ void SlamSystem::add_rgbd(const RgbdFrame& given) {
   s.last_pose_stamp = f.stamp;
   if (r.quality.state == TrackingState::Good) s.last_good = {f.stamp, r.T_odom_base};
   s.learn_imu_mounting(r, f.stamp);
-  s.track_turn(r, f.stamp);
+  s.track_motion(r, f.stamp);
   s.feed_manager(r, f.stamp);
   if (r.is_keyframe) {
     const VisualKeyframeData& kd = s.visual_fe->last_keyframe();
@@ -3161,7 +3231,7 @@ void SlamSystem::add_lidar(const LidarScan& given) {
   }
   if (r.quality.state == TrackingState::Good) s.last_good = {scan.stamp, r.T_odom_base};
   s.learn_imu_mounting(r, scan.stamp);
-  s.track_turn(r, scan.stamp);
+  s.track_motion(r, scan.stamp);
   s.feed_manager(r, scan.stamp);
   // A floor change starting while the chain is anchored: the keyframe not added is (ADR-0135).
   if (s.mgr.state() != FloorState::OnFloor || s.pending.active) s.add_skipped();

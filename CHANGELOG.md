@@ -68,6 +68,11 @@
   the same, and an elevator ride with the IMU silent drew one floor for two, with 38 loops between them. Its floor is
   unknown, a floor of its own, and the log says so. A height sensor silent at any time of the loss, not only at its
   start or end, leaves the change unobservable (ADR-0165, re-audit C4, MULTI-05, FUS-04).
+- A ground robot's own accelerations no longer lean its gravity or scale its accelerometer: a car driven in CARLA with
+  its IMU drew maps that climbed (Town05 400 m, ATE 112 m; now 1.46 m) and learned a perfect accelerometer 4 % off.
+  The gravity tracker is held back while the odometry shows the base speeding up or braking, and catches up quickly
+  once it is quiet; the scale is measured against gravity plus the base's acceleration; and the gravity priors wait
+  until the base is not accelerating. Hand-held and aerial runs are unchanged (ADR-0166).
 - The README and `docs/user/mapping.md` said that no loop is ever closed between two floors. That holds for two
   floors the system tells apart; a floor change it misses (a slow ramp, a discarded ride, a height sensor silent
   during the ride) leaves two floors in one submap, and loops can join them (re-audit 2026-12-15). The

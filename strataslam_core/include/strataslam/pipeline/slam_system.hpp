@@ -90,6 +90,12 @@ bool lidar_loop_accepted(const TrackingQuality& quality, double mean_error,
                          const SystemTuning& tuning,
                          const std::function<std::optional<double>()>& reference_error);
 
+/// A gravity prior of `sigma_rad` may be taken now: the base's own acceleration by the odometry
+/// (`base_accel`, m/s^2; none: not known) leans the IMU's specific force by less than the prior
+/// allows (a / g). A ground robot's only: a hand-held rig's odometry carries its gait (ADR-0166).
+bool gravity_prior_allowed(Platform platform, const std::optional<Eigen::Vector3d>& base_accel,
+                           double sigma_rad);
+
 struct KeyframeInfo {
   KeyframeId id = 0;
   Timestamp stamp = 0;
