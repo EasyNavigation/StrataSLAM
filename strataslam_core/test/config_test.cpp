@@ -792,7 +792,7 @@ Config unusual_config() {
   s.imu.accel_bias_auto = false;
   s.imu.noise = {1e-3, 2e-4, 0.1, 3e-6};
   s.imu.time_offset = 0.002;
-  s.barometer = {true, "/baro", "/baro_ref", 290.5, 3.0, 0.4};
+  s.barometer = {true, "/baro", "/baro_ref", 290.5, 3.0, 7.5, 0.8, 1.5, 0.4};
   s.external_odometry = {true, "/odom", "", OdometryPrior::True, -1.0};
   c.fusion.odometry_from = OdometryFrom::Lidar;
   c.fusion.loop_closure_from = LoopClosureFrom::Both;
@@ -839,6 +839,9 @@ TEST(ProfileWriter, ReadsBackAsTheSameConfiguration) {
   EXPECT_EQ(b.sensors.lidar.time_offset, -0.05);
   EXPECT_EQ(b.sensors.imu.time_offset, 0.002);
   EXPECT_EQ(b.sensors.barometer.time_offset, 0.4);
+  EXPECT_EQ(b.sensors.barometer.max_vertical_speed, 7.5);
+  EXPECT_EQ(b.sensors.barometer.jump_margin_m, 0.8);
+  EXPECT_EQ(b.sensors.barometer.step_confirm_s, 1.5);
   EXPECT_EQ(b.sensors.external_odometry.time_offset, -1.0);
   EXPECT_EQ(b.fusion.odometry_from, OdometryFrom::Lidar);
   EXPECT_EQ(b.fusion.loop_closure_from, LoopClosureFrom::Both);

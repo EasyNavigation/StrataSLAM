@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <random>
 
 using namespace strataslam;
 using Eigen::Vector3d;
@@ -21,6 +22,7 @@ struct Rig {
   std::vector<FloorEvent> events;
   std::vector<FloorId> floors;   // floor() after each sample
   std::optional<double> ground;  // the floor seen under a hand-held rig (FloorSample::ground_z)
+  double slope_error = 0.0;      // FloorSample::attitude_slope_error
 
   explicit Rig(FloorManagerConfig c = {}) : mgr(c) {}
 
@@ -35,6 +37,7 @@ struct Rig {
     s.baro_height = baro_h;
     s.imu_vertical_accel = az;
     s.ground_z = ground;
+    s.attitude_slope_error = slope_error;
     const FloorEvent e = mgr.update(s);
     if (e.kind != FloorEvent::Kind::None) events.push_back(e);
     floors.push_back(mgr.floor());
@@ -239,6 +242,34 @@ TEST(FloorManager, ASlowDriftTheBarometerDoesNotSeeOpensNoRamp) {
   }
 }
 
+// A recording that starts as the robot drives off (re-audit A18, D-3, ADR-0164): until the IMU's
+// gravity has settled, the odometry's attitude is bounded by a provisional vertical a degree or two
+// off, and on a level floor it descends at that slope (a Summit XL: 0.03 m per metre for 20 m),
+// over calm_slope_long: a ramp opened that the same recording started at rest did not. The
+// provisional vertical's error is added to the slopes that make a climb; a ramp still climbs.
+TEST(FloorManager, ADescentWithinAProvisionalVerticalsErrorOpensNoTransition) {
+  const double provisional = std::tan(1.5 * M_PI / 180.0);
+  Rig plain;
+  plain.stand(1);
+  plain.climb(-0.6, 20.0, false);
+  plain.walk(10.0);
+  EXPECT_GE(plain.count(FloorEvent::Kind::TransitionStarted), 1);  // what it did
+  Rig r;
+  r.slope_error = provisional;
+  r.stand(1);
+  r.climb(-0.6, 20.0, false);
+  r.walk(10.0);
+  EXPECT_EQ(r.count(FloorEvent::Kind::TransitionStarted), 0);
+  EXPECT_EQ(r.mgr.num_floors(), 1u);
+  Rig ramp;  // a 1:12 ramp (4.8 deg) driven before the gravity settled
+  ramp.slope_error = provisional;
+  ramp.stand(1);
+  ramp.climb(3.0, 36.0, false);
+  ramp.walk(20.0);
+  ASSERT_NE(ramp.ended(), nullptr);
+  EXPECT_EQ(ramp.mgr.floor(), 1);
+}
+
 TEST(FloorManager, ElevatorWithoutHeightSensorsIsInvisibleToTheManager) {
   Rig r;
   r.stand(3);
@@ -289,6 +320,27 @@ TEST(FloorManager, MidLandingIsNotMistakenForAFloor) {
   ASSERT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 1);
   EXPECT_EQ(r.ended()->to, 1);
   EXPECT_NEAR(r.ended()->delta_z, 3.0, 0.1);
+}
+
+// Re-audit C7 (ADR-0162): the landing of a ramp climbed slowly, whose odometry reads its height
+// 30 % over (1.95 m for 1.5 m). With the prior of 3.0 m that is 0.65 storey, inside the level's
+// tolerance; crossed at 0.4 m/s the landing's 3.4 m last 8.5 s and settle. Closed there, the floor
+// was put half a storey up and the second flight opened a third one (S17, seed 9101).
+TEST(FloorManager, ASlowlyCrossedLandingThatTheOdometryOverReadsIsNoLevel) {
+  Rig r;
+  r.stand(3);
+  r.walk(3);
+  r.climb(1.95, 30.0, false);
+  const Vector3d p0 = r.pos;
+  for (int i = 1; i <= static_cast<int>(3.4 / 0.4 / kDt); ++i)
+    r.step(p0 + Vector3d(0.4 * kDt * i, 0, 0));
+  EXPECT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 0);
+  r.climb(1.95, 30.0, false);
+  r.walk(15);
+  ASSERT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 1);
+  EXPECT_EQ(r.ended()->to, 1);
+  EXPECT_NEAR(r.ended()->delta_z, 3.9, 0.15);
+  EXPECT_EQ(r.mgr.num_floors(), 2u);
 }
 
 TEST(FloorManager, GentleRampSlowerThanTheCalmSpeedStillMeasuresTheWholeClimb) {
@@ -555,6 +607,154 @@ TEST(FloorManager, AHandHeldRigWhoseFloorRoseWithItEndsWhereItIs) {
   }
 }
 
+// GEODE Stairs_Beta (ADR-0161): a hand-held rig goes 0.46 m up a few steps, then along a flat
+// corridor while the LiDAR odometry creeps up 0.73 m over 45 m, the floor it sees with it. The
+// transition the steps opened stayed open over the creep and closed as a level 1.19 m up. Height
+// gained at a floor's slope is drift: the rig stays on its floor.
+TEST(FloorManager, AHandHeldRigsDriftAfterAFewStepsIsNoLevel) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  c.handheld_platform = true;
+  Rig r(c);
+  r.ground = 0.0;
+  r.stand(3);
+  r.walk(5);
+  Vector3d p0 = r.pos;
+  for (int i = 1; i <= 10; ++i) {  // 0.45 m up over 1.5 m: three steps
+    const double k = i / 10.0;
+    r.ground = 0.45 * k;
+    r.step(p0 + Vector3d(1.5 * k, 0, 0.45 * k));
+  }
+  p0 = r.pos;
+  const int n = static_cast<int>(45.0 / kDt);  // 0.75 m of creep over 45 m (1.7 %)
+  for (int i = 1; i <= n; ++i) {
+    const double k = static_cast<double>(i) / n;
+    r.ground = 0.45 + 0.75 * k;
+    r.step(p0 + Vector3d(45.0 * k, 0, 0.75 * k));
+  }
+  r.walk(25);
+  EXPECT_EQ(r.mgr.num_floors(), 1u);
+  EXPECT_EQ(r.mgr.floor(), 0);
+  EXPECT_EQ(r.mgr.state(), FloorState::OnFloor);
+}
+
+// Drift the other way is not added to the climb (ADR-0161): 1.1 m up a stair, then a slow walk (0.3
+// m/s, so the plateau is lived on late) along a floor whose odometry height sinks 0.25 m over 12 m.
+// The plateau is 0.94 m up when lived on, under plateau_min_change: no level. Counting the sinking
+// as negative drift made it 1.19 m climbed and a level (S17, seed 1012: a third floor).
+TEST(FloorManager, DriftAgainstTheClimbMakesNoLevel) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  Rig r(c);
+  r.stand(3);
+  r.walk(5);
+  r.climb(1.1, 2.0, true);
+  const double v = 0.3;
+  Vector3d p0 = r.pos;
+  const int n = static_cast<int>(12.0 / v / kDt);
+  for (int i = 1; i <= n; ++i) {
+    const double k = static_cast<double>(i) / n;
+    r.step(p0 + Vector3d(12.0 * k, 0, -0.25 * k));
+  }
+  p0 = r.pos;
+  for (int i = 1; i <= static_cast<int>(15.0 / v / kDt); ++i)
+    r.step(p0 + Vector3d(v * kDt * i, 0, 0));
+  EXPECT_EQ(r.mgr.num_floors(), 1u);
+}
+
+// The same rig up a real ramp at 3.5 %, 1.2 m over 34 m, the floor with it: a level (ADR-0161
+// takes out only what was gained at a floor's slope).
+TEST(FloorManager, AHandHeldRigUpAGentleRampOfALevelsHeightReachesIt) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  c.handheld_platform = true;
+  Rig r(c);
+  r.ground = 0.0;
+  r.stand(3);
+  r.walk(5);
+  const Vector3d p0 = r.pos;
+  const int n = static_cast<int>(34.0 / kDt);
+  for (int i = 1; i <= n; ++i) {
+    const double k = static_cast<double>(i) / n;
+    r.ground = 1.2 * k;
+    r.step(p0 + Vector3d(34.0 * k, 0, 1.2 * k));
+  }
+  r.walk(25);
+  EXPECT_EQ(r.mgr.num_floors(), 2u);
+  EXPECT_EQ(r.mgr.floor(), 1);
+}
+
+// Re-audit C7 (MULTI-02 = MULTI-17, ADR-0162): a ramp walked at 0.25 m/s, 3 m up over 30 m, then
+// along the floor it reaches. The slope windows of 2 s and 8 s never held their 1 m and 3 m of run,
+// the climb was never one and the floor reference took the ramp in: no transition, one floor.
+TEST(FloorManager, ARampWalkedSlowlyIsAFloorChange) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  Rig r(c);
+  r.stand(3);
+  const double v = 0.25;  // m/s
+  Vector3d p0 = r.pos;
+  const int n = static_cast<int>(30.0 / v / kDt);
+  for (int i = 1; i <= n; ++i) {
+    const double k = static_cast<double>(i) / n;
+    r.step(p0 + Vector3d(30.0 * k, 0, 3.0 * k));
+  }
+  p0 = r.pos;
+  for (int i = 1; i <= static_cast<int>(25.0 / v / kDt); ++i)
+    r.step(p0 + Vector3d(v * kDt * i, 0, 0));
+  ASSERT_GE(r.count(FloorEvent::Kind::TransitionEnded), 1);
+  EXPECT_EQ(r.mgr.floor(), 1);
+  EXPECT_EQ(r.mgr.num_floors(), 2u);
+  EXPECT_NEAR(r.mgr.altitude(), 3.0, 0.3);
+}
+
+// Re-audit B-4: a hand-held LiDAR of narrow field of view walked down 6 m, then along the floor
+// below at 1.3 m/s while its odometry height wavers by 7 cm and sinks 2.2 cm per metre
+// (Elevator-VIGS Station3). The descent should close on the floor it reaches, not stay open until
+// the rig is put down 40 s later and take that in (-7.09 m for -5.85, a false level). KNOWN
+// LIMITATION (B-4, docs/user/troubleshooting.md): fails on 0.9.2 too. A plateau held to depart_dz
+// never lasts 20 s at this drift, and drift and a gentle ramp look alike to the odometry alone (2
+// deg is 3.5 cm a metre). Neither a fit of the drift up to a floor's slope (broke the gentle-ramp
+// tests) nor the slope of the floor the LiDAR sees (tried and withdrawn: on Elevator-VIGS it either
+// took ramps' ends as drift or, held to floors seen level, missed Station3's) told them apart. A
+// barometer does. Kept disabled as the record of the case.
+TEST(FloorManager, DISABLED_ADescentFollowedByANoisyDriftingWalkCloses) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  Rig r(c);
+  r.stand(3);
+  r.walk(30.0);
+  r.climb(-6.0, 20.0, false);
+  std::mt19937 rng(7);
+  std::normal_distribution<double> noise(0.0, 0.07);
+  const Vector3d p0 = r.pos;
+  const double v = 1.3;
+  for (int i = 1; i <= static_cast<int>(40.0 / v / kDt); ++i) {
+    const double x = v * kDt * i;
+    r.step(p0 + Vector3d(x, 0, -0.022 * x + noise(rng)));
+  }
+  ASSERT_GE(r.count(FloorEvent::Kind::TransitionEnded), 1);
+  EXPECT_EQ(r.mgr.state(), FloorState::OnFloor);
+  ASSERT_NE(r.ended(), nullptr);
+  EXPECT_NEAR(r.ended()->delta_z, -6.0, 0.6);
+  EXPECT_EQ(r.mgr.num_floors(), 2u);
+}
+
+// The same slow walk on a level floor whose odometry height wavers by 3 cm: no transition (ADR-0162
+// reaches back for a slow walk's run, and a flat run is no climb).
+TEST(FloorManager, ASlowWalkOnAFloorIsNoClimb) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  Rig r(c);
+  r.stand(3);
+  const double v = 0.25;
+  const Vector3d p0 = r.pos;
+  for (int i = 1; i <= static_cast<int>(40.0 / v / kDt); ++i)
+    r.step(p0 + Vector3d(v * kDt * i, 0, 0.03 * std::sin(0.7 * i * kDt)));
+  EXPECT_EQ(r.count(FloorEvent::Kind::TransitionStarted), 0);
+  EXPECT_EQ(r.mgr.num_floors(), 1u);
+}
+
 TEST(FloorManager, ALongPlateauAfterAClimbThatIsNotAWholeFloorIsALevel) {
   // 1.5 m up a ramp, then 60 m on a level: a mezzanine, not a multiple of the 3 m prior.
   Rig r;
@@ -733,6 +933,23 @@ TEST(FloorManager, AWaitOnALandingKeepsTheClimbWhole) {
   EXPECT_NEAR(e->delta_z, 3.0, 0.2);
   EXPECT_EQ(r.mgr.num_floors(), 2u);
   EXPECT_NEAR(r.mgr.altitude(), 3.0, 0.2);
+}
+
+// A height that settles in a band the prior rules out (4.4 m with 3.0 m) renewed the wait at each
+// settle, and the transition never closed: no keyframes for the rest of the run (re-audit
+// MULTI-12). The settles restart it up to three times max_transition_s from the opening; then
+// the forced close comes (ADR-0158). The wait of two and a half minutes on a landing above is
+// untouched.
+TEST(FloorManager, AHeightOffEveryLevelClosesWithinThreeTimesTheLimit) {
+  Rig r;
+  r.stand(3);
+  r.walk(2);
+  r.climb(4.4, 13.0, /*stepped=*/true);
+  r.stand(300);
+  EXPECT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 0) << "closed before three limits";
+  r.stand(200);
+  EXPECT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 1) << "still open after 500 s";
+  EXPECT_EQ(r.mgr.state(), FloorState::OnFloor);
 }
 
 TEST(FloorManager, WithoutAPriorTheMinimumVerticalChangeDecides) {
@@ -1654,4 +1871,55 @@ TEST(FloorManager, ARideDownFromStairsMeasuredShortIsNeverPutOnAnotherFloor) {
     const FloorId f = r.mgr.floor();
     EXPECT_TRUE(f == target || f == 9) << "on floor " << f;
   }
+}
+
+// A floor opened by a change nothing measured (a loss of 6 s or more without a height sensor, a
+// relocalization that verified on two floors) is assumed a storey up: a guess, wrong by a storey
+// as often as not. Taken as exact, stairs down from it 2.8 m landed 0.2 m from the floor the
+// session had really been on, and the floor below was drawn on it with 18 loops across floors
+// (re-audit C9, CIERRE-09). Its height is known to a storey: an arrival from it that could as well
+// be the level next to it is a level of its own.
+TEST(FloorManager, StairsDownFromAFloorOfUnknownHeightAreNeverPutOnAnotherFloor) {
+  Rig r;
+  r.stand(3);
+  for (int k = 0; k < 2; ++k) {
+    r.walk(5);
+    r.climb(3.0, 9.1, true);
+    r.walk(12);
+    r.stand(3);
+  }
+  ASSERT_EQ(r.mgr.floor(), 2);
+  const FloorId own = r.mgr.open_new_floor();  // really still on floor 2
+  ASSERT_EQ(own, 3);
+  r.walk(10);
+  r.climb(-2.8, 9.1, true);  // down to floor 1, 3.2 m under floor 2
+  r.walk(12);
+  r.stand(3);
+  const FloorId f = r.mgr.floor();
+  EXPECT_NE(f, 2) << "floor 1 drawn on floor 2";
+  EXPECT_NE(f, 1) << "put on floor 1 by a height nothing measured";
+  EXPECT_EQ(f, 4);
+}
+
+// From the floor of unknown height, back up to it: the way back is measured against that floor,
+// which the stairs down did reach from it.
+TEST(FloorManager, AFloorOfUnknownHeightIsReachedAgainFromTheFloorsBelowIt) {
+  Rig r;
+  r.stand(3);
+  r.walk(5);
+  r.climb(3.0, 9.1, true);
+  r.walk(12);
+  r.stand(3);
+  ASSERT_EQ(r.mgr.floor(), 1);
+  ASSERT_EQ(r.mgr.open_new_floor(), 2);
+  r.walk(10);
+  r.climb(-3.0, 9.1, true);
+  r.walk(12);
+  r.stand(3);
+  ASSERT_EQ(r.mgr.floor(), 3);
+  r.walk(5);
+  r.climb(3.0, 9.1, true);
+  r.walk(12);
+  r.stand(3);
+  EXPECT_EQ(r.mgr.floor(), 2);
 }

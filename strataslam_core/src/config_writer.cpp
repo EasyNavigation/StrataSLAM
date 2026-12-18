@@ -176,7 +176,10 @@ std::string profile_to_yaml(const Config& c) {
     << "    topic: " << str(s.barometer.topic) << "\n"
     << "    reference_topic: " << str(s.barometer.reference_topic) << "\n"
     << "    temperature_k: " << num(s.barometer.temperature_k) << "\n"
-    << "    settle_time_s: " << num(s.barometer.settle_time_s) << "\n";
+    << "    settle_time_s: " << num(s.barometer.settle_time_s) << "\n"
+    << "    max_vertical_speed: " << num(s.barometer.max_vertical_speed) << "\n"
+    << "    jump_margin_m: " << num(s.barometer.jump_margin_m) << "\n"
+    << "    step_confirm_s: " << num(s.barometer.step_confirm_s) << "\n";
   o << "  external_odometry:\n"
     << "    enabled: " << boolean(s.external_odometry.enabled) << "\n"
     << "    time_offset: " << num(s.external_odometry.time_offset) << "\n"

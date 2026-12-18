@@ -236,16 +236,19 @@ bool BowVocabulary::operator==(const BowVocabulary& o) const {
   return true;
 }
 
-void BowDatabase::add(KeyframeId id, SessionId session, Timestamp stamp, const BowVector& vec) {
+void BowDatabase::add(KeyframeId id, SessionId session, Timestamp stamp, const BowVector& vec,
+                      double path_m) {
   const uint32_t idx = static_cast<uint32_t>(entries_.size());
-  entries_.push_back({id, session, stamp});
+  entries_.push_back({id, session, stamp, path_m});
   if (inverted_.size() < vocab_->words()) inverted_.resize(vocab_->words());
   for (const auto& [w, weight] : vec) inverted_[w].push_back({idx, weight});
 }
 
 std::vector<BowDatabase::Candidate> BowDatabase::query(const BowVector& q, SessionId session,
                                                        Timestamp stamp, double exclude_recent_s,
-                                                       double min_score, size_t max_results) const {
+                                                       double min_score, size_t max_results,
+                                                       double path_m,
+                                                       double exclude_recent_m) const {
   std::unordered_map<uint32_t, double> acc;
   for (const auto& [w, weight] : q) {
     if (w >= inverted_.size()) continue;
@@ -254,7 +257,9 @@ std::vector<BowDatabase::Candidate> BowDatabase::query(const BowVector& q, Sessi
   std::vector<Candidate> out;
   for (const auto& [idx, s] : acc) {
     const Entry& e = entries_[idx];
-    if (e.session == session && (stamp - e.stamp) * 1e-9 < exclude_recent_s) continue;
+    if (e.session == session &&
+        ((stamp - e.stamp) * 1e-9 < exclude_recent_s || path_m - e.path_m < exclude_recent_m))
+      continue;
     if (s >= min_score) out.push_back({e.id, s});
   }
   std::sort(out.begin(), out.end(),

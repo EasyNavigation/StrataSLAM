@@ -90,6 +90,13 @@ struct FloorSample {
   /// false: the odometry tracks but cannot see the body's vertical motion (a confined space, an
   /// elevator cabin: it tracks the cabin, which climbs with the body). Its altitude is then held.
   bool vertical_observed = true;
+  /// m/m: a slope the odometry may show from its attitude alone, beyond what the frontend's tilt
+  /// bound allows (the IMU's provisional vertical after a start that moved, ADR-0164). Added to the
+  /// slopes that make a climb.
+  double attitude_slope_error = 0.0;
+  /// A step between two frames far apart, at the IMU's pace (frames dropped, re-audit C13): its
+  /// odometry is the last frame's, held, not measured, and says nothing of whether the base stands.
+  bool bridged = false;
 };
 
 struct FloorEvent {
@@ -178,7 +185,8 @@ class FloorManager {
   /// lift itself opened (since `since`) ends on its floor; in one open before, the lift is taken
   /// out of its height. Returns that ending (from == to), if any.
   FloorEvent device_lifted(double dz, Timestamp since);
-  /// Creates a new level at the current altitude (used after an unobservable change).
+  /// Creates a new level a storey above the current floor (used after an unobservable change),
+  /// its height known to a storey (ADR-0167).
   FloorId open_new_floor();
   /// The level the last transition reached was its `near_level` after all (ADR-0073): the new level
   /// it opened is withdrawn. Only that level, and only until the next transition starts.
@@ -214,6 +222,9 @@ class FloorManager {
     /// `progress_alt`): max_transition_s counts from the latest of them and t0.
     Timestamp settled_at = 0, progress_at = 0;
     double progress_alt = 0;
+    /// m of height gained while the long window was known calm: the odometry's drift on a floor,
+    /// which update_on_floor follows and a transition kept open adds up (ADR-0161).
+    double creep = 0;
     Timestamp plateau_since = 0;  ///< start of the current plateau (no climb, height kept)
     double plateau_h0 = 0;        ///< s_h at that moment
     double plateau_alt = 0;       ///< altitude at that moment
@@ -261,12 +272,20 @@ class FloorManager {
   FloorEvent update_in_transition(const FloorSample& s, const Motion& m);
   double tolerance() const;
   bool valid_level_change(double dz) const;
+  /// Any height from the first level's band up (with a prior, (1 - level_tolerance_factor) x
+  /// prior): what a ride needs, which has no landing half-way (ADR-0158). Without a prior, the
+  /// same as valid_level_change.
+  bool measured_level_change(double dz) const;
+  /// The open transition is a ride, as close_transition tells one: the barometer or the IMU
+  /// measured a height the odometry did not follow.
+  bool ride_measured(const FloorSample& s, double dz_odom) const;
   FloorEvent close_transition(const FloorSample& s, bool plateau = false);
   /// The decision of a settled (or forced) transition; nothing when it must keep waiting.
   /// `left_plateau`: decided at the plateau the climb has just left the other way (ADR-0136).
   FloorEvent decide_transition(const FloorSample& s, bool forced, bool left_plateau = false);
-  /// Without a prior, a climb walked (not a ride, nor an aerial platform's flight) whose height is
-  /// a level's may still be a stair's landing (ADR-0136). `dz_odom`: the odometry's part of `dz`,
+  /// A climb walked (not a ride, nor an aerial platform's flight) whose height is a level's may
+  /// still be a stair's landing: without a prior (ADR-0136), or with one when the height is nearer
+  /// half a storey than a whole number of them (ADR-0162). `dz_odom`: the odometry's part of `dz`,
   /// at least elevator_static_ratio of it when walked.
   bool landing_possible(double dz, double dz_odom) const;
   /// The transition ends on the floor it left, the floor's reference at the current height.
@@ -330,6 +349,9 @@ class FloorManager {
   int alt_dbg_ = 0;  // debug print decimation
   std::shared_ptr<Logger> log_ = std::make_shared<NullLogger>();
   bool climbing_long_ = false;
+  /// The long window is known calm: walked at least 3 m over it, at under calm_slope_long. Height
+  /// gained so is the odometry's drift, not a climb (ADR-0161).
+  bool calm_long_ = false;
   bool climbing_ =
       false;  ///< sustained climb per metre travelled (a gentle ramp is slower than calm_vz)
   std::deque<std::pair<Timestamp, double>> baro_hist_;

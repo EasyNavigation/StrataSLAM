@@ -98,7 +98,9 @@ rosbag2_py); `imu-noise` on a CSV does not. `strataslam vocab train` needs the c
   shortens it. `colcon test` does not fail the shell on test failures: `colcon test-result --verbose` does.
 - `scripts/check_before_push.sh` runs the CI's quick checks locally: clang-format, clang-tidy on the core's sources
   the unpushed commits change (all of them when a header changed, or with `--all`), ruff, mypy, the documentation's
-  links and the licence audit. `--install-hook` makes it a git `pre-push` hook (`git push --no-verify` skips it).
+  links and the licence audit. `--install-hook` makes it a git `pre-push` hook (`git push --no-verify` skips it);
+  a push from another worktree of the repository checks that worktree, with a compile database of its own
+  (`--where` prints which).
   It needs `clang-format-18`, `clang-tidy`, ruff 0.17.3 and mypy 1.9.0, and says which is missing.
 
 Next: [write a profile](profiles.md).

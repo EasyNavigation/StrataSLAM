@@ -275,11 +275,12 @@ void FloorGraph::sort_by_stamp() {
   });
 }
 
-gtsam::Matrix FloorGraph::joint_covariance(KeyframeId a, KeyframeId b) const {
+gtsam::Matrix FloorGraph::joint_covariance(KeyframeId a, KeyframeId b, bool exact) const {
   const gtsam::Key ka = key(a), kb = key(b);
   // From iSAM2's Bayes tree, by its shortcuts: the whole graph eliminated again for every loop
   // candidate took 41 ms at 8000 keyframes and grew faster than the graph (audit PERF-01).
-  if (isam_->getLinearizationPoint().exists(ka) && isam_->getLinearizationPoint().exists(kb)) {
+  if (!exact && isam_->getLinearizationPoint().exists(ka) &&
+      isam_->getLinearizationPoint().exists(kb)) {
     std::optional<gtsam::Matrix> shortcut;
     try {
       const auto joint = isam_->joint(ka, kb);
@@ -302,8 +303,8 @@ gtsam::Matrix FloorGraph::joint_covariance(KeyframeId a, KeyframeId b) const {
   return J;
 }
 
-double FloorGraph::loop_mahalanobis2(KeyframeId from, KeyframeId to,
-                                     const gtsam::Pose3& T_from_to) const {
+double FloorGraph::loop_mahalanobis2(KeyframeId from, KeyframeId to, const gtsam::Pose3& T_from_to,
+                                     bool exact) const {
   const gtsam::Pose3 Xa = pose(from), Xb = pose(to);
   gtsam::Matrix H1, H2;
   gtsam::BetweenFactor<gtsam::Pose3> f(key(from), key(to), T_from_to,
@@ -311,7 +312,7 @@ double FloorGraph::loop_mahalanobis2(KeyframeId from, KeyframeId to,
   const gtsam::Vector e = f.evaluateError(Xa, Xb, H1, H2);
   gtsam::Matrix Sigma_pred;
   try {
-    const gtsam::Matrix J = joint_covariance(from, to);
+    const gtsam::Matrix J = joint_covariance(from, to, exact);
     gtsam::Matrix H(6, 12);
     H << H1, H2;
     Sigma_pred = H * J * H.transpose();

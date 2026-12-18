@@ -325,10 +325,18 @@ void parse_barometer(Section s, BarometerConfig& b, Diagnostics* d) {
   s.get("reference_topic", b.reference_topic);
   s.get("temperature_k", b.temperature_k);
   s.get("settle_time_s", b.settle_time_s);
+  s.get("max_vertical_speed", b.max_vertical_speed);
+  s.get("jump_margin_m", b.jump_margin_m);
+  s.get("step_confirm_s", b.step_confirm_s);
   if (b.enabled) {
     if (b.topic.empty()) d->error(s.child_path("topic"), "required");
     check_positive(d, s.child_path("temperature_k"), b.temperature_k);
     check_positive(d, s.child_path("settle_time_s"), b.settle_time_s);
+    // 0 turns the rate gate off (ADR-0155); a negative speed would hold every sample.
+    if (!(b.max_vertical_speed >= 0.0))
+      d->error(s.child_path("max_vertical_speed"), "must be 0 (no gate) or positive");
+    check_positive(d, s.child_path("jump_margin_m"), b.jump_margin_m);
+    check_positive(d, s.child_path("step_confirm_s"), b.step_confirm_s);
   }
   s.get("time_offset", b.time_offset);
   check_time_offset(d, s.child_path("time_offset"), b.time_offset);

@@ -61,11 +61,13 @@ and nothing starts.
   `map`, with the floor of each point), `/strataslam/transitions` (one `strataslam_msgs/Transition` per transition
   the map records) and `/strataslam/markers` (every floor's path and the transitions, as markers). Every message
   carries the time of the data it was made from, also offline.
-- **What reaches the node.** Live, the node takes every message in a thread of its own and processes them in the
+- **What reaches the node.** Live, the node takes every message in a thread of its own (the IMU, the barometer and
+  the wheel odometry in another, so that they never wait behind a cloud or an image) and processes them in the
   order they came, so that a keyframe, a loop closure or a save that takes a second loses nothing. `/diagnostics`
   (`diagnostic_msgs/DiagnosticArray`, once a second, for `rqt_runtime_monitor` or a diagnostic aggregator) has, per
   sensor, the messages received, those the node dropped (the processing a whole queue behind: 100 scans, 60 camera
-  frames) and those that never reached it (gaps in the sensor's stamps: the driver or the transport lost them). A
+  frames) and those that never reached it (gaps in the sensor's stamps: the driver or the transport lost them, or
+  the node's own process was too short of CPU to read them in time). A
   loss is also said in the log, and the counts are in the summary of every save (ADR-0123). The node subscribes to a
   sensor reliably when every publisher of the topic is reliable (as `ros2 bag record` does), best effort otherwise;
   many scans missed with a best-effort publisher point at the network, not at the SLAM.
@@ -73,7 +75,9 @@ and nothing starts.
   `map -> floor_<k> -> odom -> base_frame`. `map` (`robot.map_frame`) is the first floor; every other floor hangs from
   it where the robot entered it, as the floor it came from had it on its corrected map, its height included
   (`strataslam fuse` refines that offline). `floor_<k> -> odom` carries the loop closures' correction of the odometry
-  (heading and position), so it changes with each (ADR-0075). If nothing else
+  (heading and position), so it changes with each (ADR-0075). A floor reached blind across a turn nothing measured
+  (a camera lost in a ramp's turn, no IMU) has no `map -> floor_<k>` until the fusion or anchors place it: the log
+  says so, and `floor_<k> -> odom` is still published (ADR-0168). If nothing else
   publishes `odom -> base_frame`, the node does, from its odometry; if the robot does (wheel odometry, as the Summit and
   the Tiago), the node publishes `floor_<k> -> odom` as the correction on top of it, and its own odometry
   (`/strataslam/odometry`) is in a sibling frame `strataslam_odom`. The start-up log says which. A robot's odometry
@@ -116,11 +120,14 @@ and nothing starts.
   one submap, and loops can then join them: see the known limitations in [troubleshooting](troubleshooting.md). Stairs, ramps, elevators (with
   a barometer or an IMU) and vertical flight are detected and recorded. With neither an IMU nor a
   barometer an elevator ride is unobservable: a new floor is opened when the session cannot relocalize and the
-  transition is recorded as `unknown`; give anchors when fusing (see [fusion](fusion.md)).
+  transition is recorded as `unknown`; give anchors when fusing (see [fusion](fusion.md)). So is a floor change
+  during a tracking loss of 6 s or more (`min_floor_change_s`) while no height sensor sent all along (none in the
+  profile, or one silent at any time of the loss): the session is placed on another floor whose place alone
+  verifies, but never put back on the floor it left by its place alone, as floors built alike look the same; it
+  gets a floor of its own, and the log says so (ADR-0165).
   With a barometer, a walked climb it did not see is taken as the odometry's drift, not as stairs (ADR-0090).
-  **A building of one storey, without an IMU or a barometer**: the same rule makes every tracking loss the camera
-  cannot relocalize from (a blackout of several seconds, a dark room) a floor of its own, in a building that has
-  only one. Say so in the profile: `multifloor.mode: planar` (a ground robot on a flat floor) or `single` (slopes,
+  **A building of one storey, without an IMU or a barometer**: the same rule makes every tracking loss of 6 s or
+  more (a blackout of several seconds, a dark room) a floor of its own, in a building that has only one. Say so in the profile: `multifloor.mode: planar` (a ground robot on a flat floor) or `single` (slopes,
   ramps, a hand-held camera) keep one map, and a loss there opens a session of the same level, joined by the next
   loop closure. Wheel odometry (`external_odometry`) carries the pose through the loss itself.
 - **Sessions.** After a tracking loss a new session starts; it is reconnected to the floor by loop closure.

@@ -2,8 +2,93 @@
 
 ## [Unreleased]
 
+### Added
+
+- The simulator injects sensor faults, from `SimConfig` or the scenario runner's command line: a pressure step or
+  spike (`--baro-fault`), a frozen IMU (`--imu-freeze`), a clipped IMU (`--imu-saturate`) and an accelerometer
+  vibration (`--imu-vibration`), builds a scenario's floors at another height (`--floor-height`; its stairs and ramp
+  climb the whole storey, steeper) and starts a run moving, partway through its trajectory (`--start-at`, ADR-0157).
+  All are off by default, and a run without them is bit-identical (ADR-0154, re-audit G0-4).
+- The simulator also silences the IMU (`--imu-gap`), holds a gyroscope bias (`--gyro-bias`), mounts the IMU off its
+  TF (`--imu-mount-error`) and walks at another speed (`--walk-speed`), and each CRITICAL defect of the 2026-12-15
+  re-audit not fixed yet is a test that fails today, run with `WILL_FAIL` (`known_critical_test.cpp`; ADR-0159,
+  re-audit G0-3).
+- A ROS test runs the node on a simulated bag and compares the pose it puts in the TF tree and the floor it says with
+  the simulator's truth (ADR-0160, re-audit G0-5).
+- The scenario runner blinds the camera for a while (`--camera-blackout t0:t1`).
+- A hand-held rig without a barometer is warned at start that its odometry's height drift looks like a gentle ramp,
+  so that after a walked climb the floor change may stay open or the level reached be misplaced (known limitation
+  B-4, documented in `docs/user/troubleshooting.md`).
+
+### Changed
+
+- A barometric height that changes faster than any vertical motion is no longer taken as one: a spike is held and a
+  step of the air pressure (a door, the ventilation) is taken into the reference, so neither draws a floor or bends
+  one. New `sensors.barometer` options `max_vertical_speed` (5 m/s; 0 turns the gate off), `jump_margin_m` (0.6 m) and
+  `step_confirm_s` (0.5 s); held samples are counted as input rejections (ADR-0155, re-audit CIERRE-02, FUS-06).
+- The multi-seed acceptance judges each floor placed by a measured ride, even when the run has a ride no sensor saw
+  (before, one such ride exempted every floor), and the nightly fails on a severe run (a crash, a wrong floor count, a
+  false loop, a floor over 5 m or 10 deg off) that `docs/known_failures.json` does not list, whatever the scenario's
+  pass rate (ADR-0153, re-audit CIERRE-16/17). Every push also runs five seeds of S05, S06, S11, S15 and S17 under the
+  same severity check, not seed 42 alone (re-audit G0-2).
+- A gyroscope bias that the integration does not take off (it is measured only at a start at rest) is now said as a
+  warning once the turns show it, and the IMU's mounting is no longer "confirmed" while it is left in (ADR-0156,
+  re-audit CIERRE-12). What the system does is unchanged.
+- A run that does not start at rest measures its elevator rides from its second second, along the IMU's provisional
+  vertical, instead of after 31 s, when its gravity has settled; a ride in that half minute was missed and its two
+  floors merged in silence (ADR-0157, re-audit VERIFY-01). Runs that start at rest are unchanged.
+- An elevator ride whose height is not a whole number of floors of `floor_height_prior` is a level at its measured
+  height, with a warning to check the prior, instead of being dropped as no floor change (one floor for two) or, with
+  a barometer, never closing. A transition whose height settles off every level closes by force within three times
+  `max_transition_s` (ADR-0158, re-audit MULTI-01, MULTI-12). The fusion no longer pulls such a level to the prior: no
+  height prior is put between two floors whose gap is off a whole number of storeys, and the measured height is kept
+  (it was published up to 1.5 m off; also MULTI-08, a 3.6 m storey placed at 3.0 m).
+- Height the odometry gains while walking at a floor's slope, with a transition open, no longer makes a level: a
+  hand-held rig a few steps up and then along a corridor where the LiDAR odometry crept 0.73 m closed a false level
+  1.19 m up, and the stairwell that followed was measured from it (GEODE Stairs_Beta: 4 levels for 2, ATE 3.95 m; now
+  2 levels, 1.56 m) (ADR-0161). Drift against the climb is no longer added to it either: it made a 0.90 m plateau a
+  third floor.
+- A ramp walked slowly is a floor change: at 0.25-0.4 m/s the slope windows never held their run, no transition
+  opened, and two floors were drawn as one with 38-44 false loops. The windows now reach back until they hold it. With
+  a prior, a climb that measures nearer half a storey than a whole one (a landing the odometry over-read) is a level
+  once walked on, not when it settles; and a keyframe within 5 m of path in its own session (new tuning
+  `bow_exclude_recent_m`), not only within 10 s, is no visual loop candidate (ADR-0162, re-audit C7, MULTI-02,
+  MULTI-17). Nothing changes at 1 m/s and over.
+
 ### Fixed
 
+- `scripts/check_before_push.sh` checks the worktree a push is made from: the pre-push hook, which every worktree
+  of the repository shares, checked the checkout that installed it with the other worktree's file list and failed on
+  any file only that worktree has. Each checkout has its own clang-tidy compile database; `--where` prints both.
+- The map no longer depends on when the node starts to receive while the robot is moving: a Summit XL recording
+  replayed from 2-5 s after its start drew a false ramp or stairs 2.6-8.7 m down on one floor. Until the IMU's gravity
+  has settled (31 s after a start that moves), a ground robot's roll and pitch are bounded by its provisional
+  vertical (not in a turn, where it leans), its gravity learns the gyroscope's bias in that time, and the floor manager
+  allows that vertical's error in the slopes that make a climb (ADR-0164, re-audit A18, V2-02). A start at rest, and a
+  hand-held or aerial one, are unchanged.
+- A tracking loss during which a floor change could go unseen (no height sensor sending all along, blind for 6 s or
+  more) is no longer put back on the floor it left because its place verifies there alone: floors built alike look
+  the same, and an elevator ride with the IMU silent drew one floor for two, with 38 loops between them. Its floor is
+  unknown, a floor of its own, and the log says so. A height sensor silent at any time of the loss, not only at its
+  start or end, leaves the change unobservable (ADR-0165, re-audit C4, MULTI-05, FUS-04).
+- A ground robot's own accelerations no longer lean its gravity or scale its accelerometer: a car driven in CARLA with
+  its IMU drew maps that climbed (Town05 400 m, ATE 112 m; now 1.46 m) and learned a perfect accelerometer 4 % off.
+  The gravity tracker is held back while the odometry shows the base speeding up or braking, and catches up quickly
+  once it is quiet; the scale is measured against gravity plus the base's acceleration; and the gravity priors wait
+  until the base is not accelerating. Hand-held and aerial runs are unchanged (ADR-0166).
+- A floor opened after a loss that could hide a floor change (no height sensor) is assumed a storey up, and that
+  guess is no longer taken as exact: stairs down from it landed on the floor the session had really been on, and the
+  floor below was drawn there with 16-17 loops across floors. An arrival from it that could as well be the next
+  level is a floor of its own (ADR-0167, re-audit C9).
+- A floor reached across a turn nothing measured (a camera blind in a ramp's U-turn, no IMU) is no longer placed in
+  `map` by the odometry as if the body had not turned (43 m and 90 deg off, published so, its heading declared known
+  to 8.6 deg). The transition says its heading is unknown, the floor gets no `map -> floor_<k>` until the fusion or
+  anchors place it, and the log says so (ADR-0168, re-audit C8, MULTI-18).
+- Frames far apart (a node short of CPU dropping scans) no longer average an elevator ride's push and brake away:
+  the floor manager is stepped through the IMU in between, 0.1 s at a time. A ride between scans 5-20 s apart went
+  unseen or was measured +5.4 m for +3.7 m. The node reads the IMU, the barometer and the wheel odometry in a thread
+  of their own, and a warning says when over 10 % of the IMU's last 10 s is missing in gaps over 0.1 s (ADR-0169,
+  re-audit C13, V2-01).
 - The README and `docs/user/mapping.md` said that no loop is ever closed between two floors. That holds for two
   floors the system tells apart; a floor change it misses (a slow ramp, a discarded ride, a height sensor silent
   during the ride) leaves two floors in one submap, and loops can join them (re-audit 2026-12-15). The

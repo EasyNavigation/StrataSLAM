@@ -429,18 +429,27 @@ bool has_warning(const FusionResult& r, const std::string& text) {
 
 }  // namespace
 
-// Storeys 3.6 m high, an elevator's measured height, and floor_height_prior 3.0: the prior puts the
-// floor 3.12 m up, and nothing said so (audit MULTI-08). The mismatch is warned about.
-TEST(Fusion, AStoreyHeightOtherThanThePriorIsWarnedAbout) {
+// Storeys 3.6 m high, an elevator's measured height, and floor_height_prior 3.0: the prior, with
+// its 0.10 m, put the floor 3.12 m up, and nothing said so (audit MULTI-08); at 4.4 m (re-audit
+// MULTI-01, the ride ADR-0158 keeps) it was published 1.4 m low. A height off the prior is warned
+// about and kept as measured: the prior informs, it does not outvote a measurement (ADR-0158).
+TEST(Fusion, AStoreyHeightOtherThanThePriorIsWarnedAboutAndKept) {
   FusionOptions opt;
   opt.floor_height_prior = 3.0;
-  const auto r = fuse(two_floors_by_elevator(3.6), opt);
-  ASSERT_TRUE(r.ok()) << r.error().message;
-  EXPECT_TRUE(has_warning(r.value(), "not 1 x floor_height_prior"));
-  // A tenth of a storey off, as a stairwell's LiDAR reads it, is no mismatch.
+  for (const double gap : {3.6, 4.4}) {
+    const auto r = fuse(two_floors_by_elevator(gap), opt);
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_TRUE(has_warning(r.value(), "not 1 x floor_height_prior")) << gap;
+    for (const auto& c : r.value().constraints) EXPECT_NE(c.kind, "floor_height_prior") << gap;
+    EXPECT_NEAR(r.value().floor_to_map.at(1).translation().z(), gap, 0.05);
+  }
+  // A tenth of a storey off, as a stairwell's LiDAR reads it, is no mismatch: the prior holds.
   const auto near = fuse(two_floors_by_elevator(3.2), opt);
   ASSERT_TRUE(near.ok()) << near.error().message;
   EXPECT_FALSE(has_warning(near.value(), "floor_height_prior"));
+  bool prior = false;
+  for (const auto& c : near.value().constraints) prior = prior || c.kind == "floor_height_prior";
+  EXPECT_TRUE(prior);
 }
 
 // Two floors 0.3 m apart (a level mapped twice, a mezzanine's step): the prior held them a whole

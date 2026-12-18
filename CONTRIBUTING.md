@@ -81,7 +81,14 @@ the rule. Fix it and push again to the same branch. The checks run again on thei
 - **General solutions.** A fix that only works for one dataset, one robot or one sequence is not merged.
 - **Documentation with the code.** If the change alters what a user sees, update the page under `docs/user/` and add
   an entry to [CHANGELOG.md](CHANGELOG.md) under "Unreleased". A design decision goes in
-  [docs/decisions.md](docs/decisions.md) as a new ADR.
+  [docs/decisions.md](docs/decisions.md) as a new ADR. Title it `ADR-XXXX`: the maintainer gives it the next free
+  number when merging, so two pull requests open at the same time never take the same one. Under the title, write
+  `Status: Proposed` and `Proposed by: <your GitHub login> (PR #<n>)`; the status becomes `Accepted` when the code
+  lands.
+- **AI assistants are allowed; you answer for every line.** Say in the pull request's description that you used one
+  and for what. Check every identifier, file and ADR it cites against the repository before you submit: a confident
+  reference to something that does not exist costs the reviewer more than a gap. Commits carry your sign-off only,
+  without a tool's `Co-Authored-By` or "Generated with" lines.
 - **A new dependency goes in [THIRD_PARTY.md](THIRD_PARTY.md)** with its licence. That page lists the licences that
   are allowed. GPL, AGPL and non-commercial licences are not.
 - **English** in code, comments, commit messages and documentation.

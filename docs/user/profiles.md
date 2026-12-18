@@ -24,7 +24,7 @@ sensors:
   lidar:  {enabled: false, time_offset: 0.0, topic: /points, type: 3d, min_range: 0.5, max_range: 50.0, deskew: auto}
   imu:    {enabled: true, time_offset: 0.0, topic: /camera/imu, floor_changes: true,
            noise: {accel_noise_density: 2.0e-3, gyro_noise_density: 1.7e-4, accel_random_walk: 3.0e-3, gyro_random_walk: 2.0e-5}}
-  barometer: {enabled: false, time_offset: 0.0, topic: /pressure, reference_topic: "", temperature_k: 288.15, settle_time_s: 2.0}
+  barometer: {enabled: false, time_offset: 0.0, topic: /pressure, reference_topic: "", temperature_k: 288.15, settle_time_s: 2.0, max_vertical_speed: 5.0, jump_margin_m: 0.6, step_confirm_s: 0.5}
   external_odometry: {enabled: false, time_offset: 0.0, topic: /odom}   # or frame: odom (TF odom -> base_frame)
 fusion:     {odometry_from: auto, loop_closure_from: auto, colorize_cloud: true, colorize_views: 8, colorize_image_scale: 1.0, colorize_memory_mb: 1024, vocabulary: ""}
 multifloor: {mode: floors, floor_height_prior: 3.0, split_on_tracking_loss: true, tracking_loss_timeout: 2.0, min_vertical_change: 1.5}
@@ -65,7 +65,11 @@ Rules (validated before anything starts, all errors reported at once as `config 
 - `barometer.reference_topic`: the sensor_msgs/FluidPressure of a fixed base station; the robot's height becomes the
   difference between the two, which cancels the weather (a front moving through changes the pressure by about 1 hPa,
   8 m, in an hour). `settle_time_s` is how long the low-pass filter of the barometric height takes to settle within
-  1 % after a step (2 s by default).
+  1 % after a step (2 s by default). A height change between two samples faster than `max_vertical_speed` (5 m/s)
+  plus `jump_margin_m` (0.6 m) is no motion: a spike that comes back is held, and a jump that stays
+  `step_confirm_s` (0.5 s) is a step of the air pressure (a door, the ventilation), taken into the reference so that
+  it draws no floor (ADR-0155). A noisy sensor needs a larger margin; a barometer read once a second catches only
+  steps larger than the speed allows in that second. `max_vertical_speed: 0` turns the gate off.
   Indoors the stack effect and the ventilation shift the pressure between storeys too, by an amount no base
   station sees: a ride can read a few tenths of a metre long or short. Give `multifloor.floor_height_prior` the
   building's real storey height so that `fuse` holds the floors to it (see the troubleshooting page).

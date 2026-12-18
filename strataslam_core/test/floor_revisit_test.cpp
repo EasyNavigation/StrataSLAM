@@ -185,6 +185,7 @@ struct Walk {
   double carry = 1.2;           ///< m, the sensor above the walking surface
   bool imu_sends = false;       ///< an IMU at rest in the vertical (100 Hz) before each scan
   bool baro_sends = false;      ///< a barometer at a constant pressure, one sample per scan
+  int imu_drop = 0;  ///< IMU samples lost in a row in each scan's 0.2 s (a driver's short gaps)
   double last_yaw = M_PI;
 
   /// `same_room`: room B is room A turned round (the place of floor 0), or another room. `imu`,
@@ -223,6 +224,7 @@ struct Walk {
     s.stamp = 1'000'000'000LL + static_cast<Timestamp>(std::llround(t * 1e9));
     if (imu_sends) {
       for (int k = 19; k >= 0; --k) {  // the 0.2 s since the last scan, turning as the scan did
+        if (k >= 10 && k < 10 + imu_drop) continue;
         ImuSample m;
         m.stamp = s.stamp - k * 10'000'000LL;
         m.accel = Vector3d(0, 0, 9.80665);
@@ -683,6 +685,142 @@ TEST(FloorRevisit, ASessionLostAfterAHeightSensorFellSilentIsNotKeptOnItsFloor) 
   }
 }
 
+// The same sensor sending when the session was lost and again before it was found, silent for
+// 5 s in between: the ride may have been then (re-audit C4: an IMU silent for the 7 s of a ride,
+// from 1 s before it to 1 s after, was sending when the session tried to relocalize, which took it
+// for no floor change). A sensor silent at any time of the loss sees no change.
+TEST(FloorRevisit, AHeightSensorSilentInTheMiddleOfALossDoesNotKeepTheSessionOnItsFloor) {
+  for (const bool imu : {true, false}) {
+    const std::string name = imu ? "IMU" : "barometer";
+    Walk w(/*same_room=*/true, imu, !imu);
+    bool& sends = imu ? w.imu_sends : w.baro_sends;
+    w.stand(2);
+    w.walk_to(-7);
+    w.turn_round();
+    w.walk_to(-1);
+    w.x = 3 * kFar;  // a cabin the LiDAR sees nothing of: the odometry is lost
+    w.stand(1);
+    sends = false;  // the doors close, it rides, the sensor silent
+    w.stand(5);
+    sends = true;  // back before the doors open
+    w.stand(2);
+    w.x = kFar - 1;  // and out of it, in a room it never saw
+    w.stand(3);
+    w.walk_to(kFar - 9);
+    w.slam->finalize();
+    SCOPED_TRACE(name);
+    EXPECT_TRUE(w.messages->said(name + ": no data for"));
+    EXPECT_TRUE(w.messages->said(name + ": data again"));
+    EXPECT_FALSE(w.messages->said("session kept on its floor"));
+    EXPECT_TRUE(w.messages->said("opened a new floor (unobservable change)"));
+    EXPECT_EQ(w.slam->floor_status().num_floors, 2u);
+  }
+}
+
+// Blind for longer than a floor change takes and no height sensor to say whether one happened, the
+// session is found again where it was lost: its place verifies on the floor it left, the only one
+// in the map. So it would on another floor built alike (re-audit C4: an elevator ride with the IMU
+// silent, "relocalized" on the floor it left, 38 loops between two real floors). Its floor is
+// unknown: a floor of its own, said. Blind for less, it is kept on its floor and placed there.
+TEST(FloorRevisit, ALossThatCouldHideAFloorChangeIsNotPlacedOnTheFloorLeftByItsPlaceAlone) {
+  for (const double blind : {3.0, 8.0}) {
+    Walk w;
+    w.stand(2);
+    w.walk_to(-7);
+    w.turn_round();
+    w.walk_to(-1);
+    w.x = 3 * kFar;  // the LiDAR sees nothing: the odometry is lost
+    w.stand(blind);
+    w.x = -1;  // found again where it was lost
+    w.stand(3);
+    w.turn_round();
+    w.walk_to(-7);
+    w.slam->finalize();
+    SCOPED_TRACE(blind);
+    if (blind < SystemTuning().min_floor_change_s) {
+      EXPECT_TRUE(w.messages->said("relocalized: session placed on its floor"));
+      EXPECT_EQ(w.slam->unknown_floor_relocalizations(), 0u);
+      EXPECT_EQ(w.slam->floor_status().num_floors, 1u);
+    } else {
+      EXPECT_FALSE(w.messages->said("relocalized"));
+      EXPECT_TRUE(w.messages->said("the place verifies only on floor 0, the one left"));
+      EXPECT_EQ(w.slam->unknown_floor_relocalizations(), 1u);
+      EXPECT_EQ(w.slam->floor_status().num_floors, 2u);
+    }
+  }
+}
+
+// Lost for 3 s in the middle of a climb with nothing measuring the turn (no gyroscope): the restart
+// takes the body as not having turned, which in a ramp's U-turn placed the floor reached 43 m and
+// 90 deg off, its heading declared known (re-audit C8, MULTI-18). The transition's heading and
+// place are unknown, the log says so, and the new floor is not placed in `map` by the odometry
+// across it: no anchor, no online placement (ADR-0168). Climbed without a loss, it is placed.
+TEST(FloorRevisit, AFloorReachedBlindWithNothingMeasuringTheTurnIsNotPlacedByIt) {
+  for (const bool lost : {false, true}) {
+    Walk w;
+    w.stand(2);
+    w.walk_to(-7);
+    w.turn_round();
+    w.walk_to(5);  // half way up ramp A
+    if (lost) {
+      const double x = w.x;
+      w.x = 3 * kFar;  // the LiDAR sees nothing: the odometry is lost
+      w.stand(3);
+      w.x = x;  // found again where it was lost
+      w.stand(1);
+    }
+    w.walk_to(kRampA + 4);
+    w.stand(6);
+    // Up and down the corridor: without a prior a floor reached by a climb walked is walked on
+    // before its transition ends (ADR-0136).
+    w.walk_to(kCorridorEnd - 1);
+    w.turn_round();
+    w.walk_to(kRampA + 2);
+    w.turn_round();
+    w.walk_to(kCorridorEnd - 3);
+    w.stand(8);
+    SCOPED_TRACE(lost ? "lost on the ramp" : "tracked up the ramp");
+    ASSERT_EQ(w.slam->floor_status().num_floors, 2u);
+    ASSERT_EQ(w.slam->current_floor(), 1);
+    ASSERT_FALSE(w.slam->transitions().empty());
+    const TransitionRecord& t = w.slam->transitions().back();
+    EXPECT_EQ(t.to, 1);
+    EXPECT_EQ(w.messages->said("with nothing measuring the turn"), lost);
+    EXPECT_EQ(t.heading_known(), !lost);
+    EXPECT_EQ(w.slam->floor_anchor_from_odom().has_value(), !lost);
+    EXPECT_EQ(w.slam->online_placement().map_from_floor.count(1), lost ? 0u : 1u);
+  }
+}
+
+// Re-audit C13, V2-01: an IMU that measures floor changes, half of it lost in gaps of a fifth of a
+// second (as with the process short of CPU: 10-23 % lost before the node, a ride unseen or measured
+// +5.4 m for +3.7). The log says that a floor change may go unseen or be mismeasured, and when the
+// IMU is complete again; a complete IMU says nothing.
+TEST(FloorRevisit, AnImuWithGapsIsSaidToMissFloorChanges) {
+  // The IMU complete; half of it lost (every other scan's 0.2 s); 20 % lost in gaps of 40 ms, too
+  // short to hide a ride's push (a recorded IMU at 400 Hz misses 10 % so, Elevator-VIGS).
+  enum class Loss { None, Half, ShortGaps };
+  for (const Loss loss : {Loss::None, Loss::Half, Loss::ShortGaps}) {
+    Walk w(/*same_room=*/true, /*imu=*/true);
+    w.stand(2);
+    w.imu_drop = loss == Loss::ShortGaps ? 4 : 0;
+    for (int k = 0; k < 75; ++k) {  // 15 s
+      w.imu_sends = loss != Loss::Half || k % 2 == 0;
+      w.scan();
+    }
+    w.imu_sends = true;
+    w.imu_drop = 0;
+    w.stand(12);
+    const bool said = loss == Loss::Half;
+    SCOPED_TRACE(loss == Loss::None   ? "the IMU complete"
+                 : loss == Loss::Half ? "half the IMU lost"
+                                      : "short gaps");
+    EXPECT_EQ(w.messages->said("of the last 10 s missing"), said);
+    EXPECT_EQ(w.messages->said("this process short of CPU"), said);
+    EXPECT_EQ(w.messages->said("IMU: complete again"), said);
+  }
+}
+
 // The operator names the floor reached (audit MULTI-07): the mark back to floor 0 opened a third
 // floor, never joined to the first visit. A floor that does not exist, or the current one, is
 // refused and changes nothing.
@@ -701,4 +839,22 @@ TEST(FloorRevisit, AManualMarkTakesTheRobotToTheFloorItNames) {
   EXPECT_EQ(w.slam->floor_status().num_floors, 2u);
   ASSERT_FALSE(w.slam->keyframes().empty());
   EXPECT_EQ(w.slam->keyframes().back().floor, 0);
+}
+
+// Known limitation B-4: a hand-held rig without a barometer is told at start that its odometry's
+// drift and a gentle ramp look alike; with a barometer, or on another platform, nothing is said.
+TEST(FloorRevisit, AHandHeldRigWithoutABarometerIsToldOfTheDriftLimitation) {
+  auto said = [](Platform platform, bool baro) {
+    Config cfg;
+    cfg.robot.platform = platform;
+    cfg.sensors.lidar.enabled = true;
+    cfg.sensors.imu.enabled = true;
+    cfg.sensors.barometer.enabled = baro;
+    auto m = std::make_shared<Messages>();
+    SlamSystem slam(cfg, Extrinsics(), SystemTuning(), m);
+    return m->said("known limitation B-4");
+  };
+  EXPECT_TRUE(said(Platform::Handheld, false));
+  EXPECT_FALSE(said(Platform::Handheld, true));
+  EXPECT_FALSE(said(Platform::Ground, false));
 }

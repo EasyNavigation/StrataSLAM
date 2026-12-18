@@ -31,7 +31,10 @@ struct SystemTuning {
   double bow_min_score = 0.04;  ///< candidate generation threshold
   int bow_max_candidates = 4;
   double bow_exclude_recent_s = 10.0;  ///< same-session keyframes this recent are not candidates
-  int visual_loop_min_inliers = 30;    ///< PnP inliers required to accept a visual loop
+  /// Nor those this little path back, m: at 0.25 m/s, 10 s are 2.5 m, and a keyframe on a ramp's
+  /// foot closed a "loop" with the corridor just walked (re-audit C7, ADR-0162).
+  double bow_exclude_recent_m = 5.0;
+  int visual_loop_min_inliers = 30;  ///< PnP inliers required to accept a visual loop
   double max_relevel_deg =
       3.0;  ///< largest attitude correction from a ground plane at a frontend restart
   double max_relevel_imu_deg = 10.0;  ///< largest one from the IMU at rest
@@ -87,6 +90,12 @@ bool lidar_loop_accepted(const TrackingQuality& quality, double mean_error,
                          const SystemTuning& tuning,
                          const std::function<std::optional<double>()>& reference_error);
 
+/// A gravity prior of `sigma_rad` may be taken now: the base's own acceleration by the odometry
+/// (`base_accel`, m/s^2; none: not known) leans the IMU's specific force by less than the prior
+/// allows (a / g). A ground robot's only: a hand-held rig's odometry carries its gait (ADR-0166).
+bool gravity_prior_allowed(Platform platform, const std::optional<Eigen::Vector3d>& base_accel,
+                           double sigma_rad);
+
 struct KeyframeInfo {
   KeyframeId id = 0;
   Timestamp stamp = 0;
@@ -103,6 +112,7 @@ struct InputRejections {
   size_t imu_stamp = 0;      ///< stamp not after the previous sample's
   size_t baro_invalid = 0;   ///< pressure not finite or outside 30-120 kPa (rover and base)
   size_t baro_stamp = 0;     ///< stamp not after the previous sample's
+  size_t baro_jump = 0;      ///< held: a height jump faster than any vertical motion (ADR-0155)
   size_t odom_invalid = 0;   ///< pose not finite
   size_t odom_stamp = 0;     ///< stamp not after the last one kept
   size_t rgbd_invalid = 0;   ///< image sizes that do not match, intrinsics or keypoints not finite
@@ -112,8 +122,9 @@ struct InputRejections {
   size_t frontend_pose = 0;  ///< a frontend pose that was not finite, taken as a tracking loss
   size_t keyframes = 0;      ///< keyframes the graph refused (its update undone)
   size_t total() const {
-    return imu_invalid + imu_stamp + baro_invalid + baro_stamp + odom_invalid + odom_stamp +
-           rgbd_invalid + rgbd_stamp + lidar_stamp + lidar_points + frontend_pose + keyframes;
+    return imu_invalid + imu_stamp + baro_invalid + baro_stamp + baro_jump + odom_invalid +
+           odom_stamp + rgbd_invalid + rgbd_stamp + lidar_stamp + lidar_points + frontend_pose +
+           keyframes;
   }
 };
 
@@ -166,6 +177,10 @@ class SlamSystem {
   /// Lost sessions whose place verified on two floors or more: each left unplaced, a floor of its
   /// own (ADR-0105, ADR-0106).
   size_t ambiguous_relocalizations() const;
+  /// Lost sessions whose floor change could go unseen (no height sensor sending all along, blind
+  /// for as long as one takes) and whose place verified only on the floor they left: each left
+  /// unplaced, a floor of its own (re-audit C4).
+  size_t unknown_floor_relocalizations() const;
   /// Floor changes whose height the odometry lost, back at the height they left: the session after
   /// each was placed by its place, or opened a floor of its own (audit PIPE-04).
   size_t height_lost_transitions() const;
@@ -185,7 +200,8 @@ class SlamSystem {
   /// SLAM stacks). It changes with every loop closure.
   std::optional<gtsam::Pose3> floor_from_odom() const;
   /// The floor's fixed anchor: where the odometry was when the floor was opened. It places the
-  /// floors against each other (`map -> floor_<k>`) and does not move with the corrections.
+  /// floors against each other (`map -> floor_<k>`) and does not move with the corrections. None
+  /// on a floor reached across a turn nothing measured (ADR-0168): the odometry does not place it.
   std::optional<gtsam::Pose3> floor_anchor_from_odom() const;
   /// Where every floor stands in `map` (T_map_floor, floor 0 being `map`) as the map's fusion
   /// places them, from the transitions between floors, their measured heights and the floor height

@@ -11,6 +11,7 @@
 #include <cmath>
 #include <memory>
 #include <random>
+#include <string>
 #include <vector>
 
 #include "strataslam/common/logging.hpp"
@@ -58,7 +59,17 @@ std::vector<Vector3d> hall() {
   return w;
 }
 
+struct Messages final : Logger {
+  std::vector<std::string> lines;
+  void log(LogLevel, const std::string& m) override { lines.push_back(m); }
+  bool said(const std::string& text) const {
+    return std::any_of(lines.begin(), lines.end(),
+                       [&](const std::string& m) { return m.find(text) != std::string::npos; });
+  }
+};
+
 struct Drive {
+  std::shared_ptr<Messages> messages = std::make_shared<Messages>();
   std::unique_ptr<SlamSystem> slam;
   std::vector<Vector3d> world = hall();
   double t = 0;
@@ -74,8 +85,7 @@ struct Drive {
     cfg.sensors.imu.floor_changes = false;
     cfg.fusion.odometry_from = OdometryFrom::Lidar;
     cfg.multifloor.floor_height_prior.reset();
-    slam = std::make_unique<SlamSystem>(cfg, Extrinsics(), SystemTuning(),
-                                        std::make_shared<NullLogger>());
+    slam = std::make_unique<SlamSystem>(cfg, Extrinsics(), SystemTuning(), messages);
   }
   /// The base on the circle, level (the floor is flat).
   gtsam::Pose3 base() const {
@@ -125,4 +135,48 @@ TEST(TurningCar, ATurnHeldForHalfAMinuteNeitherTiltsNorRaisesTheMap) {
   }
   EXPECT_LT(worst_tilt_deg, 1.0);
   EXPECT_LT(worst_z, 0.3);
+}
+
+// A car in town (CARLA's Town05): it speeds up and brakes at 2-3 m/s^2 for a few seconds at a
+// time, straight ahead, and stops. Its specific force was then 2-4 % over gravity: (1) taken for
+// the accelerometer's scale, learned as 0.961, a perfect IMU's "mounting learned"; (2) up leaned
+// by atan(a/g), 10-17 deg, in the keyframes' gravity priors, whose test of rest (the size of the
+// force within 0.15 m/s^2 of gravity) a horizontal acceleration barely moves (1.7 m/s^2: 0.147);
+// (3) the gravity tracker leaned by up to 6 deg, and the LiDAR, bounded by it, with it. The map
+// climbed 400 m in 13 km of a flat town. Here three stops and starts round the hall's circle, a
+// perfect IMU.
+TEST(TurningCar, StopAndGoNeitherTiltsNorRaisesTheMapNorScalesTheAccelerometer) {
+  Drive d;
+  for (int i = 0; i < 10; ++i) d.step(0);  // parked
+  for (int lap = 0; lap < 3; ++lap) {
+    for (int i = 0; i < 10; ++i) d.step(3.0);   // off, to 6 m/s in 2 s
+    for (int i = 0; i < 15; ++i) d.step(0);     // 3 s at 6 m/s
+    for (int i = 0; i < 10; ++i) d.step(-3.0);  // braking to a stop in 2 s
+    for (int i = 0; i < 10; ++i) d.step(0);     // 2 s stopped
+  }
+  d.slam->finalize();
+  EXPECT_FALSE(d.messages->said("gravity scaled")) << "a perfect accelerometer's scale learned";
+  double worst_z = 0, worst_tilt_deg = 0;
+  const auto judge = [&](const gtsam::Pose3& T) {
+    worst_z = std::max(worst_z, std::abs(T.z()));
+    const Vector3d up = T.rotation().matrix().col(2);
+    worst_tilt_deg =
+        std::max(worst_tilt_deg, std::acos(std::clamp(up.z(), -1.0, 1.0)) * 180 / M_PI);
+  };
+  for (const auto& k : d.slam->keyframes()) judge(k.T_odom_base);  // the odometry
+  for (const auto& [stamp, T] : d.slam->floor_path(0)) judge(T);   // the map
+  EXPECT_LT(worst_tilt_deg, 1.0);
+  EXPECT_LT(worst_z, 0.3);
+}
+
+TEST(GravityPrior, OnlyAGroundRobotsOwnAccelerationHoldsItBack) {
+  // A car speeding up at 1.7 m/s^2 leans the IMU's mean 10 deg: no prior of 0.05 rad then. A
+  // hand-held rig's odometry carries its gait, and holding its priors back on Elevator-VIGS left
+  // two runs 0.5 and 0.2 m less level (ADR-0166).
+  const Vector3d speeding_up(1.7, 0, 0), cruising(0.2, 0, 0);
+  EXPECT_FALSE(gravity_prior_allowed(Platform::Ground, speeding_up, 0.05));
+  EXPECT_TRUE(gravity_prior_allowed(Platform::Ground, cruising, 0.05));
+  EXPECT_TRUE(gravity_prior_allowed(Platform::Ground, std::nullopt, 0.05));
+  EXPECT_TRUE(gravity_prior_allowed(Platform::Handheld, speeding_up, 0.05));
+  EXPECT_TRUE(gravity_prior_allowed(Platform::Aerial, speeding_up, 0.05));
 }

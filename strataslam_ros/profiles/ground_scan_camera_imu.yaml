@@ -55,6 +55,9 @@ sensors:
     # reference_topic: /pressure_base  # a fixed base station: differential altitude, weather cancelled
     # temperature_k: 288.15
     # settle_time_s: 2.0  # low-pass filter settling time
+    # max_vertical_speed: 5.0  # m/s; a faster height change is a spike or a pressure step (0: no gate)
+    # jump_margin_m: 0.6  # m of noise between two samples allowed on top of that speed
+    # step_confirm_s: 0.5  # s a jump must hold to be taken as a pressure step
   external_odometry:
     enabled: false
     # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)

@@ -624,3 +624,18 @@ TEST(MapIo, TheRouteDrivenAgainIsSavedBesideTheKeyframes) {
             std::string::npos)
       << bad.error().message;
 }
+
+// What a saved transition says of the turn across it (ADR-0168): an Unknown one nothing measured,
+// and one whose heading is known to 90 deg or worse (a camera blind in a turn without a gyroscope)
+// is no measure of it either.
+TEST(TransitionRecord, ItsHeadingIsKnownOnlyWhenASensorMeasuredTheTurn) {
+  TransitionRecord t;
+  t.type = TransitionType::Ramp;
+  t.covariance = Eigen::Vector4d(0.15 * 0.15, 0.25, 0.25, 0.0225).asDiagonal();
+  EXPECT_TRUE(t.heading_known());
+  t.covariance(0, 0) = M_PI * M_PI;
+  EXPECT_FALSE(t.heading_known());
+  t.covariance(0, 0) = 0.03 * 0.03;
+  t.type = TransitionType::Unknown;
+  EXPECT_FALSE(t.heading_known());
+}

@@ -27,12 +27,25 @@ std::optional<double> pressure_unit_scale(double pressure);
 /// Hypsometric height of the sensor above the reference level: dh = Rd T / g * ln(p_ref / p).
 double hypsometric_height(double p_ref_pa, double p_pa, double temperature_k);
 
+/// The rate gate of the barometer (re-audit CIERRE-02, FUS-06): a change of the height between two
+/// samples faster than any vertical motion is not motion. A jump that comes back is a spike and its
+/// samples are held; one that stays `step_confirm_s` is a step of the air pressure (a door, the
+/// ventilation) and is taken into the reference, so the height goes on from where it was.
+struct BaroJumpGate {
+  double max_vertical_speed = 0.0;  ///< m/s; 0: no gate
+  double margin_m = 0.6;            ///< m allowed on top of speed x dt: the sensor's noise
+  double step_confirm_s = 0.5;      ///< s a jump must hold to be a step of the pressure
+};
+
 /// First-order low-pass over the barometric height, reference taken at start-up or from a base
 /// station (differential altitude, which cancels the weather drift).
 class BaroFilter {
  public:
+  /// What the last update() did with its sample.
+  enum class Outcome { Taken, Held, StepTaken };
+
   /// `settle_time_s`: time for a step input to settle within 1 %.
-  BaroFilter(double temperature_k, double settle_time_s);
+  BaroFilter(double temperature_k, double settle_time_s, const BaroJumpGate& gate = {});
 
   /// Feeds a pressure sample in the sensor's unit; returns the filtered height relative to the
   /// reference (m). The unit is the first accepted sample's (pressure_unit_scale); a sample that is
@@ -50,6 +63,9 @@ class BaroFilter {
   /// The power of ten the sensor's samples are taken by (1: pascals), once the first is accepted.
   std::optional<double> unit_scale() const { return unit_; }
   std::optional<double> height() const { return height_; }
+  Outcome last_outcome() const { return outcome_; }
+  /// The step the last StepTaken update took into the reference (m of height).
+  double last_step_m() const { return last_step_m_; }
   /// Forgets the reference and the height; the units found stay (the sensors are the same).
   void reset();
 
@@ -65,6 +81,18 @@ class BaroFilter {
       base_station_ref_;  ///< base-station pressure when the rover reference was set
   std::optional<double> height_;
   Timestamp last_stamp_ = 0;
+  // The rate gate.
+  BaroJumpGate gate_;
+  std::optional<double> prev_raw_;  ///< the previous sample's height, taken or held
+  Timestamp prev_raw_stamp_ = 0;
+  double offset_m_ = 0.0;  ///< the pressure steps taken into the reference, in m of height
+  struct Jump {
+    Timestamp since;
+    double m;  ///< summed over the jumps since: 0 again when a spike comes back
+  };
+  std::optional<Jump> jump_;
+  Outcome outcome_ = Outcome::Taken;
+  double last_step_m_ = 0.0;
 };
 
 }  // namespace strataslam

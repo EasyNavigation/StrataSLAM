@@ -44,12 +44,40 @@ struct SimConfig {
   double accel_random_walk = 3.0e-3, gyro_random_walk = 2.0e-5;
   double accel_bias_init = 0.02, gyro_bias_init = 0.002;
   double gravity = 9.80665;
+  // IMU faults (re-audit G0-4; all off by default, and a run with them off is bit-identical).
+  /// Time windows (s) in which the IMU repeats the last sample before the window, newly stamped: a
+  /// driver that freezes and keeps publishing.
+  std::vector<std::pair<double, double>> imu_freezes;
+  /// Windows of the trajectory, s, in which the IMU sends nothing: a driver gone quiet (re-audit
+  /// G0-3, FUS-04).
+  std::vector<std::pair<double, double>> imu_gaps;
+  /// Windows of the trajectory, s, whose camera frames and LiDAR scans never reach the system: a
+  /// node short of CPU dropped them, and the next frame comes seconds later (re-audit C13, V2-01).
+  /// Unlike a blackout, nothing comes.
+  std::vector<std::pair<double, double>> frame_drops;
+  /// A gyroscope bias held all run (IMU frame, rad/s), on top of the drawn one (CIERRE-12).
+  Eigen::Vector3d gyro_bias_extra = Eigen::Vector3d::Zero();
+  /// The IMU really mounted turned from its TF by these roll, pitch and yaw (deg, about the base's
+  /// axes): the samples are the turned IMU's, the system is given the TF (FUS-01).
+  Eigen::Vector3d imu_mount_error_deg = Eigen::Vector3d::Zero();
+  /// Clipping of each output axis: m/s^2 and rad/s; 0 = none (a consumer-grade range).
+  double accel_saturation = 0.0, gyro_saturation = 0.0;
+  /// A vibration on the accelerometer: a sinusoid of this amplitude (m/s^2) and frequency (Hz) on
+  /// each axis, the axes a third of a period apart; 0 = none (a motor, a rough floor).
+  double vibration_accel = 0.0, vibration_hz = 0.0;
 
   // Barometer.
   double baro_sigma_pa = 1.0;
   double baro_drift_pa = 0.05;  ///< random-walk, Pa per sqrt(s)
   double temperature_k = 288.15;
   double base_pressure_pa = 101325.0;
+  /// A pressure fault: `pa` added to every barometer sample in [t0, t1) s. A t1 of infinity is a
+  /// step that stays (a door, the ventilation), a short window a spike (re-audit G0-4, FUS-06,
+  /// CIERRE-02).
+  struct BaroFault {
+    double t0, t1, pa;
+  };
+  std::vector<BaroFault> baro_faults;
 
   // External (wheel) odometry: relative noise.
   double odom_scale_sigma = 0.01, odom_trans_sigma = 5e-4, odom_rot_sigma = 5e-4;

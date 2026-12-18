@@ -6,18 +6,31 @@
 #   scripts/check_before_push.sh                  # check what the commits not yet pushed change
 #   scripts/check_before_push.sh --all            # clang-tidy on every source of the core
 #   scripts/check_before_push.sh --install-hook   # run it before every `git push` (pre-push hook)
+#   scripts/check_before_push.sh --where          # print the checkout and the compile database it would check
 #
+# It checks the checkout it is run from: the worktree a push is made from (the hook of a repository runs this script
+# for all its worktrees), or, run from outside the repository, the checkout that holds the script.
 # clang-tidy is the slow one (a minute per source of the core): by default it checks the sources the unpushed commits
 # (and the working tree) change, and every source when a header of the core changed. Its compile database is a
-# configured superbuild in $STRATASLAM_TIDY_BUILD (default ~/.cache/strataslam_tidy), made on the first run; the
-# first configure downloads small_gicp, as the build does.
+# configured superbuild, one per checkout, in $STRATASLAM_TIDY_BUILD (default ~/.cache/strataslam_tidy/<checkout
+# folder>-<hash of its path>), made on the first run; the first configure downloads small_gicp, as the build does.
 # Needs: clang-format-18, clang-tidy (run-clang-tidy), ruff 0.17.3 and mypy 1.9.0 (strataslam_tools' dev extra).
 # A push can skip it with `git push --no-verify`.
 set -uo pipefail
 
+# The checkout to check: the worktree it is run from when that is a worktree of this repository (a push from another
+# worktree runs the hook, so this script, from the checkout that installed it, with that worktree's GIT_DIR), else
+# the checkout that holds the script.
 repo="$(cd "$(dirname "$0")/.." && pwd)"
+if top="$(git rev-parse --show-toplevel 2>/dev/null)" \
+   && [[ "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
+         == "$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ]]; then
+  repo="$top"
+fi
+# From here on git finds the repository from the checkout, as for a command typed in it.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 cd "$repo"
-tidy_build="${STRATASLAM_TIDY_BUILD:-$HOME/.cache/strataslam_tidy}"
+tidy_build="${STRATASLAM_TIDY_BUILD:-$HOME/.cache/strataslam_tidy/$(basename "$repo")-$(printf %s "$repo" | sha1sum | cut -c1-8)}"
 all=0
 case "${1:-}" in
   --install-hook)
@@ -26,9 +39,10 @@ case "${1:-}" in
     chmod +x "$hook"
     echo "pre-push hook installed: $hook (skip it once with git push --no-verify)"
     exit 0 ;;
+  --where) printf 'checkout: %s\ncompile database: %s\n' "$repo" "$tidy_build"; exit 0 ;;
   --all) all=1 ;;
   "") ;;
-  *) sed -n '2,17p' "$0"; exit 2 ;;
+  *) sed -n '2,18p' "$0"; exit 2 ;;
 esac
 
 missing=()
@@ -66,6 +80,7 @@ lint_cpp() {
   fi
   if [[ ! -f "$tidy_build/compile_commands.json" ]]; then
     echo "   configuring the compile database in $tidy_build (once)"
+    mkdir -p "$(dirname "$tidy_build")"
     # ROS Jazzy's GTSAM when there is one (Ubuntu's lacks libCppUnitLite.a, ADR-0007), as scripts/dev_env.sh.
     local gtsam=()
     if [[ -z "${GTSAM_DIR:-}" && -d /opt/ros/jazzy/lib/cmake/GTSAM ]]; then

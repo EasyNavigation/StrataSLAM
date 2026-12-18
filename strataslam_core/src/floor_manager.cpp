@@ -222,6 +222,28 @@ bool FloorManager::valid_level_change(double dz) const {
   return a >= cfg_.min_vertical_change;
 }
 
+bool FloorManager::measured_level_change(double dz) const {
+  const double first = cfg_.floor_height_prior
+                           ? (1.0 - cfg_.level_tolerance_factor) * *cfg_.floor_height_prior
+                           : cfg_.min_vertical_change;
+  return std::abs(dz) >= first;
+}
+
+bool FloorManager::ride_measured(const FloorSample& s, double dz_odom) const {
+  // The same tests as close_transition's elevator_baro and elevator_imu.
+  const bool have_baro = acc_.had_baro && s.baro_height.has_value() && baro_ref_.has_value();
+  if (have_baro) {
+    const double dz_baro = *s.baro_height - acc_.baro0;
+    return std::abs(dz_baro) >= cfg_.elevator_baro_min &&
+           ((acc_.unobserved && acc_.odom_drift != 0.0) ||
+            std::abs(dz_odom) < cfg_.elevator_static_ratio * std::abs(dz_baro));
+  }
+  if (!acc_.unobserved) return false;
+  const double dz_imu = imu_delta_z(acc_.imu_onset, acc_.imu_end ? acc_.imu_end : s.stamp);
+  return std::abs(dz_imu) >= cfg_.elevator_imu_min &&
+         std::abs(dz_odom) < cfg_.elevator_static_ratio * std::abs(dz_imu);
+}
+
 double FloorManager::level_var_between(FloorId a, FloorId b) const {
   // Each level was reached from another by one transition, with its own error: the levels are a
   // tree from level 0, and two levels differ by the transitions on the path between them. What
@@ -369,14 +391,17 @@ void FloorManager::place_on_level(FloorId f) {
 
 FloorId FloorManager::open_new_floor() {
   // An unobservable change: assume one floor up (the direction is unknowable; the operator or the
-  // anchors can correct it). The altitude continues from that level.
+  // anchors can correct it). The altitude continues from that level, which is known to a storey:
+  // an arrival from it that could as well be the level next to it is a level of its own
+  // (assign_level). Taken as exact, stairs down from it landed on the floor the session had really
+  // been on, and the floor below was drawn on it (re-audit C9, ADR-0167).
   const double step = cfg_.floor_height_prior ? *cfg_.floor_height_prior : cfg_.min_vertical_change;
   const double new_alt = levels_.at(static_cast<size_t>(floor_)) + step;
   altitude_offset_ += new_alt - altitude_;
   altitude_ = new_alt;
   levels_.push_back(altitude_);
   level_parent_.push_back(floor_);
-  level_var_.push_back(0.0);
+  level_var_.push_back(step * step);
   floor_ = static_cast<FloorId>(levels_.size() - 1);
   state_ = FloorState::OnFloor;
   ref_alt_ = altitude_;
@@ -589,20 +614,42 @@ FloorManager::Motion FloorManager::update_odometry(const FloorSample& s) {
     if (s.vertical_observed) open_run_ += m.dh;
     push(open_win_, s.stamp, open_run_, 3.0);
     slope_win_.emplace_back(s.stamp, hrun_, altitude_);
-    while (slope_win_.size() > 2 &&
-           (s.stamp - std::get<0>(slope_win_.front())) * 1e-9 > cfg_.slope_long_window_s)
+    // A slow walk fills a window's run late: the history goes back as far as kSlopeLookbackS
+    // (3 m at 0.1 m/s), and a window that moved but too little reaches back for its run (ADR-0162).
+    constexpr double kSlopeLookbackS = 40.0;
+    while (slope_win_.size() > 2 && (s.stamp - std::get<0>(slope_win_.front())) * 1e-9 >
+                                        std::max(cfg_.slope_long_window_s, kSlopeLookbackS))
       slope_win_.pop_front();
+    // Where a window of `window_s` starts: its oldest sample, or, while moving (0.1 m/s or more
+    // over it) without `min_run` in it, as far back as that run takes. At 0.25-0.4 m/s up a ramp
+    // the windows of 2 s and 8 s never held their 1 m and 3 m, so the climb was never one, and the
+    // floor reference, which follows drift with a 5 s time constant, took the ramp in (re-audit C7,
+    // MULTI-02): one floor for two. Standing, the window is its time's, as before.
+    auto window_start = [&](double window_s, double min_run) {
+      auto it = slope_win_.begin();
+      while (it + 1 != slope_win_.end() && (s.stamp - std::get<0>(*it)) * 1e-9 > window_s) ++it;
+      constexpr double kMovingMps = 0.1;
+      if (hrun_ - std::get<1>(*it) >= kMovingMps * window_s)
+        while (it != slope_win_.begin() && hrun_ - std::get<1>(*it) < min_run) --it;
+      return it;
+    };
     // Short window: is it climbing now. Long window: is it still in the same climb (the odometry z
     // is noisy, a gentle ramp flickers the short one).
     auto slope_over = [&](double window_s, double min_run, double slope) {
-      auto it = slope_win_.begin();
-      while (it + 1 != slope_win_.end() && (s.stamp - std::get<0>(*it)) * 1e-9 > window_s) ++it;
+      const auto it = window_start(window_s, min_run);
       const double run = hrun_ - std::get<1>(*it);
       return run >= min_run && std::abs(altitude_ - std::get<2>(*it)) > slope * run;
     };
-    climbing_ = slope_over(cfg_.calm_slope_window_s, 1.0, cfg_.calm_slope);
-    climbing_long_ = slope_over(cfg_.slope_long_window_s, 3.0, cfg_.calm_slope_long) &&
-                     slope_over(cfg_.calm_slope_window_s, 1.0, cfg_.calm_slope_long * 0.5);
+    const double e = s.attitude_slope_error;
+    climbing_ = slope_over(cfg_.calm_slope_window_s, 1.0, cfg_.calm_slope + e);
+    climbing_long_ = slope_over(cfg_.slope_long_window_s, 3.0, cfg_.calm_slope_long + e) &&
+                     slope_over(cfg_.calm_slope_window_s, 1.0, cfg_.calm_slope_long * 0.5 + e);
+    {
+      const auto it = window_start(cfg_.slope_long_window_s, 3.0);
+      const double run = hrun_ - std::get<1>(*it);
+      calm_long_ =
+          run >= 3.0 && std::abs(altitude_ - std::get<2>(*it)) <= cfg_.calm_slope_long * run;
+    }
     const double run = hrun_ - std::get<1>(slope_win_.front());
     if (debug_channel("ALT") && ++alt_dbg_ % debug_channel("ALT") == 0) {
       // slope measured over the window against the one the tilt of the robot implies along its
@@ -724,6 +771,9 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
     acc_.s_h += m.dh;
     if (s.vertical_observed) acc_.s_h_open += m.dh;
     acc_.profile.push_back({acc_.s_h, altitude_});
+    // Walked at a floor's slope: the height gained is drift, as on a floor (ADR-0161).
+    if (calm_long_ && s.vertical_observed && acc_.profile.size() >= 2)
+      acc_.creep += acc_.profile.back().second - acc_.profile[acc_.profile.size() - 2].second;
   }
   // A height that moves faster than a body climbs was not climbed: the registration lost it (a
   // 16-ring LiDAR on a stair landing, audit PIPE-04).
@@ -1082,7 +1132,13 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
     acc_.progress_alt = *h;
     acc_.progress_at = s.stamp;
   }
-  if (settled) acc_.settled_at = s.stamp;
+  // Each settle restarts the count, for a wait on a landing; not past three times the limit from
+  // the opening, or a height that settles off any level (a barometer's in a band the prior rules
+  // out) kept the transition open for good: 70 % of a run without keyframes (re-audit MULTI-12,
+  // ADR-0158). 0.6.0 closed it at the limit.
+  constexpr double kOverdueFactor = 3.0;
+  const bool overdue = (s.stamp - acc_.t0) * 1e-9 > kOverdueFactor * cfg_.max_transition_s;
+  if (settled && !overdue) acc_.settled_at = s.stamp;
   const double elapsed = (s.stamp - std::max({acc_.t0, acc_.settled_at, acc_.progress_at})) * 1e-9;
   if (settled || lived_on(s) || elapsed > cfg_.max_transition_s) {
     ev = decide_transition(s, elapsed > cfg_.max_transition_s);
@@ -1134,7 +1190,7 @@ void FloorManager::drop_ride() {
 }
 
 bool FloorManager::base_still(const FloorSample& s) const {
-  if (!cfg_.ground_platform) return true;
+  if (!cfg_.ground_platform || s.bridged) return true;
   // m over the last 2 s: a robot creeping at 0.15 m/s, or the registration's jitter at rest. Out
   // of confined spaces only: in a cabin a degenerate registration slides while the robot stands.
   constexpr double kStillRunM = 0.3;
@@ -1151,7 +1207,17 @@ bool FloorManager::landing_possible(double dz, double dz_odom) const {
   // A ride the barometer measured in a transition the odometry opened (its drift, a ramp's foot)
   // is no climb walked: the odometry followed under half of it, as close_transition tells an
   // elevator.
-  return !cfg_.floor_height_prior && !cfg_.aerial_platform && !acc_.unobserved &&
+  // With a prior, a height within a quarter of a storey of a whole number of them is a level when
+  // it settles. One nearer half a storey is what a landing measures, the odometry reading the
+  // flight up to 30 % over: a ramp's landing crossed at 0.4 m/s settled 1.94 m up for 1.5 m, 0.65
+  // storey of 3.0 m, inside the level's tolerance, and closed there (re-audit C7, ADR-0162). It is
+  // a level once walked on, as a climb without a prior is.
+  constexpr double kWholeStoreys = 0.25;
+  if (cfg_.floor_height_prior) {
+    const double n = std::abs(dz) / *cfg_.floor_height_prior;
+    if (std::abs(n - std::round(n)) <= kWholeStoreys) return false;
+  }
+  return !cfg_.aerial_platform && !acc_.unobserved &&
          std::abs(dz_odom) >= cfg_.elevator_static_ratio * std::abs(dz) &&
          acc_.s_h >= cfg_.aerial_max_horizontal * std::max(std::abs(dz), 0.1);
 }
@@ -1211,9 +1277,22 @@ FloorEvent FloorManager::decide_transition(const FloorSample& s, bool forced, bo
   // stands in the cabin, is one when it settles (ADR-0136).
   const bool walked_on =
       acc_.plateau_since != 0 && acc_.s_h - acc_.plateau_h0 >= cfg_.plateau_travel_m;
-  if (forced || (valid_level_change(dz) &&
-                 (!landing_possible(dz, altitude_ - acc_.alt0) || walked_on || left_plateau)))
+  // A ride (a cabin: the barometer or the IMU measured what the odometry did not follow) stops at
+  // no landing half-way: its height is a level whatever the prior, which informs and does not veto.
+  // An IMU ride of 4.4 m with a 3.0 m prior was dropped as no floor change, one floor for two and
+  // 38 false loops (re-audit MULTI-01); with a barometer the transition never closed (MULTI-12).
+  // It is said, since the prior is then likely wrong (ADR-0158).
+  const bool ride = ride_measured(s, altitude_ - acc_.alt0);
+  const bool level_change = valid_level_change(dz) || (ride && measured_level_change(dz));
+  if (forced || (level_change &&
+                 (!landing_possible(dz, altitude_ - acc_.alt0) || walked_on || left_plateau))) {
+    if (!forced && !valid_level_change(dz))
+      log_->log(LogLevel::Warn,
+                strprintf("floors: a ride of %.2f m, not a whole number of floors of "
+                          "floor_height_prior (%.2f m): taken as measured. Check the prior",
+                          dz, cfg_.floor_height_prior.value_or(0.0)));
     return close_transition(s);
+  }
   // A plateau lived on (a stair landing lasts a few seconds, a floor is walked on) is a level from
   // plateau_min_change up; below it, the floor left. A hand-held rig picked up slowly while its
   // bearer walked off, which no lift detection saw, kept its transition open for the walk and the
@@ -1238,7 +1317,23 @@ FloorEvent FloorManager::decide_transition(const FloorSample& s, bool forced, bo
                     acc_.ground0 ? strprintf("%.2f", *acc_.ground0).c_str() : "none",
                     g ? strprintf("%.2f", *g).c_str() : "none", int(floor_kept), int(floor_moved)));
     if (!floor_kept) {
-      if (std::abs(dz) >= cfg_.plateau_min_change) return close_transition(s, true);
+      // What the transition gained while walked at a floor's slope is the odometry's drift, not a
+      // climb: a hand-held rig went 0.46 m up a few steps, then the LiDAR odometry crept 0.73 m up
+      // over 45 m of flat corridor, and the plateau closed as a level 1.19 m up (GEODE Stairs_Beta,
+      // ADR-0161). The level's height, if it is one, is still the transition's.
+      // Only drift along the climb is taken out, and never more than the climb: drift the other way
+      // made a 0.90 m plateau 1.07 m climbed and a false level (S17, seed 1012).
+      const double creep = acc_.creep * dz > 0
+                               ? std::copysign(std::min(std::abs(acc_.creep), std::abs(dz)), dz)
+                               : 0.0;
+      const double climbed = dz - creep;
+      if (std::abs(climbed) >= cfg_.plateau_min_change) return close_transition(s, true);
+      if (std::abs(dz) >= cfg_.plateau_min_change)
+        log_->log(
+            LogLevel::Info,
+            strprintf("a plateau %.2f m from the floor left, %.2f m of it gained walking at a "
+                      "floor's slope (the odometry's drift): not a level",
+                      dz, creep));
       // Below plateau_min_change, reached at a ramp's slope, the plateau is a landing on the way (a
       // gentle ramp's, 0.9 m up over 15 m), and the transition goes on to the floor it reaches:
       // closed there, the climb that followed was measured from the landing and fell short of a

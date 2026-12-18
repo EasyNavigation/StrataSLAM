@@ -15,11 +15,16 @@ constexpr Timestamp kKeep = 10'000'000'000;  // ns of IMU kept for the gyro inte
 constexpr double kAccelTolerance =
     0.1;                           // relative: specific force this close to gravity is "at rest"
 constexpr double kLowPassS = 1.0;  // s, the specific force's low-pass for the gravity tracker
+constexpr double kFastLowPassS = 0.1;  // s, the one that tells a lean from up (ADR-0166)
+constexpr double kNoiseS = 5.0;        // s, the time constant of the force's noise estimate
 /// Sum over the intervals of the base's horizontal acceleration squared, (m/s^2)^2, before the
 /// heading is decided: on a Summit XL recording (LiDAR odometry) the heading is within about
 /// 10 deg of its final value from 4, and 20 deg at 2. Its error tilts the IMU's slope by only
 /// tilt * sin(error): 10 deg on a 3 deg ramp is 0.5 deg of roll.
 constexpr double kMinMotionEnergy = 4.0;
+/// Intervals of motion (about a second each) before the accelerometer's scale is taken from them
+/// rather than from gravity_magnitude() alone.
+constexpr size_t kMinScaleIntervals = 10;
 /// Part of that acceleration the accelerometer must explain once turned by the heading: below it
 /// the two do not follow each other (a time offset, a noisy odometry) and the heading stays.
 constexpr double kMinExplained = 0.5;
@@ -121,6 +126,10 @@ void ImuMount::pair_motion(const Turn& m) {
   }
   if (covered < 0.5 * (m.t1 - m.t0) * 1e-9) return;
   f /= covered;
+  // Its size against the base's, gravity and its own acceleration (sizes: no rotation needed).
+  force_sum_ += f.norm();
+  expected_sum_ += (kStandardGravity * m.up_base + m.accel_base).norm();
+  ++n_scale_;
   A_ += f * m.accel_base.transpose();
   C_ += m.up_base * m.accel_base.transpose();
   FF_ += f * f.transpose();
@@ -179,7 +188,13 @@ std::optional<ImuMount::Estimate> ImuMount::estimate() const {
   e.turns_deg = gtsam::Rot3::Logmap(R_tf_.between(e.R_base_imu)).norm() * 180.0 / M_PI;
   const Eigen::Vector3d g = mean_accel();
   e.accel_sign = (R * g).dot(up_sum_) >= 0 ? 1.0 : -1.0;
-  const double ratio = gravity_magnitude() / kStandardGravity;
+  // The accelerometer's scale: the size of its force against the base's by the odometry, gravity
+  // and the base's own acceleration, once there are enough intervals of motion. A car's own
+  // accelerations last seconds, longer than gravity_magnitude()'s windows, and the force's size
+  // with them is over gravity's: a perfect IMU in a car speeding up and braking in town read 4 %
+  // high, and its scale was "learned" (ADR-0166).
+  const double ratio = n_scale_ >= kMinScaleIntervals ? force_sum_ / expected_sum_
+                                                      : gravity_magnitude() / kStandardGravity;
   e.accel_scale = std::abs(ratio - 1.0) < 0.15 ? 1.0 / ratio : 1.0;
   // The heading about the base's vertical: the turn about the base's z that best brings the
   // accelerometer's horizontal force (gravity removed) onto the base's acceleration, H = sum of
@@ -225,14 +240,14 @@ std::optional<ImuMount::Estimate> ImuMount::estimate() const {
 
 void GravityTracker::add(Timestamp stamp, const Eigen::Vector3d& specific_force,
                          const Eigen::Vector3d& gyro_base) {
-  // A sustained turn is taken out of the specific force; a large one, when it cannot be, holds the
-  // accelerometer back (set_turn_acceleration).
+  // A sustained turn is taken out of the specific force; a large acceleration that is not, holds
+  // the accelerometer back (set_turn_acceleration).
   Eigen::Vector3d accel_base = specific_force;
   bool turning = false;
   if (turn_ && std::abs(stamp - turn_stamp_) <= kTurnHold && turn_->norm() > kTurnAccel) {
-    if (!turn_aligned_)
+    if (!turn_aligned_ || stamp - turn_start_ < kSustained)
       turning = true;
-    else if (stamp - turn_start_ >= kSustained)
+    else
       accel_base -= *turn_;
   }
   const double n = accel_base.norm();
@@ -254,10 +269,16 @@ void GravityTracker::add(Timestamp stamp, const Eigen::Vector3d& specific_force,
     still_ = still_ && at_rest && gyro_base.norm() < 0.05;
   } else if (gyro_n_) {  // settled: at rest all along, the mean rate is the bias
     static_start_ = still_ && gyro_n_ >= 10;
+    settle_turn_ = (gyro_sum_ / static_cast<double>(gyro_n_)).norm();
     if (static_start_) bias_ = gyro_sum_ / static_cast<double>(gyro_n_);
     gyro_n_ = 0;
   }
-  const double kp = 1.0 / (settling ? 0.2 * settle_s_ : tau_s_);
+  // After a start that moved the gyroscope's bias is unknown: until up() is ready the loop runs at
+  // kConvergeTauS, so that its integral has learned the bias by then. At tau_s_ it had learned
+  // about half, and up stayed 0.5-0.8 deg off for minutes (re-audit A18, D-3, ADR-0164).
+  const bool converging = fast_convergence_ && !settling && !static_start_ &&
+                          (stamp - first_) * 1e-9 < settle_s_ + 3.0 * tau_s_;
+  const double kp = 1.0 / (settling ? 0.2 * settle_s_ : converging ? kConvergeTauS : tau_s_);
   const double ki = settling ? 0.0 : 0.25 * kp * kp;  // critically damped
   Eigen::Vector3d w = gyro_base - bias_;
   // The specific force low-passed in the turning body (a world-fixed vector seen from it, like
@@ -266,14 +287,60 @@ void GravityTracker::add(Timestamp stamp, const Eigen::Vector3d& specific_force,
   // was tilted by the gait's own fore-and-aft acceleration (ADR-0083).
   if (!lp_) lp_ = accel_base;
   *lp_ -= w.cross(*lp_) * dt;
+  if (!fast_) fast_ = accel_base;
+  *fast_ -= w.cross(*fast_) * dt;
+  *fast_ += (accel_base - *fast_) * std::min(1.0, dt / kFastLowPassS);
+  // The force's own noise (a vibrating IMU): what is left of it after that low-pass, from the
+  // samples' spread about it (white noise through a first-order low-pass keeps dt / 2 tau of its
+  // variance). The gate below is over three times it.
+  noise2_ += ((accel_base - *fast_).squaredNorm() - noise2_) * std::min(1.0, dt / kNoiseS);
+  const double gate = std::max(kQuietAccel, 3.0 * std::sqrt(noise2_ * dt / (2.0 * kFastLowPassS)));
+  // While the odometry says the base accelerates, or did within kQuietFor, a specific force that
+  // leaves its low-pass by more than kQuietAccel (or its noise) is that acceleration: held back. A
+  // car's gentle ones, under kTurnAccel, leaned up by as much as they lasted. Against the low-pass
+  // and not against up, so that up off by more than that is still corrected once the force is
+  // steady (ADR-0166).
+  const bool fed = turn_ && std::abs(stamp - turn_stamp_) <= kTurnHold;
+  const bool quiet = fed && stamp - quiet_since_ >= kQuietFor;
+  // For kQuietFor while the odometry catches up, then while it shows as much: a lean it does not
+  // show is no acceleration of the base (the low-pass held off by a gyroscope's bias, a
+  // vibration's spike), and holding on it held up back for good.
+  const double dev = (*fast_ - *lp_).norm();
+  if (!(fed && !quiet && dev > gate))
+    dev_since_.reset();
+  else if (!dev_since_)
+    dev_since_ = stamp;
+  if (dev_since_ && (stamp - *dev_since_ < kQuietFor || turn_->norm() + gate >= dev))
+    turning = true;
   // Held back by a turn, it takes none of the turn's samples either: they would correct up as the
-  // turn ended (a 1.5 s turn left 0.3 deg of lean, none without holding back).
+  // turn ended (a 1.5 s turn left 0.3 deg of lean, none without holding back). As a hold ends it
+  // starts again from the last tenth of a second: what it took before the hold, while the
+  // odometry had not seen the motion yet, would pull up (ADR-0166).
+  if (held_ && !turning) *lp_ = *fast_;
+  held_ = turning;
   if (!turning) *lp_ += (accel_base - *lp_) * std::min(1.0, dt / kLowPassS);
-  const double nl = lp_->norm();
+  // The odometry quiet for kQuietFor: up follows the specific force within kQuietTauS, so that what
+  // a held turn left (a gyroscope's scale and axes: CARLA's leaned up 1 deg in a 3 s turn) is gone
+  // at the next stop or straight instead of minutes later. It follows the low-pass of kQuietLag
+  // ago, turned into the body as it is now: the odometry, that late, has seen by now whether the
+  // base was accelerating then, and an acceleration it has not seen yet is not taken at that gain.
+  // Its integral stays the loop's: faster, it would learn the noise as a bias (ADR-0166).
+  if (dt > 0 && w.norm() * dt > 1e-12)
+    att_ =
+        (att_ * Eigen::Quaterniond(Eigen::AngleAxisd(w.norm() * dt, w.normalized()))).normalized();
+  past_.push_back({stamp, att_ * *lp_, !turning});
+  while (past_.size() > 1 && stamp - past_[1].stamp >= kQuietLag) past_.pop_front();
+  Eigen::Vector3d ref = *lp_;
+  double gain = kp;
+  if (quiet && !settling && past_.front().clean && stamp - past_.front().stamp >= kQuietLag) {
+    ref = att_.conjugate() * past_.front().lp_world;
+    gain = std::max(kp, 1.0 / kQuietTauS);
+  }
+  const double nl = ref.norm();
   const bool lp_at_rest = std::abs(nl - kStandardGravity) < kAccelTolerance * kStandardGravity;
   if (at_rest && lp_at_rest && !turning) {
-    const Eigen::Vector3d e = (*lp_ / nl).cross(*up_);
-    w += kp * e;
+    const Eigen::Vector3d e = (ref / nl).cross(*up_);
+    w += gain * e;
     bias_ -= ki * e * dt;
   }
   up_ = (*up_ - w.cross(*up_) * dt)
@@ -284,6 +351,12 @@ std::optional<Eigen::Vector3d> GravityTracker::up() const {
   const double since = (last_ - first_) * 1e-9;
   if (!up_ || since < settle_s_ || gyro_n_ || (!static_start_ && since < settle_s_ + 3.0 * tau_s_))
     return std::nullopt;
+  return up_;
+}
+
+std::optional<Eigen::Vector3d> GravityTracker::up_provisional() const {
+  const double since = (last_ - first_) * 1e-9;
+  if (!up_ || since < settle_s_ || gyro_n_) return std::nullopt;
   return up_;
 }
 
