@@ -1,21 +1,21 @@
 {
   "about": "Severe multi-seed runs known on the nightly of v0.9.2 (run 49491125378). scripts/seed_gate.py fails on a severe run not listed here and reports a listed run that is no longer severe; remove it from the list when it is fixed (ADR-0153).",
   "runs": {
-    "S08:1001": "MULTI-18: a floor matched about 90 deg off and placed 12-46 m away (audit 2026-12-15)",
-    "S08:1009": "MULTI-18: a floor matched about 90 deg off and placed 12-46 m away (audit 2026-12-15)",
-    "S08:1010": "MULTI-18: a floor matched about 90 deg off and placed 12-46 m away (audit 2026-12-15)",
-    "S08:1018": "MULTI-18: a floor matched about 90 deg off and placed 12-46 m away (audit 2026-12-15)",
-    "S08:1020": "MULTI-18: a floor matched about 90 deg off and placed 12-46 m away (audit 2026-12-15)",
-    "S13:1005": "MULTI-18: a floor matched about 90 deg off and placed 12-46 m away (audit 2026-12-15)",
-    "S13:1006": "MULTI-18: a floor matched about 90 deg off and placed 12-46 m away (audit 2026-12-15)",
-    "S13:1011": "MULTI-18: a floor matched about 90 deg off and placed 12-46 m away (audit 2026-12-15)",
-    "S13:1013": "MULTI-18: a floor matched about 90 deg off and placed 12-46 m away (audit 2026-12-15)",
-    "S16:1001": "MULTI-18: a floor matched about 90 deg off and placed 12-46 m away (audit 2026-12-15)",
-    "S16:1010": "MULTI-18: a floor matched about 90 deg off and placed 12-46 m away (audit 2026-12-15)",
-    "S17:1003": "MULTI-18: a floor matched about 90 deg off and placed 12-46 m away (audit 2026-12-15)",
-    "S17:1005": "MULTI-18: a floor matched about 90 deg off and placed 12-46 m away (audit 2026-12-15)",
-    "S17:1006": "MULTI-18: a floor matched about 90 deg off and placed 12-46 m away (audit 2026-12-15)",
-    "S17:1011": "MULTI-18: a floor matched about 90 deg off and placed 12-46 m away (audit 2026-12-15)",
-    "S17:1013": "MULTI-18: a floor matched about 90 deg off and placed 12-46 m away (audit 2026-12-15)"
+    "S08:1001": "MULTI-18: a floor reached across a turn nothing measured is kept 90 deg off and 12-46 m away in the map (audit 2026-12-15); the node no longer publishes it (ADR-0168)",
+    "S08:1009": "MULTI-18: a floor reached across a turn nothing measured is kept 90 deg off and 12-46 m away in the map (audit 2026-12-15); the node no longer publishes it (ADR-0168)",
+    "S08:1010": "MULTI-18: a floor reached across a turn nothing measured is kept 90 deg off and 12-46 m away in the map (audit 2026-12-15); the node no longer publishes it (ADR-0168)",
+    "S08:1018": "MULTI-18: a floor reached across a turn nothing measured is kept 90 deg off and 12-46 m away in the map (audit 2026-12-15); the node no longer publishes it (ADR-0168)",
+    "S08:1020": "MULTI-18: a floor reached across a turn nothing measured is kept 90 deg off and 12-46 m away in the map (audit 2026-12-15); the node no longer publishes it (ADR-0168)",
+    "S13:1005": "MULTI-18: a floor reached across a turn nothing measured is kept 90 deg off and 12-46 m away in the map (audit 2026-12-15); the node no longer publishes it (ADR-0168)",
+    "S13:1006": "MULTI-18: a floor reached across a turn nothing measured is kept 90 deg off and 12-46 m away in the map (audit 2026-12-15); the node no longer publishes it (ADR-0168)",
+    "S13:1011": "MULTI-18: a floor reached across a turn nothing measured is kept 90 deg off and 12-46 m away in the map (audit 2026-12-15); the node no longer publishes it (ADR-0168)",
+    "S13:1013": "MULTI-18: a floor reached across a turn nothing measured is kept 90 deg off and 12-46 m away in the map (audit 2026-12-15); the node no longer publishes it (ADR-0168)",
+    "S16:1001": "MULTI-18: a floor reached across a turn nothing measured is kept 90 deg off and 12-46 m away in the map (audit 2026-12-15); the node no longer publishes it (ADR-0168)",
+    "S16:1010": "MULTI-18: a floor reached across a turn nothing measured is kept 90 deg off and 12-46 m away in the map (audit 2026-12-15); the node no longer publishes it (ADR-0168)",
+    "S17:1003": "MULTI-18: a floor reached across a turn nothing measured is kept 90 deg off and 12-46 m away in the map (audit 2026-12-15); the node no longer publishes it (ADR-0168)",
+    "S17:1005": "MULTI-18: a floor reached across a turn nothing measured is kept 90 deg off and 12-46 m away in the map (audit 2026-12-15); the node no longer publishes it (ADR-0168)",
+    "S17:1006": "MULTI-18: a floor reached across a turn nothing measured is kept 90 deg off and 12-46 m away in the map (audit 2026-12-15); the node no longer publishes it (ADR-0168)",
+    "S17:1011": "MULTI-18: a floor reached across a turn nothing measured is kept 90 deg off and 12-46 m away in the map (audit 2026-12-15); the node no longer publishes it (ADR-0168)",
+    "S17:1013": "MULTI-18: a floor reached across a turn nothing measured is kept 90 deg off and 12-46 m away in the map (audit 2026-12-15); the node no longer publishes it (ADR-0168)"
   }
 }
