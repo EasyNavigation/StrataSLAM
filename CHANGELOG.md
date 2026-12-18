@@ -73,6 +73,10 @@
   The gravity tracker is held back while the odometry shows the base speeding up or braking, and catches up quickly
   once it is quiet; the scale is measured against gravity plus the base's acceleration; and the gravity priors wait
   until the base is not accelerating. Hand-held and aerial runs are unchanged (ADR-0166).
+- A floor opened after a loss that could hide a floor change (no height sensor) is assumed a storey up, and that
+  guess is no longer taken as exact: stairs down from it landed on the floor the session had really been on, and the
+  floor below was drawn there with 16-17 loops across floors. An arrival from it that could as well be the next
+  level is a floor of its own (ADR-0167, re-audit C9).
 - The README and `docs/user/mapping.md` said that no loop is ever closed between two floors. That holds for two
   floors the system tells apart; a floor change it misses (a slow ramp, a discarded ride, a height sensor silent
   during the ride) leaves two floors in one submap, and loops can join them (re-audit 2026-12-15). The

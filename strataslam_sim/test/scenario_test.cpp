@@ -440,6 +440,55 @@ TEST(Scenario, ALidarLossOnFloorsBuiltAlikeIsNotPlacedOnAnotherFloor) {
   }
 }
 
+// The same floors and LiDAR, blind 8 s on floor 2 and then down the stairs to floor 1 (re-audit
+// C9, CIERRE-09). The lost session is a floor of its own, assumed a storey up; taken as exact,
+// that height put the stairs down 0.2 m from floor 2, and floor 1 was drawn on floor 2 with 17
+// loops across floors. Known to a storey, the arrival could as well be floor 2 or 0: a floor of
+// its own (ADR-0167).
+TEST(Scenario, StairsDownAfterALossOnFloorsBuiltAlikeAreNotPutOnAnotherFloor) {
+  ScenarioSpec spec = make_scenario("S02");
+  BuildingConfig bc;
+  bc.seed = 42;
+  bc.num_floors = 3;
+  bc.identical_floors = true;
+  bc.with_elevator = false;
+  spec.building = std::make_shared<Building>(bc);
+  TrajectoryConfig tc;
+  tc.seed = 42;
+  TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
+  tb.walk({{29, 3}, {29, 19}, {3, 19}, {3, 3}, {11.0, 3}, {11.0, 0.8}}).stairs(0, true);
+  tb.walk({{13.2, 3}, {29, 3}, {29, 19}, {3, 19}, {3, 3}, {11.0, 3}, {11.0, 0.8}}).stairs(1, true);
+  const double t2 = tb.build().duration();
+  tb.walk({{13.2, 3}, {29, 3}, {29, 19}, {3, 19}, {3, 3}, {13.2, 3}, {13.2, 0.8}}).stairs(1, false);
+  tb.walk({{11.0, 3}, {29, 3}, {29, 19}, {3, 19}, {3, 3}, {13.2, 3}});
+  spec.trajectory = std::make_shared<Trajectory>(tb.build());
+  spec.sim.lidar_blackouts = {{t2 + 40.0, t2 + 48.0}};
+  spec.sim.camera = false;
+  spec.sim.imu = false;
+  spec.sim.lidar = true;
+  spec.sim.lidar_beams = 32;
+  spec.slam.sensors.camera.enabled = false;
+  spec.slam.sensors.imu.enabled = false;
+  spec.slam.sensors.barometer.enabled = false;
+  spec.slam.sensors.lidar.enabled = true;
+  spec.slam.multifloor.enabled = true;
+  spec.slam.multifloor.floor_height_prior = 3.0;
+  const ScenarioResult r = run_scenario(spec);
+  const Simulator sim(spec.building, spec.trajectory, spec.sim);
+  for (const auto& f : r.map.floors) {
+    std::set<int> levels;
+    for (const auto& k : f.keyframes)
+      if (const int l = sim.true_floor(k.stamp_ns); l >= 0) levels.insert(l);
+    EXPECT_LE(levels.size(), 1u) << "map floor " << f.metadata.id << " holds several";
+  }
+  std::map<strataslam::KeyframeId, int> level;
+  for (const auto& k : r.keyframes) level[k.id] = sim.true_floor(k.stamp);
+  int across = 0;
+  for (const auto& l : r.loops)
+    across += level.at(l.from) >= 0 && level.at(l.to) >= 0 && level.at(l.from) != level.at(l.to);
+  EXPECT_EQ(across, 0) << "loops across floors";
+}
+
 // The same floors built alike, climbed with a 16-beam LiDAR alone and no loss (audit PIPE-04, its
 // L3). On each stair landing the registration loses the height, its z jumping metres a second, and
 // out on the floor above it may take that floor for the copy of it it had just left: back at the

@@ -391,14 +391,17 @@ void FloorManager::place_on_level(FloorId f) {
 
 FloorId FloorManager::open_new_floor() {
   // An unobservable change: assume one floor up (the direction is unknowable; the operator or the
-  // anchors can correct it). The altitude continues from that level.
+  // anchors can correct it). The altitude continues from that level, which is known to a storey:
+  // an arrival from it that could as well be the level next to it is a level of its own
+  // (assign_level). Taken as exact, stairs down from it landed on the floor the session had really
+  // been on, and the floor below was drawn on it (re-audit C9, ADR-0167).
   const double step = cfg_.floor_height_prior ? *cfg_.floor_height_prior : cfg_.min_vertical_change;
   const double new_alt = levels_.at(static_cast<size_t>(floor_)) + step;
   altitude_offset_ += new_alt - altitude_;
   altitude_ = new_alt;
   levels_.push_back(altitude_);
   level_parent_.push_back(floor_);
-  level_var_.push_back(0.0);
+  level_var_.push_back(step * step);
   floor_ = static_cast<FloorId>(levels_.size() - 1);
   state_ = FloorState::OnFloor;
   ref_alt_ = altitude_;

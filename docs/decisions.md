@@ -4294,3 +4294,30 @@ ramp uncertainties, not of this change.
 (renamed from `AShortTurnIsNotTakenOut`), `ImuMount.ACarSpeedingUpAndBrakingKeepsItsScale`,
 `TurningCar.StopAndGoNeitherTiltsNorRaisesTheMapNorScalesTheAccelerometer`,
 `GravityPrior.OnlyAGroundRobotsOwnAccelerationHoldsItBack`.
+
+## ADR-0167 · A floor opened by a change nothing measured is known to a storey
+
+The re-audit's C9 (CIERRE-09): a session that loses track for 6 s or more without a height sensor, and whose place
+then verifies on two floors or on none, is a floor of its own (ADR-0105, ADR-0165), opened by `open_new_floor` a
+storey above the floor it left. That height is a guess, wrong by a storey as often as not, and it entered the tree of
+levels with variance 0: an arrival from it was taken as known to the transition alone. In the re-audit's `UPDOWN`
+(three floors built alike, LiDAR and IMU without floor changes, the LiDAR blind 8 s on floor 2, then down the stairs
+to floor 1), the stairs down from the guessed level 8.6 m landed 0.2 m from floor 2's 5.6 m, and floor 1 was drawn on
+floor 2: 296 of its keyframes there and 16-17 loops across floors, in three seeds of three.
+
+**Decision.** The level `open_new_floor` opens has the variance of a storey (the prior's, or `min_vertical_change`
+without one). `assign_level` then knows an arrival from it, against the levels it does not lead to, within two
+storeys: one that could as well be the level next to the one it lands on is a level of its own, as an arrival that
+uncertain already was (MULTI-06). Against the levels reached from it, it stays known to their transitions: the way
+back up to it finds it again. A level the operator names (`mark_floor_change`) is unchanged.
+
+**Consequences.** `UPDOWN` with 8 s blind, seeds 7001, 7002 and 3131: 0 loops across floors (16-17 before), each
+floor of the map with keyframes of one floor of the building; 5 floors for 3 (4 before), floor 2 drawn twice, under
+its own height and the guessed one, and floor 1 twice, as the fusion's anchors may join them. Without the loss: 3
+floors, 0 loops across, unchanged. The level stays the prior's guess for the fusion, as before; the map does not mark
+it as one of unknown height (left open). The re-audit's other C9 run (`STAIRS 3135`, a 32-beam LiDAR alone, its
+second staircase measured 1.47 m of 3.0) is a measurement short of a floor change, not a guessed level (PIPE-04).
+
+**Tests.** `FloorManager.StairsDownFromAFloorOfUnknownHeightAreNeverPutOnAnotherFloor`,
+`FloorManager.AFloorOfUnknownHeightIsReachedAgainFromTheFloorsBelowIt`,
+`Scenario.StairsDownAfterALossOnFloorsBuiltAlikeAreNotPutOnAnotherFloor` (16 loops across floors without the change).
