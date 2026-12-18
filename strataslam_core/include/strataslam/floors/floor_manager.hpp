@@ -182,7 +182,8 @@ class FloorManager {
   /// lift itself opened (since `since`) ends on its floor; in one open before, the lift is taken
   /// out of its height. Returns that ending (from == to), if any.
   FloorEvent device_lifted(double dz, Timestamp since);
-  /// Creates a new level at the current altitude (used after an unobservable change).
+  /// Creates a new level a storey above the current floor (used after an unobservable change),
+  /// its height known to a storey (ADR-0167).
   FloorId open_new_floor();
   /// The level the last transition reached was its `near_level` after all (ADR-0073): the new level
   /// it opened is withdrawn. Only that level, and only until the next transition starts.

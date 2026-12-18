@@ -1872,3 +1872,54 @@ TEST(FloorManager, ARideDownFromStairsMeasuredShortIsNeverPutOnAnotherFloor) {
     EXPECT_TRUE(f == target || f == 9) << "on floor " << f;
   }
 }
+
+// A floor opened by a change nothing measured (a loss of 6 s or more without a height sensor, a
+// relocalization that verified on two floors) is assumed a storey up: a guess, wrong by a storey
+// as often as not. Taken as exact, stairs down from it 2.8 m landed 0.2 m from the floor the
+// session had really been on, and the floor below was drawn on it with 18 loops across floors
+// (re-audit C9, CIERRE-09). Its height is known to a storey: an arrival from it that could as well
+// be the level next to it is a level of its own.
+TEST(FloorManager, StairsDownFromAFloorOfUnknownHeightAreNeverPutOnAnotherFloor) {
+  Rig r;
+  r.stand(3);
+  for (int k = 0; k < 2; ++k) {
+    r.walk(5);
+    r.climb(3.0, 9.1, true);
+    r.walk(12);
+    r.stand(3);
+  }
+  ASSERT_EQ(r.mgr.floor(), 2);
+  const FloorId own = r.mgr.open_new_floor();  // really still on floor 2
+  ASSERT_EQ(own, 3);
+  r.walk(10);
+  r.climb(-2.8, 9.1, true);  // down to floor 1, 3.2 m under floor 2
+  r.walk(12);
+  r.stand(3);
+  const FloorId f = r.mgr.floor();
+  EXPECT_NE(f, 2) << "floor 1 drawn on floor 2";
+  EXPECT_NE(f, 1) << "put on floor 1 by a height nothing measured";
+  EXPECT_EQ(f, 4);
+}
+
+// From the floor of unknown height, back up to it: the way back is measured against that floor,
+// which the stairs down did reach from it.
+TEST(FloorManager, AFloorOfUnknownHeightIsReachedAgainFromTheFloorsBelowIt) {
+  Rig r;
+  r.stand(3);
+  r.walk(5);
+  r.climb(3.0, 9.1, true);
+  r.walk(12);
+  r.stand(3);
+  ASSERT_EQ(r.mgr.floor(), 1);
+  ASSERT_EQ(r.mgr.open_new_floor(), 2);
+  r.walk(10);
+  r.climb(-3.0, 9.1, true);
+  r.walk(12);
+  r.stand(3);
+  ASSERT_EQ(r.mgr.floor(), 3);
+  r.walk(5);
+  r.climb(3.0, 9.1, true);
+  r.walk(12);
+  r.stand(3);
+  EXPECT_EQ(r.mgr.floor(), 2);
+}
