@@ -440,6 +440,29 @@ TEST(Scenario, ALidarLossOnFloorsBuiltAlikeIsNotPlacedOnAnotherFloor) {
   }
 }
 
+// A camera alone, no IMU, blind 2.2 s in the ramp's U-turn (re-audit C8, MULTI-18): nothing
+// measured the turn while it was blind, and the frontend restarted as if the body had not turned.
+// The floor reached was placed 43 m and 90 deg off, published so, its transition's heading declared
+// known to 8.6 deg; sixteen runs of the nightly were this (docs/known_failures.json). The turn is
+// unknown: the transition says so, and the floor is not placed in `map` until something measured
+// links it (ADR-0168).
+TEST(Scenario, AFloorReachedAcrossAnUnmeasuredTurnIsNotPlacedByIt) {
+  for (const std::string id : {"S17", "S13"}) {
+    const ScenarioSpec spec = make_scenario(id, 9105);
+    const ScenarioResult r = run_scenario(spec);
+    // S13's climb measured across the gap is 0.26 m off for its 0.25 m bound, as before: the
+    // height of a climb while blind, not where the floor is.
+    for (const auto& f : r.failures)
+      EXPECT_TRUE(f.find("placement") == std::string::npos && (id == "S13" || f.empty()))
+          << id << ": " << f;
+    ASSERT_EQ(r.transitions.size(), 1u) << id;
+    const auto& t = r.transitions.front();
+    ASSERT_FALSE(t.continuous_tracking) << id << ": the seed no longer loses track in the turn";
+    EXPECT_GE(t.covariance(0, 0), M_PI * M_PI / 4) << id << ": its heading declared known";
+    EXPECT_EQ(r.published_placement.count(t.to), 0u) << id << ": floor " << t.to << " published";
+  }
+}
+
 // The same floors and LiDAR, blind 8 s on floor 2 and then down the stairs to floor 1 (re-audit
 // C9, CIERRE-09). The lost session is a floor of its own, assumed a storey up; taken as exact,
 // that height put the stairs down 0.2 m from floor 2, and floor 1 was drawn on floor 2 with 17

@@ -1,5 +1,7 @@
 #include "strataslam/floors/transition.hpp"
 
+#include <cmath>
+
 namespace strataslam {
 
 const char* to_string(TransitionType type) {
@@ -16,6 +18,10 @@ const char* to_string(TransitionType type) {
       return "unknown";
   }
   return "unknown";
+}
+
+bool TransitionRecord::heading_known() const {
+  return type != TransitionType::Unknown && covariance(0, 0) < 0.25 * M_PI * M_PI;
 }
 
 bool parse_transition_type(const std::string& name, TransitionType* out) {

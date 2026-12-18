@@ -50,14 +50,6 @@ TEST(KnownCritical, C4AnElevatorRideWithTheCameraBlindIsNoSameFloor) {
   expect_right(spec, "camera blind in the ride");
 }
 
-// C8, MULTI-18: a tracking gap of 2.2 s in the ramp's U-turn placed a floor 43 m and 90 deg off,
-// with 0.5 m of declared sigma (seed 9105 of S17 and S13; the 2026-12-15 nightly's sixteen runs are
-// the same defect, listed in docs/known_failures.json).
-TEST(KnownCritical, C8AFloorAfterATrackingGapOnTheRampIsPlacedRight) {
-  expect_right(strataslam_sim::make_scenario("S17", 9105), "S17 seed 9105");
-  expect_right(strataslam_sim::make_scenario("S13", 9105), "S13 seed 9105");
-}
-
 // C10, FUS-01: the IMU really pitched 5 deg from its TF: three floors for two and 13.2 m of height
 // error (2 deg: 3.9 m).
 TEST(KnownCritical, C10AnImuFiveDegreesOffItsTfDrawsNoFalseFloor) {

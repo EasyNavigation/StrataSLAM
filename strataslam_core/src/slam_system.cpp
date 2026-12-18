@@ -237,6 +237,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// The floor transition under way, from its start: how the restarts in it moved the odometry's
   /// frame (ADR-0086).
   std::optional<TransitionFrame> tr_frame;
+  /// Floors reached only across a turn nothing measured (ADR-0168): not placed in `map` by the
+  /// odometry.
+  std::set<FloorId> unplaced;
+  static constexpr double kUnknownPlaceSigmaM = 50.0;  ///< as an Unknown transition's
   // A floor change in progress whose record is completed by the first keyframe on the new floor.
   struct OpenTransition {
     bool active = false;
@@ -247,6 +251,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     bool dz_from_sensor =
         false;  ///< the odometry did not see the height change: use `dz` in the relative pose
     bool tracking_gap = false;  ///< tracking was lost and restarted during the climb
+    /// And nothing measured the turn while it was blind (no gyroscope): the restart took the body
+    /// as not having turned (ADR-0168).
+    bool turn_unknown = false;
+    double blind_s = 0.0;    ///< the time blind in that gap
+    bool new_floor = false;  ///< reaches a floor no keyframe stood on yet
     std::optional<KeyframeId> kf_before;
     std::optional<TransitionFrame> frame;  ///< from the transition's start (tr_frame)
     /// The arrival is on the floor's level: its place was seen there, or the transition measured
@@ -269,6 +278,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     /// Opened by a floor change whose height the odometry lost, back at the height it left
     /// (audit PIPE-04): not lost, but its floor no more known than after a loss.
     bool height_lost = false;
+    /// A restart in it had nothing measuring the turn while blind (no gyroscope, ADR-0168).
+    bool turn_unmeasured = false;
     /// The run's first session on a loaded map (ADR-0146): placed on its level when relocalized.
     bool on_loaded_map = false;
     /// And the operator said its floor (`start_floor`): kept on it.
@@ -1624,6 +1635,31 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // covariance.
     t.continuous_tracking = open_tr.continuous && !open_tr.tracking_gap;
     t.covariance = transition_covariance(open_tr.type, t.continuous_tracking);
+    // Blind with nothing measuring the turn (no gyroscope), the restart took the body as not
+    // having turned: a camera blind 2.2 s in a ramp's U-turn placed the floor 43 m and 90 deg off,
+    // its heading declared known to 8.6 deg (re-audit C8, MULTI-18). Its heading and place are
+    // unknown, and so is a new floor's place in `map` until something measured links it: it is
+    // not placed by the odometry across it (floor_anchor_from_odom, online_placement; ADR-0168).
+    const bool turn_unknown = open_tr.tracking_gap && open_tr.turn_unknown;
+    if (turn_unknown) {
+      t.covariance(0, 0) = M_PI * M_PI;
+      t.covariance(1, 1) = t.covariance(2, 2) = kUnknownPlaceSigmaM * kUnknownPlaceSigmaM;
+    }
+    if ((turn_unknown || unplaced.count(t.from)) && open_tr.new_floor) {
+      unplaced.insert(t.to);
+      log->log(LogLevel::Warn,
+               turn_unknown
+                   ? strprintf("floor %d reached blind for %.1f s with nothing measuring the turn "
+                               "(no gyroscope): its heading and place against floor %d are "
+                               "unknown, and it is not placed in the map frame until a "
+                               "measurement links it (anchors: `strataslam fuse --anchors`)",
+                               t.to, open_tr.blind_s, t.from)
+                   : strprintf("floor %d reached from floor %d, whose place is unknown: not "
+                               "placed in the map frame either",
+                               t.to, t.from));
+    } else if (!turn_unknown && !unplaced.count(t.from)) {
+      unplaced.erase(t.to);  // reached again from a placed floor, across a measured turn
+    }
     if (open_tr.continuous && open_tr.kf_before) {
       // The keyframe before was recorded in the frame the odometry had then; the arrival is
       // tracked in the one the restarts left (ADR-0086: before, a ride's relative pose carried the
@@ -2437,12 +2473,15 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// backend's correction, is not compensated in the manager, so the altitude moves by it.
   /// `rebase_dz` raises it too, as a height the manager has already counted (a ride the IMU or the
   /// barometer measured): the altitude stays, and the odometry's z is the height again.
-  void restart_frontend(double climb_dz = 0.0, bool level = true, double rebase_dz = 0.0,
+  /// Returns whether the gyroscope measured the turn since the last pose (false: none, or no
+  /// restart).
+  bool restart_frontend(double climb_dz = 0.0, bool level = true, double rebase_dz = 0.0,
                         std::optional<double> arrival_z = std::nullopt) {
-    if (!odom_fe || !last_pose) return;
+    if (!odom_fe || !last_pose) return false;
     gtsam::Pose3 start = corrected_last_pose();
     gtsam::Pose3 before = *last_pose;  // the last pose, turned as the body turned meanwhile
-    if (const auto turn = gyro_turn(last_pose_stamp, frame_stamp)) {
+    const auto turn = gyro_turn(last_pose_stamp, frame_stamp);
+    if (turn) {
       if (debug_channel("TRACK"))
         log->log(LogLevel::Debug,
                  strprintf("restart: the gyroscope turned the body by %.1f deg in %.1f s blind",
@@ -2472,6 +2511,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     last_pose = restart;
     last_pose_stamp = frame_stamp;
     restart_stamp = frame_stamp;
+    return turn.has_value();
   }
 
   /// The latest pose expressed in the optimized frame: the last keyframe's optimized pose plus the
@@ -2546,7 +2586,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
               std::min(pending.blind_start, backend.keyframe(*last_kf_before).stamp);
       }
       // Lost in the middle of stairs or a ramp: the climb did not stop while the camera was blind.
-      restart_frontend(mgr.climb_rate() * (stamp - blind_since) * 1e-9);
+      if (!restart_frontend(mgr.climb_rate() * (stamp - blind_since) * 1e-9))
+        pending.turn_unmeasured = true;
       last_kf.reset();
       last_kf_pose.reset();
       ++session;
@@ -2727,6 +2768,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         seen_on_level || std::abs(mgr.level_altitude(ev.from) + ev.delta_z -
                                   mgr.level_altitude(ev.to)) <= mgr.level_tolerance();
     if (last_kf_on_floor.count(ev.from)) open_tr.kf_before = last_kf_on_floor[ev.from];
+    open_tr.new_floor = !last_kf_on_floor.count(ev.to);
     // Returning to a floor that already has keyframes: link with a weak factor in its own graph.
     if (last_kf_on_floor.count(ev.to)) bridge_from = last_kf_on_floor[ev.to];
     if (ev.needs_frontend_reset && last_pose && odom_fe) {
@@ -2755,8 +2797,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       // they are transit keyframes, placed by height when the first keyframe of the new floor
       // arrives (which also records the transition from the last keyframe before the climb).
       transit_kfs.insert(transit_kfs.end(), pending.kfs.begin(), pending.kfs.end());
-      pending = Pending{};
       open_tr.tracking_gap = true;
+      open_tr.turn_unknown = open_tr.turn_unknown || pending.turn_unmeasured;
+      open_tr.blind_s = std::max(open_tr.blind_s, pending.blind_sum_s);
+      pending = Pending{};
     }
     if (pending.active) {
       // The manager knows the floor now: the pending keyframes belong to it.
@@ -3311,7 +3355,7 @@ std::optional<gtsam::Pose3> SlamSystem::floor_anchor_from_odom() const {
   const auto& s = *impl_;
   const FloorId f = s.mgr.last_floor();
   const auto fl = s.backend.floors();
-  if (std::find(fl.begin(), fl.end(), f) == fl.end()) return std::nullopt;
+  if (std::find(fl.begin(), fl.end(), f) == fl.end() || s.unplaced.count(f)) return std::nullopt;
   return s.backend.floor(f).T_odom_floor().inverse();
 }
 
@@ -3533,8 +3577,10 @@ SlamSystem::OnlinePlacement SlamSystem::online_placement() const {
   // A floor the fusion placed by the height prior alone, its transitions rejected, keeps where the
   // odometry placed it: the prior is a guess, the transition was measured.
   const std::set<FloorId> guessed = fused.value().placed_by_prior_alone();
+  // Nor does one reached across a turn nothing measured (ADR-0168): the fusion would place it where
+  // the odometry left it.
   for (const auto& [f, X] : fused.value().floor_to_map)
-    if (!guessed.count(f))
+    if (!guessed.count(f) && !s.unplaced.count(f))
       c.result.map_from_floor[f] = gtsam::Pose3(gtsam::Rot3::Yaw(X.theta()), X.translation());
   return c.result;
 }

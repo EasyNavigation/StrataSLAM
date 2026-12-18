@@ -200,7 +200,8 @@ class SlamSystem {
   /// SLAM stacks). It changes with every loop closure.
   std::optional<gtsam::Pose3> floor_from_odom() const;
   /// The floor's fixed anchor: where the odometry was when the floor was opened. It places the
-  /// floors against each other (`map -> floor_<k>`) and does not move with the corrections.
+  /// floors against each other (`map -> floor_<k>`) and does not move with the corrections. None
+  /// on a floor reached across a turn nothing measured (ADR-0168): the odometry does not place it.
   std::optional<gtsam::Pose3> floor_anchor_from_odom() const;
   /// Where every floor stands in `map` (T_map_floor, floor 0 being `map`) as the map's fusion
   /// places them, from the transitions between floors, their measured heights and the floor height
