@@ -4237,3 +4237,60 @@ The scenario runner gains `--camera-blackout t0:t1` to reproduce it.
 **Tests.** `FloorRevisit.AHeightSensorSilentInTheMiddleOfALossDoesNotKeepTheSessionOnItsFloor`,
 `FloorRevisit.ALossThatCouldHideAFloorChangeIsNotPlacedOnTheFloorLeftByItsPlaceAlone`,
 `Scenario.AnElevatorRideWithTheImuSilentIsNoSameFloor` (moved from `known_critical_test.cpp`).
+
+## ADR-0166 · A car's own accelerations neither lean its gravity nor scale its accelerometer
+
+A car driven in CARLA with its IMU (50 Hz, perfect accelerometer, a gyroscope 5 % off in scale on one axis) drew
+maps that climbed: Town05 400 m up, Town10HD drifting a few metres, against 0.3 and 0.15 m ATE with the LiDAR alone.
+Three causes, each of them a car's speeding up and braking, 2-3 m/s^2 for seconds, longer than the gravity tracker's
+windows. (1) The tracker took only a sustained turn's w x v out of the specific force (ADR-0089): a change of speed
+leaned up by as much as it lasted, up to 6 deg, and the LiDAR, bounded by up, climbed. (2) The accelerometer's scale
+was the force's mean size over still-looking windows, which a car cruising after speeding up passes for: a perfect
+IMU read 4 % high, and its gravity was "scaled by 0.961". (3) The gravity priors of a still base (`quasi_static_up`)
+and of the moving mean (`mean_up`) took the IMU alone as the judge of rest, which a horizontal acceleration barely
+changes in size (1.7 m/s^2 is 0.15 of g): a car speeding up in a straight line passed for at rest, its prior 10 deg
+off.
+
+**Decision.** For a ground robot, whose odometry gives the base's acceleration:
+
+1. The tracker is given the base's whole acceleration by the odometry, its change of speed over the last second
+   (`velocity_change`) and w x v over five frames. A large one (over `kTurnAccel`) that has not lasted `kSustained`
+   holds the accelerometer back, and up is carried by the gyroscope; one that has is taken out of the force, as a
+   sustained turn was. As a hold ends the low-pass starts again from the force of the last 0.1 s, not from what it
+   took before the odometry saw the motion.
+2. While the odometry is not quiet, a force that leaves its low-pass by more than a gate holds the accelerometer back
+   too: a gentle acceleration under `kTurnAccel` leaned up as much as it lasted. The gate is three times the force's
+   own spread about its 0.1 s low-pass (an EWMA over 5 s), at least 0.1 m/s^2, and the hold lasts 1 s, the odometry's
+   lag, unless the odometry shows that much acceleration: with a fixed gate a Summit XL's vibration held the
+   accelerometer back for good, its low-pass frozen while the gyroscope's bias moved up away from it, and a false ramp
+   appeared on one floor.
+3. With the odometry quiet for 1 s (under 0.1 m/s^2), up follows the force within 2 s instead of the loop's minutes,
+   taking the low-pass of 0.5 s ago, turned into the body by the gyroscope since: what a held turn left (CARLA's
+   gyroscope leaned up 1 deg in a 3 s turn) is gone at the next stop or straight. The integral keeps the loop's gain.
+4. The accelerometer's scale is the ratio of the force's mean size to the base's, gravity plus its own acceleration
+   by the odometry, summed over the intervals of motion the mounting already pairs, once there are ten; before, the
+   still windows' gravity size as until now.
+5. The gravity priors are not added while the odometry's acceleration of the base leans the force by more than the
+   prior's sigma (`gravity_prior_allowed`). Ground robots only: on a hand-held rig the odometry carries the gait, and
+   the gate dropped the priors that kept two Elevator-VIGS runs level (Office3 0.84 -> 1.36 m, Station2 0.25 ->
+   0.47 m).
+
+**Consequences.** CARLA with the IMU, ATE RMSE of the previous commit -> this one (LiDAR alone): Town01 0.86 -> 0.64
+(0.37), Town02 0.67 -> 0.46 (0.10), Town03 1.27 -> 0.34 (0.44), Town05 112.6 -> 1.46 (0.29), Town10HD 3.48 -> 0.75
+(0.15) m. The scale is no
+longer learned there. CARLA's gyroscope error is still said as a bias the integration leaves in (ADR-0156); the
+IMU-aided runs stay worse than the LiDAR alone in four towns of five. Town04's highway, whose two passes never join,
+is not addressed here. Real data against the previous commit: Summit E1-E4 and GEODE unchanged; the four Odyssey car
+parks closer, ATE PG1 0.88 -> 0.51, PG2 0.50 -> 0.40, PG3 0.66 -> 0.40, UCP1 0.35 -> 0.17 m, with PG1 one level more
+(3 for 2: its truth has split levels at 0, 8 and 12-14 m); the 16 Elevator-VIGS runs identical. The Summit ramp
+recording RR has 4 levels, not 3: it measures its first ramp 1.02 m down instead of 1.30, and the return up, landing
+0.18 m from that level, is then too uncertain (+-0.31 m) to tell it from level 0 (MULTI-06, `assign_level`), a level
+of its own. v0.9.2 measured the same 1.00 m and drew 5; it is a known sensitivity of a mezzanine nearer than two
+ramp uncertainties, not of this change.
+
+**Tests.** `GravityTracker.ACarThatStopsDoesNotLeanByWhatItTookBeforeTheOdometrySawIt`,
+`GravityTracker.AGentleAccelerationTheOdometrySeesDoesNotLeanIt`, `GravityTracker.WhatAHeldTurnLeftIsGoneAtTheNextStop`,
+`GravityTracker.AVibratingImuIsNotHeldBackByItsOwnNoise`, `GravityTracker.AShortTurnHoldsTheAccelerometerBack`
+(renamed from `AShortTurnIsNotTakenOut`), `ImuMount.ACarSpeedingUpAndBrakingKeepsItsScale`,
+`TurningCar.StopAndGoNeitherTiltsNorRaisesTheMapNorScalesTheAccelerometer`,
+`GravityPrior.OnlyAGroundRobotsOwnAccelerationHoldsItBack`.
