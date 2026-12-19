@@ -89,6 +89,10 @@
   by its structure when that fits unambiguously; otherwise `floor_transforms.yaml` says `placed: false`, the fused
   global cloud leaves it out and the report asks for anchors. The sixteen known severe runs of the nightly are none
   now, and `docs/known_failures.json` is empty (ADR-0170, MULTI-18).
+- An elevator ride with the odometry blind at its doors (a camera dark from 2 s before the ride to 3 s after it) is no
+  longer recorded as tracked throughout, its place known to 5 cm, while the floor reached was 1.06 m off: the walk not
+  seen makes it no continuous transition, its place known to as far as the body may have walked, a warning says so,
+  and the fusion places the floor by its structure (0.11 m off; ADR-0171, re-audit C4).
 - Frames far apart (a node short of CPU dropping scans) no longer average an elevator ride's push and brake away:
   the floor manager is stepped through the IMU in between, 0.1 s at a time. A ride between scans 5-20 s apart went
   unseen or was measured +5.4 m for +3.7 m. The node reads the IMU, the barometer and the wheel odometry in a thread

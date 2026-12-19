@@ -7,24 +7,12 @@
 
 #include <algorithm>
 #include <string>
-#include <utility>
 
 #include "strataslam_sim/scenarios.hpp"
 
 namespace {
 
 using strataslam_sim::ScenarioSpec;
-
-// The ride's window, s: the trajectory's samples between floors in a scenario with an elevator.
-std::pair<double, double> ride_window(const ScenarioSpec& spec) {
-  double t0 = -1, t1 = -1;
-  for (const auto& s : spec.trajectory->samples())
-    if (s.true_floor < 0) {
-      if (t0 < 0) t0 = s.t;
-      t1 = s.t;
-    }
-  return {t0, t1};
-}
 
 void expect_right(const ScenarioSpec& spec, const std::string& what) {
   const auto r = strataslam_sim::run_scenario(spec);
@@ -36,19 +24,6 @@ void expect_right(const ScenarioSpec& spec, const std::string& what) {
 }
 
 }  // namespace
-
-// C4, FUS-20: no camera frames during S06's ride (the cabin dark, a driver stalled): 37 false loops
-// and no warning. The audit's window, 110-120 s for a ride of 112.2-117.0 s: blind from 2 s before
-// the ride to 3 s after it. The floors are now right and no loop joins them (the IMU measures the
-// ride); what fails is the arriving floor's placement after 12 s blind, 1.06 m for the criterion's
-// 1.0 m: MULTI-18's part of C8 (a placement after a blind stretch, its sigma 0.5 m).
-TEST(KnownCritical, C4AnElevatorRideWithTheCameraBlindIsNoSameFloor) {
-  auto spec = strataslam_sim::make_scenario("S06", 42);
-  const auto [t0, t1] = ride_window(spec);
-  ASSERT_GT(t0, 0.0);
-  spec.sim.camera_blackouts = {{t0 - 2.2, t1 + 3.0}};
-  expect_right(spec, "camera blind in the ride");
-}
 
 // C10, FUS-01: the IMU really pitched 5 deg from its TF: three floors for two and 13.2 m of height
 // error (2 deg: 3.9 m).

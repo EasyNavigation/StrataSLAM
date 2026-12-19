@@ -4429,3 +4429,35 @@ no point.
 `Scenario.AFloorReachedAcrossAnUnmeasuredTurnIsNotPlacedByIt` (extended),
 `test_a_floor_the_run_did_not_place_is_severe_only_when_the_fusion_places_it_wrong`,
 `test_a_floor_not_placed_is_no_placement_and_no_fused_transform`.
+
+## ADR-0171 · A walk the odometry did not see at a ride's doors makes no continuous transition
+
+The re-audit's C4, its last part (FUS-20; ADR-0165 took the IMU silent in the ride): S06 with the camera dark from
+2.2 s before the ride to 3 s after it. The floors were right and no loop joined them, but the floor reached was 1.06 m
+off (published 1.22 m), and its transition said it was tracked throughout, its place known to 5 cm. The loss before
+the ride opened a pending session; the ride's start restarted the frontend and dropped that session, keyframe-less,
+and with it the loss. The walk into the cabin and out of it was never measured, and nothing said so.
+
+**Decision.** A ride the odometry did not see that starts with a session lost and nothing tracked since records that
+loss, from the last keyframe before it to the ride's start; a loss that restarts the frontend between a transition's
+end and the first keyframe on the floor reached adds its time from the transition's end. Such a transition is no
+continuous one, and its place is known to as far as the body may have walked blind (`blind_speed_factor` times the
+speed over the keyframes of the 3 s before the transition's last keyframe, times that time, plus
+`blind_reach_margin`), taken as three sigma in x and y; its heading and height stay as measured. A warning says how
+long it walked blind and to how much the floor's place is known. The fusion, which takes no relative pose from a
+transition not tracked through, holds the odometry's placement of a floor so reached to that transition's sigma
+instead of a metre: its structure places it. The scenarios judge each floor's live and published place against
+what the map declares of it, one metre or three sigma of a transition not tracked through on its way from the lowest
+floor, and fuse the map to hold the fusion's place of a floor whose bound is over a metre to 1 m and 5 deg
+(`gap_fused_err_m`, `gap_fused_rot_deg`, counted by `scripts/seed_gate.py` as severe above 5 m or 10 deg).
+
+**Consequences.** S06 seed 42 with the camera blind at the doors: the transition is no continuous one, its place
+known to 10.6 m; the live floor stays 1.06 m off, within that; the fusion places it 0.11 m off (1.1 m before, the
+transition's 5 cm overruling the structure). A transition lost mid-stairs (sigma 0.5 m) is now judged to 1.5 m live,
+as it declares. A run tracked throughout is unchanged. Left open: what the robot publishes for such a floor is the
+odometry's place until the map is fused.
+
+**Tests.** `ElevatorRide.ARideWithTheOdometryBlindAroundItIsNoContinuousTransition`,
+`Fusion.AFloorReachedAcrossAWalkNotSeenIsPlacedNoBetterThanItsTransitionSays`,
+`Scenario.AnElevatorRideWithTheCameraBlindAtItsDoorsSaysWhatItDidNotSee` (moved from `known_critical_test.cpp`),
+`test_a_floor_the_run_did_not_place_is_severe_only_when_the_fusion_places_it_wrong` (extended).

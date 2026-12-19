@@ -58,6 +58,9 @@ def test_a_floor_the_run_did_not_place_is_severe_only_when_the_fusion_places_it_
     assert gate_mod.severity(run("S17", 1, True, unplaced_floors=1, unplaced_fused_err_m=0.0)) == ""
     assert gate_mod.severity(run("S17", 2, False, unplaced_fused_err_m=40.0)) == "floor placed 40.0 m off"
     assert gate_mod.severity(run("S17", 3, False, unplaced_fused_rot_deg=90.0)) == "floor placed 90 deg off"
+    # ADR-0171: a floor reached across a walk the odometry did not see, as the fusion places it.
+    assert gate_mod.severity(run("S06", 4, False, gap_fused_err_m=6.0)) == "floor placed 6.0 m off"
+    assert gate_mod.severity(run("S06", 5, False, gap_fused_rot_deg=12.0)) == "floor placed 12 deg off"
 
 
 def test_a_listed_run_that_recovered_or_did_not_run_is_a_note() -> None:

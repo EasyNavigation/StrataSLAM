@@ -545,6 +545,10 @@ struct Measures {
   /// anchors: by their structure about the blind point, or not at all (ADR-0170).
   FusedMetrics unplaced_fused;
   size_t unplaced = 0, unplaced_fused_placed = 0;
+  /// The floors whose live place is known only to more than kPlacementM (reached across a walk
+  /// the odometry did not see, re-audit C4) as `strataslam fuse` places them (ADR-0171).
+  FusedMetrics gap_fused;
+  size_t gap_floors = 0;
   size_t true_levels = 0;  ///< levels the trajectory stands on (not mid-climb)
 };
 
@@ -636,6 +640,7 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
 }
 
 FusedMetrics worst_over(const FusedMetrics& m, const std::set<strataslam::FloorId>& floors);
+std::map<strataslam::FloorId, double> placement_bounds(const ScenarioResult& r);
 
 Measures measure(const ScenarioSpec& spec, const Simulator& sim, const ScenarioResult& r) {
   Measures m;
@@ -677,19 +682,26 @@ Measures measure(const ScenarioSpec& spec, const Simulator& sim, const ScenarioR
       if (!f.metadata.placed) not_placed.insert(f.metadata.id);
     }
     m.unplaced = not_placed.size();
+    std::set<strataslam::FloorId> gap;
+    for (const auto& [f, bound] : placement_bounds(r))
+      if (bound > kPlacementM) gap.insert(f);
+    m.gap_floors = gap.size();
     strataslam::FusionOptions fo;
     fo.floor_height_prior = spec.slam.multifloor.floor_height_prior;
-    if (!not_placed.empty())
+    if (!not_placed.empty() || !gap.empty())
       if (const auto fused = strataslam::fuse(r.map, fo); fused.ok()) {
         std::map<strataslam::FloorId, strataslam::Pose4> placed;
-        std::set<strataslam::FloorId> judged{root};
+        std::set<strataslam::FloorId> judged{root}, gap_judged{root};
         for (const auto& [f, X] : fused.value().floor_to_map)
           if (!fused.value().unplaced.count(f)) {
             placed[f] = X;
             if (not_placed.count(f)) judged.insert(f);
           }
+        for (strataslam::FloorId f : gap) gap_judged.insert(f);
+        const FusedMetrics fused_err = evaluate_placement(sim, r, placed);
         m.unplaced_fused_placed = judged.size() - 1;
-        m.unplaced_fused = worst_over(evaluate_placement(sim, r, placed), judged);
+        m.unplaced_fused = worst_over(fused_err, judged);
+        m.gap_fused = worst_over(fused_err, gap_judged);
       }
   }
   {
@@ -827,6 +839,34 @@ std::set<strataslam::FloorId> floors_placed_by_measure(const ScenarioResult& r) 
   return out;
 }
 
+/// How far off the live map may place each floor floors_placed_by_measure judges: kPlacementM, or
+/// three sigma of the place of a transition not tracked through on its way from the lowest floor
+/// when that is more (a walk the odometry did not see: re-audit C4, ADR-0171). The map declares
+/// it; the fusion is held to kPlacementM for those floors (Measures::gap_fused).
+std::map<strataslam::FloorId, double> placement_bounds(const ScenarioResult& r) {
+  std::map<strataslam::FloorId, double> out;
+  if (r.map.floors.empty()) return out;
+  strataslam::FloorId root = r.map.floors.front().metadata.id;
+  for (const auto& f : r.map.floors) root = std::min(root, f.metadata.id);
+  out[root] = kPlacementM;
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (const auto& t : r.transitions) {
+      if (!t.heading_known()) continue;
+      const bool from_in = out.count(t.from) > 0, to_in = out.count(t.to) > 0;
+      if (from_in == to_in) continue;
+      const double own =
+          t.continuous_tracking
+              ? kPlacementM
+              : std::max(kPlacementM,
+                         3.0 * std::sqrt(std::max(t.covariance(1, 1), t.covariance(2, 2))));
+      out[from_in ? t.to : t.from] = std::max(out[from_in ? t.from : t.to], own);
+      grew = true;
+    }
+  }
+  return out;
+}
+
 /// The worst placement errors over `floors`, the lowest of them (the reference) left out.
 FusedMetrics worst_over(const FusedMetrics& m, const std::set<strataslam::FloorId>& floors) {
   FusedMetrics w;
@@ -871,15 +911,31 @@ void apply_acceptance_criteria(const ScenarioSpec& spec, const Simulator& sim, c
     fail("a floor the run did not place is fused " +
          std::to_string(m.unplaced_fused.worst_translation) + " m and " +
          std::to_string(m.unplaced_fused.worst_rotation_deg) + " deg off");
+  // A floor whose live place is known only roughly (a walk the odometry did not see): the fusion
+  // places it by its structure, where the live map's floors are held to be (ADR-0171).
+  if (!(m.gap_fused.worst_translation <= kPlacementM) ||
+      !(m.gap_fused.worst_rotation_deg <= kPlacementDeg))
+    fail("a floor reached across a walk the odometry did not see is fused " +
+         std::to_string(m.gap_fused.worst_translation) + " m and " +
+         std::to_string(m.gap_fused.worst_rotation_deg) + " deg off");
   const std::set<strataslam::FloorId> judged = floors_placed_by_measure(r);
   if (judged.size() > 1) {
     // S15's stairs are measured 0.2 m short a flight (audit ORQ-02): its own floor height bound
     // holds until that is corrected.
     const double height_limit = spec.id == "S15" ? 0.75 : kPlacementHeightM;
     const FusedMetrics live = worst_over(m.placement, judged);
-    if (!(live.worst_translation <= kPlacementM))
-      fail("floor placement error " + std::to_string(live.worst_translation) + " > " +
-           std::to_string(kPlacementM) + " m");
+    // Each floor's place against what the map declares of it (placement_bounds).
+    const std::map<strataslam::FloorId, double> bound = placement_bounds(r);
+    const auto beyond = [&](const FusedMetrics& fm, const std::string& what) {
+      for (const auto& [id, e] : fm.transform_error) {
+        const auto b = bound.find(id);
+        if (!judged.count(id) || id == *judged.begin() || b == bound.end()) continue;
+        if (!(e.trans_m <= b->second))
+          fail(what + " error " + std::to_string(e.trans_m) + " > " + std::to_string(b->second) +
+               " m");
+      }
+    };
+    beyond(m.placement, "floor placement");
     if (!(live.worst_rotation_deg <= kPlacementDeg))
       fail("floor placement rotation error " + std::to_string(live.worst_rotation_deg) + " > " +
            std::to_string(kPlacementDeg) + " deg");
@@ -888,9 +944,7 @@ void apply_acceptance_criteria(const ScenarioSpec& spec, const Simulator& sim, c
            std::to_string(height_limit) + " m");
     // Where the node publishes the floors at the end (ADR-0139), held to the same bounds.
     const FusedMetrics published = worst_over(m.published, judged);
-    if (!(published.worst_translation <= kPlacementM))
-      fail("published floor placement error " + std::to_string(published.worst_translation) +
-           " > " + std::to_string(kPlacementM) + " m");
+    beyond(m.published, "published floor placement");
     if (!(published.worst_rotation_deg <= kPlacementDeg))
       fail("published floor placement rotation error " +
            std::to_string(published.worst_rotation_deg) + " > " + std::to_string(kPlacementDeg) +
@@ -1148,6 +1202,9 @@ void assess(const ScenarioSpec& spec, const Simulator& sim, ScenarioResult& r) {
                      {"unplaced_fused_placed", double(m.unplaced_fused_placed)},
                      {"unplaced_fused_err_m", m.unplaced_fused.worst_translation},
                      {"unplaced_fused_rot_deg", m.unplaced_fused.worst_rotation_deg},
+                     {"gap_floors", double(m.gap_floors)},
+                     {"gap_fused_err_m", m.gap_fused.worst_translation},
+                     {"gap_fused_rot_deg", m.gap_fused.worst_rotation_deg},
                      {"true_levels", double(m.true_levels)},
                      {"output_jump_max_m", r.output.max_m},
                      {"output_jump_p99_m", r.output.p99_m},

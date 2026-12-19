@@ -40,11 +40,12 @@ def severity(run: dict) -> str:
         return f"{v.get('floors')} floors, {v.get('true_levels')} true"
     if v.get("false_loops", 0) > 0:
         return f"{v.get('false_loops')} false loops"
-    # Placement: the live map's, the published one, and the fusion's of the floors the run did not place (ADR-0170).
+    # Placement: the live map's, the published one, and the fusion's of the floors the run did not place (ADR-0170)
+    # or reached across a walk the odometry did not see (ADR-0171).
     trans = max(v.get("placement_err_m", 0.0), v.get("published_placement_err_m", 0.0),
-                v.get("unplaced_fused_err_m", 0.0))
+                v.get("unplaced_fused_err_m", 0.0), v.get("gap_fused_err_m", 0.0))
     rot = max(v.get("placement_rot_deg", 0.0), v.get("published_placement_rot_deg", 0.0),
-              v.get("unplaced_fused_rot_deg", 0.0))
+              v.get("unplaced_fused_rot_deg", 0.0), v.get("gap_fused_rot_deg", 0.0))
     # Written so that a NaN counts as severe.
     if not trans <= SEVERE_TRANSLATION_M:
         return f"floor placed {trans:.1f} m off"

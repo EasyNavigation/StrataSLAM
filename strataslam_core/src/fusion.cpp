@@ -483,12 +483,19 @@ void add_placement_constraints(FusionContext& c) {
     k.z = pose(c.root).inverse() * pose(f);
     // (yaw, x, y, z): the odometry across an unmeasured change, weaker than any measurement. Its
     // heading and place unknown when the run did not place the floor: across a turn nothing
-    // measured, the odometry is 90 deg off as easily as not (ADR-0168, ADR-0170).
-    k.cov = not_placed.count(f)
-                ? Eigen::Vector4d(M_PI * M_PI, 50.0 * 50.0, 50.0 * 50.0, 1.0)
-                      .asDiagonal()
-                      .toDenseMatrix()
-                : Eigen::Vector4d(0.1 * 0.1, 1.0, 1.0, 1.0).asDiagonal().toDenseMatrix();
+    // measured, the odometry is 90 deg off as easily as not (ADR-0168, ADR-0170). Reached across
+    // a walk the odometry did not see, its place is known no better than that transition says
+    // (re-audit C4, ADR-0171).
+    double place_var = 1.0;
+    for (const auto& t : c.map.transitions)
+      if ((t.to == f || t.from == f) && !t.continuous_tracking && t.heading_known())
+        place_var = std::max(place_var, std::max(t.covariance(1, 1), t.covariance(2, 2)));
+    k.cov =
+        not_placed.count(f)
+            ? Eigen::Vector4d(M_PI * M_PI, 50.0 * 50.0, 50.0 * 50.0, 1.0)
+                  .asDiagonal()
+                  .toDenseMatrix()
+            : Eigen::Vector4d(0.1 * 0.1, place_var, place_var, 1.0).asDiagonal().toDenseMatrix();
     k.has_relative = true;
     c.cons.push_back(k);
     if (!not_placed.count(f))
