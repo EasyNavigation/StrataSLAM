@@ -345,12 +345,15 @@ void GravityTracker::add(Timestamp stamp, const Eigen::Vector3d& specific_force,
   }
   up_ = (*up_ - w.cross(*up_) * dt)
             .normalized();  // a world-fixed direction seen from the turning body
+  if (turns_bias_ && (*turns_bias_ - bias_).norm() <= kBiasAgreement) bias_agreed_ = true;
+  if (!turns_bias_ && (stamp - first_) * 1e-9 >= settle_s_ + 6.0 * tau_s_) turns_not_seen_ = true;
 }
 
 std::optional<Eigen::Vector3d> GravityTracker::up() const {
   const double since = (last_ - first_) * 1e-9;
   if (!up_ || since < settle_s_ || gyro_n_ || (!static_start_ && since < settle_s_ + 3.0 * tau_s_))
     return std::nullopt;
+  if (waiting_for_turns_bias()) return std::nullopt;
   return up_;
 }
 

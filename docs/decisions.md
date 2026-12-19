@@ -4488,3 +4488,35 @@ in the code changes: the mounting is learnt and said as before.
 **Consequences.** S06 seed 42 with the IMU pitched 5 deg still draws three floors
 (`KnownCritical.C10AnImuFiveDegreesOffItsTfDrawsNoFalseFloor` stays `WILL_FAIL`). What would close it: a measure of the
 IMU's tilt on the base that does not go through the bounded odometry and holds on recorded hand-held runs.
+
+## ADR-0173 · After a start that moved, the IMU's gravity waits for the bias the turns show
+
+The re-audit's C11 (CIERRE-12 = FUS-02): S06, a hand-held camera, the IMU's TF right, a gyroscope bias of 0.02 rad/s
+and a walk that starts moving. A third floor, from a false ramp of 1.94 m; ADR-0156 said the bias in the log and
+changed nothing. A start that moves measures no bias at rest: the gravity tracker's integral learns it, and a
+hand-held rig's loop keeps its 10 s time constant (ADR-0164: at 3 s it learned the gait as a bias), so after the
+31 s it waits it had learned about half. From then its up, 6 deg off, bounded the camera's tilt, and the odometry
+climbed 0.3 m/s from 32.5 s. The turns had the bias right (0.019-0.020 rad/s; ImuMount, ADR-0156).
+
+Tried: taking the turns' bias into the integral as soon as they give it. S06 kept its false floor (2.72 m: up was
+already off when it came), and holding up() until the bias was taken in and up had settled again (20 s) fixed S06
+but worsened the two recorded hand-held runs whose turns show a bias (Elevator-VIGS Campus6 0.56 -> 0.83 m,
+Residential2 1.02 -> 1.46 m): taken in, the turns' bias of a real walk is not the gyroscope's.
+
+**Decision.** After a start that moved, on a platform other than a ground robot (whose loop converges at 3 s,
+ADR-0164), `GravityTracker::up()` waits also until its own integral has learned the bias the turns show, within
+0.005 rad/s (what they resolve; up is then still a few degrees off, half as far as at 31 s, and the loop takes the
+rest away). Until the turns give one it waits too, for three more time constants (61 s from the start): a body that
+has not turned 180 deg by then may never, and its gravity is ready as before. The turns' bias is only compared,
+never taken in. A start at rest, whose bias is the first second's mean, does not wait. The log says when the gravity
+starts to bound the attitude. While it waits, the attitude is what the frontends track (as in the first 31 s), and
+the rides are measured along the provisional vertical (ADR-0157).
+
+**Consequences.** S06 seed 42 with 0.02 rad/s: two floors, every criterion met; up() ready at 127 s instead of
+31 s. The 320 seeds: the same seven non-severe failures; S11, S15 and S06 runs differ by millimetres. Real data:
+Elevator-VIGS, GEODE, Odyssey and the Summit runs as before. A rig that never rests nor turns (a vibrating one held
+still) has its gravity, and what is measured through it (the IMU's vertical noise), 30 s later than before.
+
+**Tests.** `GravityTracker.AStartThatMovesWaitsForTheBiasTheTurnsShow`, `GravityTracker.AStartAtRestDoesNotWaitForTheTurns`,
+`Scenario.AGyroscopeBiasLeftInDrawsNoFalseFloor` (moved from `known_critical_test.cpp`);
+`ImuMount.AVibratingImuIsSaidAndACleanOneIsNot` runs 110 s instead of 80.

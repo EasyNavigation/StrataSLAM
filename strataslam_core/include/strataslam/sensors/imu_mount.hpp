@@ -177,6 +177,22 @@ class GravityTracker {
   /// body whose accelerations are a vehicle's. A hand-held rig's gait and sway, at that time
   /// constant, were learned as a gyroscope bias, so it keeps tau_s.
   void set_fast_convergence(bool on) { fast_convergence_ = on; }
+  /// After a start that moved, up() waits also until the integral has learned the gyroscope's bias
+  /// the turns show (set_turns_bias), within kBiasAgreement: for a body whose loop keeps tau_s (a
+  /// hand-held rig), whose integral learns a bias over minutes. Ready at 31 s with half of 0.02
+  /// rad/s learned, up was 6 deg off and, bounding the odometry, drew a false floor (re-audit C11,
+  /// ADR-0173). Until the turns give one it waits too, for three more time constants: a body that
+  /// has not turned by then (180 deg) may never, and its vertical is then as before.
+  void set_wait_for_turns_bias(bool on) { wait_turns_bias_ = on; }
+  /// The gyroscope's bias the turns show against the odometry (base frame, through the mounting
+  /// they give; rad/s; ImuMount). Only compared with the integral's: taken into it, it worsened two
+  /// recorded hand-held runs (ADR-0173).
+  void set_turns_bias(const Eigen::Vector3d& b) { turns_bias_ = b; }
+  static constexpr double kBiasAgreement = 0.005;  ///< rad/s: the turns resolve it to about 0.002
+  /// up() is held back by set_wait_for_turns_bias.
+  bool waiting_for_turns_bias() const {
+    return wait_turns_bias_ && !static_start_ && !bias_agreed_ && !turns_not_seen_;
+  }
   /// The body turned faster than kSettleTurnRadS on average while it settled: its provisional up
   /// leans by a centripetal acceleration the IMU alone cannot tell from gravity (w x v; a robot
   /// starting in a 0.9 rad/s turn at 1 m/s: 5 deg), so it does not bound the attitude (ADR-0164).
@@ -199,6 +215,7 @@ class GravityTracker {
     gyro_n_ = 0;
     settle_turn_ = 0;
     static_start_ = still_ = true;
+    bias_agreed_ = turns_not_seen_ = false;  // the turns' bias stays: the gyroscope's, base frame
   }
   /// The base frame's samples turned by `dR` from now on (a mounting learned): its state is turned
   /// with them, so that it stays ready. A reset would leave a body that moves without `up` for
@@ -258,8 +275,12 @@ class GravityTracker {
   Eigen::Vector3d gyro_sum_ =
       Eigen::Vector3d::Zero();  // during the settling: the bias if the body was at rest
   size_t gyro_n_ = 0;
-  bool still_ = true;         // at rest so far during the settling
-  bool static_start_ = true;  // it was, once settled
+  bool still_ = true;                          // at rest so far during the settling
+  bool static_start_ = true;                   // it was, once settled
+  bool wait_turns_bias_ = false;               // set_wait_for_turns_bias
+  std::optional<Eigen::Vector3d> turns_bias_;  // set_turns_bias
+  bool bias_agreed_ = false;                   // the integral has reached it (once is enough)
+  bool turns_not_seen_ = false;  // no turns' bias by settle_s + 6 tau_s: waits no longer
   Timestamp first_ = 0, last_ = 0;
   std::optional<Eigen::Vector3d> turn_;        // the turn's acceleration (set_turn_acceleration)
   Timestamp turn_stamp_ = 0, turn_start_ = 0;  // the turn's last value, and since when it is large

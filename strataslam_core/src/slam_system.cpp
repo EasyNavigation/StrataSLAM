@@ -65,6 +65,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::optional<double> baro_h;
   std::deque<ImuSample> imu_buf;        // recent IMU samples (last ~3 s), corrected (sign, scale)
   std::unique_ptr<ImuMount> imu_mount;  // learns how the IMU is really mounted
+  bool waited_for_turns_bias = false;   // GravityTracker::waiting_for_turns_bias, the last sample
   GravityTracker gravity;               // up in the base frame, from the IMU
   bool imu_checked = false;             // the start-up check of gravity against the TF has run
   bool imu_trusted = false;  // its samples are used: the TF agreed, or the mounting was learned
@@ -337,6 +338,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         mgr(floor_config(c, t.floors)) {
     mgr.set_logger(log);
     gravity.set_fast_convergence(cfg.robot.platform == Platform::Ground);
+    gravity.set_wait_for_turns_bias(cfg.robot.platform != Platform::Ground);
     // Known limitation B-4 (docs/user/troubleshooting.md): a carried rig's odometry height drifts
     // 2-5 cm a metre walked, as fast as a gentle ramp climbs, and the odometry alone cannot tell
     // them apart; a barometer can.
@@ -523,6 +525,15 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     const Eigen::Matrix3d R = ext.T_base_imu.rotation().matrix();
     if (track_gravity) gravity.add(m.stamp, R * m.accel, R * m.gyro);
+    // A start that moved: said once its gravity, held back until its integral had learned the
+    // bias the turns show, bounds the attitude (ADR-0173).
+    const bool waiting = gravity.waiting_for_turns_bias();
+    if (waited_for_turns_bias && !waiting && gravity.up())
+      log->log(LogLevel::Info,
+               strprintf("IMU: its gravity bounds the attitude from now on: the integration has "
+                         "learned the gyroscope's bias the turns show (%.3f rad/s)",
+                         gravity.gyro_bias().norm()));
+    waited_for_turns_bias = waiting;
     integrate_gyro(m.stamp, R * m.gyro);
   }
 
@@ -948,6 +959,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     constexpr double kBiasLeft = 0.005;  // rad/s; the turns resolve it to about 0.002
     const double bias_left = (e->R_base_imu.matrix() * e->gyro_bias - gravity.gyro_bias()).norm();
     const bool bias_unsubtracted = bias_left > kBiasLeft;
+    gravity.set_turns_bias(e->R_base_imu.matrix() * e->gyro_bias);
     if (bias_unsubtracted && !gyro_bias_said) {
       gyro_bias_said = true;
       log->log(LogLevel::Warn,
