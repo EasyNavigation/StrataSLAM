@@ -67,7 +67,10 @@ T_map_floor (Pose4: yaw about gravity and a translation) in the frame of the map
 zero); the root `global_cloud.pcd` is the floor clouds placed by it. It keeps the odometry's drift, the height
 across an unmeasured change included: `strataslam fuse` refines it into `fused/`, and uses it only for a floor that
 no measurement links to the others. Maps written before the field have no `placement` and no root
-`global_cloud.pcd`; `placement: null` is a floor that was not placed. ADR-0064.
+`global_cloud.pcd`; `placement: null` is a floor that was not placed. ADR-0064. `placed: false` (written only then)
+is a floor the run reached across a turn nothing measured, or from such a floor: its `placement` is where the odometry
+left it, heading and place unknown, and the root `global_cloud.pcd` leaves it out; absent, the floor is placed
+(ADR-0168, ADR-0170).
 
 ## Binary containers (`visual/*.bin`, `lidar/*.bin`)
 
@@ -90,7 +93,10 @@ covariance (16 values, row-major 4×4, Pose4 tangent order φ, ρx, ρy, ρz), c
 relative|null}`. `relative` is `[yaw, x, y, z]`: the base pose at `kf_after` relative to the base at
 `kf_before` in the continuous odometry frame (z from the barometer for elevators). `delta_z` is the
 height of the base at `kf_after` above the base at `kf_before`.
-`type` ∈ stairs, ramp, elevator, aerial, unknown.
+`type` ∈ stairs, ramp, elevator, aerial, unknown. A transition that lost track across a turn nothing measured may
+carry `blind_point: [x, y, z]`, where the body was when the odometry restarted, in the gravity-aligned frame of the
+base at `kf_after` (yaw only), and `blind_reach_m`, how far the body may have gone from it while blind; maps written
+before have neither (ADR-0170).
 
 ## Edges
 

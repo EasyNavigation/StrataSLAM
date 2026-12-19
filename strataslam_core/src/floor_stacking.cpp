@@ -92,7 +92,8 @@ struct Search {
 };
 
 Search search(const Pts& a_pts, const Pts& b_pts, double cell, double yaw0, double yaw_window,
-              double yaw_step, const Eigen::Vector2d& t0, double radius, double floor_score) {
+              double yaw_step, const Eigen::Vector2d& t0, double radius, double floor_score,
+              const std::optional<StackingOptions::Pivot>& pivot = std::nullopt) {
   Search s;
   const Raster A = rasterize(a_pts, cell, true);
   s.a_origin = A.origin;
@@ -143,6 +144,25 @@ Search search(const Pts& a_pts, const Pts& b_pts, double cell, double yaw0, doub
     };
     if (mx > s.best.score) s.best = to_peak(mx, loc);
     s.candidates.push_back(to_peak(mx, loc));
+    // With a pivot, the best translation of this yaw that keeps it: on the side of a hill whose top
+    // it rules out, it is no maximum of its own.
+    if (pivot) {
+      const Eigen::Vector2d need = pivot->in_a - rotated(yaw, pivot->in_b);
+      const Eigen::Vector2d l = (need + B.origin - A.origin) / cell - Eigen::Vector2d(x0, y0);
+      const int r = static_cast<int>(std::ceil(pivot->reach / cell));
+      float best = -1.f;
+      cv::Point at;
+      for (int v = std::max(0, static_cast<int>(l.y()) - r);
+           v <= std::min(resp.rows - 1, static_cast<int>(l.y()) + r); ++v)
+        for (int u = std::max(0, static_cast<int>(l.x()) - r);
+             u <= std::min(resp.cols - 1, static_cast<int>(l.x()) + r); ++u)
+          if (Eigen::Vector2d(u - l.x(), v - l.y()).norm() * cell <= pivot->reach &&
+              resp.at<float>(v, u) > best) {
+            best = resp.at<float>(v, u);
+            at = cv::Point(u, v);
+          }
+      if (best >= 0.f) s.candidates.push_back(to_peak(best, at));
+    }
     // Other maxima of this yaw: cells that beat all their neighbours within the exclusion radius.
     cv::Mat dil;
     const int k = 2 * static_cast<int>(std::ceil(3.0 / cell)) + 1;
@@ -259,7 +279,9 @@ std::optional<StackingMatch> match_floor_structure(const PointCloud& a_cloud,
   // The smaller structure is the template: its fraction on the larger one is the score.
   if (cb > ca) {
     std::string w;
-    auto r = match_floor_structure(b_cloud, a_cloud, initial.inverse(), o, &w);
+    StackingOptions swapped = o;
+    if (o.pivot) std::swap(swapped.pivot->in_a, swapped.pivot->in_b);
+    auto r = match_floor_structure(b_cloud, a_cloud, initial.inverse(), swapped, &w);
     if (!r) return fail(w);
     StackingMatch m = *r;
     m.a_to_b = r->a_to_b.inverse();
@@ -271,18 +293,23 @@ std::optional<StackingMatch> match_floor_structure(const PointCloud& a_cloud,
   const double yaw0 = initial.theta();
   const Eigen::Vector2d t0(initial.translation().x(), initial.translation().y());
   const double window = o.yaw_window_deg * M_PI / 180.0, step = o.yaw_step_deg * M_PI / 180.0;
-  Search coarse = search(a, b, o.cell, yaw0, window, step, t0, o.search_radius, 0.0);
+  Search coarse = search(a, b, o.cell, yaw0, window, step, t0, o.search_radius, 0.0, o.pivot);
   if (coarse.best.score < o.min_score)
     return fail("the structures do not overlap enough (best score " +
                 std::to_string(coarse.best.score) + ")");
+  // A pose that does not keep the pivot would have the body jump: it never competes.
+  const auto keeps_pivot = [&](const Peak& c) {
+    return (rotated(c.yaw, o.pivot->in_b) + c.t - o.pivot->in_a).norm() <= o.pivot->reach + o.cell;
+  };
   // Best score at a distinct pose (another place or another heading). With a prior on the initial
   // pose, the pose chosen is the best the prior allows when it scores nearly as well as any (a long
   // straight corridor matches itself slid along it, by as much at every column), and only the poses
   // the prior allows compete with it (ADR-0088). A pose outside that scores clearly better is the
   // structure's answer, judged against every other as without a prior.
-  const bool has_prior = o.prior_xy_sigma && o.prior_yaw_sigma;
+  const bool has_prior = (o.prior_xy_sigma && o.prior_yaw_sigma) || o.pivot;
   const auto within_prior = [&](const Peak& c) {
     if (!has_prior) return true;
+    if (o.pivot) return keeps_pivot(c);
     const double r = std::max(o.prior_min_xy, o.prior_sigmas * *o.prior_xy_sigma);
     const double y =
         std::max(o.prior_min_yaw_deg * M_PI / 180.0, o.prior_sigmas * *o.prior_yaw_sigma);
@@ -294,7 +321,13 @@ std::optional<StackingMatch> match_floor_structure(const PointCloud& a_cloud,
     Peak inside;
     for (const auto& c : coarse.candidates)
       if (within_prior(c) && c.score > inside.score) inside = c;
-    if (inside.score >= o.min_score && o.peak_ratio * inside.score >= coarse.best.score) {
+    if (o.pivot) {
+      if (inside.score < o.min_score)
+        return fail("no pose that keeps the blind point fits the structures (best score " +
+                    std::to_string(std::max(0.0, inside.score)) + ")");
+      best = inside;
+      prior_decides = true;
+    } else if (inside.score >= o.min_score && o.peak_ratio * inside.score >= coarse.best.score) {
       best = inside;
       prior_decides = true;
     }

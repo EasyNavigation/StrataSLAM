@@ -53,6 +53,13 @@ def test_crash_wrong_floor_count_false_loop_and_nan_are_severe() -> None:
     assert gate_mod.severity(run("S05", 5, False, ate_rmse_m=2.0)) == ""
 
 
+def test_a_floor_the_run_did_not_place_is_severe_only_when_the_fusion_places_it_wrong() -> None:
+    # ADR-0170: left unplaced (not fused, 0 m) it is not judged; fused 40 m off it is severe.
+    assert gate_mod.severity(run("S17", 1, True, unplaced_floors=1, unplaced_fused_err_m=0.0)) == ""
+    assert gate_mod.severity(run("S17", 2, False, unplaced_fused_err_m=40.0)) == "floor placed 40.0 m off"
+    assert gate_mod.severity(run("S17", 3, False, unplaced_fused_rot_deg=90.0)) == "floor placed 90 deg off"
+
+
 def test_a_listed_run_that_recovered_or_did_not_run_is_a_note() -> None:
     known = {"S16:1001": "MULTI-18", "S16:1099": "MULTI-18"}
     failures, notes = gate_mod.gate([run("S16", 1001, True)], {"S16": 0.9}, known)

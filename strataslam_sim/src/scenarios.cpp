@@ -490,7 +490,7 @@ static FusedMetrics evaluate_published_placement(const Simulator& sim, const Sce
 FusedMetrics evaluate_live_placement(const Simulator& sim, const ScenarioResult& r) {
   std::map<strataslam::FloorId, strataslam::Pose4> placed;
   for (const auto& f : r.map.floors)
-    if (f.metadata.placement) {
+    if (f.metadata.placement && f.metadata.placed) {  // not placed: where the odometry left it
       const Eigen::Vector4d& v = *f.metadata.placement;
       placed[f.metadata.id] = strataslam::Pose4(v(0), v.tail<3>());
     }
@@ -541,6 +541,10 @@ struct Measures {
   /// relative to the root floor): what a per-floor ATE, aligned floor by floor, cannot see.
   FusedMetrics placement;
   FusedMetrics published;  ///< where the node would publish the floors at the end (audit C-13)
+  /// The floors the run did not place (ADR-0168) as `strataslam fuse` places them, without
+  /// anchors: by their structure about the blind point, or not at all (ADR-0170).
+  FusedMetrics unplaced_fused;
+  size_t unplaced = 0, unplaced_fused_placed = 0;
   size_t true_levels = 0;  ///< levels the trajectory stands on (not mid-climb)
 };
 
@@ -631,6 +635,8 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
   return r;
 }
 
+FusedMetrics worst_over(const FusedMetrics& m, const std::set<strataslam::FloorId>& floors);
+
 Measures measure(const ScenarioSpec& spec, const Simulator& sim, const ScenarioResult& r) {
   Measures m;
   const auto gt = ground_truth(sim);
@@ -663,6 +669,29 @@ Measures measure(const ScenarioSpec& spec, const Simulator& sim, const ScenarioR
   }
   m.placement = evaluate_live_placement(sim, r);
   m.published = evaluate_published_placement(sim, r);
+  {
+    std::set<strataslam::FloorId> not_placed;
+    strataslam::FloorId root = r.map.floors.empty() ? 0 : r.map.floors.front().metadata.id;
+    for (const auto& f : r.map.floors) {
+      root = std::min(root, f.metadata.id);
+      if (!f.metadata.placed) not_placed.insert(f.metadata.id);
+    }
+    m.unplaced = not_placed.size();
+    strataslam::FusionOptions fo;
+    fo.floor_height_prior = spec.slam.multifloor.floor_height_prior;
+    if (!not_placed.empty())
+      if (const auto fused = strataslam::fuse(r.map, fo); fused.ok()) {
+        std::map<strataslam::FloorId, strataslam::Pose4> placed;
+        std::set<strataslam::FloorId> judged{root};
+        for (const auto& [f, X] : fused.value().floor_to_map)
+          if (!fused.value().unplaced.count(f)) {
+            placed[f] = X;
+            if (not_placed.count(f)) judged.insert(f);
+          }
+        m.unplaced_fused_placed = judged.size() - 1;
+        m.unplaced_fused = worst_over(evaluate_placement(sim, r, placed), judged);
+      }
+  }
   {
     std::set<int> levels;
     // Those stood on while the sensors were fed: a run that starts late (a start that moves, a map
@@ -835,6 +864,13 @@ void apply_acceptance_criteria(const ScenarioSpec& spec, const Simulator& sim, c
     fail(std::to_string(m.false_loops) + " false loops (worst " +
          std::to_string(m.worst_loop_error_m) + " m, " + std::to_string(m.worst_loop_error_deg) +
          " deg from the true relative pose)");
+  // A floor the run did not place, placed by the fusion's structure about the blind point: where
+  // the live map's floors are held to be (ADR-0170). One it leaves unplaced is not judged.
+  if (!(m.unplaced_fused.worst_translation <= kPlacementM) ||
+      !(m.unplaced_fused.worst_rotation_deg <= kPlacementDeg))
+    fail("a floor the run did not place is fused " +
+         std::to_string(m.unplaced_fused.worst_translation) + " m and " +
+         std::to_string(m.unplaced_fused.worst_rotation_deg) + " deg off");
   const std::set<strataslam::FloorId> judged = floors_placed_by_measure(r);
   if (judged.size() > 1) {
     // S15's stairs are measured 0.2 m short a flight (audit ORQ-02): its own floor height bound
@@ -1108,6 +1144,10 @@ void assess(const ScenarioSpec& spec, const Simulator& sim, ScenarioResult& r) {
                      {"published_placement_err_m", m.published.worst_translation},
                      {"published_placement_rot_deg", m.published.worst_rotation_deg},
                      {"published_placement_height_err_m", m.published.worst_height},
+                     {"unplaced_floors", double(m.unplaced)},
+                     {"unplaced_fused_placed", double(m.unplaced_fused_placed)},
+                     {"unplaced_fused_err_m", m.unplaced_fused.worst_translation},
+                     {"unplaced_fused_rot_deg", m.unplaced_fused.worst_rotation_deg},
                      {"true_levels", double(m.true_levels)},
                      {"output_jump_max_m", r.output.max_m},
                      {"output_jump_p99_m", r.output.p99_m},

@@ -151,6 +151,13 @@ std::string transitions_to_yaml(const std::vector<TransitionRecord>& list) {
     } else {
       out << YAML::Null;
     }
+    // Written only when known: a reader of an older map finds neither.
+    if (t.blind_point) {
+      out << YAML::Key << "blind_point" << YAML::Value << YAML::Flow << YAML::BeginSeq;
+      for (double v : *t.blind_point) out << v;
+      out << YAML::EndSeq;
+      out << YAML::Key << "blind_reach_m" << YAML::Value << t.blind_reach_m;
+    }
     out << YAML::EndMap;
   }
   out << YAML::EndSeq << YAML::EndMap;
@@ -181,6 +188,14 @@ std::vector<TransitionRecord> transitions_from_yaml(const std::string& text) {
         throw IoError("transitions.yaml: relative needs 4 values");
       t.relative = std::array<double, 4>{r[0].as<double>(), r[1].as<double>(), r[2].as<double>(),
                                          r[3].as<double>()};
+    }
+    if (n["blind_point"].IsDefined() && !n["blind_point"].IsNull()) {
+      const YAML::Node b = n["blind_point"];
+      if (!b.IsSequence() || b.size() != 3)
+        throw IoError("transitions.yaml: blind_point needs 3 values");
+      t.blind_point =
+          std::array<double, 3>{b[0].as<double>(), b[1].as<double>(), b[2].as<double>()};
+      t.blind_reach_m = n["blind_reach_m"].IsDefined() ? n["blind_reach_m"].as<double>() : 0.0;
     }
     list.push_back(t);
   }
@@ -225,6 +240,7 @@ std::string metadata_to_yaml(const FloorMetadata& m) {
   } else {
     out << YAML::Null;
   }
+  if (!m.placed) out << YAML::Key << "placed" << YAML::Value << false;
   // Written only when known: a reader of an older map finds neither.
   if (m.cloud_origin) {
     out << YAML::Key << "cloud_origin" << YAML::Value;
@@ -266,6 +282,7 @@ FloorMetadata metadata_from_yaml(const std::string& text) {
     if (!v.allFinite()) throw IoError("metadata.placement: not finite");
     m.placement = v;
   }
+  m.placed = !n["placed"].IsDefined() || n["placed"].IsNull() || n["placed"].as<bool>();
   for (const auto& [key, field] :
        {std::pair{"cloud_origin", &m.cloud_origin}, std::pair{"depth_origin", &m.depth_origin}}) {
     if (!n[key].IsDefined() || n[key].IsNull()) continue;
@@ -622,7 +639,8 @@ std::optional<PointCloud> placed_global_cloud(const MapData& map) {
   PointCloud global;
   bool any = false;
   for (const auto& f : map.floors) {
-    if (!f.floor_cloud || f.floor_cloud->points.empty()) continue;
+    // A floor the run did not place has no place in the map frame (ADR-0170).
+    if (!f.floor_cloud || f.floor_cloud->points.empty() || !f.metadata.placed) continue;
     if (!f.metadata.placement) return std::nullopt;
     any = true;
     const Eigen::Vector4d& p = *f.metadata.placement;
@@ -694,9 +712,13 @@ Result<MapData> read_map(const std::string& dir) {
         return Error{"manifest: floor directory \"" + name + "\" listed twice"};
     }
     for (const auto& t : map.transitions) {
-      const bool finite = (!t.delta_z || std::isfinite(*t.delta_z)) && t.covariance.allFinite() &&
-                          (!t.relative || std::all_of(t.relative->begin(), t.relative->end(),
-                                                      [](double x) { return std::isfinite(x); }));
+      const bool finite =
+          (!t.delta_z || std::isfinite(*t.delta_z)) && t.covariance.allFinite() &&
+          (!t.relative || std::all_of(t.relative->begin(), t.relative->end(),
+                                      [](double x) { return std::isfinite(x); })) &&
+          (!t.blind_point || std::all_of(t.blind_point->begin(), t.blind_point->end(),
+                                         [](double x) { return std::isfinite(x); })) &&
+          std::isfinite(t.blind_reach_m);
       if (!finite) return Error{"transitions.yaml: a transition with a number that is not finite"};
     }
     std::set<FloorId> ids;

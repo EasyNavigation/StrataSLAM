@@ -27,6 +27,12 @@ struct TransitionRecord {
   /// Pose4 (yaw, x, y, z) of the base at `kf_after` relative to the base at `kf_before`, when the
   /// odometry was continuous (z comes from the barometer for elevators).
   std::optional<std::array<double, 4>> relative;
+  /// Lost with nothing measuring the turn (heading_known() false, ADR-0170): where the body was
+  /// when the odometry restarted, (x, y, z) m in the gravity-aligned frame of the base at
+  /// `kf_after`, and how far it may have gone while blind (`blind_reach_m`). The floor reached is
+  /// the odometry's turned by an unknown angle about that point.
+  std::optional<std::array<double, 3>> blind_point;
+  double blind_reach_m = 0.0;
 
   /// A sensor measured the turn across it: not Unknown, and its heading known to less than 90 deg
   /// (a camera blind in a turn without a gyroscope is not, ADR-0168).
@@ -35,7 +41,8 @@ struct TransitionRecord {
   bool operator==(const TransitionRecord& o) const {
     return type == o.type && from == o.from && to == o.to && kf_before == o.kf_before &&
            kf_after == o.kf_after && delta_z == o.delta_z && covariance == o.covariance &&
-           continuous_tracking == o.continuous_tracking && relative == o.relative;
+           continuous_tracking == o.continuous_tracking && relative == o.relative &&
+           blind_point == o.blind_point && blind_reach_m == o.blind_reach_m;
   }
 };
 

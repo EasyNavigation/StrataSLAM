@@ -144,23 +144,27 @@ def read_edges(floor_dir: str | Path) -> list[dict[str, Any]]:
 
 
 def read_fused(map_dir: str | Path) -> dict[int, tuple[float, Array]]:
-    """T_map_floor per floor as (theta, t), if the map was fused."""
+    """T_map_floor per floor as (theta, t), if the map was fused. A floor the fusion could not place (`placed: false`,
+    ADR-0170) is left out."""
     path = Path(map_dir) / "fused" / "floor_transforms.yaml"
     if not path.exists():
         return {}
     doc = yaml.safe_load(path.read_text())
-    return {int(f["floor"]): (float(f["theta"]), np.asarray(f["t"], dtype=np.float64)) for f in doc["floors"]}
+    return {int(f["floor"]): (float(f["theta"]), np.asarray(f["t"], dtype=np.float64)) for f in doc["floors"]
+            if f.get("placed", True) is not False}
 
 
 def read_placements(map_dir: str | Path) -> dict[int, tuple[float, Array]]:
     """T_map_floor per floor as (theta, t) where the odometry left it (`placement` in each floor's metadata.yaml).
 
-    Floors without the field (maps written before it) or with `placement: null` (not placed) are left out.
+    Floors without the field (maps written before it), with `placement: null` or with `placed: false` (the run did not
+    place it: reached across a turn nothing measured, ADR-0170) are left out.
     """
     out: dict[int, tuple[float, Array]] = {}
     for f in read_manifest(map_dir)["floors"]:
         path = Path(map_dir) / f["dir"] / "metadata.yaml"
-        p = (yaml.safe_load(path.read_text()) or {}).get("placement") if path.exists() else None
+        meta = (yaml.safe_load(path.read_text()) or {}) if path.exists() else {}
+        p = meta.get("placement") if meta.get("placed", True) is not False else None
         if p:
             out[int(f["id"])] = (float(p["theta"]), np.asarray(p["t"], dtype=np.float64))
     return out

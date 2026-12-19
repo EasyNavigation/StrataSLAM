@@ -236,3 +236,51 @@ TEST(FloorStacking, TheTransitionsRuleOutThePosesTheyExclude) {
   EXPECT_FALSE(
       match_floor_structure(corridor, middle, Pose4(0, Eigen::Vector3d(0.4, 0, 3)), o, &why));
 }
+
+// A floor reached across a turn nothing measured (ADR-0170): its heading is unknown, and a building
+// that is the same turned half round fits at two poses. Where the body was blind is a point both
+// frames know (within how far it may have walked): only the pose that keeps it competes.
+TEST(FloorStacking, TheBlindPointTellsApartTheHeadingsASymmetricBuildingFits) {
+  PointCloud a;  // a rectangle, and inner walls the same turned half round about its centre
+  wall(a, 0, 0, 30, 0);
+  wall(a, 30, 0, 30, 20);
+  wall(a, 30, 20, 0, 20);
+  wall(a, 0, 20, 0, 0);
+  wall(a, 8, 0, 8, 8);
+  wall(a, 22, 20, 22, 12);
+  wall(a, 12, 10, 18, 10);
+  const Pose4 truth(1.6, Eigen::Vector3d(25.0, -12.0, 3.0));  // b turned 92 deg, far away
+  const PointCloud b = moved(a, truth);
+  const Eigen::Vector2d at(6.0, 4.0);  // where the body was blind, in a's frame
+  const Eigen::Vector2d in_b = truth.inverse().act(Eigen::Vector3d(at.x(), at.y(), 0)).head<2>();
+  StackingOptions o;
+  o.yaw_window_deg = 180.0;
+  o.search_radius = 60.0;
+  const Pose4 start(0.0, Eigen::Vector3d(at.x() - in_b.x(), at.y() - in_b.y(), 3.0));
+  std::string why;
+  EXPECT_FALSE(match_floor_structure(a, b, start, o, &why).has_value());
+  EXPECT_NE(why.find("ambiguous"), std::string::npos) << why;
+
+  o.pivot = StackingOptions::Pivot{at, in_b, 3.0};
+  const auto m = match_floor_structure(a, b, start, o, &why);
+  ASSERT_TRUE(m.has_value()) << why;
+  EXPECT_NEAR(Pose4::WrapAngle(m->a_to_b.theta() - truth.theta()), 0.0, 0.03);
+  EXPECT_NEAR(m->a_to_b.translation().x(), truth.translation().x(), 0.3);
+  EXPECT_NEAR(m->a_to_b.translation().y(), truth.translation().y(), 0.3);
+  // Both ways round: b's structure larger than a's swaps them inside.
+  const auto inv = match_floor_structure(
+      b, a, start.inverse(),
+      [&] {
+        StackingOptions s = o;
+        s.pivot = StackingOptions::Pivot{in_b, at, 3.0};
+        return s;
+      }(),
+      &why);
+  ASSERT_TRUE(inv.has_value()) << why;
+  EXPECT_NEAR(Pose4::WrapAngle(inv->a_to_b.theta() + truth.theta()), 0.0, 0.03);
+
+  // A blind point no pose of the structure keeps: no match.
+  o.pivot = StackingOptions::Pivot{Eigen::Vector2d(200.0, 200.0), in_b, 3.0};
+  EXPECT_FALSE(match_floor_structure(a, b, start, o, &why).has_value());
+  EXPECT_NE(why.find("blind point"), std::string::npos) << why;
+}

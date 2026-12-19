@@ -263,7 +263,13 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     /// And nothing measured the turn while it was blind (no gyroscope): the restart took the body
     /// as not having turned (ADR-0168).
     bool turn_unknown = false;
-    double blind_s = 0.0;    ///< the time blind in that gap
+    double blind_s = 0.0;  ///< the time blind in that gap
+    /// Where the odometry restarted after that one blind turn, in the frame of now, and how far the
+    /// body may have gone while blind (blind_reach_from): the transition's blind point (ADR-0170).
+    /// Unset when there was none, or more than one.
+    std::optional<gtsam::Pose3> blind_at;
+    double blind_reach = 0.0;
+    int blind_turns = 0;     ///< restarts with nothing measuring the turn
     bool new_floor = false;  ///< reaches a floor no keyframe stood on yet
     std::optional<KeyframeId> kf_before;
     std::optional<TransitionFrame> frame;  ///< from the transition's start (tr_frame)
@@ -289,6 +295,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     bool height_lost = false;
     /// A restart in it had nothing measuring the turn while blind (no gyroscope, ADR-0168).
     bool turn_unmeasured = false;
+    /// Where the odometry restarted after the first such restart, in the frame of now, and how many
+    /// there were (ADR-0170).
+    std::optional<gtsam::Pose3> blind_at;
+    double blind_reach = 0.0;  ///< m, how far the body may have gone from it (blind_reach_from)
+    int blind_turns = 0;
     /// The run's first session on a loaded map (ADR-0146): placed on its level when relocalized.
     bool on_loaded_map = false;
     /// And the operator said its floor (`start_floor`): kept on it.
@@ -1698,6 +1709,19 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (turn_unknown) {
       t.covariance(0, 0) = M_PI * M_PI;
       t.covariance(1, 1) = t.covariance(2, 2) = kUnknownPlaceSigmaM * kUnknownPlaceSigmaM;
+      // The odometry is right on either side of the blind turn: the floor reached is it turned by
+      // an unknown angle about where the body was, which the fusion's structure match uses to tell
+      // apart the headings a symmetric building fits at (ADR-0170).
+      if (open_tr.blind_at) {
+        const gtsam::Pose3& a = first_on_new_floor.T_odom_base;
+        const Eigen::Matrix3d R = a.rotation().matrix();
+        const double yaw = std::atan2(R(1, 0), R(0, 0));
+        const Eigen::Vector3d d = open_tr.blind_at->translation() - a.translation();
+        t.blind_point =
+            std::array<double, 3>{std::cos(yaw) * d.x() + std::sin(yaw) * d.y(),
+                                  -std::sin(yaw) * d.x() + std::cos(yaw) * d.y(), d.z()};
+        t.blind_reach_m = open_tr.blind_reach;
+      }
     }
     if ((turn_unknown || unplaced.count(t.from)) && open_tr.new_floor) {
       unplaced.insert(t.to);
@@ -2165,6 +2189,29 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
            kDrift * way;
   }
 
+  /// m, how far the body may have gone from the pose it was restarted at, blind from `from` to
+  /// `to`: `blind_speed_factor` times its speed over the keyframes of the 3 s before (2 m/s without
+  /// them), plus `blind_reach_margin` (ADR-0170). Not pending_reach's: the time since the last
+  /// keyframe counts there, and none is made on a ramp (S13: 28 s for a loss of 2 s).
+  double blind_reach_from(Timestamp from, Timestamp to) const {
+    constexpr double kWindow = 3.0, kUnknownSpeed = 2.0;  // s, m/s
+    double v = kUnknownSpeed;
+    auto last = kfs.end();
+    for (auto it = kfs.begin(); it != kfs.end(); ++it)
+      if (it->stamp <= from) last = it;
+    if (last != kfs.end()) {
+      auto first = last;
+      while (first != kfs.begin() && std::prev(first)->session == last->session &&
+             (last->stamp - std::prev(first)->stamp) * 1e-9 <= kWindow)
+        --first;
+      const double dt = (last->stamp - first->stamp) * 1e-9;
+      if (dt > 0.5)
+        v = (last->T_odom_base.translation() - first->T_odom_base.translation()).norm() / dt;
+    }
+    return tuning.blind_speed_factor * v * std::max(0.0, (to - from) * 1e-9) +
+           tuning.blind_reach_margin;
+  }
+
   /// Per frame: which height sensors have sent since the last one, said in the log when one falls
   /// silent and when it comes back.
   /// An IMU that measures floor changes, missing a tenth or more of the last 10 s in gaps (each
@@ -2603,6 +2650,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // camera while turning had its floor placed 9 deg off by its transition.
     for (auto* f : {&tr_frame, &open_tr.frame})
       if (*f) (*f)->restarted(before, restart);
+    for (auto* b : {&pending.blind_at, &open_tr.blind_at})
+      if (*b) **b = restart * before.inverse() * **b;
     held_drift = heading_drift();
     heading_obs.clear();  // another frame
     scan_poses.clear();
@@ -2685,8 +2734,13 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
               std::min(pending.blind_start, backend.keyframe(*last_kf_before).stamp);
       }
       // Lost in the middle of stairs or a ramp: the climb did not stop while the camera was blind.
-      if (!restart_frontend(mgr.climb_rate() * (stamp - blind_since) * 1e-9))
+      if (!restart_frontend(mgr.climb_rate() * (stamp - blind_since) * 1e-9)) {
         pending.turn_unmeasured = true;
+        if (pending.blind_turns++ == 0) {
+          pending.blind_at = last_pose;
+          pending.blind_reach = blind_reach_from(blind_since, stamp);
+        }
+      }
       last_kf.reset();
       last_kf_pose.reset();
       ++session;
@@ -2899,6 +2953,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       open_tr.tracking_gap = true;
       open_tr.turn_unknown = open_tr.turn_unknown || pending.turn_unmeasured;
       open_tr.blind_s = std::max(open_tr.blind_s, pending.blind_sum_s);
+      if (pending.blind_turns > 0) {
+        open_tr.blind_turns += pending.blind_turns;
+        open_tr.blind_at = open_tr.blind_turns == 1 ? pending.blind_at : std::nullopt;
+        open_tr.blind_reach = pending.blind_reach;
+      }
       pending = Pending{};
     }
     if (pending.active) {
@@ -3705,6 +3764,7 @@ FloorMetadata SlamSystem::Impl::floor_metadata(FloorId f, const Pose4& root_orig
   const Pose4 X = root_origin.inverse() * backend.floor(f).origin();
   md.placement =
       Eigen::Vector4d(X.theta(), X.translation().x(), X.translation().y(), X.translation().z());
+  md.placed = !unplaced.count(f);  // ADR-0168: where the odometry left it, not a placement
   return md;
 }
 
@@ -3823,6 +3883,9 @@ Result<void> SlamSystem::load_map(const MapData& map, std::optional<FloorId> sta
             {r.stamp_ns, md.id, r.anchor, g.pose(r.anchor).between(pose(r.t, r.q))});
   }
   s.transitions = map.transitions;
+  // A floor the saved run did not place stays so: its placement is where the odometry left it.
+  for (const FloorData* fd : floors)
+    if (!fd->metadata.placed) s.unplaced.insert(fd->metadata.id);
   s.next_kf = next;
   s.session = session;
   // The run's first session waits for its relocalization on the map, as after a loss.

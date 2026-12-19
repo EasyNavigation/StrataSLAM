@@ -165,6 +165,9 @@ struct FusionContext {
   /// Variances (yaw rad^2, horizontal m^2) of the initial values, through the relative constraints
   /// that chained them; none for a floor placed by its height only (ADR-0088).
   std::map<FloorId, Eigen::Vector2d> init_var;
+  /// Transitions across a turn nothing measured, by (from, to): the point where the body was in
+  /// both floors' frames, up to how far apart (ADR-0170).
+  std::map<std::pair<FloorId, FloorId>, StackingOptions::Pivot> pivots;
 };
 
 /// The factor graph over the floors' Pose4 nodes.
@@ -250,6 +253,25 @@ void add_transition_constraints(FusionContext& c) {
     } else if (t.delta_z) {
       res.warnings.push_back("transition " + label +
                              ": no relative pose (unobservable change); needs anchors");
+    }
+    // Lost across a turn nothing measured: the odometry is right on either side of it, the floor
+    // reached turned by an unknown angle about where the body was. That point, in both frames,
+    // is what the structural stacking keeps (ADR-0170).
+    if (t.blind_point && t.relative && !t.heading_known()) {
+      const KeyframeRecord *ka = find_keyframe(map, t.from, t.kf_before),
+                           *kb = find_keyframe(map, t.to, t.kf_after);
+      if (ka && kb) {
+        const Pose4 rel((*t.relative)[0],
+                        Eigen::Vector3d((*t.relative)[1], (*t.relative)[2], (*t.relative)[3]));
+        const Eigen::Vector3d in_b = keyframe_pose4(*kb).act(
+            Eigen::Vector3d((*t.blind_point)[0], (*t.blind_point)[1], (*t.blind_point)[2]));
+        const Eigen::Vector3d in_a =
+            (keyframe_pose4(*ka) * rel * keyframe_pose4(*kb).inverse()).act(in_b);
+        if (t.from < t.to)
+          c.pivots[{t.from, t.to}] = {in_a.head<2>(), in_b.head<2>(), t.blind_reach_m};
+        else
+          c.pivots[{t.to, t.from}] = {in_b.head<2>(), in_a.head<2>(), t.blind_reach_m};
+      }
     }
   }
 }
@@ -429,8 +451,11 @@ void add_height_constraints(FusionContext& c) {
 /// overrides it.
 void add_placement_constraints(FusionContext& c) {
   std::map<FloorId, Eigen::Vector4d> placement;
-  for (const auto& f : c.map.floors)
+  std::set<FloorId> not_placed;
+  for (const auto& f : c.map.floors) {
     if (f.metadata.placement) placement[f.metadata.id] = *f.metadata.placement;
+    if (!f.metadata.placed) not_placed.insert(f.metadata.id);
+  }
   if (!placement.count(c.root)) return;
   std::set<FloorId> linked{c.root};
   for (bool grew = true; grew;) {
@@ -456,22 +481,33 @@ void add_placement_constraints(FusionContext& c) {
     k.a = c.root;
     k.b = f;
     k.z = pose(c.root).inverse() * pose(f);
-    // (yaw, x, y, z): the odometry across an unmeasured change, weaker than any measurement.
-    k.cov = Eigen::Vector4d(0.1 * 0.1, 1.0, 1.0, 1.0).asDiagonal();
+    // (yaw, x, y, z): the odometry across an unmeasured change, weaker than any measurement. Its
+    // heading and place unknown when the run did not place the floor: across a turn nothing
+    // measured, the odometry is 90 deg off as easily as not (ADR-0168, ADR-0170).
+    k.cov = not_placed.count(f)
+                ? Eigen::Vector4d(M_PI * M_PI, 50.0 * 50.0, 50.0 * 50.0, 1.0)
+                      .asDiagonal()
+                      .toDenseMatrix()
+                : Eigen::Vector4d(0.1 * 0.1, 1.0, 1.0, 1.0).asDiagonal().toDenseMatrix();
     k.has_relative = true;
     c.cons.push_back(k);
-    c.res.warnings.push_back("floor " + std::to_string(f) + " is not linked to floor " +
-                             std::to_string(c.root) +
-                             " by any measured relative pose; placed where the odometry left it "
-                             "(weak: give anchors)");
+    if (!not_placed.count(f))
+      c.res.warnings.push_back("floor " + std::to_string(f) + " is not linked to floor " +
+                               std::to_string(c.root) +
+                               " by any measured relative pose; placed where the odometry left "
+                               "it (weak: give anchors)");
   }
 }
 
-void propagate_initial_values(FusionContext& c) {
+/// `placement_last`: a floor's odometry placement is its initial value only when nothing measured
+/// reaches it (after the stacking found a pose for a floor the run did not place, ADR-0170).
+void propagate_initial_values(FusionContext& c, bool placement_last = false) {
   std::vector<Constraint>& cons = c.cons;
   std::map<FloorId, Pose4>& init = c.init;
   std::map<FloorId, Eigen::Vector2d>& var = c.init_var;
   const FloorId root = c.root;
+  init.clear();
+  var.clear();
   init[root] = Pose4();
   var[root] = Eigen::Vector2d::Zero();
   // The variance of a floor reached through a relative pose: its own plus the constraint's, and the
@@ -485,10 +521,12 @@ void propagate_initial_values(FusionContext& c) {
                            v(1) + std::max(k.cov(1, 1), k.cov(2, 2)) + v(0) * lever);
   };
   bool grew = true;
+  bool with_placement = !placement_last;
   while (grew) {
     grew = false;
     for (const auto& c : cons) {
       if (!c.has_relative) continue;
+      if (!with_placement && c.kind == Constraint::Kind::OdometryPlacement) continue;
       if (init.count(c.a) && !init.count(c.b)) {
         init[c.b] = init[c.a] * c.z;
         if (const auto v = chained_var(c.a, c)) var[c.b] = *v;
@@ -511,6 +549,7 @@ void propagate_initial_values(FusionContext& c) {
         grew = true;
       }
     }
+    if (!grew && !with_placement) grew = with_placement = true;
   }
 }
 
@@ -521,7 +560,10 @@ bool is_level_candidate(double dz, double score, const FusionOptions& opt) {
 }
 
 /// 2b. Structural stacking of every pair of floors (unambiguous matches become constraints).
-void add_stacking_constraints(FusionContext& c) {
+/// Returns whether a pair across a blind turn was matched (its initial values are to be propagated
+/// again, ADR-0170).
+bool add_stacking_constraints(FusionContext& c) {
+  bool pivot_matched = false;
   const MapData& map = c.map;
   const FusionOptions& opt = c.opt;
   FusionResult& res = c.res;
@@ -541,10 +583,23 @@ void add_stacking_constraints(FusionContext& c) {
       StackingOptions so = opt.stacking;
       so.allow_ambiguous =
           true;  // an ambiguous pose is no constraint, but it can still be a candidate
-      const Pose4 chained = init[a].inverse() * init[b];
-      // How well the transitions placed one floor on the other (ADR-0088): the variances of both
-      // initial values, a's yaw swinging b.
-      if (c.init_var.count(a) && c.init_var.count(b)) {
+      Pose4 chained = init[a].inverse() * init[b];
+      const auto pivot = c.pivots.find({a, b});
+      if (pivot != c.pivots.end()) {
+        // Across a turn nothing measured (ADR-0170): every heading, about the blind point. The
+        // search starts from the pose at the odometry's heading that keeps the point, and spans
+        // what any heading can move b's structure from there.
+        const StackingOptions::Pivot& pv = pivot->second;
+        const double yaw0 = chained.theta();
+        const Eigen::Vector2d t0 = pv.in_a - Eigen::Rotation2Dd(yaw0) * pv.in_b;
+        chained = Pose4(yaw0, Eigen::Vector3d(t0.x(), t0.y(), chained.translation().z()));
+        Eigen::Vector2d centre = Eigen::Vector2d::Zero();
+        for (const auto& q : cloud_b->points) centre += q.head<2>().cast<double>();
+        centre /= static_cast<double>(std::max<size_t>(1, cloud_b->points.size()));
+        so.pivot = pv;
+        so.yaw_window_deg = 180.0;
+        so.search_radius = 2.0 * (centre - pv.in_b).norm() + pv.reach + so.cell;
+      } else if (c.init_var.count(a) && c.init_var.count(b)) {
         const Eigen::Vector2d &va = c.init_var.at(a), &vb = c.init_var.at(b);
         const double lever = chained.translation().head<2>().squaredNorm();
         so.prior_yaw_sigma = std::sqrt(va(0) + vb(0));
@@ -581,12 +636,16 @@ void add_stacking_constraints(FusionContext& c) {
                                  "itself (a corridor or a straight facade)");
         continue;
       }
+      const bool across_blind_turn = pivot != c.pivots.end();
+      pivot_matched = pivot_matched || across_blind_turn;
       Constraint c;
       c.kind = Constraint::Kind::Match;
       c.label = "stacking " + label;
       // Said in the report: the structure alone would have been ambiguous.
       if (m->ruled_out >= m->score / so.peak_ratio)
-        c.label += " (a pose the transitions rule out scored " + std::to_string(m->ruled_out) + ")";
+        c.label += std::string(across_blind_turn ? " (a pose the blind point rules out scored "
+                                                 : " (a pose the transitions rule out scored ") +
+                   std::to_string(m->ruled_out) + ")";
       c.a = a;
       c.b = b;
       c.z = m->a_to_b;
@@ -594,6 +653,7 @@ void add_stacking_constraints(FusionContext& c) {
       c.has_relative = true;
       cons.push_back(c);
     }
+  return pivot_matched;
 }
 
 /// 3. The factor graph over the constraints.
@@ -731,7 +791,7 @@ void collect_results(FusionContext& c, const FusionGraph& g, const gtsam::Values
     constexpr double kQuietZ = 0.2, kQuietXY = 0.5, kSigmas = 3.0;
     std::map<FloorId, Pose4> live;
     for (const auto& f : c.map.floors)
-      if (f.metadata.placement)
+      if (f.metadata.placement && f.metadata.placed)
         live[f.metadata.id] = Pose4((*f.metadata.placement)(0), f.metadata.placement->tail<3>());
     if (live.count(root))
       for (FloorId f : floors) {
@@ -781,7 +841,7 @@ Result<FusionResult> fuse(const MapData& map, const FusionOptions& opt) {
   const auto t0 = std::chrono::steady_clock::now();
   FusionResult res;
   if (map.floors.empty()) return Error{"the map has no floors"};
-  FusionContext c{map, opt, res, {}, {}, 0, {}, {}, {}, {}, {}};
+  FusionContext c{map, opt, res, {}, {}, 0, {}, {}, {}, {}, {}, {}};
   for (const auto& f : map.floors) {
     c.floors.push_back(f.metadata.id);
     if (f.metadata.altitude_m) c.altitude[f.metadata.id] = *f.metadata.altitude_m;
@@ -797,7 +857,9 @@ Result<FusionResult> fuse(const MapData& map, const FusionOptions& opt) {
   // 2. initial values propagated from the root, then the structural stacking of every pair of
   // floors
   propagate_initial_values(c);
-  if (opt.auto_stacking) add_stacking_constraints(c);
+  // A floor across a blind turn the structure placed starts there, not 90 deg off where the
+  // odometry left it: the optimization would not turn it so far (ADR-0170).
+  if (opt.auto_stacking && add_stacking_constraints(c)) propagate_initial_values(c, true);
   for (FloorId f : c.floors) {
     if (!c.init.count(f)) {
       c.init[f] = Pose4();
@@ -813,6 +875,34 @@ Result<FusionResult> fuse(const MapData& map, const FusionOptions& opt) {
   res.optimize_seconds =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - t_graph).count();
   collect_results(c, g, solved.value().first, solved.value().second);
+  // The floors the run did not place that nothing measured reaches from the root here either.
+  std::set<FloorId> measured{c.root};
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (size_t i = 0; i < c.cons.size(); ++i) {
+      const Constraint& k = c.cons[i];
+      // A transition across a turn nothing measured keeps its heading unknown (TransitionRecord::
+      // heading_known): it links the floors' heights, not their place.
+      const bool places =
+          k.kind == Constraint::Kind::Match || k.kind == Constraint::Kind::Anchor ||
+          (k.kind == Constraint::Kind::Transition && k.cov(0, 0) < 0.25 * M_PI * M_PI);
+      if (!places || !res.constraints[i].accepted) continue;
+      if (measured.count(k.a) != measured.count(k.b)) {
+        measured.insert(k.a);
+        measured.insert(k.b);
+        grew = true;
+      }
+    }
+  }
+  for (const auto& f : map.floors)
+    if (!f.metadata.placed && !measured.count(f.metadata.id)) {
+      res.unplaced.insert(f.metadata.id);
+      res.warnings.push_back(
+          "floor " + std::to_string(f.metadata.id) +
+          " is not placed: the run reached it across a turn nothing measured, and neither "
+          "anchors nor its structure (about where the body was blind) place it here; left where "
+          "the odometry left it, out of the global cloud (give anchors)");
+    }
   res.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   return res;
 }
@@ -825,7 +915,9 @@ std::string FusionResult::transforms_yaml() const {
     out << YAML::BeginMap << YAML::Key << "floor" << YAML::Value << f << YAML::Key << "theta"
         << YAML::Value << X.theta() << YAML::Key << "t" << YAML::Value << YAML::Flow
         << YAML::BeginSeq << X.translation().x() << X.translation().y() << X.translation().z()
-        << YAML::EndSeq << YAML::EndMap;
+        << YAML::EndSeq;
+    if (unplaced.count(f)) out << YAML::Key << "placed" << YAML::Value << false;
+    out << YAML::EndMap;
   }
   out << YAML::EndSeq << YAML::EndMap;
   return out.c_str();
@@ -873,7 +965,8 @@ Result<void> write_fusion_outputs(const std::string& dir, const MapData& map,
     std::ofstream(dir + "/fusion_report.yaml") << r.report_yaml();
     PointCloud global;
     for (const auto& f : map.floors) {
-      if (!f.floor_cloud || !r.floor_to_map.count(f.metadata.id)) continue;
+      if (!f.floor_cloud || !r.floor_to_map.count(f.metadata.id) || r.unplaced.count(f.metadata.id))
+        continue;
       const PointCloud& cloud = *f.floor_cloud;
       const Pose4& X = r.floor_to_map.at(f.metadata.id);
       for (size_t i = 0; i < cloud.points.size(); ++i) {
