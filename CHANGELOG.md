@@ -19,6 +19,8 @@
 - A hand-held rig without a barometer is warned at start that its odometry's height drift looks like a gentle ramp,
   so that after a walked climb the floor change may stay open or the level reached be misplaced (known limitation
   B-4, documented in `docs/user/troubleshooting.md`).
+- An IMU whose TF is tilted a few degrees off it is a known limitation (re-audit C10): its gravity holds the walks
+  to a wrong up and they slope into false floors. Documented in `docs/user/troubleshooting.md` (ADR-0172).
 
 ### Changed
 
