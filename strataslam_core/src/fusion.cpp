@@ -579,6 +579,7 @@ bool add_stacking_constraints(FusionContext& c) {
       const std::optional<PointCloud>& cloud_a = data[a]->floor_cloud;
       const std::optional<PointCloud>& cloud_b = data[b]->floor_cloud;
       if (!init.count(a) || !init.count(b) || !cloud_a || !cloud_b) continue;
+      const PointCloud &points_a = *cloud_a, &points_b = *cloud_b;
       std::string why;
       StackingOptions so = opt.stacking;
       so.allow_ambiguous =
@@ -594,8 +595,8 @@ bool add_stacking_constraints(FusionContext& c) {
         const Eigen::Vector2d t0 = pv.in_a - Eigen::Rotation2Dd(yaw0) * pv.in_b;
         chained = Pose4(yaw0, Eigen::Vector3d(t0.x(), t0.y(), chained.translation().z()));
         Eigen::Vector2d centre = Eigen::Vector2d::Zero();
-        for (const auto& q : cloud_b->points) centre += q.head<2>().cast<double>();
-        centre /= static_cast<double>(std::max<size_t>(1, cloud_b->points.size()));
+        for (const auto& q : points_b.points) centre += q.head<2>().cast<double>();
+        centre /= static_cast<double>(std::max<size_t>(1, points_b.points.size()));
         so.pivot = pv;
         so.yaw_window_deg = 180.0;
         so.search_radius = 2.0 * (centre - pv.in_b).norm() + pv.reach + so.cell;
@@ -605,7 +606,7 @@ bool add_stacking_constraints(FusionContext& c) {
         so.prior_yaw_sigma = std::sqrt(va(0) + vb(0));
         so.prior_xy_sigma = std::sqrt(va(1) + vb(1) + va(0) * lever);
       }
-      const auto m = match_floor_structure(*cloud_a, *cloud_b, chained, so, &why);
+      const auto m = match_floor_structure(points_a, points_b, chained, so, &why);
       const std::string label = std::to_string(a) + "<->" + std::to_string(b);
       if (!m) {
         res.warnings.push_back("stacking " + label + " not used: ");
