@@ -4461,3 +4461,30 @@ odometry's place until the map is fused.
 `Fusion.AFloorReachedAcrossAWalkNotSeenIsPlacedNoBetterThanItsTransitionSays`,
 `Scenario.AnElevatorRideWithTheCameraBlindAtItsDoorsSaysWhatItDidNotSee` (moved from `known_critical_test.cpp`),
 `test_a_floor_the_run_did_not_place_is_severe_only_when_the_fusion_places_it_wrong` (extended).
+
+## ADR-0172 · An IMU tilted off its TF is left as a known limitation
+
+The re-audit's C10 (FUS-01): S06, a hand-held camera with an IMU really pitched 5 deg from its TF, drew three floors
+for two, with false ramps of -4.2 m and -6.0 m. The visual odometry's tilt is held within 2 deg (the LiDAR's 1 deg)
+of the IMU's up, which the TF puts 5 deg off, so every metre walked forwards dropped about 5 cm. The mounting learnt
+from the turns (ADR-0102) read 3.2 deg and kept the TF. The turns it pairs with the gyroscope are the odometry's after
+the bound, which turns the pose towards the IMU's up at each frame: at every heading the bound's rotation carries part
+of the IMU's tilt into them, and the TF's error reads short.
+
+Tried: the turns as the tracking measured them, before the bound. On S06 they read the IMU 5.7 deg off, the clean run
+0.0 deg; but the TF is replaced only if it is more than 10 deg off and explains the turns clearly worse (ADR-0102: on
+recorded data the turns put a right factory TF 10 deg off), and here it left 8.4 % of them unexplained against
+7.4 %: still three floors. Nor are those turns clean: the tracking runs against a map made of bounded poses, and on
+the simulator they read a gyroscope bias of 0.02 rad/s where there is none, 0.04-0.08 rad/s for a real 0.02 (C11), and
+an accelerometer offset of 1.6 deg as 1.0 deg of TF. Only said in the log, beside "the TF is kept", they put the IMU
+3-8.8 deg off on five recorded hand-held runs whose bounded turns read 1.6-1.9 deg (GEODE alpha, beta, gamma;
+Elevator-VIGS Campus2 and Residential3, whose floors come out right, which an IMU 5 deg off its TF would not give): a
+false alarm. Replacing the TF's tilt on them, or on them and the IMU's gravity against the floors seen, is the step
+ADR-0102 guards against, on evidence no recorded run supports.
+
+**Decision.** A known limitation (user's decision, 2026-12-19), documented in `docs/user/troubleshooting.md`. Nothing
+in the code changes: the mounting is learnt and said as before.
+
+**Consequences.** S06 seed 42 with the IMU pitched 5 deg still draws three floors
+(`KnownCritical.C10AnImuFiveDegreesOffItsTfDrawsNoFalseFloor` stays `WILL_FAIL`). What would close it: a measure of the
+IMU's tilt on the base that does not go through the bounded odometry and holds on recorded hand-held runs.

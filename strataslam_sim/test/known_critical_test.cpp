@@ -26,7 +26,8 @@ void expect_right(const ScenarioSpec& spec, const std::string& what) {
 }  // namespace
 
 // C10, FUS-01: the IMU really pitched 5 deg from its TF: three floors for two and 13.2 m of height
-// error (2 deg: 3.9 m).
+// error (2 deg: 3.9 m). LIMITATION (docs/user/troubleshooting.md, ADR-0172): the floors stay false
+// until the TF is fixed.
 TEST(KnownCritical, C10AnImuFiveDegreesOffItsTfDrawsNoFalseFloor) {
   auto spec = strataslam_sim::make_scenario("S06", 42);
   spec.sim.imu_mount_error_deg = Eigen::Vector3d(0.0, 5.0, 0.0);
