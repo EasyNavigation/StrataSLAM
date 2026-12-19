@@ -52,32 +52,32 @@ struct LevelCandidate {
 };
 
 struct FusionOptions {
-  std::optional<double> floor_height_prior;
+  StackingOptions stacking;
   /// m. The prior is the user's statement that floors are about this far apart. 0.10 m lets it
   /// correct the height bias of a LiDAR climbing a stairwell (~0.2 m) while a barometer (0.05 m) or
   /// good odometry still dominate it. It also outvotes an elevator's measured height (0.2 m): a
   /// storey a tenth off the prior is warned about (ADR-0133).
   double floor_height_sigma = 0.10;
-  std::vector<AnchorSet> anchors;
-  std::vector<CrossFloorMatch> matches;
-  /// Register the structure of every pair of floors against each other (floor_stacking.hpp) and use
-  /// the unambiguous results as extra constraints. A pair whose structure does not decide the
-  /// alignment contributes nothing.
-  std::vector<SameLevel> same_level;
   /// m: floors closer in height than this are listed as candidates for being one level (0 = no
   /// search).
   double same_level_max_dz = 2.0;
   double same_level_min_score = 0.3;
-  bool auto_stacking = true;
-  StackingOptions stacking;
   /// Drift of the odometry that was integrated along a transition: sigma grows with the distance
   /// travelled (m per m, rad per m). Without it a long ramp would be trusted as much as a short
   /// one.
   double transition_drift_per_m = 0.03;
   double transition_yaw_drift_per_m = 0.0005;
-  bool use_gnc = true;
   double anchor_outlier_bound = 0.10;  ///< m, inlier bound of the robust anchor alignment
+  std::optional<double> floor_height_prior;
+  std::vector<AnchorSet> anchors;
+  std::vector<CrossFloorMatch> matches;
+  std::vector<SameLevel> same_level;
   int max_iterations = 100;
+  /// Register the structure of every pair of floors against each other (floor_stacking.hpp) and use
+  /// the unambiguous results as extra constraints. A pair whose structure does not decide the
+  /// alignment contributes nothing.
+  bool auto_stacking = true;
+  bool use_gnc = true;
 };
 
 struct ConstraintReport {
