@@ -385,6 +385,62 @@ TEST(GravityTracker, AStartThatMovesHasLearnedTheGyroscopesBiasWhenUpIsReady) {
   EXPECT_LT(later, 0.2);
 }
 
+// A hand-held rig that starts walking with a gyroscope bias of 0.02 rad/s: its loop keeps the 10 s
+// time constant, and at 31 s its integral had learned half of the bias, up 6 deg off; the odometry,
+// bounded by it, climbed a false floor (re-audit C11). Told to wait for the bias the turns show, up
+// is ready only once the integral has learned it within what they resolve, and half as far off.
+// Without turns, it waits three time constants more for them, then no longer.
+TEST(GravityTracker, AStartThatMovesWaitsForTheBiasTheTurnsShow) {
+  const double hz = 100.0;
+  const Vector3d bias(0.02, 0.0, 0.0);  // rad/s
+  const auto run = [&](bool wait, std::optional<double>& ready_s, double& err_at_ready) {
+    GravityTracker g;
+    g.set_wait_for_turns_bias(wait);
+    for (int i = 0; i <= 240 * hz; ++i) {
+      const double t = i / hz;
+      const Vector3d rate = bias + Vector3d(0, 0, t < 1.0 ? 0.3 : 0.0);  // turning as it starts
+      g.add(1'000'000'000LL + static_cast<Timestamp>(t * 1e9), Vector3d(0, 0, kStandardGravity),
+            rate);
+      if (t >= 40.0) g.set_turns_bias(bias);  // 180 deg of turning by then
+      const auto up = g.up();
+      if (!up || ready_s) continue;
+      ready_s = t;
+      err_at_ready = std::acos(std::clamp(up->dot(Vector3d::UnitZ()), -1.0, 1.0)) * 180.0 / M_PI;
+    }
+  };
+  std::optional<double> plain_s, waited_s;
+  double plain_err = 0, waited_err = 0;
+  run(false, plain_s, plain_err);
+  run(true, waited_s, waited_err);
+  ASSERT_TRUE(plain_s && waited_s);
+  EXPECT_LT(*plain_s, 32.0);
+  EXPECT_GT(plain_err, 2.0) << "ready at " << *plain_s << " s";
+  EXPECT_GT(*waited_s, 40.0);
+  EXPECT_LT(waited_err, 0.6 * plain_err) << "ready at " << *waited_s << " s";
+  GravityTracker never_turned;
+  never_turned.set_wait_for_turns_bias(true);
+  std::optional<double> gave_up_s;
+  for (int i = 0; i <= 90 * hz && !gave_up_s; ++i) {
+    const double t = i / hz;
+    never_turned.add(1'000'000'000LL + static_cast<Timestamp>(t * 1e9),
+                     Vector3d(0, 0, kStandardGravity), bias + Vector3d(0, 0, t < 1.0 ? 0.3 : 0.0));
+    if (never_turned.up()) gave_up_s = t;
+  }
+  ASSERT_TRUE(gave_up_s);
+  EXPECT_NEAR(*gave_up_s, 61.0, 0.5);
+}
+
+// Started at rest, the bias is the first second's mean: nothing to wait for.
+TEST(GravityTracker, AStartAtRestDoesNotWaitForTheTurns) {
+  GravityTracker g;
+  g.set_wait_for_turns_bias(true);
+  Timestamp t = 1'000'000'000;
+  for (int i = 0; i < 300; ++i, t += 10'000'000)
+    g.add(t, Vector3d(0, 0, kStandardGravity), Vector3d(0.02, 0, 0));
+  EXPECT_FALSE(g.waiting_for_turns_bias());
+  EXPECT_TRUE(g.up().has_value());
+}
+
 // A start in a turn: the first second's specific force leans by the centripetal acceleration,
 // which the IMU alone cannot tell from gravity, so that provisional up does not bound the attitude
 // (ADR-0164); a start that drives straight, or turns only a little, has one that can.
@@ -1355,9 +1411,11 @@ TEST(ImuMount, AVibratingImuIsSaidAndACleanOneIsNot) {
   HandheldRig clean;
   clean.run(40.0, still, Vector3d::Zero());
   EXPECT_FALSE(clean.said("vertical noise"));
+  // Shaking, it never rests and never turns: its gravity is ready at 61 s, when it stops waiting
+  // for the turns' bias (ADR-0173), and the noise is measured over the 30 s after.
   HandheldRig shaking;
   shaking.vibration = 1.0;
-  shaking.run(80.0, still, Vector3d::Zero());
+  shaking.run(110.0, still, Vector3d::Zero());
   EXPECT_TRUE(shaking.said("IMU: its vertical noise is 0.06") ||
               shaking.said("its vertical noise is 0.07"));
 }

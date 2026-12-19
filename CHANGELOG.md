@@ -104,6 +104,10 @@
   floors the system tells apart; a floor change it misses (a slow ramp, a discarded ride, a height sensor silent
   during the ride) leaves two floors in one submap, and loops can join them (re-audit 2026-12-15). The
   troubleshooting entry of the slow ramp now says that a barometer does not prevent it.
+- A hand-held rig that starts moving with a gyroscope bias no longer draws a false floor: its IMU's gravity, which
+  from 31 s bounded the odometry with only half of the bias learned (0.02 rad/s: a false ramp of 1.9 m and a third
+  floor), bounds it once the integration has learned the bias the turns show, within 0.005 rad/s; the log says
+  when (ADR-0173, re-audit C11).
 
 ## [0.9.2] - 2026-12-15
 

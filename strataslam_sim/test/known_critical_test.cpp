@@ -33,11 +33,3 @@ TEST(KnownCritical, C10AnImuFiveDegreesOffItsTfDrawsNoFalseFloor) {
   spec.sim.imu_mount_error_deg = Eigen::Vector3d(0.0, 5.0, 0.0);
   expect_right(spec, "IMU pitched 5 deg");
 }
-
-// C11, CIERRE-12 = FUS-02 (2026-12-08): a gyroscope bias of 0.02 rad/s, the TF right: a false ramp
-// of 1.96 m and a third floor. ADR-0156 says it in the log; the floor is still drawn.
-TEST(KnownCritical, C11AGyroscopeBiasDrawsNoFalseFloor) {
-  auto spec = strataslam_sim::make_scenario("S06", 42);
-  spec.sim.gyro_bias_extra = Eigen::Vector3d(0.02, 0.0, 0.0);
-  expect_right(spec, "gyroscope bias 0.02 rad/s");
-}

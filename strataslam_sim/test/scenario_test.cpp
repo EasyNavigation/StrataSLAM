@@ -505,6 +505,18 @@ TEST(Scenario, AnElevatorRideWithTheCameraBlindAtItsDoorsSaysWhatItDidNotSee) {
   EXPECT_LE(v["gap_fused_rot_deg"], 2.0);
 }
 
+// Re-audit C11, CIERRE-12 = FUS-02: a gyroscope bias of 0.02 rad/s, the TF right, a walk that
+// starts moving. The IMU's gravity bounded the odometry from 31 s with half of the bias learned,
+// 6 deg off: a false ramp of 1.94 m and a third floor (ADR-0156 only said it). It waits until the
+// integration has learned the bias the turns show (ADR-0173).
+TEST(Scenario, AGyroscopeBiasLeftInDrawsNoFalseFloor) {
+  auto spec = make_scenario("S06", 42);
+  spec.sim.gyro_bias_extra = Eigen::Vector3d(0.02, 0.0, 0.0);
+  const ScenarioResult r = run_scenario(spec);
+  EXPECT_TRUE(r.passed()) << (r.failures.empty() ? "" : r.failures.front());
+  EXPECT_EQ(r.map.floors.size(), 2u);
+}
+
 // The same floors and LiDAR, blind 8 s on floor 2 and then down the stairs to floor 1 (re-audit
 // C9, CIERRE-09). The lost session is a floor of its own, assumed a storey up; taken as exact,
 // that height put the stairs down 0.2 m from floor 2, and floor 1 was drawn on floor 2 with 17
