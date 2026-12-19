@@ -86,6 +86,7 @@ struct Ride {
 
   bool baro = true;
   bool scans_lost = false;  ///< the IMU and the barometer come, the scans not (a node short of CPU)
+  bool blind = false;       ///< the scans come and see nothing the odometry can track
   double imu_scale = 1.0;   ///< the accelerometer's scale error on the cabin's acceleration
   std::function<void()> after_scan;  ///< called after every scan (a save during the run, say)
 
@@ -135,6 +136,7 @@ struct Ride {
     if (!doors_closed)
       for (const auto& p : halls)
         if (std::abs(p.z() - floor_z) < 3.2) see(p);  // a hall's slab hides the other one
+    if (blind) s.points.resize(std::min<size_t>(s.points.size(), 3));
     if (!scans_lost) slam->add_lidar(s);
     t += 0.2;
     if (after_scan) after_scan();
@@ -289,6 +291,35 @@ TEST(ElevatorRide, ARideBetweenScansFarApartIsMeasured) {
   ASSERT_TRUE(tr[0].delta_z.has_value());
   EXPECT_NEAR(*tr[0].delta_z, kStorey, 0.15);
   EXPECT_EQ(r.slam->current_floor(), 1);
+}
+
+// The odometry blind from before the ride to after it (re-audit C4: a camera's frames dark from 2.2
+// s before the ride to 3 s after it): the walk into the cabin is not measured, and the floor
+// reached is that far off. The transition says so: no continuous tracking, its place known to as
+// far as the body may have walked blind, not to 5 cm.
+TEST(ElevatorRide, ARideWithTheOdometryBlindAroundItIsNoContinuousTransition) {
+  Ride r(/*with_baro=*/false);
+  r.stand(2);
+  r.turn_round();
+  r.drive_to(1.2);
+  r.blind = true;
+  const double walked_from = r.x;
+  r.drive_to(kCabinX);  // 2 m blind, 5 s
+  const double walked = std::abs(walked_from - r.x);
+  r.ride(kStorey, /*rise=*/false);
+  r.stand(2);
+  r.blind = false;
+  r.drive_to(1.5, 0.2);
+  r.stand(3);
+
+  const auto& tr = r.slam->transitions();
+  ASSERT_EQ(tr.size(), 1u);
+  EXPECT_EQ(tr[0].type, TransitionType::Elevator);
+  EXPECT_EQ(r.slam->current_floor(), 1);
+  EXPECT_FALSE(tr[0].continuous_tracking);
+  EXPECT_TRUE(tr[0].heading_known());  // the IMU measured the turn: none
+  EXPECT_GE(3.0 * std::sqrt(tr[0].covariance(1, 1)), walked);
+  EXPECT_LE(3.0 * std::sqrt(tr[0].covariance(1, 1)), 15.0);
 }
 
 // The IMU suspects a ride the LiDAR does not see (a hand-held rig walking a building did 14 times

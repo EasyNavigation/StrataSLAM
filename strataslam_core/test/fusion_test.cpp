@@ -956,3 +956,34 @@ TEST(Fusion, AFloorReachedAcrossABlindTurnIsPlacedByItsStructureAboutTheBlindPoi
     }
   }
 }
+
+// A floor reached across a walk the odometry did not see (re-audit C4: a camera dark at a cabin's
+// doors) is where the odometry left it to no better than its transition says, 3.5 m here, not to
+// the metre of an unmeasured change (ADR-0171): its structure places it, and the odometry's
+// placement 3 m off is no strain on it.
+TEST(Fusion, AFloorReachedAcrossAWalkNotSeenIsPlacedNoBetterThanItsTransitionSays) {
+  const Pose4 truth(0.05, Vector3d(2.0, -1.0, 3.0));  // two_floors' ramp
+  MapData m = two_floors(3.0);
+  TransitionRecord& t = m.transitions[0];
+  t.continuous_tracking = false;
+  t.covariance = Eigen::Vector4d(0.15 * 0.15, 3.5 * 3.5, 3.5 * 3.5, 0.2 * 0.2).asDiagonal();
+  m.floors[0].metadata.placement = Eigen::Vector4d::Zero();
+  m.floors[1].metadata.placement =
+      Eigen::Vector4d(truth.theta(), truth.translation().x(), truth.translation().y() + 3.0,
+                      truth.translation().z());
+  FusionOptions opt;
+  opt.floor_height_prior = std::nullopt;
+  const auto r = fuse(m, opt);
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_LT((r.value().floor_to_map.at(1).translation() - truth.translation()).head<2>().norm(),
+            0.3)
+      << r.value().report_yaml();
+  bool placed = false;
+  for (const auto& c : r.value().constraints)
+    if (c.kind == "odometry_placement") {
+      placed = true;
+      EXPECT_TRUE(c.accepted);
+      EXPECT_LT(c.residual, 1.5);  // 3 m for its 3.5 m sigma, not for a metre
+    }
+  EXPECT_TRUE(placed);
+}

@@ -473,6 +473,38 @@ TEST(Scenario, AFloorReachedAcrossAnUnmeasuredTurnIsNotPlacedByIt) {
   }
 }
 
+// Re-audit C4, FUS-20: no camera frames from 2.2 s before S06's ride to 3 s after it (the cabin
+// dark, a driver stalled). Before: 37 false loops; then the floors right, but the floor reached
+// 1.06 m off, its transition declared tracked throughout and known to 5 cm. The walk into and out
+// of the cabin is not seen: the transition is no continuous one, its place is known to as far as
+// the body may have walked, and the fusion places the floor by its structure (ADR-0171).
+TEST(Scenario, AnElevatorRideWithTheCameraBlindAtItsDoorsSaysWhatItDidNotSee) {
+  auto spec = make_scenario("S06", 42);
+  double t0 = -1, t1 = -1;
+  for (const auto& s : spec.trajectory->samples())
+    if (s.true_floor < 0) {
+      if (t0 < 0) t0 = s.t;
+      t1 = s.t;
+    }
+  ASSERT_GT(t0, 0.0);
+  spec.sim.camera_blackouts = {{t0 - 2.2, t1 + 3.0}};
+  const ScenarioResult r = run_scenario(spec);
+  EXPECT_TRUE(r.passed()) << (r.failures.empty() ? "" : r.failures.front());
+  EXPECT_EQ(r.map.floors.size(), 2u);
+  ASSERT_EQ(r.transitions.size(), 1u);
+  const auto& t = r.transitions.front();
+  EXPECT_FALSE(t.continuous_tracking);
+  EXPECT_TRUE(t.heading_known());
+  std::map<std::string, double> v;
+  for (const auto& [key, value] : r.report.values) v[key] = value;
+  EXPECT_EQ(v["false_loops"], 0.0);
+  EXPECT_EQ(v["gap_floors"], 1.0);
+  // Off by the walk it did not see, within what it declares; the fusion within a metre.
+  EXPECT_LE(v["placement_err_m"], 3.0 * std::sqrt(t.covariance(1, 1)));
+  EXPECT_LE(v["gap_fused_err_m"], 0.5);
+  EXPECT_LE(v["gap_fused_rot_deg"], 2.0);
+}
+
 // The same floors and LiDAR, blind 8 s on floor 2 and then down the stairs to floor 1 (re-audit
 // C9, CIERRE-09). The lost session is a floor of its own, assumed a storey up; taken as exact,
 // that height put the stairs down 0.2 m from floor 2, and floor 1 was drawn on floor 2 with 17

@@ -250,6 +250,14 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// odometry.
   std::set<FloorId> unplaced;
   static constexpr double kUnknownPlaceSigmaM = 50.0;  ///< as an Unknown transition's
+  /// The stamp of the sample the floor manager decided its last event on.
+  Timestamp event_stamp = 0;
+  /// The odometry lost before a ride it did not see started, nothing tracked since (a camera dark
+  /// at the cabin's door): from the last keyframe before the loss to the ride's start. The ride
+  /// that follows is no continuous transition (re-audit C4).
+  struct {
+    Timestamp since = 0, until = 0;
+  } lost_before_ride;
   // A floor change in progress whose record is completed by the first keyframe on the new floor.
   struct OpenTransition {
     bool active = false;
@@ -260,6 +268,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     bool dz_from_sensor =
         false;  ///< the odometry did not see the height change: use `dz` in the relative pose
     bool tracking_gap = false;  ///< tracking was lost and restarted during the climb
+    /// s the body may have walked blind across it: before a ride the odometry did not see
+    /// (lost_before_ride) and after its end, until the first keyframe on the floor reached (C4).
+    double blind_walk_s = 0.0;
+    Timestamp ended_at = 0;  ///< the stamp of the transition's end
     /// And nothing measured the turn while it was blind (no gyroscope): the restart took the body
     /// as not having turned (ADR-0168).
     bool turn_unknown = false;
@@ -1206,6 +1218,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       b.ground_z.reset();
       b.bridged = true;
       b.imu_vertical_accel = sum / static_cast<double>(n);
+      event_stamp = t;
       const FloorEvent ev = mgr.update(b);
       on_floor_event(ev);
       // A ride ended (the frontend restarted, the altitude rebased): the steps' held pose is from
@@ -1700,6 +1713,24 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // covariance.
     t.continuous_tracking = open_tr.continuous && !open_tr.tracking_gap;
     t.covariance = transition_covariance(open_tr.type, t.continuous_tracking);
+    // Blind while it walked, at the cabin's doors (re-audit C4: 2.2 s before a ride and 3 s after
+    // it, the floor reached 1.06 m off, its place declared known to 5 cm): its place is known to
+    // as far as the body may have walked, taken as three sigma (blind_reach_from).
+    if (open_tr.tracking_gap && open_tr.blind_walk_s > 0.0) {
+      const Timestamp from = open_tr.kf_before && backend.has_keyframe(*open_tr.kf_before)
+                                 ? backend.keyframe(*open_tr.kf_before).stamp
+                                 : first_on_new_floor.stamp;
+      const double reach =
+          blind_reach_from(from, from + static_cast<Timestamp>(open_tr.blind_walk_s * 1e9));
+      t.covariance(1, 1) = t.covariance(2, 2) = std::max(t.covariance(1, 1), reach * reach / 9.0);
+      log->log(LogLevel::Warn,
+               strprintf("floor %d reached with the odometry blind %.1f s on foot about the %s "
+                         "(the walk %s not seen): its place against floor %d is known to %.1f m",
+                         t.to, open_tr.blind_walk_s, to_string(open_tr.type),
+                         open_tr.type == TransitionType::Elevator ? "into or out of the cabin"
+                                                                  : "on either side",
+                         t.from, reach));
+    }
     // Blind with nothing measuring the turn (no gyroscope), the restart took the body as not
     // having turned: a camera blind 2.2 s in a ramp's U-turn placed the floor 43 m and 90 deg off,
     // its heading declared known to 8.6 deg (re-audit C8, MULTI-18). Its heading and place are
@@ -2746,6 +2777,13 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       ++session;
       backend.start_session(session, (stamp - blind_since) * 1e-9);
       lost_since = 0;
+      // Between a transition's end and the first keyframe on the floor reached: its relative pose
+      // spans the walk not seen (a camera dark out of the cabin, re-audit C4).
+      if (open_tr.active && open_tr.from != open_tr.to) {
+        open_tr.tracking_gap = true;
+        open_tr.blind_walk_s +=
+            std::max<Timestamp>(0, stamp - std::max(blind_since, open_tr.ended_at)) * 1e-9;
+      }
       log->log(LogLevel::Warn, "tracking lost: new session (floor pending)");
     }
   }
@@ -2851,10 +2889,17 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       last_kf_pose.reset();
       ++session;
       backend.start_session(session, 0.0);  // restarted where it was: not blind
-      if (pending.active && pending.kfs.empty()) pending = Pending{};
+      lost_before_ride = {};
+      if (pending.active && pending.kfs.empty()) {
+        // Lost before the ride and nothing tracked since: the walk into the cabin was not seen.
+        if (pending.blind_start != 0) lost_before_ride = {pending.blind_start, event_stamp};
+        pending = Pending{};
+      }
       return ev;
     }
     if (ev.kind != FloorEvent::Kind::TransitionEnded) return ev;
+    const auto lost_before = lost_before_ride;
+    lost_before_ride = {};
     if (ev.from == ev.to && ev.type == TransitionType::Unknown && ev.height_lost &&
         cfg.multifloor.enabled && !height_cues_live() && !ev.ride_follows && !pending.active) {
       // Back at the height it left, but the odometry lost the height on the way (it jumped faster
@@ -2917,6 +2962,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     open_tr.continuous = ev.continuous_tracking;
     open_tr.dz_from_sensor = ev.needs_frontend_reset;
     open_tr.frame = ended_frame;
+    open_tr.ended_at = event_stamp;
+    if (lost_before.since != 0 && lost_before.until > lost_before.since) {
+      open_tr.tracking_gap = true;
+      open_tr.blind_walk_s += (lost_before.until - lost_before.since) * 1e-9;
+    }
     open_tr.on_level =
         seen_on_level || std::abs(mgr.level_altitude(ev.from) + ev.delta_z -
                                   mgr.level_altitude(ev.to)) <= mgr.level_tolerance();
@@ -3137,6 +3187,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         stamp - lift_hist.back().stamp < 200'000'000)
       fs.ground_z = lift_hist.back().ground;
     last_floor_sample = fs;
+    event_stamp = stamp;
     on_floor_event(mgr.update(fs));
   }
 
