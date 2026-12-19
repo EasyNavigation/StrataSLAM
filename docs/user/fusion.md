@@ -38,6 +38,14 @@ bay, and the transitions decide between such poses when they rule all but one ou
 stacking it used (`stacking 0<->1`, with the score of the pose the transitions ruled out) and says why it did not use
 one (`ambiguous`, `do not overlap enough`). `--stacking off` leaves it out.
 
+A floor reached across a turn nothing measured (a camera without an IMU, blind in a ramp's U-turn) has an unknown
+heading: the run marks it `placed: false` and records where the body was blind (`blind_point`). The odometry is right
+on either side of the blind stretch, so the floor is that one turned by some angle about that point. The stacking
+then tries every heading about it, and uses the pose only when the structure fits there unambiguously (ADR-0170): in a
+building that fits as well turned by half a turn, the point decides. When nothing places such a floor (no anchors,
+no structure, or a structure that fits as well slid along itself), `floor_transforms.yaml` says `placed: false` for it,
+`global_cloud.pcd` leaves it out and the report warns "floor k is not placed": give anchors.
+
 ## Anchors
 
 Structural points that look the same from several floors (elevator door frame, shaft corners), measured in

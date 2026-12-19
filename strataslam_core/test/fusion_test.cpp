@@ -886,3 +886,73 @@ TEST(Fusion, AFloorAnotherMeasurementPlacesIsNotPlacedByThePriorAlone) {
   r.constraints = {report("transition", 0, 1, true)};
   EXPECT_TRUE(r.placed_by_prior_alone().empty());
 }
+
+// A floor reached across a turn nothing measured (ADR-0170): the odometry put it turned by 1.6 rad
+// about where the body was blind. The run did not place it; its structure, about that point, does.
+// Without the point or the structure, the fused map says it is not placed and leaves it out.
+TEST(Fusion, AFloorReachedAcrossABlindTurnIsPlacedByItsStructureAboutTheBlindPoint) {
+  const Pose4 truth(0.05, Vector3d(2.0, -1.0, 3.0));  // two_floors' ramp
+  const Vector3d blind(5.0, 4.0, 0.0);                // in floor 1's frame (its keyframe at 0)
+  const Pose4 odom = truth * Pose4(0, blind) * Pose4(1.6, Vector3d::Zero()) * Pose4(0, -blind);
+  ASSERT_LT((odom.act(blind) - truth.act(blind)).norm(), 1e-9);
+  // As a run saves it: the transition not tracked through, each floor placed where the odometry
+  // left it (ADR-0064); or tracked, its heading unknown and nothing else placing the floor.
+  for (const bool tracked : {false, true}) {
+    SCOPED_TRACE(tracked ? "tracked, heading unknown" : "placed where the odometry left it");
+    const auto blind_map = [&](bool with_point, bool with_cloud) {
+      MapData m = two_floors(3.0);
+      TransitionRecord& t = m.transitions[0];
+      t.relative = std::array<double, 4>{odom.theta(), odom.translation().x(),
+                                         odom.translation().y(), odom.translation().z()};
+      t.covariance = Eigen::Vector4d(M_PI * M_PI, 50 * 50, 50 * 50, 0.01 * 0.01).asDiagonal();
+      t.continuous_tracking = tracked;
+      if (!tracked) {
+        m.floors[0].metadata.placement = Eigen::Vector4d::Zero();
+        m.floors[1].metadata.placement = Eigen::Vector4d(
+            odom.theta(), odom.translation().x(), odom.translation().y(), odom.translation().z());
+      }
+      if (with_point) {
+        t.blind_point = std::array<double, 3>{blind.x(), blind.y(), blind.z()};
+        t.blind_reach_m = 3.0;
+      }
+      m.floors[1].metadata.placed = false;
+      if (!with_cloud) m.floors[1].floor_cloud.reset();
+      return m;
+    };
+    FusionOptions opt;
+    opt.floor_height_prior = std::nullopt;
+    const auto placed = fuse(blind_map(true, true), opt);
+    ASSERT_TRUE(placed.ok()) << placed.error().message;
+    const Pose4& X = placed.value().floor_to_map.at(1);
+    EXPECT_LT(std::abs(Pose4::WrapAngle(X.theta() - truth.theta())), 2 * M_PI / 180)
+        << placed.value().report_yaml();
+    EXPECT_LT((X.translation() - truth.translation()).head<2>().norm(), 0.3);
+    EXPECT_TRUE(placed.value().unplaced.empty());
+    EXPECT_EQ(placed.value().transforms_yaml().find("placed: false"), std::string::npos);
+    // Where the odometry left it is no placement the fused one disagrees with.
+    for (const auto& w : placed.value().warnings)
+      EXPECT_EQ(w.find("where the live map placed it"), std::string::npos) << w;
+
+    for (const auto& [point, cloud] : {std::pair{false, true}, std::pair{true, false}}) {
+      const MapData m = blind_map(point, cloud);
+      const auto r = fuse(m, opt);
+      ASSERT_TRUE(r.ok()) << r.error().message;
+      EXPECT_EQ(r.value().unplaced, std::set<FloorId>{1}) << point << cloud;
+      EXPECT_NE(r.value().transforms_yaml().find("placed: false"), std::string::npos);
+      bool said = false;
+      for (const auto& w : r.value().warnings)
+        said = said || w.find("is not placed") != std::string::npos;
+      EXPECT_TRUE(said);
+      MapData with_clouds = m;
+      PointCloud pc;
+      pc.points = {Eigen::Vector3f(1, 2, 3), Eigen::Vector3f(0, 0, 1)};
+      for (auto& f : with_clouds.floors) f.floor_cloud = pc;
+      const std::string dir = ::testing::TempDir() + "/strataslam_fused_unplaced";
+      std::filesystem::remove_all(dir);
+      ASSERT_TRUE(write_fusion_outputs(dir, with_clouds, r.value()).ok());
+      const auto global = read_pcd(dir + "/global_cloud.pcd");
+      ASSERT_TRUE(global.ok());
+      EXPECT_EQ(global.value().points.size(), 2u);  // floor 0's alone
+    }
+  }
+}

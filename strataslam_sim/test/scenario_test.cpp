@@ -445,7 +445,8 @@ TEST(Scenario, ALidarLossOnFloorsBuiltAlikeIsNotPlacedOnAnotherFloor) {
 // The floor reached was placed 43 m and 90 deg off, published so, its transition's heading declared
 // known to 8.6 deg; sixteen runs of the nightly were this (docs/known_failures.json). The turn is
 // unknown: the transition says so, and the floor is not placed in `map` until something measured
-// links it (ADR-0168).
+// links it (ADR-0168). The fusion turns it about where the body was blind: S17's structure places
+// it within a metre; S13's fits as well slid along itself and leaves it unplaced (ADR-0170).
 TEST(Scenario, AFloorReachedAcrossAnUnmeasuredTurnIsNotPlacedByIt) {
   for (const std::string id : {"S17", "S13"}) {
     const ScenarioSpec spec = make_scenario(id, 9105);
@@ -453,13 +454,22 @@ TEST(Scenario, AFloorReachedAcrossAnUnmeasuredTurnIsNotPlacedByIt) {
     // S13's climb measured across the gap is 0.26 m off for its 0.25 m bound, as before: the
     // height of a climb while blind, not where the floor is.
     for (const auto& f : r.failures)
-      EXPECT_TRUE(f.find("placement") == std::string::npos && (id == "S13" || f.empty()))
+      EXPECT_TRUE(f.find("placement") == std::string::npos &&
+                  f.find("did not place") == std::string::npos && (id == "S13" || f.empty()))
           << id << ": " << f;
     ASSERT_EQ(r.transitions.size(), 1u) << id;
     const auto& t = r.transitions.front();
     ASSERT_FALSE(t.continuous_tracking) << id << ": the seed no longer loses track in the turn";
     EXPECT_GE(t.covariance(0, 0), M_PI * M_PI / 4) << id << ": its heading declared known";
     EXPECT_EQ(r.published_placement.count(t.to), 0u) << id << ": floor " << t.to << " published";
+    EXPECT_TRUE(t.blind_point.has_value()) << id;
+    for (const auto& f : r.map.floors)
+      EXPECT_EQ(f.metadata.placed, f.metadata.id != t.to) << id << ": floor " << f.metadata.id;
+    std::map<std::string, double> v;
+    for (const auto& [key, value] : r.report.values) v[key] = value;
+    EXPECT_EQ(v["unplaced_fused_placed"], id == "S17" ? 1.0 : 0.0) << id;
+    EXPECT_LE(v["unplaced_fused_err_m"], 1.0) << id;
+    EXPECT_LE(v["unplaced_fused_rot_deg"], 5.0) << id;
   }
 }
 

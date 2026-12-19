@@ -72,6 +72,11 @@ struct FloorMetadata {
   /// z m) in the frame of the lowest floor of the map, gravity-aligned. `strataslam fuse` refines
   /// it (fused/floor_transforms.yaml). Absent in maps written before the field (ADR-0064).
   std::optional<Eigen::Vector4d> placement;
+  /// False when the run did not place the floor: reached across a turn nothing measured, or from
+  /// such a floor (ADR-0168), `placement` is where the odometry left it, its heading and place
+  /// against the other floors unknown. Left out of the map frame (`global_cloud.pcd`) until the
+  /// fusion or anchors place it (ADR-0170). Written only when false.
+  bool placed = true;
   /// Where the sensor of `clouds/` and that of `depth_clouds/` sit in the base frame (m): the
   /// origin of their rays, for the free space of an occupancy grid (ADR-0068). Absent in maps
   /// written before the fields, and `depth_origin` when the floor has no depth clouds.
@@ -82,7 +87,7 @@ struct FloorMetadata {
            reference_pressure_pa == o.reference_pressure_pa && sensors == o.sensors &&
            sessions == o.sessions && alignment_residual_rad == o.alignment_residual_rad &&
            altitude_m == o.altitude_m && cloud_frame == o.cloud_frame && placement == o.placement &&
-           cloud_origin == o.cloud_origin && depth_origin == o.depth_origin;
+           placed == o.placed && cloud_origin == o.cloud_origin && depth_origin == o.depth_origin;
   }
 };
 

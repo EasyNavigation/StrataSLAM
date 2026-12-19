@@ -789,6 +789,17 @@ TEST(FloorRevisit, AFloorReachedBlindWithNothingMeasuringTheTurnIsNotPlacedByIt)
     EXPECT_EQ(t.heading_known(), !lost);
     EXPECT_EQ(w.slam->floor_anchor_from_odom().has_value(), !lost);
     EXPECT_EQ(w.slam->online_placement().map_from_floor.count(1), lost ? 0u : 1u);
+    // Where the body was blind, which the fusion's structure match turns the floor about, and how
+    // far it may have gone; in the map, the floor is said not placed (ADR-0170).
+    EXPECT_EQ(t.blind_point.has_value(), lost);
+    if (lost) {
+      EXPECT_GT(t.blind_reach_m, 0.0);
+      EXPECT_LT(t.blind_reach_m, 20.0);
+    }
+    const MapData map = w.slam->snapshot();
+    ASSERT_EQ(map.floors.size(), 2u);
+    EXPECT_TRUE(map.floors[0].metadata.placed);
+    EXPECT_EQ(map.floors[1].metadata.placed, !lost);
   }
 }
 

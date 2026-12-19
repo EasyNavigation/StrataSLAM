@@ -107,6 +107,11 @@ struct FusionResult {
   /// Floors whose transitions were all rejected as outliers and that nothing else measured places:
   /// where they are comes from the height prior alone (audit C-13).
   std::set<FloorId> placed_by_prior_alone() const;
+  /// Floors the run did not place (`placed: false`, ADR-0168) that nothing measured places here
+  /// either: no anchor, no transition, no structure that keeps the blind point (ADR-0170). Their
+  /// `floor_to_map` is where the odometry left them, their heading and place unknown:
+  /// `floor_transforms.yaml` says `placed: false` and `global_cloud.pcd` leaves them out.
+  std::set<FloorId> unplaced;
   std::string report_yaml() const;
   std::string transforms_yaml() const;
 };

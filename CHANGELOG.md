@@ -84,6 +84,11 @@
   `map` by the odometry as if the body had not turned (43 m and 90 deg off, published so, its heading declared known
   to 8.6 deg). The transition says its heading is unknown, the floor gets no `map -> floor_<k>` until the fusion or
   anchors place it, and the log says so (ADR-0168, re-audit C8, MULTI-18).
+- Such a floor is saved `placed: false`, out of the map's `global_cloud.pcd`, with the point where the body was blind
+  (`blind_point`, `blind_reach_m` in `transitions.yaml`). `strataslam fuse` turns it about that point and places it
+  by its structure when that fits unambiguously; otherwise `floor_transforms.yaml` says `placed: false`, the fused
+  global cloud leaves it out and the report asks for anchors. The sixteen known severe runs of the nightly are none
+  now, and `docs/known_failures.json` is empty (ADR-0170, MULTI-18).
 - Frames far apart (a node short of CPU dropping scans) no longer average an elevator ride's push and brake away:
   the floor manager is stepped through the IMU in between, 0.1 s at a time. A ride between scans 5-20 s apart went
   unseen or was measured +5.4 m for +3.7 m. The node reads the IMU, the barometer and the wheel odometry in a thread

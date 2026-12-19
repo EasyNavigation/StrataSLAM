@@ -4385,3 +4385,47 @@ warning says it may be wrong.
 `Scenario.AnElevatorRideBetweenFramesFarApartIsMeasured` (a camera and a ground robot's LiDAR, 11-13 s
 without frames across the ride), `FloorRevisit.AnImuWithGapsIsSaidToMissFloorChanges`,
 `Simulator.DroppedFramesNeverCome`.
+
+## ADR-0170 · A floor reached across a blind turn is turned about where the body was blind
+
+After ADR-0168 the node no longer publishes a floor reached across a turn nothing measured, but the saved map still
+placed it where the odometry left it (`metadata.placement`, 12-46 m and about 90 deg off), its root
+`global_cloud.pcd` drew it so, and `strataslam fuse` placed it there too, warned as weak. The sixteen runs of
+`docs/known_failures.json` (S08, S13, S16, S17 of v0.9.2's nightly) were severe on that placement. The odometry is
+right on either side of the blind stretch: the floor reached is the true one turned by an unknown angle about where
+the body was, give or take how far it moved while blind. In S17 seed 1005 the structure alone fits the true pose
+(score 0.99) and another at 0.945: without that point the match is ambiguous.
+
+**Decision.** A transition that lost track across an unmeasured turn records `blind_point`, where the body was when
+the odometry first restarted, in the yaw-only frame of the base at `kf_after`, and `blind_reach_m`: `blind_speed_factor` (2)
+times the speed over the keyframes of the 3 s before the loss (2 m/s without them) times the time blind, plus
+`blind_reach_margin` (2 m). With
+more than one blind restart in a transition none is recorded. A floor the run does not place is saved with
+`placed: false` and left out of the root `global_cloud.pcd`. The fusion turns such a pair about the point: the
+structural stacking searches every heading, and only poses that keep the point within its reach compete
+(`StackingOptions::pivot`); the winner is used when it scores `min_score` and is unambiguous among those, as any
+stacking. Initial values are propagated again after the stacking, the odometry's placement last. A floor with
+`placed: false` that no accepted transition with a known heading, structure match or anchor joins to the root is
+listed in `FusionResult::unplaced`: `floor_transforms.yaml` says `placed: false`, `global_cloud.pcd` leaves it out and
+a warning asks for anchors. Its odometry placement is held with sigmas of pi in heading and 50 m in x and y, so that it starts the search
+and decides nothing. The scenarios no
+longer judge the live placement of a floor the run did not place; they fuse the map and fail when the fusion places
+such a floor over 1 m or 5 deg off (`unplaced_fused_err_m`, `unplaced_fused_rot_deg`), which `scripts/seed_gate.py`
+counts as severe above 5 m or 10 deg. `strataslam_tools` reads neither a `placed: false` placement nor a fused
+transform so marked. A loaded map keeps such a floor unplaced, and the fusion does not compare its fused pose with
+that placement ("fused ... from where the live map placed it").
+
+**Consequences.** The sixteen runs: S16 (2) and S17 (5) are placed by the fusion 0.23-0.86 m and at most 2.4 deg off;
+S08 (5) and S13 (4) stay unplaced, their structure about the point a corridor that fits as well slid along itself.
+None is severe, and `docs/known_failures.json` is empty. S13 1006, S17 1005 and S17 1006 still fail their 0.25 m
+height bound (0.25-0.52 m: the climb measured while blind), as before. A map without the new fields reads as placed,
+without a blind point. Left open: a floor reached blind in a corridor needs anchors; a transition blind twice keeps
+no point.
+
+**Tests.** `FloorStacking.TheBlindPointTellsApartTheHeadingsASymmetricBuildingFits`,
+`Fusion.AFloorReachedAcrossABlindTurnIsPlacedByItsStructureAboutTheBlindPoint`,
+`MapIo.AFloorNotPlacedAndTheBlindPointAreSavedAndOlderMapsHaveNeither`, `MapLoad.AFloorTheRunDidNotPlaceStaysUnplaced`,
+`FloorRevisit.AFloorReachedBlindWithNothingMeasuringTheTurnIsNotPlacedByIt` and
+`Scenario.AFloorReachedAcrossAnUnmeasuredTurnIsNotPlacedByIt` (extended),
+`test_a_floor_the_run_did_not_place_is_severe_only_when_the_fusion_places_it_wrong`,
+`test_a_floor_not_placed_is_no_placement_and_no_fused_transform`.

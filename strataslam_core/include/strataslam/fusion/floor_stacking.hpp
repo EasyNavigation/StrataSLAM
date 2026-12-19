@@ -39,6 +39,16 @@ struct StackingOptions {
   double prior_sigmas = 3.0;
   double prior_min_xy = 1.0;       ///< m: the region is never narrower than this ...
   double prior_min_yaw_deg = 3.0;  ///< ... nor than this
+  /// A point both floors' frames know, up to how far apart (ADR-0170): where the body was when a
+  /// turn nothing measured cut the odometry between them. Only the poses that put `in_b` within
+  /// `reach` m of `in_a` (2D, in each floor's frame) compete, at any heading: the others would have
+  /// the body jump. Search the headings and translations that allow (`yaw_window_deg`,
+  /// `search_radius`) around an initial pose that keeps the point.
+  struct Pivot {
+    Eigen::Vector2d in_a = Eigen::Vector2d::Zero(), in_b = Eigen::Vector2d::Zero();
+    double reach = 0.0;
+  };
+  std::optional<Pivot> pivot;
 };
 
 struct StackingMatch {

@@ -403,6 +403,58 @@ TEST(MapIo, FloorsWithoutAPlacementAreThoseOfOlderMaps) {
   EXPECT_NE(r.error().message.find("placement"), std::string::npos) << r.error().message;
 }
 
+// A floor the run did not place and the point where the body was blind across the turn that
+// reached it (ADR-0170) are saved exactly; a map written before them has every floor placed and
+// no blind point.
+TEST(MapIo, AFloorNotPlacedAndTheBlindPointAreSavedAndOlderMapsHaveNeither) {
+  TempDir dir;
+  MapData m = make_map(2);
+  m.floors[1].metadata.placed = false;
+  m.transitions[0].blind_point = std::array<double, 3>{1.0 / 3.0, -2.25, 0.125};
+  m.transitions[0].blind_reach_m = 6.875;
+  ASSERT_TRUE(write_map(dir.str(), m).ok());
+  auto r = read_map(dir.str());
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_TRUE(r.value() == m);
+  EXPECT_FALSE(r.value().floors[1].metadata.placed);
+  ASSERT_TRUE(r.value().transitions[0].blind_point);
+  EXPECT_EQ((*r.value().transitions[0].blind_point)[0], 1.0 / 3.0);
+  EXPECT_EQ(r.value().transitions[0].blind_reach_m, 6.875);
+  EXPECT_FALSE(r.value().transitions[1].blind_point);
+
+  const auto strip = [](const fs::path& p, const std::string& key) {
+    std::ifstream in(p);
+    std::string text, line, out;
+    while (std::getline(in, line))
+      if (line.find(key) == std::string::npos) out += line + "\n";
+    in.close();
+    std::ofstream(p) << out;
+  };
+  strip(dir.path() / "floor_001" / "metadata.yaml", "placed:");
+  strip(dir.path() / "transitions.yaml", "blind_");
+  r = read_map(dir.str());
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_TRUE(r.value().floors[1].metadata.placed);
+  EXPECT_FALSE(r.value().transitions[0].blind_point);
+  EXPECT_EQ(r.value().transitions[0].blind_reach_m, 0.0);
+
+  // A blind point is three coordinates; anything else is an error, not a guess.
+  m.transitions[0].blind_point.reset();
+  ASSERT_TRUE(write_map(dir.str(), m).ok());
+  {
+    std::ifstream in(dir.path() / "transitions.yaml");
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    const auto at = text.find("relative:");
+    ASSERT_NE(at, std::string::npos);
+    std::ofstream(dir.path() / "transitions.yaml")
+        << text.substr(0, at) + "blind_point: [1, 2]\n    " + text.substr(at);
+  }
+  r = read_map(dir.str());
+  ASSERT_FALSE(r.ok());
+  EXPECT_NE(r.error().message.find("blind_point"), std::string::npos) << r.error().message;
+}
+
 TEST(MapIo, UnknownFormatVersionIsRejected) {
   TempDir dir;
   ASSERT_TRUE(write_map(dir.str(), make_map(1)).ok());

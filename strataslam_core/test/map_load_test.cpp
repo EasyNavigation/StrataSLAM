@@ -216,6 +216,21 @@ TEST(MapLoad, TheSystemTakesTheSavedFloorsKeyframesAndLevels) {
   EXPECT_EQ(out.floors[2].edges.size(), 1u);
 }
 
+// A floor the saved run did not place (ADR-0168, ADR-0170) stays so when the map is loaded: it is
+// not placed in `map` from where the odometry left it, and saved again so.
+TEST(MapLoad, AFloorTheRunDidNotPlaceStaysUnplaced) {
+  MapData m = saved_map(3);
+  m.floors[2].metadata.placed = false;
+  SlamSystem slam(lidar_config(), Extrinsics(), SystemTuning());
+  ASSERT_TRUE(slam.load_map(m));
+  EXPECT_EQ(slam.online_placement().map_from_floor.count(1), 1u);
+  EXPECT_EQ(slam.online_placement().map_from_floor.count(2), 0u);
+  const MapData out = slam.finalize();
+  ASSERT_EQ(out.floors.size(), 3u);
+  EXPECT_TRUE(out.floors[1].metadata.placed);
+  EXPECT_FALSE(out.floors[2].metadata.placed);
+}
+
 TEST(MapLoad, WhatTheSystemDoesNotLoad) {
   const auto refused = [](const MapData& m, std::optional<FloorId> start = std::nullopt,
                           Config cfg = lidar_config()) {

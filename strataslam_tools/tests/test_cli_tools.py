@@ -205,6 +205,17 @@ def test_eval_refuses_an_unfused_floor_without_placement(tmp_path: Path, capsys:
         assert '"fused": 1.0' in capsys.readouterr().out
 
 
+def test_a_floor_not_placed_is_no_placement_and_no_fused_transform(tmp_path: Path) -> None:
+    # Reached across a turn nothing measured (ADR-0170): where the odometry left it is written, but it is no placement,
+    # and a fusion that could not place it says so.
+    root = two_floor_map(tmp_path / "map", "{theta: 0, t: [40, 30, 4]}\nplaced: false")
+    assert 1 not in mapio.read_placements(root) and 0 in mapio.read_placements(root)
+    (root / "fused").mkdir()
+    (root / "fused" / "floor_transforms.yaml").write_text(
+        "floors:\n  - {floor: 0, theta: 0, t: [0, 0, 0]}\n  - {floor: 1, theta: 0, t: [40, 30, 4], placed: false}\n")
+    assert list(mapio.read_fused(root)) == [0]
+
+
 def test_eval_counts_a_loop_between_the_wrong_places_of_one_floor(
         tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # Both ends on floor 0 (the floor labels see nothing wrong), but the loop measured the place 3 m away.
