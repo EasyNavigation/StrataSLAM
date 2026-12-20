@@ -4551,3 +4551,45 @@ operator is told; what a localizer should do with a doubtful floor is left to it
 `Fusion.AFloorOfUnknownHeightStaysSoUntilSomethingMeasuresIt`,
 `Scenario.StairsDownAfterALossOnFloorsBuiltAlikeAreNotPutOnAnotherFloor` (the floors after the loss marked),
 `test_standard_topics.py::test_the_floor_state_says_the_floors_height_was_measured`.
+
+## ADR-0175 · With the robot's odometry, what a scan observes of its translation is judged against the map
+
+The re-audit's C1 (PIPE-02, MAT-01, CIERRE-06) drove ADR-0103's featureless corridor with the default sensor, 16
+rings and 50 m, along 160 m: 42.8 m off after 60 m, 595 scans `Degraded` and none `Lost`, and 41.2 m off with
+perfect wheels as the prior; the full system, without wheels, 108 m off after 140 m, its map 32 m of the corridor.
+The axis was never flagged: 54-99 scan points faced it, against a threshold of 20. Where a sparse ring meets the
+floor and the walls its points lie along a curve, and a normal fitted to a few of them, from that ring and the next,
+both in a plane across the corridor, faces the corridor's axis. Filtering the normals by their planarity (the
+eigenvalue ratio) or by the spread of their points in elevation does not remove them: such a corner trace is locally
+as flat as a wall.
+
+**Decision.** When the robot's odometry predicts the scan (`external_odometry` with `prior: true`, ADR-0071), what
+the scan observes of its translation is judged against the map: each point's nearest map point within
+`max_correspondence`, the map's normal there (estimated over the local map, built from scans taken along the way:
+the floor's and the walls'), rotated into the scan's frame, the same Schur complement and the same count of facing
+points (ADR-0103). A direction faced by fewer than `min_facing_points` takes the odometry's motion, as before, and
+`TrackingQuality::translation_facing` reports the map's count. With fewer than 10 correspondences (the first scans
+of a local map) the scan's own normals decide. The rotation is still judged by the scan's normals (no case fails),
+and so is everything without the robot's odometry.
+
+**Without the robot's odometry, not solved.** Three criteria were measured and rejected:
+- the map's facing count: on the hand-held Elevator-VIGS recordings it stays below 20 for up to 32 s (Campus2) while
+  the registration is well constrained: it would declare losses there;
+- the ratio of the map's translation information (smallest over largest eigenvalue): 0.0025-0.0047 along a clean
+  corridor, above 0.01 on the real recordings (Summit, GEODE, Elevator-VIGS, Odyssey) but for isolated scans (down
+  to 0.0012 on GEODE stairs_gamma, never below 0.01 for more than 0.1 s), but without the wheels
+  the frozen scans enter the map before the axis is flagged, and its ratio rises to 0.010-0.064; with 0.007 as the
+  threshold only the 64-ring sensor declared the loss, and the full system got worse (two sessions, 54 m rms);
+- the registration Hessian's ratio: 0.0026 in the corridor, 0.004 on Elevator-VIGS Station2.
+Without the robot's odometry a LiDAR in a featureless corridor longer than its range stays `Degraded`, its pose
+frozen (16 rings 42.8 m off after 60 m, 32 rings at 15 m 60.0 m, 64 rings 30.8 m): a known limitation, listed in the
+troubleshooting guide, which says to give it the wheels with `prior: true`.
+
+**Consequences.** The re-audit's corridor (16 rings, 50 m, 60 s at 1 m/s from 20 m before the end wall's range): with
+perfect wheels 0.43 m off (41.2 m); 32 rings at 15 m 0.21 m (12.9 m), 64 rings at 50 m 0.55 m (29.2 m). The full
+system with wheels as the prior, 140 s: 0.19 m off at the end, the map the whole corridor (467 keyframes, 0.16 m
+rms). Without wheels, or with the gyroscope only, unchanged. In a corridor with pillars in view and wheels reading
+10 % long, the map's normals face the axis and the registration corrects the wheels.
+
+**Tests.** `LidarDegeneracy.ASparseLidarsCorridorIsCarriedByTheWheels` (16 rings, 50 m: 41.2 m off before),
+`LidarDegeneracy.PillarsInViewCorrectWheelsThatReadLong`.

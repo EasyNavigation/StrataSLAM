@@ -24,6 +24,7 @@ namespace {
 struct Drive {
   double speed = 0, rate = 0, seconds = 30;
   bool wheels = false, gyro = false;
+  double wheel_scale = 1.0;  ///< the wheels' distance over the true one
 };
 std::vector<std::pair<gtsam::Pose3, FrontendResult>> drive(RayWorld& w, const Drive& d) {
   LidarFrontendConfig cfg;
@@ -41,7 +42,7 @@ std::vector<std::pair<gtsam::Pose3, FrontendResult>> drive(RayWorld& w, const Dr
     f.lidar = &s;
     OdomMeasurement odom;
     odom.stamp = s.stamp;
-    odom.pose = T;
+    odom.pose = gtsam::Pose3(T.rotation(), d.wheel_scale * T.translation());
     if (d.wheels) f.odom = &odom;
     std::optional<gtsam::Rot3> turn;
     if (d.gyro && k > 0) turn = gtsam::Rot3::Yaw(d.rate * 0.1);
@@ -74,6 +75,32 @@ TEST(LidarDegeneracy, AlongAFeaturelessCorridorTheWheelsCarryTheUnobservedAxis) 
     EXPECT_LT(worst, 0.02 * speed * d.seconds) << speed << " m/s";
     EXPECT_LT(run.back().second.quality.translation_facing, 20);  // it was unobserved
   }
+}
+
+// The same corridor seen by a sparse LiDAR (16 rings, 50 m: re-audit C1): where a ring meets the
+// floor and the walls, the normals of its scattered points turn along the corridor, and the scan
+// seemed to face its axis, which the registration then held: the pose froze while the robot drove
+// on 60 m, wheels or not. What the scan observes is now judged against the map's surfaces, and the
+// wheels carry the axis: within 2 % of the distance.
+TEST(LidarDegeneracy, ASparseLidarsCorridorIsCarriedByTheWheels) {
+  RayWorld w;
+  w.rings = 16;
+  w.azimuths = 1024;
+  w.range = 50;
+  w.ceiling_z = 1.6;
+  w.end_back = -20;  // out of range after 30 m
+  Drive d;
+  d.speed = 1.0;
+  d.seconds = 60;
+  d.wheels = true;
+  const auto run = drive(w, d);
+  double worst = 0;
+  for (const auto& [truth, r] : run) {
+    ASSERT_TRUE(r.valid);
+    worst = std::max(worst, (r.T_odom_base.translation() - truth.translation()).norm());
+  }
+  EXPECT_LT(worst, 0.02 * d.speed * d.seconds);
+  EXPECT_LT(run.back().second.quality.translation_facing, 20);  // it was unobserved
 }
 
 // Without the wheels nothing carries the corridor's axis but the constant velocity: a second of it,
@@ -114,6 +141,26 @@ TEST(LidarDegeneracy, PillarsInViewKeepTheCorridorObserved) {
     worst = std::max(worst, (r.T_odom_base.translation() - truth.translation()).norm());
   }
   EXPECT_LT(worst, 0.3);
+}
+
+// Pillars in view and wheels that read 10 % long: against the map, as without the wheels, the
+// scans observe the corridor's axis, and the registration corrects the wheels.
+TEST(LidarDegeneracy, PillarsInViewCorrectWheelsThatReadLong) {
+  RayWorld w;
+  for (double px = 0; px < 40; px += 6) w.boxes.push_back({{px, 0.6, -1}, {px + 0.4, 1.0, 1.5}});
+  Drive d;
+  d.speed = 1.0;
+  d.seconds = 20;
+  d.wheels = true;
+  d.wheel_scale = 1.1;
+  const auto run = drive(w, d);
+  double worst = 0;
+  for (const auto& [truth, r] : run) {
+    ASSERT_TRUE(r.valid);
+    worst = std::max(worst, (r.T_odom_base.translation() - truth.translation()).norm());
+  }
+  EXPECT_LT(worst, 0.3);  // the wheels alone: 2 m
+  EXPECT_GE(run.back().second.quality.translation_facing, 20);
 }
 
 // A round room (audit MAT-06): turning in place, the turn moves every point along its surface and
