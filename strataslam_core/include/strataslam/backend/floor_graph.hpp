@@ -40,6 +40,10 @@ struct BackendConfig {
   double plane_sigma = 0.01;           ///< m, planar mode: height of the base in the floor frame
   double plane_attitude_sigma = 0.01;  ///< rad, planar mode: roll and pitch of the base
   double mahalanobis_chi2 = 22.46;     ///< chi2(6 dof) at 0.999
+  /// deg: a loop closure that turns the graph by more than this is refused whatever the gate says.
+  /// The gate is linear in the error, and wrong far from it: a half turn with the heading known to
+  /// 40 deg (a Degraded corridor's x10, after 110 m) passed it (re-audit C2, ADR-0176).
+  double loop_max_turn_deg = 90.0;
   /// A loaded map's keyframes are held at their saved poses by a prior of these sigmas: the map
   /// loaded is the reference the run adds to (ADR-0146).
   double map_sigma_rot = 1e-3;    ///< rad
@@ -108,6 +112,9 @@ class FloorGraph {
   bool has(KeyframeId id) const { return nodes_.count(id) > 0; }
   size_t size() const { return nodes_.size(); }
   gtsam::Pose3 pose(KeyframeId id) const;
+  /// deg, how far a loop closure `from` -> `to` measured as `T_from_to` turns the graph's estimate
+  /// of the second keyframe from the first.
+  double loop_turn_deg(KeyframeId from, KeyframeId to, const gtsam::Pose3& T_from_to) const;
   std::vector<KeyframeId> keyframe_ids() const;  ///< chronological order
   void sort_by_stamp();                          ///< after keyframes were inserted out of order
   const Node& node(KeyframeId id) const { return nodes_.at(id); }

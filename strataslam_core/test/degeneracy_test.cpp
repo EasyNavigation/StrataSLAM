@@ -262,3 +262,31 @@ TEST(LidarDegeneracy, AStepAlongAnUnobservedCorridorIsUncertainAlongItOnly) {
         << all_faced;
   }
 }
+
+// A corridor with pilasters every 7 m (re-audit C2): its scans face every direction, but its
+// translation Hessian is weak and most keyframes are Degraded, their odometry steps x10 all round.
+// After 108 m the heading was known to about 40 deg, and a loop to the start turned by 180 deg (the
+// corridor is the same both ways round) passed the gate. A loop that turns the graph by more than
+// loop_max_turn_deg is refused, checked or added; one back at the start the same way round is not.
+TEST(LidarDegeneracy, AFalseLoopTurnedByHalfATurnInADegradedCorridorIsRefused) {
+  const BackendConfig cfg;
+  Backend be(cfg);
+  constexpr int kN = 360;  // 0.3 m apart: 108 m
+  ASSERT_TRUE(be.add_keyframe(keyframe(0, 0.0), std::nullopt, {}, std::nullopt).ok());
+  for (int i = 1; i <= kN; ++i) {
+    KeyframeInput k = keyframe(static_cast<KeyframeId>(i), 0.3 * i);
+    k.tracking = TrackingState::Degraded;
+    k.unobserved = Eigen::Matrix<double, 6, 6>::Zero();  // faced every direction
+    ASSERT_TRUE(be.add_keyframe(k, static_cast<KeyframeId>(i - 1),
+                                gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0.3, 0, 0)), std::nullopt)
+                    .ok());
+  }
+  // The false loop: the last keyframe at the first one's place, turned round.
+  const gtsam::Pose3 turned(gtsam::Rot3::Yaw(M_PI), gtsam::Point3(0.01, 0, 0));
+  EXPECT_FALSE(be.loop_consistent(0, kN, turned).ok());
+  EXPECT_FALSE(be.add_loop(0, kN, turned).ok());
+  // What the odometry says, 1 m and 1 deg off: consistent, and added.
+  const gtsam::Pose3 near(gtsam::Rot3::Yaw(M_PI / 180.0), gtsam::Point3(0.3 * kN + 1.0, 0, 0));
+  EXPECT_TRUE(be.loop_consistent(0, kN, near).ok());
+  EXPECT_TRUE(be.add_loop(0, kN, near).ok());
+}

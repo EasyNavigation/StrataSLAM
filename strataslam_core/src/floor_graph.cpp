@@ -327,6 +327,12 @@ double FloorGraph::loop_mahalanobis2(KeyframeId from, KeyframeId to, const gtsam
   return e.transpose() * Sigma.ldlt().solve(e);
 }
 
+double FloorGraph::loop_turn_deg(KeyframeId from, KeyframeId to,
+                                 const gtsam::Pose3& T_from_to) const {
+  const gtsam::Rot3 c = pose(from).between(pose(to)).rotation().between(T_from_to.rotation());
+  return gtsam::Rot3::Logmap(c).norm() * 180.0 / M_PI;
+}
+
 Result<void> FloorGraph::add_loop(KeyframeId from, KeyframeId to, const gtsam::Pose3& T_from_to,
                                   bool check_consistency) {
   // Layer 3 of the floor gate: a factor may only join two nodes of this graph. It checks graph
@@ -338,6 +344,8 @@ Result<void> FloorGraph::add_loop(KeyframeId from, KeyframeId to, const gtsam::P
   if (!finite(T_from_to)) return Error{"loop closure measurement not finite"};
   if (check_consistency) {
     // Written so that a distance that is not a number fails it too (`m2 > chi2` let NaN through).
+    if (!(loop_turn_deg(from, to, T_from_to) <= cfg_.loop_max_turn_deg))
+      return Error{"loop closure rejected: it turns the graph by more than loop_max_turn_deg"};
     const double m2 = loop_mahalanobis2(from, to, T_from_to);
     if (!(m2 <= cfg_.mahalanobis_chi2))
       return Error{"loop closure rejected by the Mahalanobis consistency check"};
