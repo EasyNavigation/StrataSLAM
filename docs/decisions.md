@@ -4593,3 +4593,36 @@ rms). Without wheels, or with the gyroscope only, unchanged. In a corridor with 
 
 **Tests.** `LidarDegeneracy.ASparseLidarsCorridorIsCarriedByTheWheels` (16 rings, 50 m: 41.2 m off before),
 `LidarDegeneracy.PillarsInViewCorrectWheelsThatReadLong`.
+
+## ADR-0176 · A loop closure that turns the graph by more than 90 deg is refused
+
+The re-audit's C2 (PIPE-01) drove a 140 m corridor with pilasters every 7 m, LiDAR only: a loop closure from 108 m
+down the corridor back to its start, turned by 180 deg (the corridor is the same both ways round), passed the
+Mahalanobis gate and left the map 7.3 m rms off (15 m at worst) while the odometry was 0.5 m off; another seed, the
+same at 101.6 m. Its scans face every direction (the pilasters), but most of its keyframes are `Degraded` (GICP's
+regularized covariances keep the translation Hessian's spectrum low along a corridor's axis, ADR-0103), and a
+`Degraded` step's odometry sigma is x10 in all six directions (ADR-0012): after 110 m the heading was known to about
+40 deg, and the gate, linear in the error, took a half turn for a 4.5-sigma one (chi2 about 17.5 against 22.46).
+
+**Decision.** A loop closure whose measured relative pose turns the graph's estimate of one keyframe from the other
+by more than `BackendConfig::loop_max_turn_deg` (90 deg) is refused, before the gate: in `Backend::loop_consistent`
+and in `FloorGraph::add_loop` when it checks the consistency. A half turn is not an error the linearization can
+judge (the rotation's logarithm is singular there), and a graph whose heading drifted by a quarter turn between two
+of its keyframes is not one a loop closure mends. The limit compares the loop with the graph's own estimate, not
+with the relative heading: a place come back to the other way round is not turned.
+
+**Rejected.** Keeping a `Degraded` step's rotation sigma nominal when its scans faced every direction (the LiDAR's
+`Degraded` is the translation Hessian's): the corridor's false loops were refused too, but on the real recordings
+the rotation of such steps is less reliable than the nominal sigma says. Elevator-VIGS: 15 of 16 differed, Office3
+0.98 -> 1.82 m, Office4 0.00 -> 1.28 m, Residential3 0.41 -> 2.89 m off at the level; Summit E4: its marks on
+stacked floors 1.5 -> 9.2 m apart. The re-audit's other proposals, a temporal confirmation in periodic places and a
+bound on the displacement, were not needed here; a periodic place the odometry cannot tell apart (two identical
+rooms) is C3.
+
+**Consequences.** The re-audit's corridor (16 rings, LiDAR only, 140 s): the auditor's seed 7.30 m rms -> 0.30 m
+(the true loop at the end kept), seed 202 6.99 -> 0.16 m, seed 203 (no false loop before) 0.238 m unchanged. No
+loop on real data turns its graph by as much: Summit, GEODE, Elevator-VIGS and Odyssey give the same maps, and so do
+KITTI odometry 00 and 05 (LiDAR only, 88 and 42 loops evaluated, ATE 0.75 and 0.27 m).
+
+**Tests.** `LidarDegeneracy.AFalseLoopTurnedByHalfATurnInADegradedCorridorIsRefused` (checked and added: both
+accepted before).

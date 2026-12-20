@@ -12,6 +12,9 @@
 
 ### Fixed
 
+- A loop closure that turns the graph by more than 90 deg (`BackendConfig::loop_max_turn_deg`) is refused before the
+  Mahalanobis gate, linear in the error, judges it: in a corridor with pilasters, with the heading of its `Degraded`
+  keyframes known to 40 deg after 110 m, a loop turned by 180 deg and 108 m off passed it (re-audit C2, ADR-0176).
 - With the robot's odometry as the LiDAR's prior (`external_odometry.prior: true`), what a scan observes of its
   translation is judged against the map's normals, not its own: with a sparse LiDAR (16 rings, 50 m) the points where
   its rings meet the floor and the walls seemed to face a featureless corridor's axis, and the pose froze while the

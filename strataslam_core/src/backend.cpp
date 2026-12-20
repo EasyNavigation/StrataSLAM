@@ -286,6 +286,9 @@ Result<void> Backend::loop_consistent(KeyframeId from, KeyframeId to,
     return Error{
         "backend assertion: cross-floor loop closure factors are not allowed (keyframe not in this "
         "floor graph)"};
+  // A turn the gate's linearization cannot judge (re-audit C2, ADR-0176).
+  if (const double turn = g.loop_turn_deg(from, to, T_from_to); !(turn <= cfg_.loop_max_turn_deg))
+    return Error{strprintf("loop closure rejected: it turns the graph by %.0f deg", turn)};
   const double m2 = g.loop_mahalanobis2(from, to, T_from_to);
   if (debug_channel("GATE")) {
     // The same gate on the whole graph's marginals: the decisions iSAM2's shortcut changes
