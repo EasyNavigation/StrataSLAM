@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-20
+
 ### Added
 
 - The simulator injects sensor faults, from `SimConfig` or the scenario runner's command line: a pressure step or
