@@ -5,6 +5,7 @@
 #include <cmath>
 #include <deque>
 #include <limits>
+#include <optional>
 #include <vector>
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
@@ -272,6 +273,52 @@ Observability observability(const Cloud& cloud) {
       if (m.norm() > 1e-6 && std::abs(n.dot(m)) > 0.5 * m.norm()) o.rotation_facing(k) += 1;
     }
   }
+  return o;
+}
+
+/// What a registered scan observes of its translation against the map's surfaces: the
+/// point-to-plane information with the map's normal at each point's correspondence, the rotation
+/// marginalized out, and how many correspondences face each of its directions (in the scan's
+/// frame). A scan's own normals along one ring are no surface's: in a featureless corridor the
+/// floor-wall corners, two rings in a plane across the corridor, faced its axis by the dozen. The
+/// map, built from scans taken along the way, has the floor's and the walls' (ADR-0175).
+std::optional<Observability> translation_against(const Cloud& map, const Tree& tree,
+                                                 const Cloud& scan,
+                                                 const Eigen::Isometry3d& T_map_scan,
+                                                 double max_corr) {
+  Observability o;
+  Eigen::Matrix<double, 6, 6> I = Eigen::Matrix<double, 6, 6>::Zero();
+  const Eigen::Matrix3d R = T_map_scan.rotation();
+  std::vector<Eigen::Vector3d> normals;
+  normals.reserve(scan.size());
+  for (size_t i = 0; i < scan.size(); ++i) {
+    const Eigen::Vector3d p = scan.point(i).head<3>();
+    if (!p.allFinite()) continue;
+    Eigen::Vector4d q;
+    q << T_map_scan * p, 1.0;
+    size_t k = 0;
+    double d2 = 0;
+    if (tree.nearest_neighbor_search(q, &k, &d2) != 1 || d2 > max_corr * max_corr) continue;
+    const Eigen::Vector3d nm = map.normal(k).head<3>();
+    if (!nm.allFinite() || nm.squaredNorm() < 0.5) continue;
+    const Eigen::Vector3d n = R.transpose() * nm;
+    Eigen::Matrix<double, 6, 1> J;
+    J << p.cross(n), n;
+    I += J * J.transpose();
+    normals.push_back(n);
+  }
+  if (normals.size() < 10) return std::nullopt;
+  const Eigen::Matrix3d Irr = I.block<3, 3>(0, 0), Itt = I.block<3, 3>(3, 3),
+                        Irt = I.block<3, 3>(0, 3);
+  Eigen::Matrix3d T = Itt - Irt.transpose() * Eigen::LDLT<Eigen::Matrix3d>(Irr).solve(Irt);
+  T = 0.5 * (T + T.transpose());
+  const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> et(T);
+  if (et.info() != Eigen::Success) return std::nullopt;
+  o.translation_axes = et.eigenvectors();
+  o.translation_facing.setZero();
+  for (const auto& n : normals)
+    for (int k = 0; k < 3; ++k)
+      if (std::abs(n.dot(o.translation_axes.col(k))) > 0.5) o.translation_facing(k) += 1;
   return o;
 }
 
@@ -922,7 +969,16 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
   Eigen::Matrix<double, 6, 6> Hn = r.H / std::max<double>(1.0, r.num_inliers);
   spectrum(Hn, &q.min_eigenvalue, &q.hessian_condition, planar);
   const Observability obs = planar ? Observability() : observability(*sp.first);
-  q.translation_facing = obs.translation_facing.minCoeff();
+  // With the robot's odometry to carry it, a translation is weighed against the map's surfaces
+  // (translation_against): the scan's own normals faced a featureless corridor's axis by the
+  // dozen, and the registration held the robot still while its wheels drove on 40 m (re-audit C1,
+  // ADR-0175). Too few correspondences (the first scans): the scan's own.
+  std::optional<Observability> against;
+  if (ext_delta && !planar)
+    against = translation_against(*s.map_cloud, *s.map_tree, *sp.first, r.T_target_source,
+                                  s.cfg.max_correspondence);
+  const Observability& obs_t = against ? *against : obs;
+  q.translation_facing = obs_t.translation_facing.minCoeff();
   q.rotation_facing = obs.rotation_facing.minCoeff();
   if (!planar) {
     // The base's z axis in the LiDAR frame: the points facing it hold a ground robot's height.
@@ -953,7 +1009,7 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
   // robot's odometry, the gyroscope for a turn, else the constant velocity, for a bounded time.
   std::vector<int> weak_t, weak_r;
   for (int k = 0; k < 3; ++k) {
-    if (obs.translation_facing(k) < s.cfg.min_facing_points) weak_t.push_back(k);
+    if (obs_t.translation_facing(k) < s.cfg.min_facing_points) weak_t.push_back(k);
     if (obs.rotation_facing(k) < s.cfg.min_facing_points) weak_r.push_back(k);
   }
   if (!rotation_from_gyro && (!weak_t.empty() || !weak_r.empty())) {
@@ -966,7 +1022,7 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
       d.head<3>() -= a * a.dot(d.head<3>());
     }
     for (int k : weak_t) {
-      const Eigen::Vector3d a = obs.translation_axes.col(k);
+      const Eigen::Vector3d a = obs_t.translation_axes.col(k);
       d.tail<3>() -= a * a.dot(d.tail<3>());
     }
     T_ol = ref * gtsam::Pose3::Expmap(d);
@@ -1040,7 +1096,7 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
       W.block<3, 3>(block, block) += a * a.transpose();
     };
     for (int k : weak_r) add(0, obs.rotation_axes.col(k));
-    for (int k : weak_t) add(3, obs.translation_axes.col(k));
+    for (int k : weak_t) add(3, obs_t.translation_axes.col(k));
     res.unobserved = W;
   }
   gtsam::Pose3 new_base = T_ol * T_lidar_base;

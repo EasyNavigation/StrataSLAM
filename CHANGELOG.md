@@ -12,6 +12,11 @@
 
 ### Fixed
 
+- With the robot's odometry as the LiDAR's prior (`external_odometry.prior: true`), what a scan observes of its
+  translation is judged against the map's normals, not its own: with a sparse LiDAR (16 rings, 50 m) the points where
+  its rings meet the floor and the walls seemed to face a featureless corridor's axis, and the pose froze while the
+  wheels drove on (41 m off after 60 m; now 0.4 m). Without the robot's odometry such a corridor still freezes the
+  pose, `Degraded` (re-audit C1, ADR-0175).
 - The last view at the end of a bag, after the saved map's optimization, is stamped with the time of the last data,
   not the last keyframe's: the odometry, the transforms and the floor's cloud went back in time by up to a keyframe's
   interval (it failed the Lyrical CI on the 0.10.0 tag, when a periodic cloud had been sent after that keyframe).
