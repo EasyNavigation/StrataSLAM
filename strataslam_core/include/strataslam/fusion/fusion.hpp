@@ -112,6 +112,12 @@ struct FusionResult {
   /// `floor_to_map` is where the odometry left them, their heading and place unknown:
   /// `floor_transforms.yaml` says `placed: false` and `global_cloud.pcd` leaves them out.
   std::set<FloorId> unplaced;
+  /// Floors whose height the run did not measure (`height_known: false`, ADR-0174) that nothing
+  /// measured links to the root's height here either: no transition the odometry or a barometer
+  /// measured, no anchor that compares heights, no declared same level. Their height in
+  /// `floor_to_map` is a guess (the height prior's, or where the odometry left them):
+  /// `floor_transforms.yaml` says `height_known: false`.
+  std::set<FloorId> height_unknown;
   std::string report_yaml() const;
   std::string transforms_yaml() const;
 };

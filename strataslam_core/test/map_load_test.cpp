@@ -231,6 +231,20 @@ TEST(MapLoad, AFloorTheRunDidNotPlaceStaysUnplaced) {
   EXPECT_FALSE(out.floors[2].metadata.placed);
 }
 
+// A floor whose height the saved run did not measure (ADR-0174) stays so when the map is loaded
+// and saved again.
+TEST(MapLoad, AFloorOfUnknownHeightStaysSo) {
+  MapData m = saved_map(3);
+  m.floors[2].metadata.height_known = false;
+  SlamSystem slam(lidar_config(), Extrinsics(), SystemTuning());
+  ASSERT_TRUE(slam.load_map(m));
+  EXPECT_TRUE(slam.floor_status().height_known);  // the run starts on floor 0
+  const MapData out = slam.finalize();
+  ASSERT_EQ(out.floors.size(), 3u);
+  EXPECT_TRUE(out.floors[1].metadata.height_known);
+  EXPECT_FALSE(out.floors[2].metadata.height_known);
+}
+
 TEST(MapLoad, WhatTheSystemDoesNotLoad) {
   const auto refused = [](const MapData& m, std::optional<FloorId> start = std::nullopt,
                           Config cfg = lidar_config()) {

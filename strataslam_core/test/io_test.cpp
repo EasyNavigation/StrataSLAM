@@ -455,6 +455,37 @@ TEST(MapIo, AFloorNotPlacedAndTheBlindPointAreSavedAndOlderMapsHaveNeither) {
   EXPECT_NE(r.error().message.find("blind_point"), std::string::npos) << r.error().message;
 }
 
+// A floor whose height nothing measured (ADR-0174) is saved so; a map written before the field has
+// every floor's height measured.
+TEST(MapIo, AFloorOfUnknownHeightIsSavedAndOlderMapsHaveNone) {
+  TempDir dir;
+  MapData m = make_map(2);
+  m.floors[1].metadata.height_known = false;
+  ASSERT_TRUE(write_map(dir.str(), m).ok());
+  auto r = read_map(dir.str());
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_TRUE(r.value() == m);
+  EXPECT_TRUE(r.value().floors[0].metadata.height_known);
+  EXPECT_FALSE(r.value().floors[1].metadata.height_known);
+  {
+    std::ifstream in(dir.path() / "floor_000" / "metadata.yaml");
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(text.find("height_known"), std::string::npos);  // written only when false
+  }
+  const fs::path p = dir.path() / "floor_001" / "metadata.yaml";
+  std::string out;
+  {
+    std::ifstream in(p);
+    std::string line;
+    while (std::getline(in, line))
+      if (line.find("height_known:") == std::string::npos) out += line + "\n";
+  }
+  std::ofstream(p) << out;
+  r = read_map(dir.str());
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_TRUE(r.value().floors[1].metadata.height_known);
+}
+
 TEST(MapIo, UnknownFormatVersionIsRejected) {
   TempDir dir;
   ASSERT_TRUE(write_map(dir.str(), make_map(1)).ok());

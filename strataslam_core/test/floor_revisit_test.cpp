@@ -593,6 +593,38 @@ TEST(FloorRevisit, ARideTrackedStillInTheCabinIsNotTakenForAShortLoss) {
   EXPECT_EQ(w.slam->floor_status().num_floors, 2u);
 }
 
+// The floor the session is given after that loss is a storey up by a guess (ADR-0167): the status
+// and the saved map say its height above floor 0 was not measured, and floor 0's was (re-audit C9,
+// ADR-0174).
+TEST(FloorRevisit, AFloorOpenedByAChangeNothingMeasuredIsOfUnknownHeight) {
+  Walk w;
+  w.stand(2);
+  w.walk_to(-7);
+  w.turn_round();
+  w.walk_to(-1);
+  EXPECT_TRUE(w.slam->floor_status().height_known);
+  w.stand(10);
+  w.x = 3 * kFar;
+  w.stand(3);
+  w.x = kFar - 1;
+  w.stand(3);
+  w.walk_to(kFar - 9);
+  ASSERT_TRUE(w.messages->said("opened a new floor (unobservable change)"));
+  EXPECT_TRUE(w.messages->said("its height above floor 0 is a guess"));
+  EXPECT_FALSE(w.slam->floor_status().height_known);
+  // A floor reached from it is measured from that guess, and no better known.
+  ASSERT_TRUE(w.slam->mark_floor_change(TransitionType::Elevator).ok());
+  w.stand(3);
+  EXPECT_EQ(w.slam->current_floor(), 2);
+  EXPECT_TRUE(w.messages->said("floor 2 reached from floor 1, whose height is a guess"));
+  EXPECT_FALSE(w.slam->floor_status().height_known);
+  const MapData m = w.slam->finalize();
+  ASSERT_EQ(m.floors.size(), 3u);
+  EXPECT_TRUE(m.floors[0].metadata.height_known);
+  EXPECT_FALSE(m.floors[1].metadata.height_known);
+  EXPECT_FALSE(m.floors[2].metadata.height_known);
+}
+
 // A 16-ring LiDAR on a stair landing lost the height: it jumped 7-15 m/s, and out on the floor
 // above the registration took it for the copy of it it had just left, back at the height it left.
 // The transition closed as no floor change, and two floors built alike were drawn as one, 26 loops

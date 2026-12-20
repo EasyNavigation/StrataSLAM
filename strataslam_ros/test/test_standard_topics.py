@@ -21,7 +21,7 @@ from sensor_msgs.msg import Image, Imu, PointCloud2
 from sensor_msgs_py import point_cloud2
 from visualization_msgs.msg import Marker, MarkerArray
 
-from strataslam_msgs.msg import LevelLine, Transition
+from strataslam_msgs.msg import FloorState, LevelLine, Transition
 
 FLOOR_HEIGHT_M = 3.0  # the simulator's building
 # How far from it the live placement of a floor may be (map -> floor_<k>, from the odometry across the ride: ADR-0075);
@@ -48,12 +48,14 @@ class Probe(Node):
         self.levels: list[LevelLine] = []
         self.imus: list[Imu] = []
         self.odometry: list[Odometry] = []
+        self.floor_states: list[FloorState] = []
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         history = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(Odometry, "/strataslam/odometry", self.odometry.append, 1000)
         self.create_subscription(MarkerArray, "/strataslam/robot", self.robots.append, latched)
         self.create_subscription(MarkerArray, "/strataslam/top_view", self.top_views.append, latched)
         self.create_subscription(LevelLine, "/strataslam/level", self.levels.append, 100)
+        self.create_subscription(FloorState, "/strataslam/floor_state", self.floor_states.append, 100)
         self.create_subscription(Imu, "/strataslam/imu", self.imus.append, qos_profile_sensor_data)
         self.create_subscription(Transition, "/strataslam/transitions", self.transitions.append, history)
         self.create_subscription(MarkerArray, "/strataslam/markers", self.markers.append, latched)
@@ -186,6 +188,14 @@ def test_the_view_of_the_saved_map_does_not_go_back_in_time(run) -> None:  # typ
     stamps = [stamp_s(o.header.stamp) for o in node.odometry]
     assert len(stamps) > 100, len(stamps)
     assert stamps[-1] >= max(stamps), (stamps[-1], max(stamps))
+
+
+def test_the_floor_state_says_the_floors_height_was_measured(run) -> None:  # type: ignore[no-untyped-def]
+    # Both floors' heights measured (the elevator ride's): none is a guess (ADR-0174).
+    node, _ = run
+    floors = {s.floor for s in node.floor_states if s.state == "on_floor"}
+    assert floors == {0, 1}, floors
+    assert all(s.height_known for s in node.floor_states if s.state == "on_floor")
 
 
 def test_the_camera_view_is_published_as_plain_images(run) -> None:  # type: ignore[no-untyped-def]

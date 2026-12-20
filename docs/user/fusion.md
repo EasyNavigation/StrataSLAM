@@ -46,6 +46,12 @@ building that fits as well turned by half a turn, the point decides. When nothin
 no structure, or a structure that fits as well slid along itself), `floor_transforms.yaml` says `placed: false` for it,
 `global_cloud.pcd` leaves it out and the report warns "floor k is not placed": give anchors.
 
+A floor whose height nothing measured (opened a storey up by a guess after a loss with no height sensor, or reached
+from such a floor) is marked `height_known: false` in the map. The fusion places it by the height prior or where the
+odometry left it, and while no transition, barometer or anchor set with `use_z: true` measures its height,
+`floor_transforms.yaml` says `height_known: false` for it and the report warns that its height is not known: give
+anchors that compare heights (ADR-0174).
+
 ## Anchors
 
 Structural points that look the same from several floors (elevator door frame, shaft corners), measured in
