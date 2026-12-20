@@ -77,6 +77,11 @@ struct FloorMetadata {
   /// against the other floors unknown. Left out of the map frame (`global_cloud.pcd`) until the
   /// fusion or anchors place it (ADR-0170). Written only when false.
   bool placed = true;
+  /// False when nothing measured the floor's height above floor 0: opened by a change nothing
+  /// measured, a storey up by a guess (ADR-0167), or reached from such a floor. Its `altitude_m`
+  /// and the height of its `placement` are that guess until anchors or the fusion measure it
+  /// (ADR-0174). Written only when false.
+  bool height_known = true;
   /// Where the sensor of `clouds/` and that of `depth_clouds/` sit in the base frame (m): the
   /// origin of their rays, for the free space of an occupancy grid (ADR-0068). Absent in maps
   /// written before the fields, and `depth_origin` when the floor has no depth clouds.
@@ -87,7 +92,8 @@ struct FloorMetadata {
            reference_pressure_pa == o.reference_pressure_pa && sensors == o.sensors &&
            sessions == o.sessions && alignment_residual_rad == o.alignment_residual_rad &&
            altitude_m == o.altitude_m && cloud_frame == o.cloud_frame && placement == o.placement &&
-           placed == o.placed && cloud_origin == o.cloud_origin && depth_origin == o.depth_origin;
+           placed == o.placed && height_known == o.height_known && cloud_origin == o.cloud_origin &&
+           depth_origin == o.depth_origin;
   }
 };
 

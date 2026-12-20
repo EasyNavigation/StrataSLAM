@@ -250,6 +250,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// Floors reached only across a turn nothing measured (ADR-0168): not placed in `map` by the
   /// odometry.
   std::set<FloorId> unplaced;
+  /// Floors whose height above floor 0 nothing measured: opened by a change nothing measured, a
+  /// storey up by a guess (ADR-0167), or reached from such a floor (ADR-0174).
+  std::set<FloorId> height_unknown;
   static constexpr double kUnknownPlaceSigmaM = 50.0;  ///< as an Unknown transition's
   /// The stamp of the sample the floor manager decided its last event on.
   Timestamp event_stamp = 0;
@@ -1781,6 +1784,14 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     } else if (!turn_unknown && !unplaced.count(t.from)) {
       unplaced.erase(t.to);  // reached again from a placed floor, across a measured turn
     }
+    // Its height measured from a floor whose own height nothing measured (ADR-0174).
+    if (height_unknown.count(t.from) && open_tr.new_floor) {
+      height_unknown.insert(t.to);
+      log->log(LogLevel::Warn,
+               strprintf("floor %d reached from floor %d, whose height is a guess: its height "
+                         "above floor 0 is not known either",
+                         t.to, t.from));
+    }
     if (open_tr.continuous && open_tr.kf_before) {
       // The keyframe before was recorded in the frame the odometry had then; the arrival is
       // tracked in the one the restarts left (ADR-0086: before, a ride's relative pose carried the
@@ -2503,6 +2514,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     {
       const bool height_lost = pending.height_lost;  // commit_pending clears the session
       const FloorId f = mgr.open_new_floor();
+      height_unknown.insert(f);
       TransitionRecord t;
       t.type = TransitionType::Unknown;
       t.from = pending.from_floor;
@@ -2518,6 +2530,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                height_lost
                    ? "the floor change's height was lost: opened a new floor (unobservable change)"
                    : "relocalization failed: opened a new floor (unobservable change)");
+      log->log(LogLevel::Warn,
+               strprintf("floor %d: its height above floor 0 is a guess (a storey above floor %d, "
+                         "nothing measured it); the map marks it so until anchors or the fusion "
+                         "measure it",
+                         f, t.from));
     }
   }
 
@@ -3578,6 +3595,7 @@ SlamSystem::FloorStatus SlamSystem::floor_status() const {
   st.altitude = s.mgr.altitude();
   st.session = s.session;
   if (!s.transitions.empty()) st.last_transition = s.transitions.back().type;
+  st.height_known = st.floor < 0 || !s.height_unknown.count(st.floor);
   return st;
 }
 
@@ -3828,6 +3846,7 @@ FloorMetadata SlamSystem::Impl::floor_metadata(FloorId f, const Pose4& root_orig
   md.placement =
       Eigen::Vector4d(X.theta(), X.translation().x(), X.translation().y(), X.translation().z());
   md.placed = !unplaced.count(f);  // ADR-0168: where the odometry left it, not a placement
+  md.height_known = !height_unknown.count(f);  // ADR-0174: its height a guess
   return md;
 }
 
@@ -3949,6 +3968,9 @@ Result<void> SlamSystem::load_map(const MapData& map, std::optional<FloorId> sta
   // A floor the saved run did not place stays so: its placement is where the odometry left it.
   for (const FloorData* fd : floors)
     if (!fd->metadata.placed) s.unplaced.insert(fd->metadata.id);
+  // And one whose height it did not measure (ADR-0174).
+  for (const FloorData* fd : floors)
+    if (!fd->metadata.height_known) s.height_unknown.insert(fd->metadata.id);
   s.next_kf = next;
   s.session = session;
   // The run's first session waits for its relocalization on the map, as after a loss.

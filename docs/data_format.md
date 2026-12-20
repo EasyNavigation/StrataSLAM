@@ -70,7 +70,9 @@ no measurement links to the others. Maps written before the field have no `place
 `global_cloud.pcd`; `placement: null` is a floor that was not placed. ADR-0064. `placed: false` (written only then)
 is a floor the run reached across a turn nothing measured, or from such a floor: its `placement` is where the odometry
 left it, heading and place unknown, and the root `global_cloud.pcd` leaves it out; absent, the floor is placed
-(ADR-0168, ADR-0170).
+(ADR-0168, ADR-0170). `height_known: false` (written only then) is a floor whose height above floor 0 nothing
+measured: opened a storey up by a guess after a change nothing measured, or reached from such a floor; its
+`altitude_m` and the height of its `placement` are that guess. Absent, the height was measured (ADR-0174).
 
 ## Binary containers (`visual/*.bin`, `lidar/*.bin`)
 

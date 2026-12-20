@@ -52,6 +52,7 @@ struct Constraint {
   bool use_z = false;
   double anchor_sigma = 0.03;
   bool has_relative = false;  // z is meaningful (propagates initial values)
+  bool declared = false;      // a height constraint the user stated (same level), not the prior
 };
 
 const char* kind_name(Constraint::Kind k) {
@@ -380,6 +381,7 @@ void add_height_constraints(FusionContext& c) {
     h.b = s.b;
     h.dz = 0.0;
     h.sigma = s.sigma;
+    h.declared = true;
     cons.push_back(h);
     height_constrained.insert({s.a, s.b});
     height_constrained.insert({s.b, s.a});
@@ -911,6 +913,48 @@ Result<FusionResult> fuse(const MapData& map, const FusionOptions& opt) {
           "anchors nor its structure (about where the body was blind) place it here; left where "
           "the odometry left it, out of the global cloud (give anchors)");
     }
+  // The floors the run did not measure the height of that nothing measured links to the root's
+  // height here either (ADR-0174): the height prior and the odometry's placement are guesses, and
+  // a structure match compares no heights.
+  const auto measures_height = [](const Constraint& k) {
+    switch (k.kind) {
+      case Constraint::Kind::Transition:
+      case Constraint::Kind::Match:
+        return k.cov(3, 3) < 1e3;  // an elevator's height is its BaroHeight
+      case Constraint::Kind::BaroHeight:
+        return true;
+      case Constraint::Kind::Anchor:
+        return k.use_z;
+      case Constraint::Kind::FloorHeightPrior:
+        return k.declared;
+      case Constraint::Kind::OdometryPlacement:
+        break;
+    }
+    return false;
+  };
+  std::set<FloorId> height_measured{c.root};
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (size_t i = 0; i < c.cons.size(); ++i) {
+      const Constraint& k = c.cons[i];
+      if (!measures_height(k) || !res.constraints[i].accepted) continue;
+      if (height_measured.count(k.a) != height_measured.count(k.b)) {
+        height_measured.insert(k.a);
+        height_measured.insert(k.b);
+        grew = true;
+      }
+    }
+  }
+  for (const auto& f : map.floors)
+    if (!f.metadata.height_known && !height_measured.count(f.metadata.id)) {
+      res.height_unknown.insert(f.metadata.id);
+      res.warnings.push_back(
+          "floor " + std::to_string(f.metadata.id) +
+          ": its height above the others is not known: the run opened it after a change nothing "
+          "measured (or reached it from such a floor), and no transition, barometer or anchor "
+          "that compares heights measures it here; its height is a guess (give anchors with "
+          "use_z)");
+    }
   res.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   return res;
 }
@@ -925,6 +969,7 @@ std::string FusionResult::transforms_yaml() const {
         << YAML::BeginSeq << X.translation().x() << X.translation().y() << X.translation().z()
         << YAML::EndSeq;
     if (unplaced.count(f)) out << YAML::Key << "placed" << YAML::Value << false;
+    if (height_unknown.count(f)) out << YAML::Key << "height_known" << YAML::Value << false;
     out << YAML::EndMap;
   }
   out << YAML::EndSeq << YAML::EndMap;

@@ -564,6 +564,16 @@ TEST(Scenario, StairsDownAfterALossOnFloorsBuiltAlikeAreNotPutOnAnotherFloor) {
   for (const auto& l : r.loops)
     across += level.at(l.from) >= 0 && level.at(l.to) >= 0 && level.at(l.from) != level.at(l.to);
   EXPECT_EQ(across, 0) << "loops across floors";
+  // The floor opened after the loss, a storey up by a guess, and the one its stairs down reach are
+  // of unknown height; those mapped before it were measured (ADR-0174).
+  size_t unknown = 0;
+  for (const auto& f : r.map.floors) {
+    ASSERT_FALSE(f.keyframes.empty());
+    const bool after = sim.time_of(f.keyframes.front().stamp_ns) > t2 + 40.0;
+    EXPECT_EQ(f.metadata.height_known, !after) << "map floor " << f.metadata.id;
+    unknown += !f.metadata.height_known;
+  }
+  EXPECT_GE(unknown, 2u);
 }
 
 // The same floors built alike, climbed with a 16-beam LiDAR alone and no loss (audit PIPE-04, its

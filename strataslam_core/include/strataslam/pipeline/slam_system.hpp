@@ -192,6 +192,9 @@ class SlamSystem {
     double altitude = 0;  ///< m above floor 0
     SessionId session = 0;
     std::optional<TransitionType> last_transition;
+    /// False on a floor whose height above floor 0 nothing measured: opened by a change nothing
+    /// measured, a storey up by a guess, or reached from such a floor (ADR-0174).
+    bool height_known = true;
   };
   FloorStatus floor_status() const;
   /// T_floor_odom of the active floor (the TF `floor_<k> -> odom`), if a floor graph exists: the

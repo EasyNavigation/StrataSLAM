@@ -4520,3 +4520,34 @@ still) has its gravity, and what is measured through it (the IMU's vertical nois
 **Tests.** `GravityTracker.AStartThatMovesWaitsForTheBiasTheTurnsShow`, `GravityTracker.AStartAtRestDoesNotWaitForTheTurns`,
 `Scenario.AGyroscopeBiasLeftInDrawsNoFalseFloor` (moved from `known_critical_test.cpp`);
 `ImuMount.AVibratingImuIsSaidAndACleanOneIsNot` runs 110 s instead of 80.
+
+## ADR-0174 · A floor whose height nothing measured is marked so
+
+The re-audit's C9 (CIERRE-09) asks for a floor that is either identified or declared doubtful. ADR-0167 kept the
+level `open_new_floor` guesses (a storey above the floor left, after a loss nothing measured) from drawing another
+floor on it, but left that guess unmarked: the map saved it as a measured height, `strataslam fuse` placed it by the
+height prior as if it were one, and nothing told the operator. A floor reached from it by stairs or a ride has its
+height measured from a guess, and is no better known.
+
+**Decision.** The run keeps the floors whose height above floor 0 nothing measured: the one `open_new_floor` opens
+(relocalization gave up, the place verified on two floors or on none, or a ride's height was lost) and any new floor
+reached from one of them. Each says so when it opens (a warning: its height is a guess). The map writes
+`height_known: false` in its `metadata.yaml` (only then; a map written before has every floor's height measured), a
+loaded map keeps it, and `floor_status()` and `/strataslam/floor_state` (`height_known`) say it of the active
+floor. The fusion lists in `FusionResult::height_unknown` the floors so marked that no accepted measurement links to
+the root's height: a transition the odometry tracked, a barometric height, an anchor set with `use_z`, a declared
+same level. The height prior, where the odometry left a floor and a structure match (which compares no heights) do
+not count. `floor_transforms.yaml` says `height_known: false` for them and the report warns. Their placement is the
+guess, as before: nothing moves.
+
+**Consequences.** `UPDOWN` with 8 s blind (the scenario test): the floor opened after the loss and the one its
+stairs down reach are marked; the three mapped before are not. A run whose floor changes were all measured is
+unchanged, its map byte for byte. Place recognition searches a keyframe's own floor only, so no loop joins a floor
+of unknown height to another. Placing such a floor in `map` live is unchanged (the guessed level), and the
+operator is told; what a localizer should do with a doubtful floor is left to it.
+
+**Tests.** `FloorRevisit.AFloorOpenedByAChangeNothingMeasuredIsOfUnknownHeight`,
+`MapIo.AFloorOfUnknownHeightIsSavedAndOlderMapsHaveNone`, `MapLoad.AFloorOfUnknownHeightStaysSo`,
+`Fusion.AFloorOfUnknownHeightStaysSoUntilSomethingMeasuresIt`,
+`Scenario.StairsDownAfterALossOnFloorsBuiltAlikeAreNotPutOnAnotherFloor` (the floors after the loss marked),
+`test_standard_topics.py::test_the_floor_state_says_the_floors_height_was_measured`.

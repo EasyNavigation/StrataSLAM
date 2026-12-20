@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- A floor whose height above floor 0 nothing measured (opened a storey up by a guess after a loss nothing measured,
+  or reached from such a floor) is marked: a warning when it opens, `height_known: false` in its `metadata.yaml`,
+  `height_known` in `/strataslam/floor_state` and `SlamSystem::floor_status()`, and in `strataslam fuse`'s
+  `floor_transforms.yaml` and report while no transition, barometer or anchor with `use_z` measures it (re-audit C9,
+  ADR-0174).
+
 ### Fixed
 
 - The last view at the end of a bag, after the saved map's optimization, is stamped with the time of the last data,

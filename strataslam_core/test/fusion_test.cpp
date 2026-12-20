@@ -987,3 +987,64 @@ TEST(Fusion, AFloorReachedAcrossAWalkNotSeenIsPlacedNoBetterThanItsTransitionSay
     }
   EXPECT_TRUE(placed);
 }
+
+// Floor 2 opened by a change nothing measured (ADR-0167): its height a storey up is a guess, and
+// the run marked it so (ADR-0174). Placed by the odometry or the height prior alone, the fused map
+// says its height is not known; an anchor that compares heights, or a measured transition, makes
+// it known.
+TEST(Fusion, AFloorOfUnknownHeightStaysSoUntilSomethingMeasuresIt) {
+  const auto guessed = [] {
+    Synthetic s;
+    TransitionRecord& t = s.map.transitions[1];  // 1 -> 2
+    t.type = TransitionType::Unknown;
+    t.relative.reset();
+    t.continuous_tracking = false;
+    t.delta_z = 3.0;
+    for (auto& f : s.map.floors) {
+      const Pose4& X = s.truth.at(f.metadata.id);
+      f.metadata.placement = Eigen::Vector4d(X.theta(), X.translation().x(), X.translation().y(),
+                                             X.translation().z() + (f.metadata.id == 2 ? 1.0 : 0));
+    }
+    s.map.floors[2].metadata.height_known = false;
+    return s;
+  };
+  FusionOptions opt;
+  opt.floor_height_prior = 3.0;
+  opt.auto_stacking = false;
+  const auto r = fuse(guessed().map, opt);
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_EQ(r.value().height_unknown, std::set<FloorId>{2});
+  EXPECT_NE(r.value().transforms_yaml().find("height_known: false"), std::string::npos);
+  bool said = false;
+  for (const auto& w : r.value().warnings)
+    said = said || w.find("height above the others is not known") != std::string::npos;
+  EXPECT_TRUE(said);
+
+  // An anchor that compares heights measures it.
+  Synthetic s = guessed();
+  AnchorSet a;
+  a.name = "stairwell";
+  a.use_z = true;
+  for (FloorId f : {1, 2})
+    for (const Vector3d& p :
+         {Vector3d(0, 0, 0), Vector3d(4, 0, 0.5), Vector3d(0, 3, 1), Vector3d(2, 2, 2)})
+      a.points[f].push_back(s.truth.at(f).inverse().act(s.truth.at(1).act(p)));
+  FusionOptions with_anchor = opt;
+  with_anchor.anchors = {a};
+  const auto anchored = fuse(s.map, with_anchor);
+  ASSERT_TRUE(anchored.ok()) << anchored.error().message;
+  EXPECT_TRUE(anchored.value().height_unknown.empty()) << anchored.value().report_yaml();
+  EXPECT_EQ(anchored.value().transforms_yaml().find("height_known"), std::string::npos);
+  // One that compares only x and y does not.
+  with_anchor.anchors[0].use_z = false;
+  const auto flat = fuse(s.map, with_anchor);
+  ASSERT_TRUE(flat.ok()) << flat.error().message;
+  EXPECT_EQ(flat.value().height_unknown, std::set<FloorId>{2});
+
+  // A floor the run measured is not marked, whatever links it here.
+  Synthetic known = guessed();
+  known.map.floors[2].metadata.height_known = true;
+  const auto k = fuse(known.map, opt);
+  ASSERT_TRUE(k.ok());
+  EXPECT_TRUE(k.value().height_unknown.empty());
+}
