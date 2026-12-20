@@ -47,9 +47,10 @@ class Probe(Node):
         self.top_views: list[MarkerArray] = []
         self.levels: list[LevelLine] = []
         self.imus: list[Imu] = []
+        self.odometry: list[Odometry] = []
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         history = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self.create_subscription(Odometry, "/strataslam/odometry", lambda m: None, 10)
+        self.create_subscription(Odometry, "/strataslam/odometry", self.odometry.append, 1000)
         self.create_subscription(MarkerArray, "/strataslam/robot", self.robots.append, latched)
         self.create_subscription(MarkerArray, "/strataslam/top_view", self.top_views.append, latched)
         self.create_subscription(LevelLine, "/strataslam/level", self.levels.append, 100)
@@ -176,6 +177,15 @@ def test_the_floor_cloud_carries_the_time_of_the_data(run) -> None:  # type: ign
     assert all(BAG_START_S < s < BAG_END_S for s in stamps), stamps  # not the wall clock
     assert stamps == sorted(stamps)
     assert {c.header.frame_id for c in node.floor_clouds} == {"floor_0", "floor_1"}
+
+
+def test_the_view_of_the_saved_map_does_not_go_back_in_time(run) -> None:  # type: ignore[no-untyped-def]
+    # The last view, after the saved map's optimization, keeps the time of the last data: stamped with the last keyframe,
+    # earlier than the frames after it, it went back in time (the odometry, the transforms and the clouds).
+    node, _ = run
+    stamps = [stamp_s(o.header.stamp) for o in node.odometry]
+    assert len(stamps) > 100, len(stamps)
+    assert stamps[-1] >= max(stamps), (stamps[-1], max(stamps))
 
 
 def test_the_camera_view_is_published_as_plain_images(run) -> None:  # type: ignore[no-untyped-def]

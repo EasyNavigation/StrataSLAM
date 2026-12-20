@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The last view at the end of a bag, after the saved map's optimization, is stamped with the time of the last data,
+  not the last keyframe's: the odometry, the transforms and the floor's cloud went back in time by up to a keyframe's
+  interval (it failed the Lyrical CI on the 0.10.0 tag, when a periodic cloud had been sent after that keyframe).
+
 ## [0.10.0] - 2026-12-20
 
 ### Added

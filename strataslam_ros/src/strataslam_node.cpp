@@ -1503,9 +1503,12 @@ class StrataslamNode : public rclcpp::Node {
   /// floor -> odom transform and the cloud are published once more (the cloud past its rate limit)
   /// and delivered before it goes.
   void publish_final_view() {
+    // At the time of the last data: the last keyframe's is earlier than the frames after it, and
+    // the odometry, the transforms and the clouds went back in time.
     const auto path = slam_->floor_path(last_floor_);
-    const Timestamp t =
-        path.empty() ? static_cast<Timestamp>(now().nanoseconds()) : path.back().first;
+    Timestamp t = last_stamp_;
+    if (!path.empty()) t = std::max(t, path.back().first);
+    if (t == 0) t = static_cast<Timestamp>(now().nanoseconds());
     publish_state(t);
     publish_path(rclcpp::Time(t, RCL_ROS_TIME));
     publish_transitions(/*final=*/true);
