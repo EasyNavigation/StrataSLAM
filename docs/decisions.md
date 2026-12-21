@@ -4822,3 +4822,34 @@ reads those messages. Only a warning: an IMU disabled because it is broken could
 **Tests.** `InputChecks.AnImuAtRestSaysWhetherTheBasesZPointsUp`,
 `test_imu_start.py::test_a_disabled_imu_says_a_base_whose_z_points_down` (nothing said before),
 `test_imu_start.py::test_a_disabled_imu_says_nothing_of_a_z_up_base`.
+
+## ADR-0185 · An external odometry's jump is held: a spike dropped, a reset re-anchored
+
+The re-audit of v0.9.2 (CIERRE-03) found that `add_odom` refused only poses that were not finite or not after the last
+one. A single wheel-odometry pose 10 or 100 m off, finite, went into the LiDAR's prior, interpolated into the frames
+on both sides of it, and moved the map by 0.055 times the jump in silence (S14: ATE 0.555 and 5.54 m). A reset that
+stays (a driver restarted, an odometry that relocalizes in its own frame) is worse: in a room the LiDAR followed its
+prior all the way, 9.7 m off for a 10 m reset.
+
+**Decision.** `OdomJumpGate` checks each pose against the constant-velocity prediction of the poses kept over the
+last 0.2 s. A pose further from it than 0.5 m + 20 m/s^2 x dt^2 / 2, or 20 deg + 20 rad/s^2 x dt^2 / 2, is a jump and
+is held. If the odometry comes back to its track, the held poses were a spike and are dropped. If it goes on from
+where it jumped for 0.5 s, it was a reset: the first pose after the jump goes where the track predicted it, and every
+pose from then on is re-anchored the same way, so the prior sees the motion and not the jump. Held poses are counted
+in `InputRejections::odom_jump` and logged as the other rejections are; a reset taken is a warning with its size.
+Bounds as for the barometer (ADR-0155): two g and 20 deg are above any robot's own motion and its odometry's noise
+between two poses, and an odometry read slowly catches only jumps larger than what it could have moved (at 1 Hz,
+over 10.5 m).
+
+**Rejected.** A limit on speed (a car at 30 m/s would need it above any jump a slow robot makes); a limit on the
+acceleration between two poses (differentiating poses twice at 50-200 Hz turns centimetres of noise into hundreds of
+m/s^2).
+
+**Consequences.** A run whose odometry never jumps is unchanged: the gate only reads. Summit E1-E4 and RR, the
+recordings with wheel odometry: the gate never held a pose, the same floors and transitions. S12 and S14 (wheels) on
+20 seeds: bit-identical.
+
+**Tests.** `OdomJumpGate.NoRealMotionIsAJump` (15 m/s, braking at 7.5 m/s^2, 2 rad/s on the spot, 1 cm of noise),
+`OdomJumpGate.ASpikeIsDropped`, `OdomJumpGate.AResetIsReanchoredWhereTheTrackWent` (100 m and 90 deg),
+`SlamSystemRobustness.AnOdometryThatJumpsMovesNothing` (10 and 100 m, spike and reset: the pose 9.7 and 99.7 m off
+after a reset before, and nothing counted).

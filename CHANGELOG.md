@@ -17,6 +17,10 @@
 
 ### Fixed
 
+- An external odometry's jump is held: a pose further from its own track than any motion is dropped if the odometry
+  comes back (a spike), and re-anchored if it goes on from there for 0.5 s (a driver restarted), with a warning and
+  `InputRejections::odom_jump`. A 10 m reset of a wheel odometry put the pose 9.7 m off in silence (re-audit
+  CIERRE-03, ADR-0185).
 - A multirotor's own accelerations no longer lean its gravity nor pass for rest: it tilts into every change of
   speed, its accelerometer along its own z, and the base's acceleration by the odometry now holds the gravity tracker
   and the priors back on a flying robot as on a ground one (NTU VIRAL with the IMU: spms_01 2.50 -> 0.94 m, rtp_01

@@ -22,6 +22,7 @@
 #include "strataslam/sensors/barometer.hpp"
 #include "strataslam/sensors/imu_mount.hpp"
 #include "strataslam/sensors/input_checks.hpp"
+#include "strataslam/sensors/odom_gate.hpp"
 
 namespace strataslam {
 
@@ -61,7 +62,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   FloorManager mgr;
   std::unique_ptr<BaroFilter> baro_filter;
   std::deque<OdomMeasurement>
-      ext_odom;  // the robot's own odometry (wheels), the last seconds of it
+      ext_odom;            // the robot's own odometry (wheels), the last seconds of it
+  OdomJumpGate odom_gate;  // its jumps (ADR-0185)
   std::optional<double> baro_h;
   std::deque<ImuSample> imu_buf;        // recent IMU samples (last ~3 s), corrected (sign, scale)
   std::unique_ptr<ImuMount> imu_mount;  // learns how the IMU is really mounted
@@ -3419,9 +3421,23 @@ void SlamSystem::add_odom(const OdomMeasurement& given) {
         "odometry: pose not after the last one kept (out of order or repeated), dropped");
   if (!valid_pose(m.pose))
     return s.refuse(s.rejected.odom_invalid, "odometry: pose not finite, dropped");
-  s.ext_odom.push_back(m);
+  // A pose further from the odometry's own track than any motion is held: dropped if a spike,
+  // re-anchored if a reset (ADR-0185).
+  const auto kept = s.odom_gate.update(m);
+  if (s.odom_gate.last_outcome() == OdomJumpGate::Outcome::Held)
+    s.refuse(s.rejected.odom_jump,
+             "odometry: pose jumped further than any motion (a spike, or a reset until it holds), "
+             "held");
+  else if (s.odom_gate.last_outcome() == OdomJumpGate::Outcome::StepTaken && s.log)
+    s.log->log(
+        LogLevel::Warn,
+        strprintf("odometry: it jumped %.2f m and %.1f deg and went on from there (a reset of "
+                  "its driver, or a relocalization in its own frame): taken as a reset, its "
+                  "poses re-anchored to go on from the track (ADR-0185)",
+                  s.odom_gate.last_step_m(), s.odom_gate.last_step_deg()));
+  for (const auto& k : kept) s.ext_odom.push_back(k);
   constexpr Timestamp kKeep = 10'000'000'000;  // ns
-  while (s.ext_odom.front().stamp < m.stamp - kKeep) s.ext_odom.pop_front();
+  while (!s.ext_odom.empty() && s.ext_odom.front().stamp < m.stamp - kKeep) s.ext_odom.pop_front();
 }
 
 void SlamSystem::add_rgbd(const RgbdFrame& given) {
