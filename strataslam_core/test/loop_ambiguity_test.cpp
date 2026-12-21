@@ -261,3 +261,63 @@ TEST(LoopAmbiguity, APreparedPairRegistersAsItsClouds) {
                                              SystemTuning().loop_rival)
                    .has_value());
 }
+
+// Two rooms built alike on one floor, 22 m apart (re-audit C3): a session that came from room B and
+// was lost in room A for 15 s, its floor kept (one level), could have gone back to B, and its
+// scans fit both rooms. The first candidate that verified placed it, here room B's (the audit: 22 m
+// off, 7-14 false loops after). Every candidate is verified now, and two places of the floor that
+// both fit leave the session unplaced, said; a later loop places it.
+TEST(LoopAmbiguity, ASessionLostInOneOfTwoRoomsBuiltAlikeIsPlacedInNeither) {
+  RayWorld w;
+  w.half_width = 3.0;
+  w.end_back = -60.0;
+  w.range = 8.0;
+  w.azimuths = 720;
+  const auto wall_with_door = [&](double x) {  // across the corridor, a door 1.6 m wide
+    w.boxes.push_back({{x, -3.0, -1.0}, {x + 0.2, -0.8, 1.5}});
+    w.boxes.push_back({{x, 0.8, -1.0}, {x + 0.2, 3.0, 1.5}});
+  };
+  const auto room = [&](double x0) {  // x0 - 1 to x0 + 8, the same furniture in both
+    wall_with_door(x0 - 1.2);
+    wall_with_door(x0 + 8.0);
+    w.boxes.push_back({{x0 + 0.5, -3.0, -1.0}, {x0 + 1.7, -1.8, 0.0}});
+    w.boxes.push_back({{x0 + 3.0, 1.6, -1.0}, {x0 + 4.0, 3.0, 1.5}});
+    w.boxes.push_back({{x0 + 5.2, -3.0, -1.0}, {x0 + 5.5, -2.0, 1.5}});
+    w.boxes.push_back({{x0 + 6.5, 2.0, -1.0}, {x0 + 7.2, 3.0, -0.3}});
+  };
+  room(0.0);
+  room(22.0);
+  // Between them, each its own and out of range of where the session is found again (x 2.5-4)
+  // and of the same place in the other room (x 24.5-26).
+  w.boxes.push_back({{12.6, -3.0, -1.0}, {13.2, -2.2, 1.5}});
+  w.boxes.push_back({{14.6, 1.8, -1.0}, {15.2, 3.0, 1.5}});
+  Config cfg;
+  cfg.robot.platform = Platform::Handheld;
+  cfg.sensors.lidar.enabled = true;
+  cfg.sensors.lidar.max_range = w.range;
+  cfg.fusion.odometry_from = OdometryFrom::Lidar;
+  cfg.multifloor.mode = LevelMode::Single;
+  cfg.multifloor.enabled = false;
+  auto messages = std::make_shared<Messages>();
+  SlamSystem slam(cfg, Extrinsics(), SystemTuning(), messages);
+  double t = 0;
+  const auto stamp = [&] {
+    return 1'000'000'000LL + static_cast<Timestamp>(std::llround(t * 1e9));
+  };
+  const auto at = [&](double x) {
+    slam.add_lidar(w.scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(x, 0, 0)), stamp()));
+    t += 0.2;
+  };
+  for (double x = 29.0; x > 2.0; x -= 0.2) at(x);  // from room B to room A, at 1 m/s
+  for (int k = 0; k < 75; ++k) {                   // 15 s blind
+    LidarScan none;
+    none.stamp = stamp();
+    slam.add_lidar(none);
+    t += 0.2;
+  }
+  for (double x = 2.5; x < 4.0; x += 0.1) at(x);  // found again in room A, slowly
+  slam.finalize();
+  EXPECT_FALSE(messages->said("relocalized: session placed on its floor"));
+  EXPECT_TRUE(messages->said("relocalization ambiguous: the place verifies at two places"));
+  EXPECT_GT(slam.ambiguous_relocalizations(), 0u);
+}
