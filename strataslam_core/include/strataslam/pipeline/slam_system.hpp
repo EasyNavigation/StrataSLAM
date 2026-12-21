@@ -195,6 +195,10 @@ class SlamSystem {
     /// False on a floor whose height above floor 0 nothing measured: opened by a change nothing
     /// measured, a storey up by a guess, or reached from such a floor (ADR-0174).
     bool height_known = true;
+    /// False on a floor nothing places against the others: reached across a turn nothing
+    /// measured (ADR-0168), opened by a run on a loaded map that was not relocalized (ADR-0178),
+    /// or reached from such a floor. `floor_anchor_from_odom()` gives none for it.
+    bool placed = true;
   };
   FloorStatus floor_status() const;
   /// T_floor_odom of the active floor (the TF `floor_<k> -> odom`), if a floor graph exists: the
