@@ -337,10 +337,26 @@ struct LidarFrontend::Impl {
   bool initialized = false;
   gtsam::Pose3 T_odom_base;         // last pose
   gtsam::Pose3 last_keyframe_pose;  // T_odom_lidar of the last keyframe
-  gtsam::Pose3 velocity;            // body-frame delta per scan (constant velocity model)
-  std::deque<gtsam::Pose3>
-      recent;  // last base poses, to estimate the velocity over a longer baseline
+  gtsam::Pose3 velocity;            // body-frame delta over `velocity_dt` (constant velocity model)
+  double velocity_dt = 0.0;         // s that delta took (0: a scan's, unknown)
+  struct Stamped {
+    Timestamp t;  // 0: not known (a pose the frontend was reset to before any scan)
+    gtsam::Pose3 pose;
+  };
+  std::deque<Stamped> recent;  // last base poses, to estimate the velocity over a longer baseline
   Timestamp last_stamp = 0;
+  Timestamp pose_stamp = 0;  // when the base was at T_odom_base (0: not known)
+
+  /// The constant velocity's motion over `dt` s (ADR-0182): a delta per second, not per scan. With
+  /// scans dropped (a merge that lost 0.8 s of them, 10 % of the time) a delta per scan predicted
+  /// an eighth of a turn and the registration fell in a wrong minimum, 80 deg off in three turns.
+  /// Carried no further than `kMaxCarryS` past the last pose.
+  gtsam::Pose3 motion_over(double dt) const {
+    constexpr double kMaxCarryS = 1.0;
+    if (velocity_dt <= 0.0 || dt <= 0.0) return velocity;
+    return gtsam::Pose3::Expmap(gtsam::Pose3::Logmap(velocity) *
+                                (std::min(dt, kMaxCarryS) / velocity_dt));
+  }
   TrackingQuality last_quality;
   std::vector<Eigen::Vector3f> last_kf_cloud;
   int lost_count = 0;
@@ -398,10 +414,12 @@ struct LidarFrontend::Impl {
     res.quality.state = TrackingState::Degraded;
     last_quality = res.quality;
     velocity = res.delta;
+    velocity_dt = pose_stamp > 0 && stamp > pose_stamp ? (stamp - pose_stamp) * 1e-9 : 0.0;
     recent.clear();
-    recent.push_back(new_base);
+    recent.push_back({stamp, new_base});
     T_odom_base = new_base;
     last_stamp = stamp;
+    pose_stamp = stamp;
     lost_count = 0;
     vwin.clear();  // a pose the registration did not give
     if (restart_pts) {
@@ -461,8 +479,11 @@ void LidarFrontend::reset(const gtsam::Pose3& T_init) {
   s.initialized = false;
   s.T_odom_base = T_init;
   s.velocity = gtsam::Pose3();
+  s.velocity_dt = 0.0;
   s.recent.clear();
-  s.recent.push_back(T_init);
+  // A restart puts the base where it was at the last scan the pipeline placed.
+  s.recent.push_back({s.last_stamp, T_init});
+  s.pose_stamp = s.last_stamp;
   s.lost_count = 0;
   s.vwin.clear();
   s.imu_stamp = 0;
@@ -825,8 +846,9 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
   if (can_deskew && ext_delta && ext_dt > 1e-3) {
     twist = gtsam::Pose3::Logmap(s.T_base_lidar.inverse() * *ext_delta * s.T_base_lidar) / ext_dt;
   } else if (can_deskew && dt_scan > 1e-3) {
+    // The velocity's own time, not the time since the last scan: after a gap that is many scans'.
     const gtsam::Pose3 vel_lidar = s.T_base_lidar.inverse() * s.velocity * s.T_base_lidar;
-    twist = gtsam::Pose3::Logmap(vel_lidar) / dt_scan;
+    twist = gtsam::Pose3::Logmap(vel_lidar) / (s.velocity_dt > 0.0 ? s.velocity_dt : dt_scan);
   }
   std::vector<Eigen::Vector3f> pts;
   pts.reserve(scan.points.size());
@@ -903,6 +925,10 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     s.initialized = true;
     s.last_keyframe_pose = T_ol;
     s.last_stamp = frame.stamp;
+    s.pose_stamp = frame.stamp;
+    // The velocity starts from this scan: the motion since the restart is not a scan's.
+    s.recent.clear();
+    s.recent.push_back({frame.stamp, s.T_odom_base});
     s.last_kf_cloud = kf.cloud;
     s.last_quality = TrackingQuality();
     res.valid = true;
@@ -912,10 +938,15 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     return res;
   }
 
-  // Predict with the robot's odometry when there is one, else at constant velocity, then register
-  // against the local map. In a confined space the rotation is the gyroscope's and only the
-  // translation is registered.
-  const gtsam::Pose3 motion = ext_delta ? *ext_delta : s.velocity;
+  // Predict with the robot's odometry when there is one, else at constant velocity over the time
+  // since the last pose (ADR-0182), then register against the local map. In a confined space the
+  // rotation is the gyroscope's and only the translation is registered. Out of one the gyroscope
+  // does not predict: on hand-held recordings its turn made the registration's start worse (16
+  // Elevator-VIGS rides: their height errors summed 6.5 -> 7.6 m, one level more).
+  const double since_pose = s.pose_stamp > 0 && frame.stamp > s.pose_stamp
+                                ? (frame.stamp - s.pose_stamp) * 1e-9
+                                : dt_scan;
+  const gtsam::Pose3 motion = ext_delta ? *ext_delta : s.motion_over(since_pose);
   const auto gyro_pred = [&] {
     return s.T_odom_base * gtsam::Pose3(*frame.gyro_delta, motion.translation()) * s.T_base_lidar;
   };
@@ -994,7 +1025,6 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
                                                             : TrackingState::Good;
   s.last_quality = q;
   res.quality = q;
-  const double scan_dt = (frame.stamp - s.last_stamp) * 1e-9;
   s.last_stamp = frame.stamp;
 
   if (q.state == TrackingState::Lost) {
@@ -1071,18 +1101,19 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     const Eigen::Vector3d weak = pred_lidar.rotation().matrix() * es.eigenvectors().col(0);
     const Eigen::Vector3d fixed = dt_world - weak * weak.dot(dt_world);
     T_ol = gtsam::Pose3(T_ol.rotation(), Eigen::Vector3d(pred_lidar.translation() + fixed));
-  } else if (q.state == TrackingState::Degraded && s.cfg.max_acceleration > 0 && scan_dt > 0) {
-    // Along the weak direction the registration may slide to a repeated structure (the next
-    // flight of a stairwell): it leaves the prediction by no more than a physical acceleration
-    // allows, so that a slide is not taken, nor carried on by the velocity model.
-    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> es(Hn.block<3, 3>(3, 3));
-    const Eigen::Vector3d weak = pred_lidar.rotation().matrix() * es.eigenvectors().col(0);
-    const double along = weak.dot(T_ol.translation() - pred_lidar.translation());
-    const double bound = s.cfg.max_acceleration * scan_dt * scan_dt;
-    if (std::abs(along) > bound)
-      T_ol = gtsam::Pose3(
-          T_ol.rotation(),
-          Eigen::Vector3d(T_ol.translation() - weak * (along - std::copysign(bound, along))));
+  } else if (q.state == TrackingState::Degraded && s.cfg.max_acceleration > 0 && since_pose > 0 &&
+             s.recent.size() >= 2) {
+    // A degraded registration may slide to a repeated structure (the next flight of a stairwell)
+    // or take a wrong minimum where it holds on to little (a flight 20 m up, its ground far): it
+    // leaves the prediction by no more than a physical acceleration allows, in any direction
+    // (ADR-0182; along the weak one only, a drone 20 m up took +8 m/s upwards in one scan, and the
+    // velocity model carried it 30 m up and upside down in 12 s). Once the velocity is measured:
+    // right after a (re)start the prediction is a standstill.
+    const Eigen::Vector3d d = T_ol.translation() - pred_lidar.translation();
+    const double bound = s.cfg.max_acceleration * since_pose * since_pose;
+    if (d.norm() > bound)
+      T_ol = gtsam::Pose3(T_ol.rotation(),
+                          Eigen::Vector3d(pred_lidar.translation() + d * (bound / d.norm())));
   }
   if (frame.up_base)
     T_ol = level_lidar(T_ol, s.T_base_lidar, *frame.up_base, s.cfg.max_tilt_error_deg,
@@ -1151,15 +1182,21 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
   }
   s.imu_stamp = frame.vertical_accel ? frame.stamp : 0;
   res.delta = s.T_odom_base.between(new_base);
-  s.recent.push_back(new_base);
+  s.recent.push_back({frame.stamp, new_base});
   if (s.recent.size() > 4) s.recent.pop_front();
   // Velocity over up to 3 scans: registration jitter is not extrapolated into the next prediction.
+  // Its delta is the mean scan's, over the mean time between them (a scan's when not known).
   const size_t n_base = s.recent.size() - 1;
-  s.velocity =
-      n_base == 0
-          ? res.delta
-          : gtsam::Pose3::Expmap(gtsam::Pose3::Logmap(s.recent.front().between(s.recent.back())) /
-                                 static_cast<double>(n_base));
+  const Timestamp t_front = s.recent.front().t;
+  s.velocity = n_base == 0
+                   ? res.delta
+                   : gtsam::Pose3::Expmap(
+                         gtsam::Pose3::Logmap(s.recent.front().pose.between(s.recent.back().pose)) /
+                         static_cast<double>(n_base));
+  s.velocity_dt = n_base > 0 && t_front > 0 && frame.stamp > t_front
+                      ? (frame.stamp - t_front) * 1e-9 / static_cast<double>(n_base)
+                      : 0.0;
+  s.pose_stamp = frame.stamp;
   s.T_odom_base = new_base;
   res.T_odom_base = new_base;
   res.valid = true;

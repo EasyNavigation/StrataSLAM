@@ -446,9 +446,10 @@ TEST(LidarFrontend, OutOfConfinedSpacesASnapTheGyroscopeDidNotSeeIsTheGyroscopes
 namespace {
 
 /// Where the frontend puts a sensor that stood still for two scans and then shows up `jump`
-/// metres along a corridor in the next one, 0.1 s later. Along the corridor only a small box
-/// constrains the registration: it is `Degraded`, but sees the jump.
-Vector3d after_a_jump(double jump, double max_acceleration, TrackingState* state) {
+/// metres along a corridor (along `axis`) in the next one, 0.1 s later. Along the corridor only a
+/// small box constrains the registration: it is `Degraded`, but sees the jump.
+Vector3d after_a_jump(double jump, double max_acceleration, TrackingState* state,
+                      const Vector3d& axis = Vector3d::UnitX()) {
   LidarFrontendConfig cfg;
   cfg.max_acceleration = max_acceleration;
   LidarFrontend fe{cfg};
@@ -463,7 +464,7 @@ Vector3d after_a_jump(double jump, double max_acceleration, TrackingState* state
     EXPECT_TRUE(fe.process(f).valid);
   }
   scan.points =
-      transform_points(corridor, gtsam::Pose3(gtsam::Rot3(), Vector3d(-jump, 0, 0)).matrix());
+      transform_points(corridor, gtsam::Pose3(gtsam::Rot3(), Vector3d(-jump * axis)).matrix());
   scan.stamp = f.stamp = 1'200'000'000LL;
   const FrontendResult r = fe.process(f);
   EXPECT_TRUE(r.valid);
@@ -487,6 +488,19 @@ TEST(LidarFrontend, ADegenerateRegistrationMovesNoFurtherThanAPhysicalAccelerati
   // A step a sensor can make (0.1 m from standing, 20 m/s^2) is taken as registered.
   const Vector3d step = after_a_jump(0.1, 30.0, &state);
   EXPECT_NEAR(step.x(), 0.1, 0.03);
+}
+
+// ADR-0182: the bound holds across the weak direction too. A drone 20 m up, its registration
+// degraded all flight, took +8 m/s upwards in one scan (a wrong minimum, well observed by the
+// registration's own measure), and the velocity model carried it 30 m up and upside down.
+TEST(LidarFrontend, ADegenerateRegistrationJumpsInNoDirectionFurtherThanAnAccelerationAllows) {
+  TrackingState state;
+  const Vector3d free = after_a_jump(0.8, 0.0, &state, Vector3d::UnitZ());
+  ASSERT_EQ(state, TrackingState::Degraded);
+  ASSERT_NEAR(free.z(), 0.8, 0.05) << "the floor and ceiling show the jump";
+  const Vector3d bounded = after_a_jump(0.8, 30.0, &state, Vector3d::UnitZ());
+  EXPECT_NEAR(bounded.z(), 0.3, 0.02);
+  EXPECT_NEAR(bounded.head<2>().norm(), 0.0, 0.05);
 }
 
 // ---------------- A planar scanner (lidar.type: 2d, ADR-0066) ----------------
@@ -907,6 +921,37 @@ TEST(LidarFrontend, TheWheelsPredictATurnTheConstantVelocityModelMisses) {
   EXPECT_NEAR(with.T_odom_base.rotation().yaw() * 180 / M_PI, 100.0, 1.0)
       << "the wheels predict, the registration measures (they read 95)";
   EXPECT_GT(std::abs(without * 180 / M_PI - 100.0), 20.0) << "the case needs the prior";
+}
+
+namespace {
+
+/// The yaw (deg) the frontend gives the last of scans of the room taken at `t_s` (s) by a sensor
+/// turning in place at `rate` deg/s.
+double yaw_after_turning_scans(const std::vector<double>& t_s, double rate) {
+  LidarFrontend fe{LidarFrontendConfig()};
+  const auto w = room();
+  LidarScan scan;
+  SensorFrame f;
+  f.lidar = &scan;
+  FrontendResult r;
+  for (size_t i = 0; i < t_s.size(); ++i) {
+    scan.points = transform_points(w, yaw_deg(rate * t_s[i]).inverse().matrix());
+    scan.stamp = f.stamp = 1'000'000'000LL + static_cast<Timestamp>(t_s[i] * 1e9);
+    r = fe.process(f);
+    EXPECT_TRUE(r.valid) << i;
+  }
+  return r.T_odom_base.rotation().yaw() * 180 / M_PI;
+}
+
+}  // namespace
+
+// ADR-0182: a turn at 60 deg/s, scanned at 10 Hz, then 0.8 s of scans lost (a merge of two
+// LiDARs dropped that much, a tenth of the time): the constant velocity is a delta per second, and
+// predicts the 48 deg turned in the gap, not the 6 of one scan (the registration then fell in a
+// wrong minimum, 80 deg off over three turns).
+TEST(LidarFrontend, AfterScansLostInATurnTheConstantVelocityPredictsTheWholeGap) {
+  const double yaw = yaw_after_turning_scans({0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 1.3}, 60.0);
+  EXPECT_NEAR(yaw, 78.0, 1.0);
 }
 
 // A scan the registration cannot place (too few points: the scanner facing a wall a hand away, or
