@@ -4626,3 +4626,31 @@ KITTI odometry 00 and 05 (LiDAR only, 88 and 42 loops evaluated, ATE 0.75 and 0.
 
 **Tests.** `LidarDegeneracy.AFalseLoopTurnedByHalfATurnInADegradedCorridorIsRefused` (checked and added: both
 accepted before).
+
+## ADR-0177 · A lost session whose place verifies at two places of one floor is not placed
+
+The re-audit's C3 drove two rooms built alike on one floor, 22 m apart, LiDAR and IMU: from room B back to room A,
+then a blackout of 20 s in room A. Kept on its floor (the IMU saw no change of level), the session could have gone
+22 m and more (`pending_reach`, ADR-0105), and its first keyframe verified both at room A's keyframes and at room
+B's. Each floor took the first candidate that verified, here room B's: the session was placed 22 m off (rms 22.0 m
+over its 53 keyframes) and 7 of the run's 21 loops after it joined it to room B. A place that fits twice on one
+floor does not say where the session is any more than one that fits on two floors (ADR-0105).
+
+**Decision.** `resolve_pending` verifies every admissible candidate, not each floor's first. Two that put the
+session farther apart than a rival solution of a loop (`tuning.loop_rival`: 1 m or 15 deg) tear their floor; a
+session whose place tore a floor is not placed: a warning says how far apart and where ("relocalization ambiguous:
+the place verifies at two places 21.7 m / 0 deg apart on floor 0 ..."), `SlamSystem::ambiguous_relocalizations`
+counts it, and it is given up as when nothing
+verifies (kept on its floor with the height sensors, linked to its last keyframe, or a floor of its own). As at two
+floors, a later keyframe that verifies at one of the places only says the other's candidate was not found that
+time, so the session is not left pending for it.
+
+**Consequences.** The re-audit's rooms (16 rings, IMU, 20 s blind): no false loop (7 of 21 before), the session's
+keyframes 9.9 m rms off instead of 22.0 m, the map before the blackout unchanged (0.06 m). The session is kept where
+it was lost: its keyframes are off by what the body moved blind, and its loops back to room A are refused by the
+gate against the bridge; that is what a relocalization that fails does, and it is said. The other blackouts (8 s
+with and without the IMU, 10 s without) do not reach room B and are unchanged. Every candidate verified costs a
+registration more per keyframe of a pending session, while it is pending.
+
+**Tests.** `LoopAmbiguity.ASessionLostInOneOfTwoRoomsBuiltAlikeIsPlacedInNeither` (checked and added: placed in room
+B before).

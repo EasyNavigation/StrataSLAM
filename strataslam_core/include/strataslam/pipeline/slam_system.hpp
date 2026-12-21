@@ -174,8 +174,8 @@ class SlamSystem {
   size_t ambiguous_loops_refused() const;
   /// LiDAR keyframes not added because a keyframe of the map already stood there (ADR-0135).
   size_t revisit_keyframes_skipped() const;
-  /// Lost sessions whose place verified on two floors or more: each left unplaced, a floor of its
-  /// own (ADR-0105, ADR-0106).
+  /// Lost sessions whose place verified on two floors or more (each left unplaced, a floor of its
+  /// own; ADR-0105, ADR-0106) or at two places of one floor (left unplaced, ADR-0177).
   size_t ambiguous_relocalizations() const;
   /// Lost sessions whose floor change could go unseen (no height sensor sending all along, blind
   /// for as long as one takes) and whose place verified only on the floor they left: each left

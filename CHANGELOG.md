@@ -12,6 +12,10 @@
 
 ### Fixed
 
+- A lost session whose place verifies at two places of its floor (two rooms built alike) is not placed by either:
+  every candidate is verified, not the first on each floor, and the session is left unplaced, said, as when its place
+  verifies on two floors; it was placed in the twin room 22 m away, and loops joined it there (re-audit C3,
+  ADR-0177).
 - A loop closure that turns the graph by more than 90 deg (`BackendConfig::loop_max_turn_deg`) is refused before the
   Mahalanobis gate, linear in the error, judges it: in a corridor with pilasters, with the heading of its `Degraded`
   keyframes known to 40 deg after 110 m, a loop turned by 180 deg and 108 m off passed it (re-audit C2, ADR-0176).

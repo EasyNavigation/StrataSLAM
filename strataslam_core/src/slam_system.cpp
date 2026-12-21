@@ -2390,9 +2390,33 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // 2 placed on floor 0, 18 loops across floors). One floor places the session; two or more
     // leave it pending, and without a place of one floor it gets a floor of its own.
     std::map<FloorId, std::pair<KeyframeId, gtsam::Pose3>> found;
+    // Every candidate is verified, not each floor's first: two places of one floor that both fit
+    // (two rooms built alike) do not tell where the session is any more than two floors do (re-
+    // audit C3: placed in the twin room 22 m away, the first that verified, and 7-14 false loops
+    // followed). Floors where the verified places put the session apart (farther than a rival
+    // solution of a loop, `loop_rival`) are torn: the session is not placed on them.
+    std::set<FloorId> torn;
+    std::string torn_at;  // where, for the warning
     const auto admissible = [&](KeyframeId cand) {
       const FloorId f = backend.floor_of(cand);
-      return f >= 0 && (!same_floor || f == pending.from_floor) && !found.count(f);
+      return f >= 0 && (!same_floor || f == pending.from_floor) && !torn.count(f);
+    };
+    const auto verified = [&](KeyframeId cand, const gtsam::Pose3& rel) {
+      const FloorId f = backend.floor_of(cand);
+      const auto [it, first] = found.emplace(f, std::make_pair(cand, rel));
+      if (first) return;
+      const gtsam::Pose3 d = (backend.pose_odom(it->second.first) * it->second.second)
+                                 .between(backend.pose_odom(cand) * rel);
+      if (d.translation().norm() > tuning.loop_rival.min_offset ||
+          gtsam::Rot3::Logmap(d.rotation()).norm() * 180.0 / M_PI >
+              tuning.loop_rival.min_turn_deg) {
+        if (torn.insert(f).second)
+          torn_at += strprintf("%s%.1f m / %.0f deg apart on floor %d (kf %lu and kf %lu)",
+                               torn_at.empty() ? "" : ", ", d.translation().norm(),
+                               gtsam::Rot3::Logmap(d.rotation()).norm() * 180.0 / M_PI, f,
+                               static_cast<unsigned long>(it->second.first),
+                               static_cast<unsigned long>(cand));
+      }
     };
     // Kept on its floor, the session is also near where it was lost: no farther than the body
     // could go blind. Its keyframe before the loss, which the place recognition never offers (the
@@ -2422,7 +2446,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
           backend.pose_odom(before).between(backend.keyframe(cur.id).T_odom_base);
       const auto reaches = [&](const gtsam::Pose3& rel) { return reachable(before, rel); };
       if (const auto rel = verify_lidar(cur, before, 0.0, nullptr, &guess, reaches))
-        found.emplace(backend.floor_of(before), std::make_pair(before, *rel));
+        verified(before, *rel);
     }
     if (lidar_reloc) {
       const ScanContext sc = make_scan_context(cur.cloud, tuning.scan_context);
@@ -2431,7 +2455,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
           if (admissible(c.id)) {
             const auto reaches = [&](const gtsam::Pose3& rel) { return reachable(c.id, rel); };
             if (const auto rel = verify_lidar(cur, c.id, c.match.yaw, nullptr, nullptr, reaches))
-              found.emplace(backend.floor_of(c.id), std::make_pair(c.id, *rel));
+              verified(c.id, *rel);
           }
     }
     if (camera_reloc) {
@@ -2444,8 +2468,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
           auto rel = verify_visual(*vis, c.id);
           if (rel && modes.verify_loop_with_lidar && lidar_kf)
             rel = verify_lidar(cur, c.id, 0.0, nullptr, &*rel);
-          if (rel && reachable(c.id, *rel))
-            found.emplace(backend.floor_of(c.id), std::make_pair(c.id, *rel));
+          if (rel && reachable(c.id, *rel)) verified(c.id, *rel);
         }
       }
     }
@@ -2464,6 +2487,15 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                          "a floor change could go unseen (blind %.1f s, no height sensor sending "
                          "all along): its floor is unknown, a floor of its own",
                          pending.from_floor, pending.blind_s));
+      give_up_pending();
+      return;
+    }
+    if (!torn.empty()) {
+      // At two places of one floor: as at two floors, a later keyframe that verifies at one of
+      // them only says the other's candidate was not found that time.
+      ++ambiguous_relocalizations;
+      log->log(LogLevel::Warn, "relocalization ambiguous: the place verifies at two places " +
+                                   torn_at + " (rooms built alike?): the session is not placed");
       give_up_pending();
       return;
     }
