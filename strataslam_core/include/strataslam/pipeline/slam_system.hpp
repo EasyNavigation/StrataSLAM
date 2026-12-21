@@ -110,6 +110,7 @@ struct KeyframeInfo {
 struct InputRejections {
   size_t imu_invalid = 0;    ///< not finite, or beyond any IMU's range
   size_t imu_stamp = 0;      ///< stamp not after the previous sample's
+  size_t imu_frozen = 0;     ///< the same sample repeated exactly: a frozen driver (ADR-0186)
   size_t baro_invalid = 0;   ///< pressure not finite or outside 30-120 kPa (rover and base)
   size_t baro_stamp = 0;     ///< stamp not after the previous sample's
   size_t baro_jump = 0;      ///< held: a height jump faster than any vertical motion (ADR-0155)
@@ -123,9 +124,9 @@ struct InputRejections {
   size_t frontend_pose = 0;  ///< a frontend pose that was not finite, taken as a tracking loss
   size_t keyframes = 0;      ///< keyframes the graph refused (its update undone)
   size_t total() const {
-    return imu_invalid + imu_stamp + baro_invalid + baro_stamp + baro_jump + odom_invalid +
-           odom_stamp + odom_jump + rgbd_invalid + rgbd_stamp + lidar_stamp + lidar_points +
-           frontend_pose + keyframes;
+    return imu_invalid + imu_stamp + imu_frozen + baro_invalid + baro_stamp + baro_jump +
+           odom_invalid + odom_stamp + odom_jump + rgbd_invalid + rgbd_stamp + lidar_stamp +
+           lidar_points + frontend_pose + keyframes;
   }
 };
 

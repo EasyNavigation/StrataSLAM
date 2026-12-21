@@ -17,6 +17,10 @@
 
 ### Fixed
 
+- A frozen IMU driver, repeating its last sample with new stamps, is taken as a missing IMU: ten exact repeats from a
+  source that showed noise in its first samples are dropped until one changes, with a warning and
+  `InputRejections::imu_frozen`. Before, the frozen rate was integrated as a turn: a floor 6.2 m off its height, or
+  lost (re-audit FUS-21, ADR-0186).
 - An external odometry's jump is held: a pose further from its own track than any motion is dropped if the odometry
   comes back (a spike), and re-anchored if it goes on from there for 0.5 s (a driver restarted), with a warning and
   `InputRejections::odom_jump`. A 10 m reset of a wheel odometry put the pose 9.7 m off in silence (re-audit

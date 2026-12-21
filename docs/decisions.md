@@ -4853,3 +4853,28 @@ recordings with wheel odometry: the gate never held a pose, the same floors and 
 `OdomJumpGate.ASpikeIsDropped`, `OdomJumpGate.AResetIsReanchoredWhereTheTrackWent` (100 m and 90 deg),
 `SlamSystemRobustness.AnOdometryThatJumpsMovesNothing` (10 and 100 m, spike and reset: the pose 9.7 and 99.7 m off
 after a reset before, and nothing counted).
+
+## ADR-0186 · A frozen IMU driver is a missing IMU
+
+The re-audit of v0.9.2 (FUS-21) found that an IMU driver that froze, repeating its last sample with new stamps, went
+unseen: `add_imu` refused only stamps that did not advance and values out of range. The frozen gyroscope rate was
+integrated as a turn and the frozen force taken for gravity. In S06, 10 s frozen on the ramp fused the upper floor
+6.2 m off its height; 10 s frozen during the elevator ride lost the upper floor.
+
+**Decision.** A real IMU's noise makes even two samples equal in all six values in a row rare. A noise-free one (a
+simulator's, a test's, CARLA's by default) repeats whenever the motion does not change. So the source is judged over
+its first 400 samples: three equal in a row there make it noise-free, and nothing is judged frozen. Otherwise ten
+repeats in a row are a frozen driver: the samples from then on are dropped as missing until one changes, the next one
+coming after a gap as from a silent IMU (ADR-0169). They are counted in `InputRejections::imu_frozen`, with a warning
+when a frozen run is found.
+
+**Consequences.** A frozen IMU now does what a silent one does: frozen on the ramp, S06 meets every criterion;
+frozen during the ride, the ride is a transition of unknown type with two floors, as with the IMU silent over the
+same 10 s. The first nine repeats are still taken (45 ms at 200 Hz). A real IMU that freezes within its first 400
+samples, or one quantized so coarsely that it repeats three samples at the start, is not watched. Real data
+(Elevator-VIGS, Summit E1-E4 and RR, GEODE, Odyssey): no IMU judged frozen, the floors, transitions and errors those
+of the commit before.
+
+**Tests.** `SlamSystemRobustness.OnlyANoisyImuThatRepeatsItselfIsFrozen` (the harness's noise-free IMU never;
+a noisy one frozen for 1 s: 191 samples dropped), `Scenario.AFrozenImuIsAMissingOne` (S06 frozen at 60 and 110 s:
+6.17 m off and one floor of two before).
