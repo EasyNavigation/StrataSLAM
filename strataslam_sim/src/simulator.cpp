@@ -156,8 +156,10 @@ strataslam::ImuSample Simulator::imu(size_t i) const {
   if (!cfg_.gyro_bias_extra.isZero()) m.gyro += cfg_.gyro_bias_extra;
   if (cfg_.vibration_accel > 0.0) {
     const double w = 2.0 * M_PI * cfg_.vibration_hz * t;
-    m.accel += cfg_.vibration_accel * Vector3d(std::sin(w), std::sin(w + 2.0 * M_PI / 3.0),
-                                               std::sin(w + 4.0 * M_PI / 3.0));
+    m.accel += cfg_.vibration_accel * (cfg_.vibration_z_only
+                                           ? Vector3d(0, 0, std::sin(w))
+                                           : Vector3d(std::sin(w), std::sin(w + 2.0 * M_PI / 3.0),
+                                                      std::sin(w + 4.0 * M_PI / 3.0)));
   }
   if (cfg_.accel_saturation > 0.0)
     m.accel = m.accel.cwiseMax(-cfg_.accel_saturation).cwiseMin(cfg_.accel_saturation);

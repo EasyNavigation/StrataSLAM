@@ -4878,3 +4878,48 @@ of the commit before.
 **Tests.** `SlamSystemRobustness.OnlyANoisyImuThatRepeatsItselfIsFrozen` (the harness's noise-free IMU never;
 a noisy one frozen for 1 s: 191 samples dropped), `Scenario.AFrozenImuIsAMissingOne` (S06 frozen at 60 and 110 s:
 6.17 m off and one floor of two before).
+
+## ADR-0187 · An accelerometer at its full scale is not read
+
+The re-audit of v0.9.2 (FUS-22) ran S06 with a 3 m/s^2 vibration on an accelerometer of a +-11 m/s^2 range: on every
+peak of the vibration its z axis read 11 m/s^2, the force past it cut. The samples were read as they came: their mean
+was not the force, the accelerometer's scale was learned from it (1.047, 1.108 without the samples at the full scale),
+and the rides were measured wrong. At 30 Hz S06 drew three floors for two, one 8.7 m off with the vibration along z
+alone, 19 m off along every axis; at 25 Hz along z, 54 m.
+
+**Decision.** A noisy force does not read its largest value twice; an axis at its full scale reads nothing else. So,
+per axis, the largest value read so far is watched, and when it is read ten times within a second, over 1.1 g (no
+accelerometer's range is under 2 g), it is the axis's full scale from then on. A sample with any axis at it is
+saturated: it is counted in `InputRejections::imu_saturated`, with a warning when a full scale is found, and its force
+is read for nothing:
+
+- not for the mounting (`ImuMount`), and the accelerometer's scale is no longer learned at all
+  (`ImuMount::scale_unmeasurable`): the size of the mean force is wrong with the samples at the full scale or without
+  them;
+- not for the gravity: `GravityTracker::add(..., accel_valid = false)` carries up by the gyroscope through it, as
+  through a turn that holds the accelerometer back;
+- not for the floors: a frame's vertical acceleration, or a bridge step's (ADR-0169), with a saturated sample in it is
+  not given, as when the IMU was silent then.
+
+Its gyroscope is used as before. A source without noise (ADR-0186) repeats any steady force and is not judged.
+
+The vertical acceleration of a frame with samples at the full scale was first taken from the rest: their median, or
+their mean with as many left out at the other end. Neither held: over a tenth of a second a vibration's samples are not
+spread evenly about its centre (25 Hz at 200 Hz, 2.5 periods), and either estimate was 0.3-0.8 m/s^2 off where the mean
+of the same uncut samples was not; S06 rode on it to a floor 14 m off.
+
+**Consequences.** On a vibration that reaches the full scale all the time the IMU measures no ride. S06, with a camera
+and no barometer, is then left with the camera's odometry, whose drift reads as a gentle ramp (B-4): two floors for two
+(one for two at 25 Hz along every axis), the upper one 1.8 m off with the vibration along z and 2.7 m along every axis,
+never a storey or more as before; it does not pass. A rig with a barometer or a LiDAR that sees the floors measures the
+rides with them. Clipping in bursts (impacts) leaves the rest of the IMU's samples in use; a ride across a burst is not
+measured by the IMU, as across a gap. A real IMU's noise keeps its largest value from repeating; one quantized so
+coarsely, with so little noise, that it reads the same largest force over 1.1 g ten times a second is taken as saturated.
+Real data (Elevator-VIGS, Summit E1-E4 and RR, GEODE, Odyssey): no IMU judged saturated, the floors, transitions and
+errors those of the commit before.
+
+**Tests.** `GravityTracker.ASaturatedForceIsNotReadAndTheGyroscopeCarriesUp` (every other sample 3 m/s^2 off while
+pitching: 0.3 deg against over 1 deg read), `SlamSystemRobustness.OnlyAnAccelerometerAtItsFullScaleIsSaturated`
+(clipped under a vibration: its z samples at 11 m/s^2 counted; quantized peaks under the range and an IMU at rest:
+none), `Scenario.AnAccelerometerAtItsFullScaleDrawsNoFloorThatIsNotThere` (S06, 3 m/s^2 at 30 Hz cut at 11 m/s^2,
+along z and along every axis: at most two floors, none a storey off; three floors, 8.7 and 19 m off, before).

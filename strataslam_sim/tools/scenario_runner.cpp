@@ -3,12 +3,13 @@
 // the multi-seed acceptance (ADR-0035) and for bit-exact determinism checks. Usage:
 // strataslam_scenario_runner <Sxx> <seed> [threads] [map_out_dir] [--pixel-sigma px] [--image WxH]
 //     [--baro-fault t0:t1:pa]... [--imu-freeze t0:t1]... [--imu-saturate accel:gyro]
-//     [--imu-vibration amp:hz] [--floor-height m] [--start-at s] [--imu-gap t0:t1]...
+//     [--imu-vibration amp:hz[:z]] [--floor-height m] [--start-at s] [--imu-gap t0:t1]...
 //     [--camera-blackout t0:t1]... [--gyro-bias x:y:z] [--imu-mount-error r:p:y]
 //     [--walk-speed m/s]
 //   --pixel-sigma / --image change the simulated camera (default 0.5 px, 320x240) for noise
 //   studies. The others inject the sensor faults of SimConfig (re-audit G0-4): a pressure offset in
-//   [t0, t1) s (t1 = inf: a step that stays), a frozen IMU, its output clipped, a vibration;
+//   [t0, t1) s (t1 = inf: a step that stays), a frozen IMU, its output clipped, a vibration (":z":
+//   along the IMU's z only);
 //   --floor-height builds the scenario's building with floors this far apart (3 m otherwise);
 //   --start-at feeds the sensors from that second of the trajectory on: a start that moves;
 //   --imu-gap silences the IMU, --camera-blackout the camera, --gyro-bias adds a held bias (rad/s),
@@ -48,6 +49,7 @@ int main(int argc, char** argv) {
   std::vector<strataslam_sim::SimConfig::BaroFault> baro_faults;
   std::vector<std::pair<double, double>> imu_freezes;
   double saturation[2] = {-1, -1}, vibration[2] = {-1, -1};
+  bool vibration_z = false;
   strataslam_sim::ScenarioVariation variation;
   double start_at = 0;
   std::vector<std::pair<double, double>> imu_gaps, camera_blackouts;
@@ -70,7 +72,9 @@ int main(int argc, char** argv) {
     } else if (a == "--imu-saturate" && has_value) {
       bad = bad || std::sscanf(argv[++i], "%lf:%lf", &saturation[0], &saturation[1]) != 2;
     } else if (a == "--imu-vibration" && has_value) {
-      bad = bad || std::sscanf(argv[++i], "%lf:%lf", &vibration[0], &vibration[1]) != 2;
+      char axis = 0;
+      bad = bad || std::sscanf(argv[++i], "%lf:%lf:%c", &vibration[0], &vibration[1], &axis) < 2;
+      vibration_z = axis == 'z';
     } else if (a == "--floor-height" && has_value) {
       bad = bad || std::sscanf(argv[++i], "%lf", &x[0]) != 1 || !(x[0] > 0.0);
       variation.floor_height = x[0];
@@ -100,7 +104,7 @@ int main(int argc, char** argv) {
         stderr,
         "usage: %s <Sxx> <seed> [threads] [map_out_dir] [--pixel-sigma px] [--image WxH]\n"
         "  [--baro-fault t0:t1:pa]... [--imu-freeze t0:t1]... [--imu-saturate accel:gyro]\n"
-        "  [--imu-vibration amp:hz] [--floor-height m] [--start-at s] [--imu-gap t0:t1]...\n"
+        "  [--imu-vibration amp:hz[:z]] [--floor-height m] [--start-at s] [--imu-gap t0:t1]...\n"
         "  [--camera-blackout t0:t1]... [--gyro-bias x:y:z] [--imu-mount-error r:p:y]\n"
         "  [--walk-speed m/s]\n",
         argv[0]);
@@ -129,6 +133,7 @@ int main(int argc, char** argv) {
   if (vibration[0] >= 0) {
     spec.sim.vibration_accel = vibration[0];
     spec.sim.vibration_hz = vibration[1];
+    spec.sim.vibration_z_only = vibration_z;
   }
   const auto r = strataslam_sim::run_scenario(spec);
   std::printf("{\"scenario\":\"%s\",\"seed\":%llu,\"threads\":%d,\"passed\":%s,\"values\":{",

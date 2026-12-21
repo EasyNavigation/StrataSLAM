@@ -584,6 +584,36 @@ TEST(GravityTracker, AShortTurnHoldsTheAccelerometerBack) {
   for (const auto* g : {&exact, &wrong, &held}) EXPECT_LT(lean(*g), 0.1);
 }
 
+// An accelerometer at its full scale reads a force that is not the one felt (ADR-0187): the samples
+// said so are not read, and the gyroscope carries up through them, as through a turn.
+TEST(GravityTracker, ASaturatedForceIsNotReadAndTheGyroscopeCarriesUp) {
+  const double hz = 200.0;
+  GravityTracker plain, held;
+  double pitch = 0;
+  Timestamp t = 1'000'000'000;
+  const auto step = [&](double rate, const Vector3d& wrong, bool valid) {
+    pitch += rate / hz;
+    const Vector3d f =
+        gtsam::Rot3::Pitch(pitch).matrix().transpose() * Vector3d(0, 0, kStandardGravity);
+    plain.add(t, f + wrong, Vector3d(0, rate, 0));
+    held.add(t, f + wrong, Vector3d(0, rate, 0), valid);
+    t += static_cast<Timestamp>(1e9 / hz);
+  };
+  for (int i = 0; i < 2 * hz; ++i) step(0.0, Vector3d::Zero(), true);
+  // Pitching up 0.1 rad over five seconds, every other sample clipped 3 m/s^2 short on x.
+  for (int i = 0; i < 5 * hz; ++i) {
+    const bool clipped = i % 2 == 0;
+    step(0.02, clipped ? Vector3d(-3.0, 0, 0) : Vector3d::Zero(), !clipped);
+  }
+  const auto error_deg = [&](const GravityTracker& g) {
+    const Vector3d expected = gtsam::Rot3::Pitch(pitch).matrix().transpose() * Vector3d::UnitZ();
+    return std::acos(std::clamp(g.up()->dot(expected), -1.0, 1.0)) * 180.0 / M_PI;
+  };
+  ASSERT_TRUE(plain.up() && held.up());
+  EXPECT_GT(error_deg(plain), 1.0) << error_deg(held);
+  EXPECT_LT(error_deg(held), 0.3) << error_deg(plain);
+}
+
 // A car's acceleration and braking as the odometry gives them: its velocity's change over the last
 // second, late by half of it. The specific force the tracker took before the hold started, kept
 // through it, pulled up when the hold ended: a car that stopped leaned 1.8 deg at rest on CARLA's

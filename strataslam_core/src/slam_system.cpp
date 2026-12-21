@@ -1,6 +1,7 @@
 #include "strataslam/pipeline/slam_system.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <deque>
@@ -94,6 +95,12 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::optional<ImuSample> imu_last_raw;
   int imu_repeats = 0, imu_samples_seen = 0;
   bool imu_noise_free = false;
+  // An accelerometer at its full scale (accel_saturated): per axis, the largest value read, the
+  // stamps it was read at over the last second, and the full scale once known.
+  std::array<double, 3> sat_max{0.0, 0.0, 0.0};
+  std::array<std::deque<Timestamp>, 3> sat_hits;
+  std::array<std::optional<double>, 3> sat_clip;
+  std::deque<Timestamp> saturated_stamps;  // samples whose force was not read, the last minutes
   // The frame time (the frontend's clock) at which the IMU and the barometer last sent: their
   // gravity and height are used only while fresh (ADR-0100; before, a sensor that stopped left its
   // last value in use for the rest of the session, audit FUS-07).
@@ -514,6 +521,65 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                          kFrozenRun + 1));
     return true;
   }
+  /// An accelerometer past its range reads its full scale, the same value sample after sample, and
+  /// every peak of a vibration is cut there: the force's mean, its size and a ride's push came out
+  /// wrong (S06 with a 3 m/s^2 vibration and a +-11 m/s^2 range: an elevator ride measured -18.8 m,
+  /// three floors for two, re-audit FUS-22). A noisy force does not read its largest value twice,
+  /// a full scale reads nothing else: an axis's largest value read ten times within a second, over
+  /// 1.1 g (no IMU's range is below 2 g), is its full scale; a sample with any axis at it is
+  /// saturated: its gyroscope is used, its force not (ADR-0187). A source without noise (ADR-0186)
+  /// repeats any force: it is not judged.
+  bool accel_saturated(const ImuSample& m) {
+    constexpr Timestamp kWindow = 1'000'000'000;
+    constexpr size_t kHits = 10;
+    bool saturated = false;
+    for (int i = 0; i < 3; ++i) {
+      const double v = std::abs(m.accel[i]);
+      if (const auto& clip = sat_clip[i]) {
+        saturated = saturated || v >= *clip;
+        continue;
+      }
+      if (imu_noise_free) continue;
+      if (v > sat_max[i]) {
+        sat_max[i] = v;
+        sat_hits[i].clear();
+      }
+      if (v != sat_max[i]) continue;
+      sat_hits[i].push_back(m.stamp);
+      while (m.stamp - sat_hits[i].front() > kWindow) sat_hits[i].pop_front();
+      if (sat_hits[i].size() >= kHits && v >= 1.1 * kStandardGravity) {
+        sat_clip[i] = v;
+        saturated = true;
+        if (imu_mount) imu_mount->scale_unmeasurable();
+        if (log)
+          log->log(LogLevel::Warn,
+                   strprintf("IMU: its accelerometer reads %.2f m/s^2 on its %c axis %zu times "
+                             "within a second, never more: its full scale. Samples at it "
+                             "are not read for the gravity, the accelerometer's scale nor the "
+                             "rides (a ride through them is not measured by the IMU); a larger "
+                             "range in the driver, or damping the IMU, avoids it (ADR-0187)",
+                             v, "xyz"[i], kHits));
+      }
+    }
+    return saturated;
+  }
+  /// How many samples had a force at full scale from `from` to `to`, both included.
+  size_t saturated_between(Timestamp from, Timestamp to) const {
+    return static_cast<size_t>(
+        std::upper_bound(saturated_stamps.begin(), saturated_stamps.end(), to) -
+        std::lower_bound(saturated_stamps.begin(), saturated_stamps.end(), from));
+  }
+  /// The vertical acceleration of samples, `values` them one by one and `sum` theirs added up:
+  /// their mean; none with any at the full scale, whose cut peaks pull it (a vibration's, 0.25
+  /// m/s^2 for one of 3 m/s^2 cut at 11 m/s^2, re-audit FUS-22), as if the IMU had been silent.
+  /// Their median, or as many left out at either end, were no better: over a tenth of a second a
+  /// vibration's samples are not even about its centre, and either was off by 0.3-0.8 m/s^2 where
+  /// the mean of the uncut ones was not (ADR-0187).
+  static std::optional<double> vertical_of(const std::vector<double>& values, double sum,
+                                           size_t saturated) {
+    if (values.empty() || saturated > 0) return std::nullopt;
+    return sum / static_cast<double>(values.size());
+  }
   static bool advances(std::optional<Timestamp>& prev, Timestamp stamp) {
     const bool ok = !prev || stamp > *prev;
     prev = stamp;
@@ -554,7 +620,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// One IMU sample into the pipeline, corrected by what is known of the mounting.
   /// `track_gravity` false: a sample the gravity tracker has already had (replayed after a mounting
   /// was learned).
-  void use_imu(const ImuSample& raw, bool track_gravity = true) {
+  void use_imu(const ImuSample& raw, bool track_gravity = true, bool accel_valid = true) {
     ImuSample m = raw;
     m.accel *= imu_sign * imu_scale;
     imu_buf.push_back(m);
@@ -567,7 +633,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         imu_since_update.pop_front();
     }
     const Eigen::Matrix3d R = ext.T_base_imu.rotation().matrix();
-    if (track_gravity) gravity.add(m.stamp, R * m.accel, R * m.gyro);
+    if (track_gravity) gravity.add(m.stamp, R * m.accel, R * m.gyro, accel_valid);
     // A start that moved: said once its gravity, held back until its integral had learned the
     // bias the turns show, bounds the attitude (ADR-0173).
     const bool waiting = gravity.waiting_for_turns_bias();
@@ -1262,20 +1328,25 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     for (Timestamp t = prev.stamp + kBridgeStep; t + kBridgeStep / 2 < next.stamp;
          t += kBridgeStep) {
       double sum = 0;
-      size_t n = 0;
+      std::vector<double> values;
+      const Timestamp first = imu_since_update.empty() ? t : imu_since_update.front().stamp;
+      Timestamp last = first;
       while (!imu_since_update.empty() && imu_since_update.front().stamp <= t) {
-        sum += (R_bi * imu_since_update.front().accel).dot(*up) - kStandardGravity;
-        ++n;
+        values.push_back((R_bi * imu_since_update.front().accel).dot(*up) - kStandardGravity);
+        sum += values.back();
+        last = imu_since_update.front().stamp;
         imu_since_update.pop_front();
       }
-      if (n == 0) continue;  // the IMU lost there too: nothing to step with
+      // None: the IMU lost there too, or at its full scale: nothing to step with.
+      const auto vertical = vertical_of(values, sum, saturated_between(first, last));
+      if (!vertical) continue;
       FloorSample b = prev;
       b.stamp = t;
       b.tracking_ok = prev.tracking_ok && next.tracking_ok;
       b.baro_height = next.baro_height;
       b.ground_z.reset();
       b.bridged = true;
-      b.imu_vertical_accel = sum / static_cast<double>(n);
+      b.imu_vertical_accel = vertical;
       event_stamp = t;
       const FloorEvent ev = mgr.update(b);
       on_floor_event(ev);
@@ -1295,6 +1366,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // unmeasured and its two floors were one, in silence (VERIFY-01, ADR-0157).
     const auto trusted = gravity.up();
     const auto up = trusted ? trusted : gravity.up_provisional();
+    // A force at full scale among them: their mean is not the vertical acceleration (ADR-0187).
     if (imu_since_update.empty() || !up) {
       imu_since_update.clear();
       return std::nullopt;
@@ -1312,7 +1384,15 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       vertical.push_back((R_bi * m.accel).dot(*up) - kStandardGravity);
     double sum = 0;
     for (double a : vertical) sum += a;
-    const double az = sum / static_cast<double>(vertical.size());
+    // At the full scale, their median or none (ADR-0187).
+    const size_t saturated =
+        saturated_between(imu_since_update.front().stamp, imu_since_update.back().stamp);
+    const auto robust = vertical_of(vertical, sum, saturated);
+    if (!robust) {
+      imu_since_update.clear();
+      return std::nullopt;
+    }
+    const double az = *robust;
     if (trusted && vertical.size() > 1)  // a provisional vertical takes in horizontal motion
       watch_vertical_noise(vertical,
                            (imu_since_update.back().stamp - imu_since_update.front().stamp) * 1e-9 /
@@ -3398,11 +3478,18 @@ void SlamSystem::add_imu(const ImuSample& given) {
   s.imu_since_frame = true;
   ImuSample m = raw;
   if (s.accel_bias) m.accel -= *s.accel_bias;
-  s.imu_mount->add_imu(m);
+  const bool saturated = s.accel_saturated(raw);
+  if (saturated) {
+    ++s.rejected.imu_saturated;
+    s.saturated_stamps.push_back(raw.stamp);
+    constexpr Timestamp kKeep = 600'000'000'000;
+    while (raw.stamp - s.saturated_stamps.front() > kKeep) s.saturated_stamps.pop_front();
+  }
+  if (!saturated) s.imu_mount->add_imu(m);  // the mounting and the scale from its force
   if (!s.imu_checked)
     s.check_imu_against_tf();
   else if (s.imu_trusted)
-    s.use_imu(m);
+    s.use_imu(m, true, !saturated);
 }
 
 void SlamSystem::add_baro(const BaroSample& given) {

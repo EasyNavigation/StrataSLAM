@@ -65,6 +65,8 @@ struct SimConfig {
   /// A vibration on the accelerometer: a sinusoid of this amplitude (m/s^2) and frequency (Hz) on
   /// each axis, the axes a third of a period apart; 0 = none (a motor, a rough floor).
   double vibration_accel = 0.0, vibration_hz = 0.0;
+  /// The vibration along the IMU's z axis only (a motor's, a cabin's), not along all three.
+  bool vibration_z_only = false;
 
   // Barometer.
   double baro_sigma_pa = 1.0;
