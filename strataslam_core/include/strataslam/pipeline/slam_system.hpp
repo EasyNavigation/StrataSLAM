@@ -115,6 +115,7 @@ struct InputRejections {
   size_t baro_jump = 0;      ///< held: a height jump faster than any vertical motion (ADR-0155)
   size_t odom_invalid = 0;   ///< pose not finite
   size_t odom_stamp = 0;     ///< stamp not after the last one kept
+  size_t odom_jump = 0;      ///< held: a pose further than any motion from the track (ADR-0185)
   size_t rgbd_invalid = 0;   ///< image sizes that do not match, intrinsics or keypoints not finite
   size_t rgbd_stamp = 0;     ///< stamp not after the previous frame's
   size_t lidar_stamp = 0;    ///< stamp not after the previous scan's
@@ -123,8 +124,8 @@ struct InputRejections {
   size_t keyframes = 0;      ///< keyframes the graph refused (its update undone)
   size_t total() const {
     return imu_invalid + imu_stamp + baro_invalid + baro_stamp + baro_jump + odom_invalid +
-           odom_stamp + rgbd_invalid + rgbd_stamp + lidar_stamp + lidar_points + frontend_pose +
-           keyframes;
+           odom_stamp + odom_jump + rgbd_invalid + rgbd_stamp + lidar_stamp + lidar_points +
+           frontend_pose + keyframes;
   }
 };
 

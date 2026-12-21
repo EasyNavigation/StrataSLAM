@@ -8,6 +8,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -17,6 +18,7 @@
 #include "strataslam/pipeline/slam_system.hpp"
 #include "strataslam/sensors/barometer.hpp"
 #include "strataslam/sensors/input_checks.hpp"
+#include "strataslam/sensors/odom_gate.hpp"
 
 using namespace strataslam;
 using Eigen::Vector3d;
@@ -254,10 +256,24 @@ struct Drive {
       s->add_imu(m);
     }
   }
+  /// A wheel odometry at 50 Hz along with the drive (`odom`), its poses moved by `odom_off` from
+  /// `odom_off_from` on, until `odom_off_until` (stamps).
+  bool odom = false;
+  gtsam::Pose3 odom_off;
+  Timestamp odom_off_from = std::numeric_limits<Timestamp>::max();
+  Timestamp odom_off_until = std::numeric_limits<Timestamp>::max();
+  void odom_until(Timestamp until, double x_at_until) {
+    for (int k = 4; k >= 0; --k) {
+      const Timestamp stamp = until - k * 20'000'000LL;
+      const gtsam::Pose3 p(gtsam::Rot3(), gtsam::Point3(x_at_until - 0.5 * k * 0.02 - 2.0, 0, 0));
+      s->add_odom({stamp, stamp >= odom_off_from && stamp < odom_off_until ? odom_off * p : p});
+    }
+  }
   void scans(int n) {
     for (int i = 0; i < n; ++i) {
       t += kScanDt;
       imu_until(t);
+      if (odom) odom_until(t, x + 0.5 * kScanDt * 1e-9);
       if (baro) s->add_baro({t, 101325.0 * baro_unit});
       x += 0.5 * kScanDt * 1e-9;
       LidarScan sc;
@@ -301,6 +317,37 @@ const Drive& clean_drive() {
 }
 
 }  // namespace
+
+/// The drive with a wheel odometry as the LiDAR's prior.
+Drive with_odometry() {
+  Drive d([](Config& c) {
+    c.sensors.external_odometry.enabled = true;
+    c.sensors.external_odometry.topic = "/odom";
+    c.sensors.external_odometry.prior = OdometryPrior::True;
+  });
+  d.odom = true;
+  return d;
+}
+
+// A wheel odometry that jumps 10 or 100 m, once (a spike) or for good (its driver restarted): the
+// LiDAR took the jump as its prior and the pose moved by 0.055 times it, nothing said (re-audit
+// CIERRE-03). Now the spike is dropped, the reset re-anchored, and both counted.
+TEST(SlamSystemRobustness, AnOdometryThatJumpsMovesNothing) {
+  Drive clean = with_odometry();
+  clean.scans(45);
+  for (const double jump : {10.0, 100.0})
+    for (const bool reset : {false, true}) {
+      Drive d = with_odometry();
+      d.odom_off = gtsam::Pose3(gtsam::Rot3::Yaw(reset ? 0.5 : 0.0), gtsam::Point3(jump, 0, 0));
+      d.odom_off_from = kT0 + 20 * kScanDt + 1;
+      d.odom_off_until =
+          reset ? std::numeric_limits<Timestamp>::max() : d.odom_off_from + 20'000'000;
+      d.scans(45);
+      EXPECT_GT(d.s->input_rejections().odom_jump, 0u) << jump << (reset ? " reset" : " spike");
+      EXPECT_NEAR(d.s->current_pose_odom()->x(), clean.s->current_pose_odom()->x(), 0.02)
+          << jump << (reset ? " reset" : " spike");
+    }
+}
 
 // One NaN IMU sample: before, the mounting was learned from it and the pose stayed NaN for good
 // (keyframes stopped at 4 of 8), with the floor state still "on_floor".
@@ -719,4 +766,106 @@ TEST(FloorGraphRobustness, ANanKeyframeOrStepIsAnError) {
   EXPECT_TRUE(c.g.add_gravity(2, Vector3d(0, 0, 2), 0.01).ok());
   EXPECT_TRUE(c.g.optimize_batch().ok());
   EXPECT_EQ(c.nonfinite(), 0u);
+}
+
+namespace {
+
+/// A wheel odometry at 50 Hz: straight along x at `speed`, turning at `rate` (rad/s), each pose
+/// moved by `off` (the odometry's own frame) from `jump_at` s on, until `back_at` s.
+std::vector<OdomMeasurement> odometry(double seconds, double speed, double rate,
+                                      const gtsam::Pose3& off = gtsam::Pose3(),
+                                      double jump_at = 1e9, double back_at = 1e9) {
+  std::vector<OdomMeasurement> out;
+  double x = 0, y = 0, yaw = 0;
+  for (int i = 0; i * 0.02 <= seconds; ++i) {
+    const double t = i * 0.02;
+    const gtsam::Pose3 p(gtsam::Rot3::Yaw(yaw), gtsam::Point3(x, y, 0));
+    out.push_back({kT0 + static_cast<Timestamp>(i) * 20'000'000LL,
+                   t >= jump_at && t < back_at ? off * p : p});
+    x += speed * std::cos(yaw) * 0.02;
+    y += speed * std::sin(yaw) * 0.02;
+    yaw += rate * 0.02;
+  }
+  return out;
+}
+
+/// What the gate keeps of `in`: the poses and how many were held.
+std::vector<OdomMeasurement> through_gate(const std::vector<OdomMeasurement>& in,
+                                          size_t* held = nullptr,
+                                          OdomJumpGate* gate_out = nullptr) {
+  OdomJumpGate local;
+  OdomJumpGate& g = gate_out ? *gate_out : local;
+  std::vector<OdomMeasurement> out;
+  for (const auto& m : in) {
+    for (const auto& k : g.update(m)) out.push_back(k);
+    if (held && g.last_outcome() == OdomJumpGate::Outcome::Held) ++*held;
+  }
+  return out;
+}
+
+}  // namespace
+
+// A car at 15 m/s braking at two g, a robot turning on the spot at 2 rad/s, and an odometry with
+// 1 cm of noise: none of it is a jump.
+TEST(OdomJumpGate, NoRealMotionIsAJump) {
+  for (const auto& in : {odometry(5, 15.0, 0.0), odometry(5, 0.0, 2.0), odometry(5, 1.0, 0.3)}) {
+    size_t held = 0;
+    const auto out = through_gate(in, &held);
+    EXPECT_EQ(held, 0u);
+    ASSERT_EQ(out.size(), in.size());
+    for (size_t i = 0; i < in.size(); ++i)
+      EXPECT_LT((out[i].pose.translation() - in[i].pose.translation()).norm(), 1e-9);
+  }
+  auto braking = odometry(3, 15.0, 0.0);
+  for (size_t i = 50; i < braking.size(); ++i) {
+    const double t = (i - 50) * 0.02;  // 2 s at -7.5 m/s^2 from 15 m/s
+    braking[i].pose =
+        gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(15.0 + 15.0 * t - 3.75 * t * t, 0, 0));
+  }
+  size_t held = 0;
+  EXPECT_EQ(through_gate(braking, &held).size(), braking.size());
+  EXPECT_EQ(held, 0u);
+  std::mt19937 rng(3);
+  std::normal_distribution<double> n(0.0, 0.01);
+  auto noisy = odometry(5, 1.0, 0.0);
+  for (auto& m : noisy)
+    m.pose = gtsam::Pose3(m.pose.rotation(), m.pose.translation() + Vector3d(n(rng), n(rng), 0));
+  held = 0;
+  through_gate(noisy, &held);
+  EXPECT_EQ(held, 0u);
+}
+
+// One pose 10 m off (CIERRE-03): held, and dropped when the odometry is back on its track.
+TEST(OdomJumpGate, ASpikeIsDropped) {
+  const auto in =
+      odometry(4, 1.0, 0.0, gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(10, 0, 0)), 2.0, 2.019);
+  OdomJumpGate g;
+  size_t held = 0;
+  const auto out = through_gate(in, &held, &g);
+  EXPECT_EQ(held, 1u);
+  EXPECT_EQ(g.spikes_dropped(), 1u);
+  EXPECT_EQ(out.size(), in.size() - 1);
+  for (const auto& m : out) EXPECT_NEAR(m.pose.y(), 0.0, 1e-9);
+  EXPECT_NEAR(out.back().pose.x(), in.back().pose.x(), 1e-9);
+}
+
+// The odometry resets 100 m and 90 deg away and goes on from there (a driver restarted): after
+// half a second it is taken, re-anchored, and the track goes on as if it had not jumped.
+TEST(OdomJumpGate, AResetIsReanchoredWhereTheTrackWent) {
+  const gtsam::Pose3 off(gtsam::Rot3::Yaw(M_PI / 2), gtsam::Point3(100, -40, 0));
+  const auto in = odometry(4, 1.0, 0.2, off, 2.0);
+  const auto truth = odometry(4, 1.0, 0.2);
+  OdomJumpGate g;
+  size_t held = 0;
+  const auto out = through_gate(in, &held, &g);
+  EXPECT_EQ(out.size(), in.size());
+  EXPECT_EQ(held, 25u);  // 0.5 s at 50 Hz, the 26th taken
+  EXPECT_NEAR(g.last_step_deg(), 90.0, 0.5);
+  EXPECT_GT(g.last_step_m(), 90.0);
+  for (size_t i = 0; i < out.size(); ++i) {
+    EXPECT_LT((out[i].pose.translation() - truth[i].pose.translation()).norm(), 0.01) << i;
+    EXPECT_LT(gtsam::Rot3::Logmap(out[i].pose.rotation().between(truth[i].pose.rotation())).norm(),
+              1e-3)
+        << i;
+  }
 }

@@ -44,6 +44,7 @@ add_library(strataslam_core SHARED
   src/colorize.cpp
   src/barometer.cpp
   src/input_checks.cpp
+  src/odom_gate.cpp
   src/imu_mount.cpp
   src/imu_preintegration.cpp
   src/gravity.cpp
