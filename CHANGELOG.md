@@ -14,6 +14,16 @@
 
 ### Fixed
 
+- After a restart of the odometry (a tracking loss, a ride the odometry did not see), `floor_<k> -> odom` is the
+  floor's own until a keyframe of the new session joins it: the old session's correction was applied again to an
+  odometry that already carried it, and a run continuing a loaded map was published 22 m off through an elevator ride.
+  The output jumps (`output_jumps.csv`) now measure across a restart, as the output reads: a ride the odometry did not
+  see shows at its floor change as the ride's height, the published robot holding its height through the cabin
+  (re-audit ROB-08, ADR-0180).
+- A map continued keeps its keyframes that are no place (an elevator cabin's, a climb's) as none: `not_places` in
+  `metadata.yaml`; `load_map` made them places again (re-audit CIERRE-14, ADR-0179).
+- A `start_floor` the place cannot check is said: on floors built alike the place verifies on the floor given and on
+  others, and a wrong one was taken in silence (re-audit ROB-12, ADR-0181).
 - A run on a loaded map whose first session is not relocalized gets a floor that is not placed (`placed: false`, no
   `map -> floor_<k>`): nothing ties it to the map's floors, and it was placed with the run's odometry as the map's
   frame, 20 m off (re-audit B-1, ARQ-01, ADR-0178).

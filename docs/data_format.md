@@ -73,6 +73,9 @@ left it, heading and place unknown, and the root `global_cloud.pcd` leaves it ou
 (ADR-0168, ADR-0170). `height_known: false` (written only then) is a floor whose height above floor 0 nothing
 measured: opened a storey up by a guess after a change nothing measured, or reached from such a floor; its
 `altitude_m` and the height of its `placement` are that guess. Absent, the height was measured (ADR-0174).
+`not_places: [ids]` (written only when there are some) lists the floor's keyframes that are no place: taken in an
+elevator's cabin or mid-climb, never candidates of a loop or a relocalization, and a run continuing the map keeps
+them so (ADR-0179).
 
 ## Binary containers (`visual/*.bin`, `lidar/*.bin`)
 

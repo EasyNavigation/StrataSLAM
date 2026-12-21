@@ -296,6 +296,20 @@ class StderrLogger final : public strataslam::Logger {
     std::cerr << "[" << names[static_cast<int>(level)] << "] " << m << std::endl;
   }
 };
+
+/// Keeps the warnings and errors for the result, and passes everything on.
+class WarningsLogger final : public strataslam::Logger {
+ public:
+  explicit WarningsLogger(std::shared_ptr<strataslam::Logger> next) : next_(std::move(next)) {}
+  void log(strataslam::LogLevel level, const std::string& m) override {
+    if (level >= strataslam::LogLevel::Warn) warnings.push_back(m);
+    next_->log(level, m);
+  }
+  std::vector<std::string> warnings;
+
+ private:
+  std::shared_ptr<strataslam::Logger> next_;
+};
 }  // namespace
 
 namespace {
@@ -557,7 +571,8 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
   std::shared_ptr<strataslam::Logger> logger = std::make_shared<strataslam::NullLogger>();
   if (std::getenv("STRATASLAM_VERBOSE") || strataslam::any_debug_channel())
     logger = std::make_shared<StderrLogger>();
-  strataslam::SlamSystem slam(spec.slam, spec.sim.extrinsics, spec.tuning, logger);
+  const auto warnings = std::make_shared<WarningsLogger>(logger);
+  strataslam::SlamSystem slam(spec.slam, spec.sim.extrinsics, spec.tuning, warnings);
   if (spec.load_map) {
     if (const auto loaded = slam.load_map(*spec.load_map, spec.start_floor); !loaded)
       throw std::runtime_error("load_map: " + loaded.error().message);
@@ -586,7 +601,8 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
         placement.set_fused(online.map_from_floor);
         fused_version = online.version;
       }
-      if (pose) continuity.add(stamp, cur, placement.map_from_odom(cur), *pose);
+      if (pose)
+        continuity.add(stamp, cur, placement.map_from_odom(cur), *pose, slam.odometry_restarts());
     }
     if (st.floor >= 0) output_floor = st.floor;
   };
@@ -636,6 +652,7 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
   r.transitions = slam.transitions();
 
   r.cross_floor_candidates = slam.cross_floor_candidates_seen();
+  r.warnings = std::move(warnings->warnings);
   return r;
 }
 

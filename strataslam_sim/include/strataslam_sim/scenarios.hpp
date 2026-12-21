@@ -67,6 +67,7 @@ struct ScenarioResult {
   strataslam::OutputContinuity::Stats output;
   /// Where the node would publish each floor in `map` (T_map_floor) when the run ends (audit C-13).
   std::map<strataslam::FloorId, gtsam::Pose3> published_placement;
+  std::vector<std::string> warnings;  ///< what the system warned of, in order
   std::vector<std::string> failures;  ///< acceptance criteria that were not met
   bool passed() const { return failures.empty(); }
 };

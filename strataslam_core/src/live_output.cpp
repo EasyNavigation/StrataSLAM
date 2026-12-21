@@ -40,10 +40,14 @@ double OutputContinuity::Jump::size_m() const { return std::hypot(horizontal_m, 
 
 void OutputContinuity::add(Timestamp stamp, int floor,
                            const std::optional<gtsam::Pose3>& map_from_odom,
-                           const gtsam::Pose3& odom_base) {
+                           const gtsam::Pose3& odom_base, size_t odometry_restarts) {
   if (!map_from_odom) return;
   if (last_) {
-    const gtsam::Pose3 before = *last_ * odom_base, after = *map_from_odom * odom_base;
+    // Across a restart of the odometry the previous output's robot: the body moved one frame's
+    // worth since, the published robot no more.
+    const gtsam::Pose3 before =
+        *last_ * (odometry_restarts != last_restarts_ ? last_odom_ : odom_base);
+    const gtsam::Pose3 after = *map_from_odom * odom_base;
     const Eigen::Vector3d d = after.translation() - before.translation();
     Jump j;
     j.stamp = stamp;
@@ -65,6 +69,8 @@ void OutputContinuity::add(Timestamp stamp, int floor,
     if (j.size_m() >= record_m_ || j.yaw_deg >= record_deg_) jumps_.push_back(j);
   }
   last_ = map_from_odom;
+  last_odom_ = odom_base;
+  last_restarts_ = odometry_restarts;
   last_floor_ = floor;
 }
 

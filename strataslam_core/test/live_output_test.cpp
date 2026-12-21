@@ -135,6 +135,26 @@ TEST(OutputContinuity, ACorrectionChangedOnAFloorIsAJumpOfTheRobot) {
   EXPECT_EQ(c.jumps()[0].to_floor, 0);
 }
 
+// Re-audit ROB-08: a restart puts the odometry at the pose the graph corrected, and the correction
+// goes with it. Across one the robot published is compared with the previous output's: the
+// correction kept (applied twice) is a jump, the one that follows the odometry is not (ADR-0180).
+TEST(OutputContinuity, AcrossARestartThePublishedRobotIsCompared) {
+  const Pose3 C = at(20, 10, 0, 90);  // the graph's correction before the restart
+  const Pose3 odom_before = at(5, 0, 0), odom_after = C * at(5.1, 0, 0);
+  {
+    OutputContinuity c;
+    c.add(1, 0, C, odom_before, 0);
+    c.add(2, 0, Pose3(), odom_after, 1);  // the correction now the identity: no jump
+    EXPECT_NEAR(c.stats().max_m, 0.1, 1e-9);
+  }
+  {
+    OutputContinuity c;
+    c.add(1, 0, C, odom_before, 0);
+    c.add(2, 0, C, odom_after, 1);  // kept: applied again
+    EXPECT_GT(c.stats().max_m, 20.0);
+  }
+}
+
 TEST(OutputContinuity, AJumpWhereTheFloorChangedIsKeptApart) {
   OutputContinuity c;
   c.add(1, 0, Pose3(), at(0, 0, 3.0));

@@ -457,6 +457,23 @@ TEST(MapIo, AFloorNotPlacedAndTheBlindPointAreSavedAndOlderMapsHaveNeither) {
 
 // A floor whose height nothing measured (ADR-0174) is saved so; a map written before the field has
 // every floor's height measured.
+// Keyframes that are no place (a cabin's, a climb's) are saved so, and a map without the field has
+// none (re-audit CIERRE-14, ADR-0179).
+TEST(MapIo, KeyframesThatAreNoPlaceAreSavedSo) {
+  TempDir dir;
+  MapData m = make_map(2);
+  m.floors[1].metadata.not_places = {m.floors[1].keyframes.front().id};
+  ASSERT_TRUE(write_map(dir.str(), m).ok());
+  auto r = read_map(dir.str());
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_TRUE(r.value() == m);
+  EXPECT_TRUE(r.value().floors[0].metadata.not_places.empty());
+  EXPECT_EQ(r.value().floors[1].metadata.not_places, m.floors[1].metadata.not_places);
+  std::ifstream in(dir.path() / "floor_000" / "metadata.yaml");
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  EXPECT_EQ(text.find("not_places"), std::string::npos);  // written only when some are
+}
+
 TEST(MapIo, AFloorOfUnknownHeightIsSavedAndOlderMapsHaveNone) {
   TempDir dir;
   MapData m = make_map(2);

@@ -70,9 +70,12 @@ class OutputContinuity {
   explicit OutputContinuity(double record_m = 0.05, double record_deg = 1.0)
       : record_m_(record_m), record_deg_(record_deg) {}
   /// One output on `floor`: `map_from_odom` is T_map_odom (nullopt: the floor is not placed yet,
-  /// nothing is measured), `odom_base` the odometry's pose.
+  /// nothing is measured), `odom_base` the odometry's pose. `odometry_restarts`: how many times
+  /// the odometry was restarted so far (SlamSystem::odometry_restarts). A restart moves `odom`
+  /// itself, at the pose the graph corrected, and the correction with it: across one the robot
+  /// published is compared with the previous output's instead (ADR-0180).
   void add(Timestamp stamp, int floor, const std::optional<gtsam::Pose3>& map_from_odom,
-           const gtsam::Pose3& odom_base);
+           const gtsam::Pose3& odom_base, size_t odometry_restarts = 0);
   Stats stats() const;
   /// The jumps of `record_m` or `record_deg` and more, in time order.
   const std::vector<Jump>& jumps() const { return jumps_; }
@@ -82,6 +85,8 @@ class OutputContinuity {
  private:
   double record_m_, record_deg_;
   std::optional<gtsam::Pose3> last_;  ///< the previous output's T_map_odom
+  gtsam::Pose3 last_odom_;            ///< and its odometry pose
+  size_t last_restarts_ = 0;
   int last_floor_ = 0;
   std::vector<double> same_floor_;  ///< every jump on one floor (m)
   size_t floor_changes_ = 0;
