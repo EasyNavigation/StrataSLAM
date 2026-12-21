@@ -4,6 +4,9 @@
 
 ### Added
 
+- With `sensors.imu.enabled: false` the node still reads `sensors.imu.topic`, only to warn once when the IMU's gravity
+  puts the TF's base z more than 90 deg from up: without the IMU the map's up is the TF's, and a z-down `base_link`
+  (an FRD IMU's frame) drew the map upside down in silence (ADR-0184).
 - `placed` in `/strataslam/floor_state` and `SlamSystem::FloorStatus`: whether the active floor is placed against the
   others (ADR-0168, ADR-0178).
 - A floor whose height above floor 0 nothing measured (opened a storey up by a guess after a loss nothing measured,

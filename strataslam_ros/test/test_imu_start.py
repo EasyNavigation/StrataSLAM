@@ -3,6 +3,9 @@
 Regression test for the 2026-12-08 audit (FUS-04): the pipeline fixes the extrinsics when it starts, and it started
 with the first scan. Scans before the first IMU message, or an IMU whose messages carry no frame_id, left the IMU
 mounted like the base, in silence, for the whole run.
+
+A disabled IMU is still read to say a base whose z points down by its gravity: without the IMU the map's up is the
+TF's, and NTU VIRAL's FRD base drew it upside down in silence.
 """
 
 import os
@@ -61,9 +64,12 @@ def ros_domain(monkeypatch):  # type: ignore[no-untyped-def]
 class Run:
     """The node on a profile with a LiDAR and an IMU, and a probe that feeds it a still robot in a room."""
 
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, imu_enabled: bool = True) -> None:
         profile = tmp_path / "profile.yaml"
-        profile.write_text(PROFILE.format(map_dir=tmp_path / "map"))
+        text = PROFILE.format(map_dir=tmp_path / "map")
+        if not imu_enabled:
+            text = text.replace("    enabled: true\n    topic: /imu", "    enabled: false\n    topic: /imu")
+        profile.write_text(text)
         self.log_path = tmp_path / "node.log"
         exe = Path(get_package_prefix("strataslam_ros")) / "lib" / "strataslam_ros" / "strataslam_node_exe"
         with open(self.log_path, "w") as log:
@@ -92,7 +98,7 @@ class Run:
         s.sec, s.nanosec = int(t), round((t % 1) * 1e9) % 1_000_000_000
         return s
 
-    def send(self, scans: int, imu_frame: str | None) -> None:
+    def send(self, scans: int, imu_frame: str | None, gravity_z: float = 9.80665) -> None:
         """`scans` scans at 10 Hz, each with ten IMU samples of a still body before it unless `imu_frame` is None."""
         for _ in range(scans):
             if imu_frame is not None:
@@ -100,7 +106,7 @@ class Run:
                     m = Imu()
                     m.header.frame_id = imu_frame
                     m.header.stamp = self.stamp(self.t + 0.01 * k)
-                    m.linear_acceleration.z = 9.80665
+                    m.linear_acceleration.z = gravity_z
                     m.orientation_covariance[0] = -1.0
                     self.imu.publish(m)
             self.t += 0.1
@@ -141,3 +147,24 @@ def test_an_imu_without_a_frame_id_is_said(ros_domain, tmp_path: Path) -> None: 
     finally:
         text = run.close()
     assert "the IMU's messages carry no frame_id" in text, text[-3000:]
+
+
+def test_a_disabled_imu_says_a_base_whose_z_points_down(ros_domain, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    # NTU VIRAL: its VN100's FRD frame (z down) as the base; without the IMU the map was drawn upside down in silence.
+    run = Run(tmp_path, imu_enabled=False)
+    try:
+        run.send(30, imu_frame="imu_link", gravity_z=-9.80665)
+        assert run.odom, f"no odometry; log:\n{run.log_path.read_text()[-3000:]}"
+    finally:
+        text = run.close()
+    assert "sensors.imu is disabled, but its messages on /imu put up 180 deg from base_link's z" in text, text[-3000:]
+
+
+def test_a_disabled_imu_says_nothing_of_a_z_up_base(ros_domain, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    run = Run(tmp_path, imu_enabled=False)
+    try:
+        run.send(30, imu_frame="imu_link")
+        assert run.odom, f"no odometry; log:\n{run.log_path.read_text()[-3000:]}"
+    finally:
+        text = run.close()
+    assert "sensors.imu is disabled" not in text, text[-3000:]

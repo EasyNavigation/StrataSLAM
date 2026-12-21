@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 #include <malloc.h>
 
+#include <Eigen/Geometry>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -79,6 +80,20 @@ struct Chain {
 
 // A NaN odometry step (a frontend that diverged) is refused: before, ISAM2 threw at that keyframe
 // and at every one after it, and the floor took no keyframe again.
+TEST(InputChecks, AnImuAtRestSaysWhetherTheBasesZPointsUp) {
+  const Vector3d at_rest(0, 0, kStandardGravity);
+  const Eigen::Matrix3d same = Eigen::Matrix3d::Identity();
+  const Eigen::Matrix3d flipped = Eigen::AngleAxisd(M_PI, Vector3d::UnitX()).toRotationMatrix();
+  EXPECT_NEAR(imu_up_from_base_z_deg(same, at_rest), 0.0, 1e-9);
+  // A z-down base (an FRD IMU's frame taken as the base): gravity reads -z in it.
+  EXPECT_NEAR(imu_up_from_base_z_deg(same, -at_rest), 180.0, 1e-9);
+  // An IMU mounted upside down on a z-up base, its TF saying so.
+  EXPECT_NEAR(imu_up_from_base_z_deg(flipped, -at_rest), 0.0, 1e-9);
+  const Eigen::Matrix3d tilted = Eigen::AngleAxisd(M_PI / 6, Vector3d::UnitY()).toRotationMatrix();
+  EXPECT_NEAR(imu_up_from_base_z_deg(tilted, at_rest), 30.0, 1e-9);
+  EXPECT_EQ(imu_up_from_base_z_deg(same, Vector3d::Zero()), 0.0);
+}
+
 TEST(FloorGraphRobustness, ANanOdometryStepIsRefusedAndTheFloorGoesOn) {
   Chain c;
   c.clean(0, 4);

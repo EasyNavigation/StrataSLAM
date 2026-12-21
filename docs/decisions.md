@@ -4803,3 +4803,22 @@ LiDAR alone's 0.095 m). That is left open. No recorded run of the other data set
 **Tests.** `Multirotor.SpeedingUpAndBrakingNeitherTiltsNorRaisesTheMap` (0.74 m of height for under 0.3 before),
 `GravityPrior.OnlyAHandHeldRigsOwnAccelerationDoesNotHoldItBack` (renamed from
 `OnlyAGroundRobotsOwnAccelerationHoldsItBack`).
+
+## ADR-0184 · A disabled IMU still says a base whose z points down
+
+Without the IMU the map's up is the TF's: the start searches the ground plane below the base's z by the TF
+(`init_gravity`). NTU VIRAL run with its VN100's frame as `base_link`, which is FRD (z down), drew the map upside
+down, with nothing said but "gravity alignment applied". REP 103 wants the base z up; nothing checked it, and the IMU
+that could tell was in the bag, disabled.
+
+**Decision.** With `sensors.imu.enabled: false` and a `sensors.imu.topic` set, the node still reads that topic (live
+or from the bag) only to check the TF once: the mean specific force of its first 100 samples near gravity in size,
+turned into the base by the TF's mounting (none: not checked), is up. Over 90 deg from the base's z it warns that the
+map will be drawn upside down, the base must have z up, or the IMU gives gravity with the opposite sign. Nothing else
+reads those messages. Only a warning: an IMU disabled because it is broken could be wrong about it.
+
+**Consequences.** NTU VIRAL eee_01 without the IMU, with its z-up `base_link`: nothing said, 0.095 m ATE as before.
+
+**Tests.** `InputChecks.AnImuAtRestSaysWhetherTheBasesZPointsUp`,
+`test_imu_start.py::test_a_disabled_imu_says_a_base_whose_z_points_down` (nothing said before),
+`test_imu_start.py::test_a_disabled_imu_says_nothing_of_a_z_up_base`.

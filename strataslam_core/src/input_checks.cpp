@@ -29,6 +29,13 @@ bool valid_rgbd(const RgbdFrame& f) {
   return true;
 }
 
+double imu_up_from_base_z_deg(const Eigen::Matrix3d& R_base_imu,
+                              const Eigen::Vector3d& mean_accel) {
+  const Eigen::Vector3d up = R_base_imu * mean_accel;
+  if (!(up.norm() > 0.0)) return 0.0;
+  return std::acos(std::clamp(up.normalized().z(), -1.0, 1.0)) * 180.0 / M_PI;
+}
+
 size_t drop_nonfinite_points(LidarScan& scan) {
   const bool offsets = scan.time_offsets_s.size() == scan.points.size();
   size_t kept = 0;

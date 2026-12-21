@@ -70,6 +70,7 @@
 #include "strataslam/io/map_io.hpp"
 #include "strataslam/pipeline/live_output.hpp"
 #include "strataslam/pipeline/slam_system.hpp"
+#include "strataslam/sensors/barometer.hpp"
 #include "strataslam/sensors/input_checks.hpp"
 #include "strataslam_msgs/msg/camera_view.hpp"
 #include "strataslam_msgs/msg/feature_frame.hpp"
@@ -1008,6 +1009,10 @@ class StrataslamNode : public rclcpp::Node {
             },
             small);
       });
+    else if (!s.imu.topic.empty())
+      // Read only to check the TF's up against its gravity (check_tf_up).
+      imu_sub_ = create_subscription<sm::Imu>(
+          s.imu.topic, imu_qos, [this](sm::Imu::ConstSharedPtr m) { check_tf_up(*m); }, small);
     if (s.barometer.enabled)
       add(s.barometer.topic, imu_qos, [this, small, t = s.barometer.topic](const rclcpp::QoS& q) {
         baro_sub_ = create_subscription<sm::FluidPressure>(
@@ -1442,6 +1447,12 @@ class StrataslamNode : public rclcpp::Node {
           sm::Imu m;
           ser_imu.deserialize_message(&raw, &m);
           on_imu(m);
+        } else if (!s.imu.enabled && !s.imu.topic.empty() && topic == s.imu.topic) {
+          if (!tf_up_checked_) {
+            sm::Imu m;
+            ser_imu.deserialize_message(&raw, &m);
+            check_tf_up(m);
+          }
         } else if (s.barometer.enabled && topic == s.barometer.topic) {
           sm::FluidPressure m;
           ser_baro.deserialize_message(&raw, &m);
@@ -1543,6 +1554,38 @@ class StrataslamNode : public rclcpp::Node {
       imu_backlog_.push_back(s);
       if (imu_backlog_.size() > 1200) imu_backlog_.pop_front();  // ~6 s at 200 Hz
     }
+  }
+
+  /// A disabled IMU's messages, read to say once whether the TF's base points its z where the IMU's
+  /// gravity says up: without the IMU the map's up is the TF's, and a z-down base_link drew the map
+  /// upside down with nothing said (NTU VIRAL, its VN100's FRD frame as the base). The mean of the
+  /// first samples near gravity in size, a robot at rest or moving gently; not checked without the
+  /// IMU's TF.
+  void check_tf_up(const sm::Imu& m) {
+    if (tf_up_checked_) return;
+    const Eigen::Vector3d a(m.linear_acceleration.x, m.linear_acceleration.y,
+                            m.linear_acceleration.z);
+    if (!a.allFinite() || std::abs(a.norm() - strataslam::kStandardGravity) > 1.0) return;
+    tf_up_sum_ += a;
+    if (++tf_up_n_ < kTfUpSamples) return;
+    tf_up_checked_ = true;
+    const std::string& base = cfg_.robot.base_frame;
+    const std::string& frame = m.header.frame_id;
+    Eigen::Matrix3d R = Eigen::Matrix3d::Identity();
+    if (!frame.empty() && frame != base) {
+      if (!tf_buffer_->canTransform(base, frame, tf2::TimePointZero)) return;
+      R = to_pose(tf_buffer_->lookupTransform(base, frame, tf2::TimePointZero).transform)
+              .rotation()
+              .matrix();
+    }
+    const double deg = strataslam::imu_up_from_base_z_deg(R, tf_up_sum_ / tf_up_n_);
+    if (deg > 90.0)
+      RCLCPP_WARN(get_logger(),
+                  "sensors.imu is disabled, but its messages on %s put up %.0f deg from %s's z by "
+                  "the TF: without the IMU the map's up is the TF's, and the map is drawn upside "
+                  "down. %s must have z up (REP 103); or the IMU gives gravity with the opposite "
+                  "sign",
+                  cfg_.sensors.imu.topic.c_str(), deg, base.c_str(), base.c_str());
   }
 
   /// The fixed base station: kept until the pipeline starts, then given to it with every sample.
@@ -2792,6 +2835,10 @@ class StrataslamNode : public rclcpp::Node {
   std::unique_ptr<strataslam::MapData>
       map_to_load_;  ///< output.load_map, until the pipeline starts
   std::deque<strataslam::ImuSample> imu_backlog_;
+  static constexpr int kTfUpSamples = 100;  // check_tf_up: half a second at 200 Hz
+  Eigen::Vector3d tf_up_sum_ = Eigen::Vector3d::Zero();
+  int tf_up_n_ = 0;
+  bool tf_up_checked_ = false;
   std::deque<strataslam::BaroSample> baro_backlog_;
   std::string camera_frame_, lidar_frame_, imu_frame_;
   std::string camera_frame_pending_, lidar_frame_pending_, imu_frame_pending_;
