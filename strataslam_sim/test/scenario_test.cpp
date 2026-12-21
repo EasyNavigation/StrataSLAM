@@ -1195,6 +1195,34 @@ TEST(Scenario, AnElevatorRideBetweenFramesFarApartIsMeasured) {
   }
 }
 
+// A frozen IMU driver, its last sample repeated with new stamps for 10 s: on the ramp (60 s) a
+// floor was fused 6.2 m off its height; during the elevator ride (110 s) the upper floor was lost
+// (re-audit FUS-21, ADR-0186). Now it is a missing IMU: on the ramp every criterion is met, and the
+// ride, which no IMU measured, ends as it does when the IMU is silent over the same 10 s (two
+// floors, the ride a transition of unknown type, ADR-0169).
+TEST(Scenario, AFrozenImuIsAMissingOne) {
+  for (const double at : {60.0, 110.0}) {
+    auto frozen = strataslam_sim::make_scenario("S06", 42), silent = frozen;
+    frozen.sim.imu_freezes = {{at, at + 10.0}};
+    silent.sim.imu_gaps = {{at, at + 10.0}};
+    const auto f = strataslam_sim::run_scenario(frozen), g = strataslam_sim::run_scenario(silent);
+    EXPECT_EQ(f.map.floors.size(), 2u) << at;
+    ASSERT_EQ(f.transitions.size(), g.transitions.size()) << at;
+    for (size_t k = 0; k < f.transitions.size(); ++k)
+      EXPECT_EQ(f.transitions[k].type, g.transitions[k].type) << at;
+    const auto value = [](const strataslam_sim::ScenarioResult& r, const std::string& key) {
+      for (const auto& [k, v] : r.report.values)
+        if (k == key) return v;
+      return -1.0;
+    };
+    EXPECT_NEAR(value(f, "placement_height_err_m"), value(g, "placement_height_err_m"), 0.05) << at;
+    EXPECT_LT(value(f, "published_placement_height_err_m"), 0.15) << at;
+    if (at < 100.0) {
+      EXPECT_TRUE(f.passed()) << (f.failures.empty() ? "" : f.failures.front());
+    }
+  }
+}
+
 TEST(Scenario, APressureStepOrSpikeOnAFloorDrawsNoFloor) {
   for (const double width : {static_cast<double>(INFINITY), 0.05}) {
     auto spec = strataslam_sim::make_scenario("S05", 42);

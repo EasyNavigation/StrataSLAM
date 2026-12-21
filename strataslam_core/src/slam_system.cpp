@@ -89,6 +89,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // Refused inputs (ADR-0100), and the stamp of the previous sample or frame of each stream.
   InputRejections rejected;
   std::optional<Timestamp> prev_imu, prev_baro, prev_rgbd, prev_lidar;
+  // A frozen IMU driver (imu_frozen): its last raw sample, how many times in a row it repeated,
+  // and whether the source showed itself noise-free in its first samples.
+  std::optional<ImuSample> imu_last_raw;
+  int imu_repeats = 0, imu_samples_seen = 0;
+  bool imu_noise_free = false;
   // The frame time (the frontend's clock) at which the IMU and the barometer last sent: their
   // gravity and height are used only while fresh (ADR-0100; before, a sensor that stopped left its
   // last value in use for the rest of the session, audit FUS-07).
@@ -483,6 +488,32 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
   /// A stream's stamp after its previous one; the previous is the last received, kept or not, so a
   /// single stamp that jumps (a clock glitch) costs one more sample, not the stream.
+  /// A driver that froze repeats its last sample, bit for bit, with new stamps; the gyroscope's
+  /// frozen rate was integrated as a turn and the frozen force taken for gravity: a floor 6.2 m
+  /// off its height, or lost (re-audit FUS-21). A real IMU's noise makes even two equal samples in
+  /// a row rare; a noise-free one (a simulator's, a test's) repeats whenever the motion does not
+  /// change. So the source is judged over its first kLearnSamples: three equal in a row there
+  /// make it noise-free, and nothing is judged frozen; else kFrozenRun equal in a row are a
+  /// frozen driver, and the samples from then on are dropped until one changes.
+  bool imu_frozen(const ImuSample& m) {
+    constexpr int kLearnSamples = 400, kNoiseFreeRun = 2, kFrozenRun = 10;
+    const bool same =
+        imu_last_raw && m.accel == imu_last_raw->accel && m.gyro == imu_last_raw->gyro;
+    imu_repeats = same ? imu_repeats + 1 : 0;
+    imu_last_raw = m;
+    if (imu_samples_seen < kLearnSamples) {
+      ++imu_samples_seen;
+      if (imu_repeats >= kNoiseFreeRun) imu_noise_free = true;
+      return false;
+    }
+    if (imu_noise_free || imu_repeats < kFrozenRun) return false;
+    if (imu_repeats == kFrozenRun && log)
+      log->log(LogLevel::Warn,
+               strprintf("IMU: %d samples in a row repeat the same values exactly, newly stamped "
+                         "(a frozen driver): dropped as missing until it changes (ADR-0186)",
+                         kFrozenRun + 1));
+    return true;
+  }
   static bool advances(std::optional<Timestamp>& prev, Timestamp stamp) {
     const bool ok = !prev || stamp > *prev;
     prev = stamp;
@@ -3353,6 +3384,13 @@ void SlamSystem::add_imu(const ImuSample& given) {
     return s.refuse(s.rejected.imu_stamp, "IMU: sample not after the previous one, dropped");
   if (!valid_imu(raw))
     return s.refuse(s.rejected.imu_invalid, "IMU: sample not finite or out of range, dropped");
+  if (s.imu_frozen(raw)) {
+    // As missing: the next sample that changes comes after a gap (watch_imu_gaps).
+    s.prev_imu = before ? std::optional<Timestamp>(before) : std::nullopt;
+    return s.refuse(s.rejected.imu_frozen,
+                    "IMU: the same sample repeated exactly, newly stamped (a frozen driver), "
+                    "dropped as missing until it changes");
+  }
   s.imu_arrived = true;
   s.watch_imu_gaps(raw.stamp, before);
   // The accelerometer's calibration, in its own frame, before anything reads it (the mounting,

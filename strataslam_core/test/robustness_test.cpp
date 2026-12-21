@@ -248,11 +248,26 @@ struct Drive {
     e.T_base_camera = Extrinsics::ForwardCamera();
     s = std::make_unique<SlamSystem>(c, e, SystemTuning{});
   }
+  /// The IMU's noise (m/s^2 and rad/s, 0: none), and from when it repeats its last sample.
+  double imu_noise = 0.0;
+  Timestamp imu_frozen_from = std::numeric_limits<Timestamp>::max();
+  std::mt19937 imu_rng{5};
+  ImuSample imu_last;
   void imu_until(Timestamp until) {
+    std::normal_distribution<double> n(0.0, 1.0);
     for (; last_imu + kImuDt <= until; last_imu += kImuDt) {
       ImuSample m;
+      if (last_imu + kImuDt >= imu_frozen_from) {
+        m = imu_last;
+      } else {
+        m.accel = Vector3d(0, 0, 9.80665);
+        if (imu_noise > 0.0) {
+          m.accel += imu_noise * Vector3d(n(imu_rng), n(imu_rng), n(imu_rng));
+          m.gyro = 0.1 * imu_noise * Vector3d(n(imu_rng), n(imu_rng), n(imu_rng));
+        }
+        imu_last = m;
+      }
       m.stamp = last_imu + kImuDt;
-      m.accel = Vector3d(0, 0, 9.80665);
       s->add_imu(m);
     }
   }
@@ -347,6 +362,24 @@ TEST(SlamSystemRobustness, AnOdometryThatJumpsMovesNothing) {
       EXPECT_NEAR(d.s->current_pose_odom()->x(), clean.s->current_pose_odom()->x(), 0.02)
           << jump << (reset ? " reset" : " spike");
     }
+}
+
+// A noise-free IMU (the harness's: gravity and nothing else) repeats itself for the whole drive and
+// is never taken for a frozen one; a noisy one that freezes is (ADR-0186).
+TEST(SlamSystemRobustness, OnlyANoisyImuThatRepeatsItselfIsFrozen) {
+  Drive still;
+  still.scans(45);
+  EXPECT_EQ(still.s->input_rejections().imu_frozen, 0u);
+  Drive noisy;
+  noisy.imu_noise = 0.02;
+  noisy.scans(20);
+  noisy.imu_frozen_from = noisy.t;
+  noisy.scans(10);  // a second frozen
+  noisy.imu_frozen_from = std::numeric_limits<Timestamp>::max();
+  noisy.scans(15);
+  // 200 repeats of one sample; the first nine taken before the run is long enough to tell.
+  EXPECT_EQ(noisy.s->input_rejections().imu_frozen, 191u);
+  EXPECT_EQ(noisy.exceptions, 0);
 }
 
 // One NaN IMU sample: before, the mounting was learned from it and the pose stayed NaN for good
