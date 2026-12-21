@@ -34,11 +34,12 @@ def test_floor_colours_are_distinct_and_transitions_apart() -> None:
     assert live_view.floor_colour(10) == live_view.floor_colour(0)
 
 
-def test_height_colours_go_from_blue_low_to_red_high() -> None:
-    c = live_view.height_colours(np.array([-1.0, 0.0, 5.0, 10.0, 11.0], dtype=np.float32), 0.0, 10.0)
-    assert c.shape == (5, 3) and c.dtype == np.uint8
-    assert c[1, 2] > c[1, 0] and c[3, 0] > c[3, 2]  # blue at the bottom, red at the top
-    assert (c[0] == c[1]).all() and (c[4] == c[3]).all()  # outside the range: the colour of its end
+def test_height_colours_are_strataslams_from_blue_low_through_cyan_to_magenta_high() -> None:
+    c = live_view.height_colours(np.array([-1.0, 0.0, 10 / 3, 20 / 3, 10.0, 11.0], dtype=np.float32), 0.0, 10.0)
+    assert c.shape == (6, 3) and c.dtype == np.uint8
+    # The colours of StrataSLAM's videos and logo: blue, cyan, aqua green, magenta.
+    assert [tuple(v) for v in c[1:5]] == [(0, 90, 200), (0, 220, 255), (0, 255, 170), (235, 70, 255)]
+    assert (c[0] == c[1]).all() and (c[5] == c[4]).all()  # outside the range: the colour of its end
     assert min(int(v.max()) for v in c) > 150  # no near-black end: they would vanish on the dark background
 
 

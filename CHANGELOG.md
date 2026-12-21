@@ -15,6 +15,11 @@
   `floor_transforms.yaml` and report while no transition, barometer or anchor with `use_z` measures it (re-audit C9,
   ADR-0174).
 
+### Changed
+
+- The Rerun viewer's `height` layer is coloured as StrataSLAM's videos and logo are, blue low through cyan and aqua
+  green to magenta high, instead of the Turbo colour map's blue to red.
+
 ### Fixed
 
 - A multirotor's own accelerations no longer lean its gravity nor pass for rest: it tilts into every change of

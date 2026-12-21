@@ -95,18 +95,18 @@ WORLD_MAX_POINTS = 1_500_000
 # The height colours span the lowest to the highest point mapped so far; when that range grows by more than this, every
 # floor is coloured again, so that one height has one colour across the map.
 HEIGHT_RECOLOUR_M = 0.5
-TURBO_LO, TURBO_HI = 0.1, 0.9  # the part of the Turbo map used: blue to red
+# StrataSLAM's height colours, those of its videos and logo, low to high: blue, cyan, aqua green, magenta. None near
+# black: it would vanish on the viewer's dark background.
+HEIGHT_STOPS = np.array([[0, 90, 200], [0, 220, 255], [0, 255, 170], [235, 70, 255]], dtype=np.float64)
 
 
 def height_colours(z: NDArray[np.float32], lo: float, hi: float) -> NDArray[np.uint8]:
-    """Turbo colour map (blue low, red high) of heights between lo and hi: N x 3 RGB. Polynomial fit of Google's Turbo
-    (no matplotlib needed)."""
-    x = np.clip((np.asarray(z, dtype=np.float64) - lo) / max(hi - lo, 1e-6), 0.0, 1.0)
-    x = TURBO_LO + x * (TURBO_HI - TURBO_LO)  # without the near-black ends, lost on the viewer's dark background
-    r = 0.13572138 + x * (4.61539260 + x * (-42.66032258 + x * (132.13108234 + x * (-152.94239396 + x * 59.28637943))))
-    g = 0.09140261 + x * (2.19418839 + x * (4.84296658 + x * (-14.18503333 + x * (4.27729857 + x * 2.82956604))))
-    b = 0.10667330 + x * (12.64194608 + x * (-60.58204836 + x * (110.36276771 + x * (-89.90310912 + x * 27.34824973))))
-    rgb: NDArray[np.uint8] = (np.clip(np.stack([r, g, b], axis=-1), 0.0, 1.0) * 255.0).astype(np.uint8)
+    """StrataSLAM's height colours (HEIGHT_STOPS, blue low, magenta high, linear between them) of heights between lo
+    and hi: N x 3 RGB."""
+    x = np.clip((np.asarray(z, dtype=np.float64) - lo) / max(hi - lo, 1e-6), 0.0, 1.0) * (len(HEIGHT_STOPS) - 1)
+    i = np.clip(x.astype(int), 0, len(HEIGHT_STOPS) - 2)
+    f = (x - i)[:, None]
+    rgb: NDArray[np.uint8] = np.rint(HEIGHT_STOPS[i] * (1.0 - f) + HEIGHT_STOPS[i + 1] * f).astype(np.uint8)
     return rgb
 
 
