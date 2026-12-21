@@ -14,6 +14,10 @@
 
 ### Fixed
 
+- A multirotor's own accelerations no longer lean its gravity nor pass for rest: it tilts into every change of
+  speed, its accelerometer along its own z, and the base's acceleration by the odometry now holds the gravity tracker
+  and the priors back on a flying robot as on a ground one (NTU VIRAL with the IMU: spms_01 2.50 -> 0.94 m, rtp_01
+  0.379 -> 0.288 m ATE) (ADR-0183).
 - The LiDAR's constant-velocity prediction is per second, not per scan: with scans dropped (0.8 s gaps in a merge of
   two LiDARs) it predicted an eighth of each turn and a drone's map ended 80 deg off (NTU VIRAL eee_01: 8.1 -> 0.72 m
   ATE). A degraded registration's step is bounded by `max_acceleration` in every direction, not along its weakest only:

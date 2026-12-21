@@ -27,7 +27,7 @@ namespace strataslam {
 
 bool gravity_prior_allowed(Platform platform, const std::optional<Eigen::Vector3d>& base_accel,
                            double sigma_rad) {
-  return platform != Platform::Ground || !base_accel ||
+  return platform == Platform::Handheld || !base_accel ||
          base_accel->norm() <= sigma_rad * kStandardGravity;
 }
 
@@ -828,17 +828,18 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
 
   /// The base's velocity and rate by the odometry, kept over its last second (base_acceleration).
-  /// A ground robot's own acceleration goes to the gravity tracker: w x v of its mean rate and
-  /// velocity over the last five frames, and the change of its speed (velocity_change); a
+  /// A ground or flying robot's own acceleration goes to the gravity tracker: w x v of its mean
+  /// rate and velocity over the last five frames, and the change of its speed (velocity_change); a
   /// sustained turn is taken out of the specific force (ADR-0089), and while the base accelerates
   /// the accelerometer is held back (ADR-0166). Means of the same frames: the gyroscope's rate of
   /// the moment, times a velocity that lags it, was noise.
-  /// Taken out only while the IMU's mounting can be trusted for it, once its heading on the base
-  /// has been learned (a TF turned half around reads the turn's acceleration the other way, and
-  /// taking it out would double it); until then a fast turn only holds the accelerometer back (on
-  /// the synthetic car, 9 s of turning before the heading was learned left a 2 deg lean, a minute
-  /// to fade). Not for a hand-held or flying sensor: on hand-held rigs every way of taking its
-  /// turns out or holding the accelerometer back moved the results both ways and opened a false
+  /// Taken out only while the IMU's mounting can be trusted for it: on a ground robot once its
+  /// heading on the base has been learned (a TF turned half around reads the turn's acceleration
+  /// the other way, and taking it out would double it); until then a fast turn only holds the
+  /// accelerometer back (on the synthetic car, 9 s of turning before the heading was learned left a
+  /// 2 deg lean, a minute to fade). A multirotor tilts into every acceleration, its accelerometer
+  /// along its own z (ADR-0183). Not for a hand-held sensor: on hand-held rigs every way of taking
+  /// its turns out or holding the accelerometer back moved the results both ways and opened a false
   /// level, with no gain in all.
   void track_motion(const FrontendResult& r, Timestamp stamp) {
     const double dt = (stamp - vel_stamp) * 1e-9;
@@ -850,7 +851,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       constexpr Timestamp kKeep = 1'000'000'000;  // ns
       while (vel_recent.size() > 2 && stamp - vel_recent.front().stamp > kKeep)
         vel_recent.pop_front();
-      if (cfg.robot.platform == Platform::Ground) {
+      if (cfg.robot.platform != Platform::Handheld) {
         Eigen::Vector3d w = Eigen::Vector3d::Zero(), v = Eigen::Vector3d::Zero();
         const size_t n = std::min<size_t>(5, vel_recent.size());
         for (auto it = vel_recent.end() - static_cast<std::ptrdiff_t>(n); it != vel_recent.end();
@@ -860,7 +861,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         }
         Eigen::Vector3d a = (w / n).cross(v / n);
         if (const auto dv = velocity_change()) a += *dv;
-        gravity.set_turn_acceleration(stamp, a, imu_trusted && imu_learned);
+        // A ground robot's IMU heading is unknown until learned; a flying one's is the TF's.
+        gravity.set_turn_acceleration(
+            stamp, a, imu_trusted && (cfg.robot.platform != Platform::Ground || imu_learned));
       }
     }
     vel_stamp = stamp;
