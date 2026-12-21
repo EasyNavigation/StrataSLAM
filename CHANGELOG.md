@@ -15,6 +15,11 @@
   `floor_transforms.yaml` and report while no transition, barometer or anchor with `use_z` measures it (re-audit C9,
   ADR-0174).
 
+### Changed
+
+- The Rerun viewer's `height` layer is coloured as StrataSLAM's videos and logo are, blue low through cyan and aqua
+  green to magenta high, instead of the Turbo colour map's blue to red.
+
 ### Fixed
 
 - An accelerometer at its full scale is told by its largest value read ten times in a second over 1.1 g: the samples at

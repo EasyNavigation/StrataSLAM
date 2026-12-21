@@ -218,9 +218,9 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=tr
   sensors see right now (the LiDAR scan, the camera's depth) within the extent of the map, so that far returns do
   not move the framing, under `sensor` in the entity tree. One 3D view, so that switching what it shows keeps the camera, with
   the map in layers that the eye of each in the panel shows or hides: `floors`, each floor in its colour (shown; one
-  floor at a time under it), `height`, the same cloud coloured by height from blue (lowest point mapped so far) to
-  red (highest), as RViz's axis colour does (the colours are spread again over the whole map when it grows by more
-  than half a metre), and, with `fusion.colorize_cloud` and a camera, `colour`, the map with the camera's colours
+  floor at a time under it), `height`, the same cloud coloured by height in StrataSLAM's colours, those of its videos
+  and logo: blue (lowest point mapped so far), cyan, aqua green and magenta (highest); the colours are spread again
+  over the whole map when it grows by more than half a metre. And, with `fusion.colorize_cloud` and a camera, `colour`, the map with the camera's colours
   (grey where no image saw it), as `/strataslam/floor_cloud` carries them (an `rgb` field, as RViz and PCL read).
   `height` and `colour` start hidden: show one and hide `floors` to see it alone.
 - **Top view**: the map from above, each floor in its colour.
