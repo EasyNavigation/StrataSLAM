@@ -4,6 +4,8 @@
 
 ### Added
 
+- `placed` in `/strataslam/floor_state` and `SlamSystem::FloorStatus`: whether the active floor is placed against the
+  others (ADR-0168, ADR-0178).
 - A floor whose height above floor 0 nothing measured (opened a storey up by a guess after a loss nothing measured,
   or reached from such a floor) is marked: a warning when it opens, `height_known: false` in its `metadata.yaml`,
   `height_known` in `/strataslam/floor_state` and `SlamSystem::floor_status()`, and in `strataslam fuse`'s
@@ -12,6 +14,9 @@
 
 ### Fixed
 
+- A run on a loaded map whose first session is not relocalized gets a floor that is not placed (`placed: false`, no
+  `map -> floor_<k>`): nothing ties it to the map's floors, and it was placed with the run's odometry as the map's
+  frame, 20 m off (re-audit B-1, ARQ-01, ADR-0178).
 - A lost session whose place verifies at two places of its floor (two rooms built alike) is not placed by either:
   every candidate is verified, not the first on each floor, and the session is left unplaced, said, as when its place
   verifies on two floors; it was placed in the twin room 22 m away, and loops joined it there (re-audit C3,

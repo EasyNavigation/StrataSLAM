@@ -2557,6 +2557,13 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       t.delta_z = cfg.multifloor.floor_height_prior;  // nullopt without a prior
       t.covariance = transition_covariance(TransitionType::Unknown, false);
       transitions.push_back(t);
+      // Nothing of the run before it on a map loaded (its odometry starts where the map's frame
+      // is, not where the run is), or left from a floor not placed: nothing places the floor in
+      // `map` (re-audit B-1, ARQ-01: placed there all the same, 20 m off; ADR-0178).
+      const bool unlinked =
+          (pending.on_loaded_map && !pending.kf_before) || unplaced.count(pending.from_floor) > 0;
+      const bool loaded = pending.on_loaded_map;  // commit_pending clears the session
+      if (unlinked) unplaced.insert(f);
       commit_pending(f, std::nullopt);
       log->log(LogLevel::Warn,
                height_lost
@@ -2567,6 +2574,13 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                          "nothing measured it); the map marks it so until anchors or the fusion "
                          "measure it",
                          f, t.from));
+      if (unlinked)
+        log->log(LogLevel::Warn,
+                 strprintf("floor %d: nothing ties it to the map's floors (%s): it is not placed "
+                           "in the map frame until anchors or the fusion place it",
+                           f,
+                           loaded ? "the run was not relocalized on the map loaded"
+                                  : "reached from a floor not placed"));
     }
   }
 
@@ -3628,6 +3642,7 @@ SlamSystem::FloorStatus SlamSystem::floor_status() const {
   st.session = s.session;
   if (!s.transitions.empty()) st.last_transition = s.transitions.back().type;
   st.height_known = st.floor < 0 || !s.height_unknown.count(st.floor);
+  st.placed = st.floor < 0 || !s.unplaced.count(st.floor);
   return st;
 }
 

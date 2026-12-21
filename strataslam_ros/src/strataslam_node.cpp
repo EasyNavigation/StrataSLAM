@@ -2144,6 +2144,7 @@ class StrataslamNode : public rclcpp::Node {
       fs.num_floors = static_cast<uint32_t>(st.num_floors);
       fs.altitude = st.altitude;
       fs.height_known = st.height_known;
+      fs.placed = st.placed;
       if (const auto h = slam_->baro_height()) {
         fs.has_baro = true;
         fs.baro_height = *h;

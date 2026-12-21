@@ -4654,3 +4654,28 @@ registration more per keyframe of a pending session, while it is pending.
 
 **Tests.** `LoopAmbiguity.ASessionLostInOneOfTwoRoomsBuiltAlikeIsPlacedInNeither` (checked and added: placed in room
 B before).
+
+## ADR-0178 · A floor of a run on a loaded map that was not relocalized is not placed
+
+The re-audit's B-1 (ARQ-01, the same as ROB-11): a run that continues a saved map waits for its first session to be
+relocalized on it (ADR-0146). When its place verifies on none of the map's floors (a part not mapped) or on several
+(floors built alike, without `output.start_floor`), the session is given up and gets a floor of its own. Nothing ties
+that floor to the map's: the run's odometry starts where the map's frame is, not where the run is. It was placed
+there all the same: S11 continued on floor 1 without `start_floor`, 156 keyframes on a new floor 3 placed with the
+run's odometry as the map's frame, 20 m off in the plane and published so; the map saved it as placed. ADR-0174
+already marked its height as a guess; its place was not.
+
+**Decision.** A floor that `give_up_pending` opens for the first session of a run on a loaded map that has no
+keyframe of its own before the loss, or for a session lost on a floor that is not placed, is not placed: the same
+state as a floor reached across a turn nothing measured (ADR-0168). `floor_anchor_from_odom()` gives none and the
+online fusion leaves it out, so the node publishes no `map -> floor_<k>` for it; the map writes `placed: false` and
+leaves it out of `global_cloud.pcd` until the fusion or anchors place it (ADR-0170); a warning says why.
+`SlamSystem::FloorStatus::placed` and `/strataslam/floor_state` (`placed`) say whether the active floor is placed,
+for this and for ADR-0168's floors.
+
+**Consequences.** A run on a loaded map that is relocalized, and every run that starts a map, are unchanged. A robot
+on such a floor has no pose in `map` until the floor is placed, instead of one 20 m off.
+
+**Tests.** `MapLoad.AFloorOfARunNotRelocalizedOnTheMapIsNotPlaced` (and a floor reached from it after a loss),
+`Scenario.AContinuedRunThatIsNotRelocalizedIsNotPlaced` (checked and added: placed before),
+`test_standard_topics.py::test_the_floor_state_says_the_floor_is_placed`.

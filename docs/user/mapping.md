@@ -181,7 +181,8 @@ The run starts with the saved floors, their keyframes, their transitions and the
 their poses: the map loaded is the reference the run adds to. The run is placed on it by relocalization, as after a
 tracking loss: its first keyframes wait until one is recognised on a floor of the map, then join that floor. The map
 saved at the end (in `map_dir`, a new folder; the loaded one is not changed) has both runs. If the run starts where the
-map has no place, it is not relocalized and gets a floor of its own, unlinked to the others. On floors built alike a
+map has no place, it is not relocalized and gets a floor of its own, unlinked to the others: not placed in `map` (no
+`map -> floor_<k>`, `placed: false`) until the fusion or anchors place it (ADR-0178). On floors built alike a
 place verifies on several floors and does not tell which one the robot is on: then say it, with `output.start_floor`.
 The run is then placed on that floor only, and if it starts in a part of it not mapped yet, it is kept on that floor,
 linked to the floor's last saved keyframe as after a short loss, until a loop places it. It supports maps made with the
@@ -286,7 +287,7 @@ TF tree (`map -> floor_<k> -> odom -> base`) and carries the time of the data.
 | `/strataslam/imu` | `sensor_msgs/Imu`, best effort | The IMU the SLAM uses, as it came (also from a bag read with `bag:=`, which no topic carries), only while someone listens |
 | `/strataslam/transitions` | `strataslam_msgs/Transition`, latched (the last 100) | One message per transition the map records, when its first keyframe on the floor reached joins the map: type, the two floors, the height measured, and its two ends, each in its floor's frame |
 | `/strataslam/floor_cloud`, `/strataslam/path` | `PointCloud2` (latched), `nav_msgs/Path` | The current floor alone, in `floor_<k>` |
-| `/strataslam/floor_state` | `strataslam_msgs/FloorState` | The floor, its state, `altitude`, whether its height was measured (`height_known`, ADR-0174) and, with a barometer, `baro_height` |
+| `/strataslam/floor_state` | `strataslam_msgs/FloorState` | The floor, its state, `altitude`, whether its height was measured (`height_known`, ADR-0174), whether it is placed against the other floors (`placed`, ADR-0168, ADR-0178) and, with a barometer, `baro_height` |
 | `/strataslam/scan`, `/strataslam/depth_cloud` | `PointCloud2`, best effort | What the sensors see right now, in the odometry frame |
 | `/strataslam/camera/keypoints_image`, `/strataslam/camera/depth_used` | `sensor_msgs/Image` | The camera view: the image with its keypoints painted by their use (the colours of the live view), and the depth the tracking uses (`16UC1`, millimetres, 0 where it is not used) |
 | `/rosout` | `rcl_interfaces/Log` | The node's log: loop closures, transitions, losses |

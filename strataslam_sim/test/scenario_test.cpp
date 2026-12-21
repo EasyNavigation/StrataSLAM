@@ -942,6 +942,50 @@ TEST(Scenario, ASavedMapIsContinuedFromTheFloorTheOperatorGives) {
   EXPECT_LT(v.at("ate_rmse_m"), 0.15);
 }
 
+// Re-audit B-1 (ARQ-01 = ROB-11): the same later run on floor 1 without `start_floor`. Its place
+// verifies on floors built alike, or on none: it is not relocalized, and the floor it gets has
+// nothing tying it to the map's (the run's odometry starts where the map's frame is). It was
+// placed there all the same, 20 m off, published so and saved as placed. Now it is not placed: no
+// `map -> floor_<k>`, `placed: false` and `height_known: false` in the map, and the floor state
+// says so.
+TEST(Scenario, AContinuedRunThatIsNotRelocalizedIsNotPlaced) {
+  const ScenarioSpec spec = make_scenario("S11");
+  const ScenarioResult a = run_scenario(spec);
+  ASSERT_TRUE(a.passed()) << a.failures.front();
+  const Simulator sim(spec.building, spec.trajectory, spec.sim);
+  double on_one = -1;
+  for (double t = 0; t < spec.trajectory->duration(); t += 1.0)
+    if (sim.true_floor(spec.sim.start_stamp_ns + static_cast<int64_t>(t * 1e9)) == 1) {
+      on_one = t;
+      break;
+    }
+  ASSERT_GT(on_one, 0.0);
+  ScenarioSpec second = spec;
+  second.load_map = saved(a.map, "continued_s11_unplaced");
+  second.start_at_s = on_one + 15.0;
+  second.stop_at_s = on_one + 60.0;
+  second.run_fusion = false;
+  const ScenarioResult b = run_scenario(second);
+  const strataslam::SessionId first_runs = [&] {
+    strataslam::SessionId s = 0;
+    for (const auto& f : a.map.floors)
+      for (const auto& k : f.keyframes) s = std::max(s, k.session);
+    return s;
+  }();
+  size_t later = 0, misplaced = 0;
+  for (const auto& f : b.map.floors) {
+    size_t here = 0;
+    for (const auto& k : f.keyframes) here += k.session > first_runs;
+    later += here;
+    if (here == 0 || f.metadata.id == 1) continue;
+    std::cout << "floor " << f.metadata.id << ": " << here << " keyframes of the later run, placed "
+              << f.metadata.placed << ", height known " << f.metadata.height_known << std::endl;
+    if (f.metadata.placed || f.metadata.height_known) misplaced += here;
+  }
+  EXPECT_GT(later, 20u);
+  EXPECT_EQ(misplaced, 0u);
+}
+
 // Re-audit G0-4: a building whose floors are not 3 m apart, the profile's prior left at 3 m.
 TEST(Scenario, AVariationBuildsTheFloorsAtTheHeightAsked) {
   const auto level_gap = [](const strataslam_sim::ScenarioSpec& s) {

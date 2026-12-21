@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "ray_world.hpp"
 #include "strataslam/backend/backend.hpp"
 #include "strataslam/config/config_loader.hpp"
 #include "strataslam/floors/floor_manager.hpp"
@@ -243,6 +244,49 @@ TEST(MapLoad, AFloorOfUnknownHeightStaysSo) {
   ASSERT_EQ(out.floors.size(), 3u);
   EXPECT_TRUE(out.floors[1].metadata.height_known);
   EXPECT_FALSE(out.floors[2].metadata.height_known);
+}
+
+// Re-audit B-1 (ARQ-01): a run on a loaded map whose place verifies nowhere gets a floor of its
+// own, and nothing ties it to the map's floors: its odometry starts where the map's frame is, not
+// where the run is. It is not placed: no anchor in `map`, the floor state and the map saved say so.
+TEST(MapLoad, AFloorOfARunNotRelocalizedOnTheMapIsNotPlaced) {
+  SlamSystem slam(lidar_config(), Extrinsics(), SystemTuning());
+  ASSERT_TRUE(slam.load_map(saved_map(2)));
+  strataslam::test::RayWorld w;
+  w.half_width = 3.0;
+  w.end_back = -5.0;
+  w.range = 10.0;
+  w.azimuths = 360;
+  for (double x = 2; x < 40; x += 5) w.boxes.push_back({{x, -3.0, -1.0}, {x + 0.8, -2.0, 1.0}});
+  for (int i = 0; i < 300; ++i)
+    slam.add_lidar(w.scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0.1 * i, 0, 0)),
+                          100'000'000'000LL + 100'000'000LL * i));
+  const auto st = slam.floor_status();
+  ASSERT_FALSE(st.pending);
+  EXPECT_EQ(st.floor, 2);
+  EXPECT_FALSE(st.placed);
+  EXPECT_FALSE(slam.floor_anchor_from_odom());
+  EXPECT_EQ(slam.online_placement().map_from_floor.count(2), 0u);
+  // Lost there for 10 s with nothing measuring the height, then somewhere its place does not
+  // verify: the floor it gets is reached from one not placed, and is not placed either.
+  for (int i = 0; i < 100; ++i) {
+    LidarScan none;
+    none.stamp = 130'000'000'000LL + 100'000'000LL * i;
+    slam.add_lidar(none);
+  }
+  w.boxes.clear();
+  for (double x = 1; x < 40; x += 3) w.boxes.push_back({{x, 2.0, -1.0}, {x + 0.5, 3.0, 0.5}});
+  for (int i = 0; i < 300; ++i)
+    slam.add_lidar(w.scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0.1 * i, 0, 0)),
+                          140'000'000'000LL + 100'000'000LL * i));
+  EXPECT_EQ(slam.floor_status().floor, 3);
+  EXPECT_FALSE(slam.floor_status().placed);
+  const MapData out = slam.finalize();
+  ASSERT_EQ(out.floors.size(), 4u);
+  EXPECT_TRUE(out.floors[1].metadata.placed);
+  EXPECT_FALSE(out.floors[2].metadata.placed);
+  EXPECT_FALSE(out.floors[2].metadata.height_known);
+  EXPECT_FALSE(out.floors[3].metadata.placed);
 }
 
 TEST(MapLoad, WhatTheSystemDoesNotLoad) {

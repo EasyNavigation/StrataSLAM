@@ -198,6 +198,12 @@ def test_the_floor_state_says_the_floors_height_was_measured(run) -> None:  # ty
     assert all(s.height_known for s in node.floor_states if s.state == "on_floor")
 
 
+def test_the_floor_state_says_the_floor_is_placed(run) -> None:  # type: ignore[no-untyped-def]
+    # Both floors placed (the ride measured): `placed` is true on each (ADR-0178).
+    node, _ = run
+    assert all(s.placed for s in node.floor_states if s.state == "on_floor")
+
+
 def test_the_camera_view_is_published_as_plain_images(run) -> None:  # type: ignore[no-untyped-def]
     node, _ = run
     assert node.keypoint_images and node.depths
