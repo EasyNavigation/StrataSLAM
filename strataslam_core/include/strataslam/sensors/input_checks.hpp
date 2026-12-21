@@ -22,6 +22,11 @@ bool valid_pose(const gtsam::Pose3& p);
 /// keypoint finite. An image shorter than its size made the depth lookups read past it (audit
 /// 2026-12-08, ROB-17).
 bool valid_rgbd(const RgbdFrame& f);
+/// The angle, in degrees, between the base's z and up by an IMU at rest: `R_base_imu` its mounting
+/// by the TF, `mean_accel` its accelerometer's mean in its own frame. Over 90: the TF's base points
+/// its z down (or the IMU gives gravity with the opposite sign). Without the IMU the map's up is
+/// the TF's, and such a base drew it upside down in silence (NTU VIRAL with a z-down base_link).
+double imu_up_from_base_z_deg(const Eigen::Matrix3d& R_base_imu, const Eigen::Vector3d& mean_accel);
 /// Takes the points that are not finite out of `scan` (and their time offsets, when there is one
 /// per point); returns how many.
 size_t drop_nonfinite_points(LidarScan& scan);
