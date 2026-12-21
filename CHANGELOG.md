@@ -17,6 +17,10 @@
 
 ### Fixed
 
+- An accelerometer at its full scale is told by its largest value read ten times in a second over 1.1 g: the samples at
+  it are counted in `InputRejections::imu_saturated` and their force is not read for the mounting, the gravity nor the
+  rides (the gyroscope still is), its scale is no longer learned, and a warning says so. A +-11 m/s^2 accelerometer
+  under a 3 m/s^2 vibration drew three floors for two, one 8.7-54 m off (re-audit FUS-22, ADR-0187).
 - A frozen IMU driver, repeating its last sample with new stamps, is taken as a missing IMU: ten exact repeats from a
   source that showed noise in its first samples are dropped until one changes, with a warning and
   `InputRejections::imu_frozen`. Before, the frozen rate was integrated as a turn: a floor 6.2 m off its height, or

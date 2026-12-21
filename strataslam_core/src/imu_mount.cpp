@@ -195,7 +195,7 @@ std::optional<ImuMount::Estimate> ImuMount::estimate() const {
   // high, and its scale was "learned" (ADR-0166).
   const double ratio = n_scale_ >= kMinScaleIntervals ? force_sum_ / expected_sum_
                                                       : gravity_magnitude() / kStandardGravity;
-  e.accel_scale = std::abs(ratio - 1.0) < 0.15 ? 1.0 / ratio : 1.0;
+  e.accel_scale = !scale_unmeasurable_ && std::abs(ratio - 1.0) < 0.15 ? 1.0 / ratio : 1.0;
   // The heading about the base's vertical: the turn about the base's z that best brings the
   // accelerometer's horizontal force (gravity removed) onto the base's acceleration, H = sum of
   // (force in the base frame - g up) * accel_base^T.
@@ -239,11 +239,11 @@ std::optional<ImuMount::Estimate> ImuMount::estimate() const {
 }
 
 void GravityTracker::add(Timestamp stamp, const Eigen::Vector3d& specific_force,
-                         const Eigen::Vector3d& gyro_base) {
+                         const Eigen::Vector3d& gyro_base, bool accel_valid) {
   // A sustained turn is taken out of the specific force; a large acceleration that is not, holds
   // the accelerometer back (set_turn_acceleration).
   Eigen::Vector3d accel_base = specific_force;
-  bool turning = false;
+  bool turning = !accel_valid;
   if (turn_ && std::abs(stamp - turn_stamp_) <= kTurnHold && turn_->norm() > kTurnAccel) {
     if (!turn_aligned_ || stamp - turn_start_ < kSustained)
       turning = true;
@@ -251,7 +251,8 @@ void GravityTracker::add(Timestamp stamp, const Eigen::Vector3d& specific_force,
       accel_base -= *turn_;
   }
   const double n = accel_base.norm();
-  const bool at_rest = std::abs(n - kStandardGravity) < kAccelTolerance * kStandardGravity;
+  const bool at_rest =
+      accel_valid && std::abs(n - kStandardGravity) < kAccelTolerance * kStandardGravity;
   if (!up_) {
     if (!at_rest) return;
     up_ = accel_base / n;
@@ -289,11 +290,12 @@ void GravityTracker::add(Timestamp stamp, const Eigen::Vector3d& specific_force,
   *lp_ -= w.cross(*lp_) * dt;
   if (!fast_) fast_ = accel_base;
   *fast_ -= w.cross(*fast_) * dt;
-  *fast_ += (accel_base - *fast_) * std::min(1.0, dt / kFastLowPassS);
+  if (accel_valid) *fast_ += (accel_base - *fast_) * std::min(1.0, dt / kFastLowPassS);
   // The force's own noise (a vibrating IMU): what is left of it after that low-pass, from the
   // samples' spread about it (white noise through a first-order low-pass keeps dt / 2 tau of its
   // variance). The gate below is over three times it.
-  noise2_ += ((accel_base - *fast_).squaredNorm() - noise2_) * std::min(1.0, dt / kNoiseS);
+  if (accel_valid)
+    noise2_ += ((accel_base - *fast_).squaredNorm() - noise2_) * std::min(1.0, dt / kNoiseS);
   const double gate = std::max(kQuietAccel, 3.0 * std::sqrt(noise2_ * dt / (2.0 * kFastLowPassS)));
   // While the odometry says the base accelerates, or did within kQuietFor, a specific force that
   // leaves its low-pass by more than kQuietAccel (or its noise) is that acceleration: held back. A

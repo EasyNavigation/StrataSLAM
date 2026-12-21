@@ -250,6 +250,9 @@ struct Drive {
   }
   /// The IMU's noise (m/s^2 and rad/s, 0: none), and from when it repeats its last sample.
   double imu_noise = 0.0;
+  /// A 30 Hz vibration of this amplitude on the accelerometer's axes (m/s^2), the axes clipped at
+  /// `imu_clip` and read in steps of `imu_quantum` (0: none).
+  double imu_vibration = 0.0, imu_clip = 0.0, imu_quantum = 0.0;
   Timestamp imu_frozen_from = std::numeric_limits<Timestamp>::max();
   std::mt19937 imu_rng{5};
   ImuSample imu_last;
@@ -265,6 +268,13 @@ struct Drive {
           m.accel += imu_noise * Vector3d(n(imu_rng), n(imu_rng), n(imu_rng));
           m.gyro = 0.1 * imu_noise * Vector3d(n(imu_rng), n(imu_rng), n(imu_rng));
         }
+        const double w = 2.0 * M_PI * 30.0 * static_cast<double>(last_imu + kImuDt) * 1e-9;
+        m.accel += imu_vibration * Vector3d(std::sin(w), std::sin(w + 2.0 * M_PI / 3.0),
+                                            std::sin(w + 4.0 * M_PI / 3.0));
+        if (imu_clip > 0.0) m.accel = m.accel.cwiseMax(-imu_clip).cwiseMin(imu_clip);
+        if (imu_quantum > 0.0)
+          for (int i = 0; i < 3; ++i)
+            m.accel[i] = imu_quantum * std::round(m.accel[i] / imu_quantum);
         imu_last = m;
       }
       m.stamp = last_imu + kImuDt;
@@ -380,6 +390,36 @@ TEST(SlamSystemRobustness, OnlyANoisyImuThatRepeatsItselfIsFrozen) {
   // 200 repeats of one sample; the first nine taken before the run is long enough to tell.
   EXPECT_EQ(noisy.s->input_rejections().imu_frozen, 191u);
   EXPECT_EQ(noisy.exceptions, 0);
+}
+
+// An accelerometer past its range (a +-11 m/s^2 one under a 3 m/s^2 vibration) reads its full scale
+// over and over, never more: those samples are not read (re-audit FUS-22, ADR-0187). A quantized
+// one whose vibration peaks below its range does not read its largest value that often, its noise
+// spreads it: it is not judged so; nor is an IMU at rest, which reads gravity alone.
+TEST(SlamSystemRobustness, OnlyAnAccelerometerAtItsFullScaleIsSaturated) {
+  Drive clipped;
+  clipped.imu_noise = 0.02;
+  clipped.imu_vibration = 3.0;
+  clipped.imu_clip = 11.0;
+  clipped.imu_quantum = 0.01;
+  clipped.scans(45);
+  // Only the z axis reaches it: 9.81 + 3 sin is past 11 m/s^2 37 % of the time, 333 of the 900
+  // samples, less the first ten, which told the full scale.
+  const size_t n = clipped.s->input_rejections().imu_saturated;
+  EXPECT_GT(n, 200u);
+  EXPECT_LT(n, 400u);
+  EXPECT_EQ(clipped.exceptions, 0);
+  Drive peaks;
+  peaks.imu_noise = 0.02;
+  peaks.imu_vibration = 3.0;
+  peaks.imu_quantum = 0.01;
+  peaks.scans(45);
+  EXPECT_EQ(peaks.s->input_rejections().imu_saturated, 0u);
+  Drive still;
+  still.imu_noise = 0.02;
+  still.imu_quantum = 0.01;
+  still.scans(45);
+  EXPECT_EQ(still.s->input_rejections().imu_saturated, 0u);
 }
 
 // One NaN IMU sample: before, the mounting was learned from it and the pose stayed NaN for good

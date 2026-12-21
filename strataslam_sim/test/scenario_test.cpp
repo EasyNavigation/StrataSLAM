@@ -1223,6 +1223,31 @@ TEST(Scenario, AFrozenImuIsAMissingOne) {
   }
 }
 
+// A vibrating IMU of a +-11 m/s^2 range, at it on every peak of a 3 m/s^2 vibration: its force was
+// read as it came, its scale learned from it, and its rides measured wrong: S06 drew three floors
+// for two, one 8.7 m off with the vibration along z, 19 m along every axis (re-audit FUS-22). Its
+// samples at the full scale are not read now (ADR-0187): on a vibration that reaches it all the
+// time the IMU measures no ride, and S06, with no barometer, is left with the camera's odometry, a
+// gentle ramp's worth off (B-4), never further than a storey.
+TEST(Scenario, AnAccelerometerAtItsFullScaleDrawsNoFloorThatIsNotThere) {
+  for (const bool z_only : {true, false}) {
+    auto spec = strataslam_sim::make_scenario("S06", 42);
+    spec.sim.vibration_accel = 3.0;
+    spec.sim.vibration_hz = 30.0;
+    spec.sim.vibration_z_only = z_only;
+    spec.sim.accel_saturation = 11.0;
+    const auto r = strataslam_sim::run_scenario(spec);
+    const auto value = [&](const std::string& key) {
+      for (const auto& [k, v] : r.report.values)
+        if (k == key) return v;
+      return -1.0;
+    };
+    EXPECT_LE(r.map.floors.size(), 2u) << z_only;
+    EXPECT_LT(value("placement_height_err_m"), 3.0) << z_only;
+    EXPECT_LT(value("published_placement_height_err_m"), 3.0) << z_only;
+  }
+}
+
 TEST(Scenario, APressureStepOrSpikeOnAFloorDrawsNoFloor) {
   for (const double width : {static_cast<double>(INFINITY), 0.05}) {
     auto spec = strataslam_sim::make_scenario("S05", 42);

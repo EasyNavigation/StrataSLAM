@@ -73,6 +73,9 @@ class ImuMount {
   /// paired with the mean specific force of the IMU over the same interval for the heading.
   void add_base_motion(Timestamp t0, Timestamp t1, const Eigen::Vector3d& accel_base,
                        const Eigen::Vector3d& up_base);
+  /// The accelerometer's force is cut at its full scale (ADR-0187): the size of its mean is not the
+  /// force's, with the samples at the full scale or without them, so its scale is not learned (1).
+  void scale_unmeasurable() { scale_unmeasurable_ = true; }
   /// Once the base has turned `min_turn_deg` in all (and the gyroscope followed it).
   std::optional<Estimate> estimate() const;
   /// Mean specific force so far, IMU frame (gravity, once the robot's own accelerations average
@@ -121,6 +124,7 @@ class ImuMount {
   // (gravity and its own acceleration by the odometry), for the accelerometer's scale.
   double force_sum_ = 0, expected_sum_ = 0;
   size_t n_scale_ = 0;
+  bool scale_unmeasurable_ = false;
   Eigen::Matrix3d B_ = Eigen::Matrix3d::Zero();  // sum of rotvec_base * rotvec_imu^T
   double energy_ = 0;                            // sum of |rotvec_base|^2
   // For the gyroscope's bias, b * dt in every turn's gyro integral: sums of rotvec_base * dt,
@@ -155,8 +159,10 @@ class GravityTracker {
   explicit GravityTracker(double tau_s = 10.0, double settle_s = 1.0)
       : tau_s_(tau_s), settle_s_(settle_s) {}
   /// A sample already in the base frame, with its accelerometer corrected (sign and scale).
-  void add(Timestamp stamp, const Eigen::Vector3d& specific_force,
-           const Eigen::Vector3d& gyro_base);
+  /// `accel_valid` false: the accelerometer is not to be read (saturated, ADR-0187); the gyroscope
+  /// carries up, as while a turn holds the accelerometer back.
+  void add(Timestamp stamp, const Eigen::Vector3d& specific_force, const Eigen::Vector3d& gyro_base,
+           bool accel_valid = true);
   /// Up in the base frame, once it can be trusted (see the class).
   std::optional<Eigen::Vector3d> up() const;
   /// Up once settled, before the integral term has converged (a start that moved), for what
