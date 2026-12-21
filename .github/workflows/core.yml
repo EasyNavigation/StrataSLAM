@@ -137,7 +137,7 @@ jobs:
   sanitizers:
     # On every push too (audit AUD-018: only pull requests ran it, so a direct push skipped it).
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120  # 39-59 min on 2026-12-21 (PRs #12, #13); cut at 60 with the MapLoad runs of PR #14
     steps:
       - uses: actions/checkout@v5
       - run: scripts/install_deps.sh core
