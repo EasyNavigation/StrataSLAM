@@ -4776,3 +4776,30 @@ Odyssey 0.509 -> 0.476 and 0.402 -> 0.390 m; Summit E1-E4 and RR the same floors
 
 **Tests.** `LidarFrontend.AfterScansLostInATurnTheConstantVelocityPredictsTheWholeGap` (yaw 8.4 deg for 78 before),
 `LidarFrontend.ADegenerateRegistrationJumpsInNoDirectionFurtherThanAnAccelerationAllows` (0.80 m for 0.30 before).
+
+## ADR-0183 · A multirotor's own accelerations neither lean its gravity nor pass for rest
+
+On NTU VIRAL's flights (a DJI M600, a VN100 IMU) the IMU made the height worse than the LiDAR alone: z RMSE eee_01
+0.06 -> 0.21 m, rtp_01 0.11 -> 0.33 m. A multirotor speeds up and brakes by tilting its whole body; its accelerometer
+feels only the rotors' thrust, along its own z, whatever the tilt. To the gravity tracker an acceleration looked like
+level flight, and the gravity priors took it as rest. ADR-0166 gave the tracker and the priors the base's
+acceleration by the odometry, but for ground robots only; the flying sensor was left out with the hand-held one,
+whose odometry carries its gait, though nothing had been measured on one.
+
+**Decision.** A flying robot is treated as a ground one in ADR-0166's items 1-3 and 5: the odometry's acceleration
+of the base goes to the gravity tracker, which holds the accelerometer back while it lasts, and a gravity prior is
+not added while it leans the force by more than the prior's sigma. Its IMU heading is the TF's, as it already was
+for everything else, so the acceleration is taken in the IMU's frame without waiting for a heading to be learned.
+Only a hand-held sensor is left out.
+
+**Consequences.** NTU VIRAL with the IMU, ATE RMSE (z) before -> after: eee_01 0.228 (0.207) -> 0.223 (0.205) m,
+rtp_01 0.379 (0.334) -> 0.288 (0.244) m, spms_01 2.50 (2.42) -> 0.94 (0.83) m; with the LiDAR alone 0.095, 0.183 and
+4.72 m. spms_01, 20 m up where the LiDAR alone drifts, is now four times better with the IMU than without. eee_01
+and rtp_01 stay worse with it: the IMU's up and the LiDAR's disagree by a fixed 1.3-1.8 deg in the body, and both
+the levelling of the LiDAR (`max_tilt_error_deg`) and the priors pull the map to it (with neither, eee_01 is the
+LiDAR alone's 0.095 m). That is left open. No recorded run of the other data sets flies; the aerial scenario S09
+(camera and IMU) passes on its 20 seeds as before, its metrics within 1e-7 m.
+
+**Tests.** `Multirotor.SpeedingUpAndBrakingNeitherTiltsNorRaisesTheMap` (0.74 m of height for under 0.3 before),
+`GravityPrior.OnlyAHandHeldRigsOwnAccelerationDoesNotHoldItBack` (renamed from
+`OnlyAGroundRobotsOwnAccelerationHoldsItBack`).
