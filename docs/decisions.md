@@ -4744,3 +4744,35 @@ without `start_floor` and every run that starts a map are unchanged. The scenari
 of (`ScenarioResult::warnings`).
 
 **Tests.** `Scenario.AStartFloorThePlaceDoesNotCheckIsSaidSo` (checked and added: nothing said before).
+
+## ADR-0182 · The LiDAR's constant velocity is per second, and a degraded step is bounded in every direction
+
+Running NTU VIRAL (a DJI M600 with two Ouster OS1-16 and a VN100) showed two faults in the LiDAR frontend's
+prediction. (1) The constant velocity was a delta per scan: a merge of the two LiDARs that dropped 0.8 s of scans a
+tenth of the time predicted an eighth of each turn made in a gap, the registration fell in a wrong minimum, and eee_01
+ended 80 deg off in heading after three turns (8.1 m ATE against 0.10 with one LiDAR). The deskew divided that delta
+by the time since the last scan, which after a gap is many scans'. (2) A degraded registration was bounded by
+`max_acceleration` along its weakest direction only: 20 m up (spms_01, LiDAR alone, degraded the whole flight), a
+scan took +2.7 m upwards, across that direction, and the velocity model carried it on, +8 m/s, 30 m up and upside down
+in 12 s (24.2 m ATE).
+
+**Decision.** The constant velocity is a delta over the mean time between the scans it was measured over, applied
+over the time since the last pose (at most 1 s), and the deskew takes that velocity's own time. A degraded
+registration leaves the prediction by no more than `max_acceleration` over the time since the last pose squared, in
+any direction, once the velocity has been measured since the (re)start (right after one the prediction is a
+standstill). After a restart the velocity starts from the first scan tracked, not from the pose restarted at.
+
+**Rejected.** The gyroscope's turn in the prediction out of confined spaces (as the confined space has it): it took
+eee_01's merged run to 0.10 m instead of 0.72, but on hand-held recordings it made the registration's start worse
+(16 Elevator-VIGS rides: their height errors summed 6.51 -> 7.63 m and one false level more; Odyssey's car parks
+0.51 -> 0.53 and 0.40 -> 0.44 m).
+
+**Consequences.** NTU VIRAL, ATE RMSE before -> after: eee_01 with the merged LiDARs 8.12 -> 0.72 m; spms_01 LiDAR
+alone 24.2 -> 4.7 m (no runaway; its attitude still drifts by tens of degrees 20 m up with nothing to level it: the
+aerial platform's warning without an IMU stands); eee_01 with the IMU 0.316 -> 0.228 m, rtp_01 0.364 -> 0.379 m;
+eee_01 LiDAR alone 0.095 m unchanged. Elevator-VIGS: height errors summed 6.51 -> 5.44 m, false levels 2 -> 1;
+Odyssey 0.509 -> 0.476 and 0.402 -> 0.390 m; Summit E1-E4 and RR the same floors and transitions; KITTI 00 and 05
+0.751 -> 0.758 and 0.270 -> 0.278 m.
+
+**Tests.** `LidarFrontend.AfterScansLostInATurnTheConstantVelocityPredictsTheWholeGap` (yaw 8.4 deg for 78 before),
+`LidarFrontend.ADegenerateRegistrationJumpsInNoDirectionFurtherThanAnAccelerationAllows` (0.80 m for 0.30 before).

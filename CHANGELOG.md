@@ -14,6 +14,10 @@
 
 ### Fixed
 
+- The LiDAR's constant-velocity prediction is per second, not per scan: with scans dropped (0.8 s gaps in a merge of
+  two LiDARs) it predicted an eighth of each turn and a drone's map ended 80 deg off (NTU VIRAL eee_01: 8.1 -> 0.72 m
+  ATE). A degraded registration's step is bounded by `max_acceleration` in every direction, not along its weakest only:
+  a drone 20 m up without an IMU ran away upwards and upside down (spms_01: 24.2 -> 4.7 m) (ADR-0182).
 - After a restart of the odometry (a tracking loss, a ride the odometry did not see), `floor_<k> -> odom` is the
   floor's own until a keyframe of the new session joins it: the old session's correction was applied again to an
   odometry that already carried it, and a run continuing a loaded map was published 22 m off through an elevator ride.
