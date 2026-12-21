@@ -2063,7 +2063,8 @@ class StrataslamNode : public rclcpp::Node {
       }
       const auto& map_from_floor = placement_.map_from_floor();
       if (pose) {
-        continuity_.add(stamp_ns_value, cur, placement_.map_from_odom(cur), *pose);
+        continuity_.add(stamp_ns_value, cur, placement_.map_from_odom(cur), *pose,
+                        slam_->odometry_restarts());
         last_robot_ = std::make_pair(cur, (*fo) * (*pose));
         publish_robot(/*force=*/false);
         if (map_from_floor.count(cur))

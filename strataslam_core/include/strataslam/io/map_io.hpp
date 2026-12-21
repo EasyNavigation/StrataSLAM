@@ -82,6 +82,10 @@ struct FloorMetadata {
   /// and the height of its `placement` are that guess until anchors or the fusion measure it
   /// (ADR-0174). Written only when false.
   bool height_known = true;
+  /// Keyframes of the floor that are no place: not candidates of its loops and relocalizations
+  /// (taken in an elevator's cabin, ADR-0107, or mid-climb). A run that continues the map keeps
+  /// them so (re-audit CIERRE-14, ADR-0179). Written only when some are.
+  std::vector<KeyframeId> not_places;
   /// Where the sensor of `clouds/` and that of `depth_clouds/` sit in the base frame (m): the
   /// origin of their rays, for the free space of an occupancy grid (ADR-0068). Absent in maps
   /// written before the fields, and `depth_origin` when the floor has no depth clouds.
@@ -92,8 +96,8 @@ struct FloorMetadata {
            reference_pressure_pa == o.reference_pressure_pa && sensors == o.sensors &&
            sessions == o.sessions && alignment_residual_rad == o.alignment_residual_rad &&
            altitude_m == o.altitude_m && cloud_frame == o.cloud_frame && placement == o.placement &&
-           placed == o.placed && height_known == o.height_known && cloud_origin == o.cloud_origin &&
-           depth_origin == o.depth_origin;
+           placed == o.placed && height_known == o.height_known && not_places == o.not_places &&
+           cloud_origin == o.cloud_origin && depth_origin == o.depth_origin;
   }
 };
 

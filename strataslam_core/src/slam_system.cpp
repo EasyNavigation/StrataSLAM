@@ -189,6 +189,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::optional<std::pair<Timestamp, gtsam::Pose3>> last_good;
   Timestamp last_pose_stamp = 0;  // of last_pose
   Timestamp restart_stamp = 0;    // of the frame the frontend was last restarted at
+  size_t restarts = 0;            // of the frontend (odometry_restarts)
   Timestamp frame_stamp = 0;      // of the frame being processed
   // The body's attitude carried by the gyroscope alone (base frame, bias removed), every 20 ms over
   // the last 5 minutes: a frontend restarts from the last pose turned by what the body turned while
@@ -253,6 +254,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// Floors whose height above floor 0 nothing measured: opened by a change nothing measured, a
   /// storey up by a guess (ADR-0167), or reached from such a floor (ADR-0174).
   std::set<FloorId> height_unknown;
+  /// Keyframes made places of their floor (register_place): the others, a cabin's or a climb's,
+  /// are saved as no place (ADR-0179).
+  std::set<KeyframeId> places;
   static constexpr double kUnknownPlaceSigmaM = 50.0;  ///< as an Unknown transition's
   /// The stamp of the sample the floor manager decided its last event on.
   Timestamp event_stamp = 0;
@@ -320,6 +324,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     bool on_loaded_map = false;
     /// And the operator said its floor (`start_floor`): kept on it.
     bool floor_given = false;
+    /// Other floors the place verified on meanwhile: nothing then checks the floor given, or it
+    /// contradicts it (re-audit ROB-12, ADR-0181).
+    std::set<FloorId> verified_elsewhere;
   } pending;
 
   static FloorManagerConfig floor_config(const Config& c, FloorManagerConfig base) {
@@ -1844,10 +1851,17 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     return C;
   }
 
+  static std::string floor_list(const std::set<FloorId>& floors) {
+    std::string out;
+    for (const FloorId f : floors) out += (out.empty() ? "" : ", ") + std::to_string(f);
+    return out;
+  }
+
   /// Adds the keyframe to the place-recognition databases of its own floor only.
   void register_place(KeyframeId id) {
     const KeyframeInput& in = backend.keyframe(id);
     if (in.floor < 0) return;
+    places.insert(id);
     if (lidar_fe && !in.cloud.empty() && modes.loop_closure != LoopSource::Camera) {
       ScanContext sc = make_scan_context(in.cloud, tuning.scan_context);
       sc_for(in.floor).add(in.id, sc);
@@ -2450,12 +2464,21 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     if (lidar_reloc) {
       const ScanContext sc = make_scan_context(cur.cloud, tuning.scan_context);
+      // The floor the operator gave is the only candidate; the others are tried for what the
+      // place says of it.
+      const auto checks_given = [&](KeyframeId cand) {
+        const FloorId f = backend.floor_of(cand);
+        return pending.on_loaded_map && pending.floor_given && f >= 0 && f != pending.from_floor &&
+               !pending.verified_elsewhere.count(f);
+      };
       for (auto& [floor_key, db] : sc_db)
         for (const auto& c : db.query(sc))
           if (admissible(c.id)) {
             const auto reaches = [&](const gtsam::Pose3& rel) { return reachable(c.id, rel); };
             if (const auto rel = verify_lidar(cur, c.id, c.match.yaw, nullptr, nullptr, reaches))
               verified(c.id, *rel);
+          } else if (checks_given(c.id) && verify_lidar(cur, c.id, c.match.yaw, nullptr)) {
+            pending.verified_elsewhere.insert(backend.floor_of(c.id));
           }
     }
     if (camera_reloc) {
@@ -2501,6 +2524,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     if (found.size() == 1) {
       const auto& [target, match] = *found.begin();
+      if (pending.floor_given && !pending.verified_elsewhere.empty())
+        log->log(LogLevel::Warn,
+                 strprintf("start floor %d: the place verifies on floor(s) %s as well (floors "
+                           "built alike?): nothing checks the floor given (`output.start_floor`)",
+                           target, floor_list(pending.verified_elsewhere).c_str()));
       place_pending_on(target, match.first, cur.id, match.second);
       return;
     }
@@ -2528,6 +2556,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (floor_kept()) {
       // Not relocalized, but the height sensors saw no change: a new session of the same floor.
       const FloorId f = pending.from_floor;
+      if (pending.floor_given && !pending.verified_elsewhere.empty())
+        log->log(LogLevel::Warn,
+                 strprintf("start floor %d: the place verified on floor(s) %s, never on floor %d: "
+                           "is `output.start_floor` right? The run is kept on floor %d as given",
+                           f, floor_list(pending.verified_elsewhere).c_str(), f, f));
       const bool cues = pending.height_cues && height_cues_live();
       const double blind = pending.blind_s;  // commit_pending clears the session
       mgr.set_floor(f);
@@ -2751,6 +2784,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const gtsam::Pose3 restart(corrected.rotation(),
                                corrected.translation() + gtsam::Point3(0, 0, climb_dz + rebase));
     odom_fe->reset(restart);
+    ++restarts;
     // The frame changed: a transition's poses from before follow it. The turn the gyroscope
     // measured is the body's, not the frame's: counted as the frame's, a flight that lost the
     // camera while turning had its floor placed 9 deg off by its transition.
@@ -3674,6 +3708,12 @@ std::optional<gtsam::Pose3> SlamSystem::floor_from_odom() const {
   if (s.anchored() && s.last_kf && s.last_kf_pose && g.has(*s.last_kf)) {
     at = *s.last_kf;
     O = *s.last_kf_pose;
+  } else if (s.backend.keyframe(at).stamp < s.restart_stamp) {
+    // The odometry restarted after that keyframe, at the pose the graph corrected
+    // (restart_frontend): it is in the floor's frame already, and that keyframe's correction would
+    // be applied again (re-audit ROB-08: a run on a loaded map published 33 m off through a ride,
+    // until a keyframe of the floor reached; ADR-0180).
+    return g.T_odom_floor().inverse();
   }
   const gtsam::Pose3 X = g.pose(at);
   const auto yaw = [](const gtsam::Rot3& R) {
@@ -3683,6 +3723,8 @@ std::optional<gtsam::Pose3> SlamSystem::floor_from_odom() const {
   const gtsam::Rot3 Rz = gtsam::Rot3::Yaw(yaw(X.rotation()) - yaw(O.rotation()));
   return gtsam::Pose3(Rz, X.translation() - Rz.rotate(O.translation()));
 }
+
+size_t SlamSystem::odometry_restarts() const { return impl_->restarts; }
 
 std::vector<std::pair<Timestamp, gtsam::Pose3>> SlamSystem::floor_path(FloorId floor) const {
   const auto& s = *impl_;
@@ -3894,6 +3936,8 @@ FloorMetadata SlamSystem::Impl::floor_metadata(FloorId f, const Pose4& root_orig
       Eigen::Vector4d(X.theta(), X.translation().x(), X.translation().y(), X.translation().z());
   md.placed = !unplaced.count(f);  // ADR-0168: where the odometry left it, not a placement
   md.height_known = !height_unknown.count(f);  // ADR-0174: its height a guess
+  for (const KeyframeId id : backend.floor(f).keyframe_ids())
+    if (!places.count(id)) md.not_places.push_back(id);  // ADR-0179
   return md;
 }
 
@@ -3989,9 +4033,13 @@ Result<void> SlamSystem::load_map(const MapData& map, std::optional<FloorId> sta
     for (KeyframeId id : g.keyframe_ids()) {
       const KeyframeInput& kf = s.backend.keyframe(id);
       s.kfs.push_back({kf.id, kf.stamp, kf.session, kf.floor, kf.T_odom_base});
-      s.register_place(id);
+      // A keyframe the saved run made no place (a cabin's, a climb's) stays none (re-audit
+      // CIERRE-14: registered when the map was loaded, it undid ADR-0107; ADR-0179).
+      const bool place =
+          std::find(md.not_places.begin(), md.not_places.end(), id) == md.not_places.end();
+      if (place) s.register_place(id);
       // The LiDAR's place, which the relocalization on a loaded map uses whatever closes the loops.
-      if (s.modes.loop_closure == LoopSource::Camera && !kf.cloud.empty()) {
+      if (place && s.modes.loop_closure == LoopSource::Camera && !kf.cloud.empty()) {
         ScanContext sc = make_scan_context(kf.cloud, s.tuning.scan_context);
         s.sc_for(kf.floor).add(kf.id, sc);
         s.sc_of[kf.id] = std::move(sc);

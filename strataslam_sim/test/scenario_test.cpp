@@ -942,6 +942,66 @@ TEST(Scenario, ASavedMapIsContinuedFromTheFloorTheOperatorGives) {
   EXPECT_LT(v.at("ate_rmse_m"), 0.15);
 }
 
+// Re-audit B-1 (ROB-12): a later run on floor 2, the operator saying floor 1. S11's floors are
+// built alike: the place verifies on floor 1 as well, and nothing contradicts the operator, so the
+// run is placed on floor 1 as given, as before; but it was taken in silence. Now the run says that
+// the place also verifies on another floor and nothing checks the floor given.
+TEST(Scenario, AStartFloorThePlaceDoesNotCheckIsSaidSo) {
+  const ScenarioSpec spec = make_scenario("S11");
+  const ScenarioResult a = run_scenario(spec);
+  ASSERT_TRUE(a.passed()) << a.failures.front();
+  const Simulator sim(spec.building, spec.trajectory, spec.sim);
+  double on_two = -1;
+  for (double t = 0; t < spec.trajectory->duration(); t += 1.0)
+    if (sim.true_floor(spec.sim.start_stamp_ns + static_cast<int64_t>(t * 1e9)) == 2) {
+      on_two = t;
+      break;
+    }
+  ASSERT_GT(on_two, 0.0);
+  ScenarioSpec second = spec;
+  second.load_map = saved(a.map, "continued_s11_wrong_floor");
+  second.start_floor = 1;
+  second.start_at_s = on_two + 15.0;
+  second.stop_at_s = on_two + 45.0;
+  second.run_fusion = false;
+  const ScenarioResult b = run_scenario(second);
+  const auto said = std::find_if(b.warnings.begin(), b.warnings.end(), [](const std::string& w) {
+    return w.find("start floor 1:") != std::string::npos;
+  });
+  ASSERT_NE(said, b.warnings.end());
+  std::cout << *said << std::endl;
+}
+
+// Re-audit B-1 (ROB-08): the same later run on floor 1, through the elevator ride to floor 2. The
+// ride restarts the odometry at the pose the graph corrected, and the floor's correction of the
+// odometry, that of its last keyframe, was applied to it again until a keyframe of floor 2: the
+// robot was published 33 m off for the whole ride. Now nothing published jumps more than the body
+// moves.
+TEST(Scenario, AContinuedRunIsNotPublishedOffThroughARide) {
+  const ScenarioSpec spec = make_scenario("S11");
+  const ScenarioResult a = run_scenario(spec);
+  ASSERT_TRUE(a.passed()) << a.failures.front();
+  const Simulator sim(spec.building, spec.trajectory, spec.sim);
+  double on_one = -1, on_two = -1;
+  for (double t = 0; t < spec.trajectory->duration(); t += 1.0) {
+    const int f = sim.true_floor(spec.sim.start_stamp_ns + static_cast<int64_t>(t * 1e9));
+    if (f == 1 && on_one < 0) on_one = t;
+    if (f == 2 && on_two < 0) on_two = t;
+  }
+  ASSERT_GT(on_one, 0.0);
+  ASSERT_GT(on_two, on_one + 30.0);
+  ScenarioSpec second = spec;
+  second.load_map = saved(a.map, "continued_s11_ride");
+  second.start_floor = 1;
+  second.start_at_s = on_one + 15.0;
+  second.stop_at_s = on_two + 20.0;
+  second.run_fusion = false;
+  const ScenarioResult b = run_scenario(second);
+  std::cout << "output: largest jump " << b.output.max_m << " m, " << b.output.max_yaw_deg << " deg"
+            << std::endl;
+  EXPECT_LT(b.output.max_m, 1.0);
+}
+
 // Re-audit B-1 (ARQ-01 = ROB-11): the same later run on floor 1 without `start_floor`. Its place
 // verifies on floors built alike, or on none: it is not relocalized, and the floor it gets has
 // nothing tying it to the map's (the run's odometry starts where the map's frame is). It was

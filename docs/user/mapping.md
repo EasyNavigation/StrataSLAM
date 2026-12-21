@@ -184,6 +184,8 @@ saved at the end (in `map_dir`, a new folder; the loaded one is not changed) has
 map has no place, it is not relocalized and gets a floor of its own, unlinked to the others: not placed in `map` (no
 `map -> floor_<k>`, `placed: false`) until the fusion or anchors place it (ADR-0178). On floors built alike a
 place verifies on several floors and does not tell which one the robot is on: then say it, with `output.start_floor`.
+Nothing checks the floor given on floors built alike: the run says so when the place also verifies on another floor,
+and asks whether it is right when the place verified on another floor and never on it (ADR-0181).
 The run is then placed on that floor only, and if it starts in a part of it not mapped yet, it is kept on that floor,
 linked to the floor's last saved keyframe as after a short loss, until a loop places it. It supports maps made with the
 LiDAR's odometry, continued with the LiDAR's odometry; a map from the camera's odometry is refused. The run is placed on

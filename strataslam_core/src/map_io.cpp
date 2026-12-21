@@ -242,6 +242,11 @@ std::string metadata_to_yaml(const FloorMetadata& m) {
   }
   if (!m.placed) out << YAML::Key << "placed" << YAML::Value << false;
   if (!m.height_known) out << YAML::Key << "height_known" << YAML::Value << false;
+  if (!m.not_places.empty()) {
+    out << YAML::Key << "not_places" << YAML::Value << YAML::Flow << YAML::BeginSeq;
+    for (const KeyframeId id : m.not_places) out << id;
+    out << YAML::EndSeq;
+  }
   // Written only when known: a reader of an older map finds neither.
   if (m.cloud_origin) {
     out << YAML::Key << "cloud_origin" << YAML::Value;
@@ -286,6 +291,8 @@ FloorMetadata metadata_from_yaml(const std::string& text) {
   m.placed = !n["placed"].IsDefined() || n["placed"].IsNull() || n["placed"].as<bool>();
   m.height_known =
       !n["height_known"].IsDefined() || n["height_known"].IsNull() || n["height_known"].as<bool>();
+  if (n["not_places"].IsDefined() && !n["not_places"].IsNull())
+    for (const auto& id : n["not_places"]) m.not_places.push_back(id.as<KeyframeId>());
   for (const auto& [key, field] :
        {std::pair{"cloud_origin", &m.cloud_origin}, std::pair{"depth_origin", &m.depth_origin}}) {
     if (!n[key].IsDefined() || n[key].IsNull()) continue;

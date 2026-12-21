@@ -4,6 +4,7 @@
 // (strataslam_sim: Scenario.ASavedMapIsContinuedByALaterRun).
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -246,6 +247,20 @@ TEST(MapLoad, AFloorOfUnknownHeightStaysSo) {
   EXPECT_FALSE(out.floors[2].metadata.height_known);
 }
 
+// Re-audit CIERRE-14: a keyframe the saved run made no place (taken in an elevator's cabin, which
+// looks the same on every floor, ADR-0107) was made one when the map was loaded. It stays none:
+// saved again as none, never offered to a relocalization (ADR-0179).
+TEST(MapLoad, AKeyframeThatIsNoPlaceStaysNone) {
+  MapData m = saved_map(2);
+  m.floors[1].metadata.not_places = {3};
+  SlamSystem slam(lidar_config(), Extrinsics(), SystemTuning());
+  ASSERT_TRUE(slam.load_map(m));
+  const MapData out = slam.finalize();
+  ASSERT_EQ(out.floors.size(), 2u);
+  EXPECT_TRUE(out.floors[0].metadata.not_places.empty());
+  EXPECT_EQ(out.floors[1].metadata.not_places, std::vector<KeyframeId>{3});
+}
+
 // Re-audit B-1 (ARQ-01): a run on a loaded map whose place verifies nowhere gets a floor of its
 // own, and nothing ties it to the map's floors: its odometry starts where the map's frame is, not
 // where the run is. It is not placed: no anchor in `map`, the floor state and the map saved say so.
@@ -287,6 +302,141 @@ TEST(MapLoad, AFloorOfARunNotRelocalizedOnTheMapIsNotPlaced) {
   EXPECT_FALSE(out.floors[2].metadata.placed);
   EXPECT_FALSE(out.floors[2].metadata.height_known);
   EXPECT_FALSE(out.floors[3].metadata.placed);
+}
+
+namespace {
+
+struct Messages final : Logger {
+  std::vector<std::string> lines;
+  void log(LogLevel, const std::string& m) override { lines.push_back(m); }
+  bool said(const std::string& text) const {
+    return std::any_of(lines.begin(), lines.end(),
+                       [&](const std::string& m) { return m.find(text) != std::string::npos; });
+  }
+};
+
+/// A corridor with boxes along one wall, seen all round.
+strataslam::test::RayWorld corridor(double box_y) {
+  strataslam::test::RayWorld w;
+  w.half_width = 3.0;
+  w.end_back = -5.0;
+  w.range = 10.0;
+  w.azimuths = 360;
+  for (double x = 2; x < 40; x += 5)
+    w.boxes.push_back({{x, box_y, -1.0}, {x + 0.8, box_y + 1.0, 1.0}});
+  return w;
+}
+
+/// The one floor a run along `w` maps.
+FloorData mapped_floor(strataslam::test::RayWorld w) {
+  SlamSystem slam(lidar_config(), Extrinsics(), SystemTuning());
+  for (int i = 0; i < 120; ++i)
+    slam.add_lidar(w.scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0.1 * i, 0, 0)),
+                          100'000'000'000LL + 100'000'000LL * i));
+  MapData m = slam.finalize();
+  EXPECT_EQ(m.floors.size(), 1u);
+  return m.floors.front();
+}
+
+/// `f` as floor `id` of a map, `dz` above floor 0, its keyframe ids moved by `off`.
+FloorData as_floor(FloorData f, FloorId id, KeyframeId off, double dz) {
+  f.metadata.id = id;
+  f.metadata.altitude_m = dz;
+  f.metadata.placement = Eigen::Vector4d(0, 0, 0, dz);
+  for (auto& k : f.keyframes) k.id += off;
+  for (auto& r : f.revisits) r.anchor += off;
+  for (auto& e : f.edges) {
+    e.from += off;
+    e.to += off;
+  }
+  for (auto& n : f.metadata.not_places) n += off;
+  const auto moved = [&](auto& by_id) {
+    std::remove_reference_t<decltype(by_id)> out;
+    for (auto& [id, v] : by_id) out[id + off] = std::move(v);
+    by_id = std::move(out);
+  };
+  moved(f.clouds);
+  moved(f.depth_clouds);
+  moved(f.visual);
+  moved(f.lidar);
+  return f;
+}
+
+/// A map of floor 0 and floor 1 a storey up, stairs between them.
+MapData two_floors(const FloorData& ground, const FloorData& upper) {
+  MapData m;
+  m.floors.push_back(as_floor(ground, 0, 0, 0.0));
+  KeyframeId off = 0;
+  for (const auto& k : ground.keyframes) off = std::max(off, k.id + 1);
+  m.floors.push_back(as_floor(upper, 1, off, 3.0));
+  TransitionRecord t;
+  t.type = TransitionType::Stairs;
+  t.from = 0;
+  t.to = 1;
+  t.kf_before = m.floors[0].keyframes.back().id;
+  t.kf_after = m.floors[1].keyframes.front().id;
+  t.delta_z = 3.0;
+  t.covariance(3, 3) = 0.0225;
+  m.transitions.push_back(t);
+  return m;
+}
+
+/// A run along `w` on `map`, from `start_floor`: what it said.
+std::shared_ptr<Messages> run_on(const MapData& map, FloorId start_floor,
+                                 strataslam::test::RayWorld w, FloorId* floor) {
+  auto messages = std::make_shared<Messages>();
+  SlamSystem slam(lidar_config(), Extrinsics(), SystemTuning(), messages);
+  EXPECT_TRUE(slam.load_map(map, start_floor));
+  for (int i = 0; i < 120; ++i)
+    slam.add_lidar(w.scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0.1 * i, 0, 0)),
+                          200'000'000'000LL + 100'000'000LL * i));
+  *floor = slam.floor_status().floor;
+  return messages;
+}
+
+}  // namespace
+
+// ROB-12, ADR-0181 (end to end: Scenario.AStartFloorThePlaceDoesNotCheckIsSaidSo): the run follows
+// the floor given, and says when the place cannot check it.
+TEST(MapLoad, AStartFloorThePlaceDoesNotCheckIsSaidSo) {
+  const auto here = corridor(-3.0), elsewhere = corridor(2.0);
+  const FloorData ground = mapped_floor(here);
+  FloorId floor = -1;
+  // Two floors built alike: the place verifies on both.
+  auto said = run_on(two_floors(ground, ground), 1, here, &floor);
+  EXPECT_EQ(floor, 1);
+  EXPECT_TRUE(said->said("start floor 1: the place verifies on floor(s) 0 as well"));
+  // Floor 1 another: the place verifies on floor 0 only, never on the floor given.
+  said = run_on(two_floors(ground, mapped_floor(elsewhere)), 1, here, &floor);
+  EXPECT_EQ(floor, 1);
+  EXPECT_TRUE(said->said("start floor 1: the place verified on floor(s) 0, never on floor 1"));
+  // The floor given right: nothing said.
+  said = run_on(two_floors(ground, mapped_floor(elsewhere)), 0, here, &floor);
+  EXPECT_EQ(floor, 0);
+  EXPECT_FALSE(said->said("start floor"));
+}
+
+// ROB-08, ADR-0180 (end to end: Scenario.AContinuedRunIsNotPublishedOffThroughARide): after a
+// restart of the odometry, until a keyframe of the new session joins the floor, its correction is
+// the floor's own.
+TEST(MapLoad, AfterARestartTheCorrectionIsTheFloorsOwn) {
+  SlamSystem slam(lidar_config(), Extrinsics(), SystemTuning());
+  auto w = corridor(-3.0);
+  for (int i = 0; i < 200; ++i)
+    slam.add_lidar(w.scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0.1 * i, 0, 0)),
+                          100'000'000'000LL + 100'000'000LL * i));
+  EXPECT_EQ(slam.odometry_restarts(), 0u);
+  for (int i = 0; i < 30; ++i) {
+    LidarScan none;
+    none.stamp = 120'000'000'000LL + 100'000'000LL * i;
+    slam.add_lidar(none);
+  }
+  slam.add_lidar(w.scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(20.0, 0, 0)), 123'000'000'000LL));
+  EXPECT_EQ(slam.odometry_restarts(), 1u);
+  const auto own = slam.floor_anchor_from_odom();
+  const auto now = slam.floor_from_odom();
+  ASSERT_TRUE(own && now);
+  EXPECT_TRUE(now->equals(*own, 1e-9));
 }
 
 TEST(MapLoad, WhatTheSystemDoesNotLoad) {

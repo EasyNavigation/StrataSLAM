@@ -206,6 +206,10 @@ class SlamSystem {
   /// from its odometry stands where the optimized map puts it (REP-105, as `map -> odom` in other
   /// SLAM stacks). It changes with every loop closure.
   std::optional<gtsam::Pose3> floor_from_odom() const;
+  /// How many times the odometry was restarted (a tracking loss, a ride the odometry did not see):
+  /// each restart puts it at the pose the graph corrected, `odom` jumps by the correction and
+  /// floor_from_odom() with it (ADR-0180).
+  size_t odometry_restarts() const;
   /// The floor's fixed anchor: where the odometry was when the floor was opened. It places the
   /// floors against each other (`map -> floor_<k>`) and does not move with the corrections. None
   /// on a floor reached across a turn nothing measured (ADR-0168): the odometry does not place it.

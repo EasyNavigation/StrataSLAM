@@ -4679,3 +4679,68 @@ on such a floor has no pose in `map` until the floor is placed, instead of one 2
 **Tests.** `MapLoad.AFloorOfARunNotRelocalizedOnTheMapIsNotPlaced` (and a floor reached from it after a loss),
 `Scenario.AContinuedRunThatIsNotRelocalizedIsNotPlaced` (checked and added: placed before),
 `test_standard_topics.py::test_the_floor_state_says_the_floor_is_placed`.
+
+## ADR-0179 · Keyframes that are no place stay none in a map continued
+
+The re-audit's CIERRE-14: some keyframes are no place of their floor, never offered to its loops and relocalizations:
+those taken in the cabin of a ride the odometry did not see (ADR-0107: a cabin looks the same on every floor) and
+those taken mid-climb. The map did not say which, and `load_map` made every keyframe a place again: a run continuing
+the map could be relocalized onto a cabin a storey off, what ADR-0107 had stopped.
+
+**Decision.** The run keeps which keyframes it made places (`register_place`). The map writes the others of each
+floor as `not_places: [ids]` in its `metadata.yaml` (only when there are some; a map written before has none), and
+`load_map` does not make them places.
+
+**Consequences.** A map whose keyframes are all places is written as before, byte for byte. Older maps load as
+before.
+
+**Tests.** `MapIo.KeyframesThatAreNoPlaceAreSavedSo`, `MapLoad.AKeyframeThatIsNoPlaceStaysNone`.
+
+## ADR-0180 · After a restart of the odometry its correction is the floor's own
+
+The re-audit's ROB-08: a restart of the odometry (a tracking loss, a ride the odometry did not see) puts it at the pose
+the graph corrected (`restart_frontend`, from `corrected_last_pose`), so that the drift already corrected does not go
+on into the new session. `floor_from_odom()`, the correction published as `floor_<k> -> odom`, is the floor's latest
+keyframe's optimized pose against its odometry pose; until a keyframe of the new session joins the floor it was still
+the old session's, and was applied a second time to an odometry that already carried it. In a run the correction is
+small and nobody saw it (S11: 0.08 m); on a loaded map it is the whole relocalization: S11 continued from floor 1
+with `start_floor`, the robot was published 22 m off through the elevator ride (the re-audit measured 33 m), until a
+keyframe of floor 2. ADR-0137's measure of the published robot's jumps did not see it either: it carries the current
+odometry pose by the previous output's correction and by this one's, and assumed `odom` does not jump.
+
+**Decision.** While the floor's latest keyframe is older than the last restart, `floor_from_odom()` is the floor's
+own `T_floor_odom` (the odometry is in the floor's frame already), as for a floor with no keyframe yet.
+`SlamSystem::odometry_restarts()` counts the restarts, and `OutputContinuity::add` takes it: across a restart it
+compares the robot published with the previous output's, which moved one frame's worth since.
+
+**Consequences.** The ride above: largest jump of the published robot 0.03 m (22.0 m before, now measured). A
+restart in a run without a loaded map changes the published pose by the drift its loops had corrected, no more.
+Across a restart the measure is now what a reader of the output sees, the body's motion while it was not published
+included: a ride the odometry did not see shows at its floor change as the ride's height, the published robot having
+held its height through the cabin and stepped by the ride as it ended (Summit E2: 3.50 m vertical and 0.02 m sideways
+at each ride, read before as 1.13 m sideways and 0.19 m vertical, the frames compared instead of the robot; S05, S06,
+S07 and S11 about 3 m), and a restart on a floor shows the motion made blind (S08 0.14 m). The maps are unchanged.
+
+**Tests.** `Scenario.AContinuedRunIsNotPublishedOffThroughARide` (checked and added: 22.0 m before),
+`OutputContinuity.AcrossARestartThePublishedRobotIsCompared`.
+
+## ADR-0181 · A start floor the place cannot check is said so
+
+The re-audit's ROB-12: `output.start_floor` is taken as true (ADR-0146): the run on a loaded map is relocalized on
+that floor only, or kept on it. On floors built alike the place verifies on the floor given whatever floor the robot
+is on, so a wrong one was accepted in silence: S11 started on floor 2 with `start_floor: 1` was mapped onto floor 1,
+up to 30 m off in the plane and a storey in height. Nothing in the run can tell floors built alike apart; a
+barometer's absolute pressure drifts with the weather between the two runs by more than a storey.
+
+**Decision.** While the first session on a loaded map waits for its place on the floor given, the LiDAR's
+candidates on the other floors are verified too, only to see what the place says of the floor given: placed on it
+while the place also verified on another, a warning says that nothing checks the floor given ("start floor 1: the
+place verifies on floor(s) 0, 2 as well (floors built alike?) ..."); kept on it without its place verifying there
+but having verified on another, a warning asks whether `output.start_floor` is right. The run still follows the
+operator.
+
+**Consequences.** One registration more per candidate of another floor, while the first session is pending. A run
+without `start_floor` and every run that starts a map are unchanged. The scenario tests keep what the system warned
+of (`ScenarioResult::warnings`).
+
+**Tests.** `Scenario.AStartFloorThePlaceDoesNotCheckIsSaidSo` (checked and added: nothing said before).
