@@ -135,12 +135,23 @@ struct ExternalOdometryConfig {
   double time_offset = 0.0;
 };
 
+/// A GNSS receiver (sensor_msgs/NavSatFix): its fixes place the map on the Earth when it is saved
+/// (`georef.yaml`, ADR-0191); the map itself stays the odometry's and loops'. The fix's frame
+/// (header.frame_id) is the antenna's, looked up in TF against robot.base_frame.
+struct GnssConfig {
+  bool enabled = false;
+  std::string topic = "/gps/fix";
+  /// s added to the sensor's stamps: its clock against the others' (audit FUS-15, ADR-0126).
+  double time_offset = 0.0;
+};
+
 struct SensorsConfig {
   CameraConfig camera;
   LidarConfig lidar;
   ImuConfig imu;
   BarometerConfig barometer;
   ExternalOdometryConfig external_odometry;
+  GnssConfig gnss;
 };
 
 struct FusionConfig {

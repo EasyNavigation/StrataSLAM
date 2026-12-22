@@ -565,6 +565,18 @@ TEST(Rules, PresetKeysOfOldProfilesSayWhatToWriteInstead) {
   EXPECT_FALSE(std::count(keys.begin(), keys.end(), "sensors.imu.noise_preset"));
 }
 
+// A GNSS receiver: enabled by its section, on /gps/fix unless told; an empty topic is an error.
+TEST(Rules, AGnssReceiverNeedsATopic) {
+  const std::string base = "strataslam: {version: 1}\nsensors:\n  lidar: {topic: /points}\n";
+  auto r = load_profile_string(base + "  gnss:\n");
+  ASSERT_TRUE(r.ok()) << (r.errors.empty() ? "" : r.errors[0].format());
+  EXPECT_TRUE(r.config->sensors.gnss.enabled);
+  EXPECT_EQ(r.config->sensors.gnss.topic, "/gps/fix");
+  r = load_profile_string(base + "  gnss: {topic: \"\"}\n");
+  EXPECT_TRUE(has_error(r, "config error: sensors.gnss: needs a topic (sensor_msgs/NavSatFix)"));
+  EXPECT_FALSE(load_profile_string(base).config->sensors.gnss.enabled);
+}
+
 TEST(Rules, ACameraNeedsItsThreeTopics) {
   const auto r =
       load_profile_string("strataslam: {version: 1}\nsensors:\n  camera: {enabled: true}\n");
@@ -853,6 +865,7 @@ Config unusual_config() {
   s.imu.gyro_deskew = DeskewMode::True;
   s.barometer = {true, "/baro", "/baro_ref", 290.5, 3.0, 7.5, 0.8, 1.5, 0.4};
   s.external_odometry = {true, "/odom", "", OdometryPrior::True, -1.0};
+  s.gnss = {true, "/rover/fix", 0.25};
   c.fusion.odometry_from = OdometryFrom::Lidar;
   c.fusion.loop_closure_from = LoopClosureFrom::Both;
   c.fusion.colorize_cloud = false;
@@ -905,6 +918,9 @@ TEST(ProfileWriter, ReadsBackAsTheSameConfiguration) {
   EXPECT_EQ(b.sensors.barometer.jump_margin_m, 0.8);
   EXPECT_EQ(b.sensors.barometer.step_confirm_s, 1.5);
   EXPECT_EQ(b.sensors.external_odometry.time_offset, -1.0);
+  EXPECT_TRUE(b.sensors.gnss.enabled);
+  EXPECT_EQ(b.sensors.gnss.topic, "/rover/fix");
+  EXPECT_EQ(b.sensors.gnss.time_offset, 0.25);
   EXPECT_EQ(b.fusion.odometry_from, OdometryFrom::Lidar);
   EXPECT_EQ(b.fusion.loop_closure_from, LoopClosureFrom::Both);
   EXPECT_EQ(b.fusion.colorize_memory_mb, 512);

@@ -2,7 +2,10 @@
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
+#include <array>
+#include <cmath>
 #include <functional>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -11,8 +14,10 @@
 #include "strataslam/common/result.hpp"
 #include "strataslam/common/types.hpp"
 #include "strataslam/floors/transition.hpp"
+#include "strataslam/geo/geodesy.hpp"
 #include "strataslam/io/payloads.hpp"
 #include "strataslam/io/point_cloud.hpp"
+#include "strataslam/sensors/measurements.hpp"
 
 namespace strataslam {
 
@@ -101,6 +106,26 @@ struct FloorMetadata {
   }
 };
 
+/// A GNSS fix on a floor's trajectory (`gps.csv`, ADR-0191): the fix as received, the keyframe
+/// nearest to it in time, where its antenna was in the floor frame (the trajectory interpolated at
+/// its stamp), its residual against the georeference (m: horizontal, and vertical with its sign;
+/// NaN when the map is not georeferenced) and whether the georeference used it.
+struct GnssRecord {
+  GnssFix fix;
+  KeyframeId keyframe = 0;
+  Eigen::Vector3d antenna_in_floor = Eigen::Vector3d::Zero();
+  double residual_horizontal_m = std::numeric_limits<double>::quiet_NaN();
+  double residual_vertical_m = std::numeric_limits<double>::quiet_NaN();
+  bool used = false;
+
+  bool operator==(const GnssRecord& o) const {
+    const auto same = [](double a, double b) { return a == b || (std::isnan(a) && std::isnan(b)); };
+    return fix == o.fix && keyframe == o.keyframe && antenna_in_floor == o.antenna_in_floor &&
+           same(residual_horizontal_m, o.residual_horizontal_m) &&
+           same(residual_vertical_m, o.residual_vertical_m) && used == o.used;
+  }
+};
+
 struct FloorData {
   FloorMetadata metadata;
   std::vector<KeyframeRecord> keyframes;
@@ -114,11 +139,61 @@ struct FloorData {
   std::map<KeyframeId, VisualPayload> visual;
   std::map<KeyframeId, LidarPayload> lidar;
   std::optional<PointCloud> floor_cloud;
+  /// The GNSS fixes taken on the floor (`gps.csv`, ADR-0191). Written only when present.
+  std::vector<GnssRecord> gnss;
 
   bool operator==(const FloorData& o) const {
     return metadata == o.metadata && keyframes == o.keyframes && revisits == o.revisits &&
            edges == o.edges && clouds == o.clouds && depth_clouds == o.depth_clouds &&
-           visual == o.visual && lidar == o.lidar && floor_cloud == o.floor_cloud;
+           visual == o.visual && lidar == o.lidar && floor_cloud == o.floor_cloud && gnss == o.gnss;
+  }
+};
+
+/// Where the map is on the Earth (`georef.yaml`, ADR-0191), fitted to the GNSS fixes of its floors:
+/// the map frame's origin on WGS84, and its x axis's heading, counterclockwise from east, in the
+/// plane tangent there (east, north, up). A point (x, y, z) of the map is at east, north, up
+/// (x cos h - y sin h, x sin h + y cos h, z) of the origin. `covariance` is that of (heading rad,
+/// east m, north m, up m) of the origin, from the fixes' residuals. When the fixes do not place
+/// it, `georeferenced` is false and `reason` says why; the rest is then not written.
+struct Georeference {
+  bool georeferenced = false;
+  std::string reason;
+  Geodetic origin;
+  double heading_deg = 0.0;
+  Eigen::Matrix4d covariance = Eigen::Matrix4d::Zero();
+  /// The origin in its UTM zone, and the x axis's heading counterclockwise from the grid's east
+  /// (the tangent plane's heading plus the grid convergence there).
+  Utm utm;
+  double utm_heading_deg = 0.0;
+  /// Fixes received, placed on a floor's trajectory, and used (agreeing with the fit), the used
+  /// ones by kind (plain fix, SBAS, GBAS such as RTK), and the span of the used ones on the map
+  /// (m): what the fit rests on.
+  size_t fixes_received = 0, fixes_on_trajectory = 0, fixes_used = 0;
+  std::array<size_t, 3> used_by_status{};
+  double span_m = 0.0;
+  /// The used fixes' residuals (m): horizontal median, RMS and largest, and vertical RMS.
+  double residual_horizontal_median_m = 0.0, residual_horizontal_rms_m = 0.0,
+         residual_horizontal_max_m = 0.0, residual_vertical_rms_m = 0.0;
+  /// Their correlation from one fix to the next (lag one, 0-1), horizontal and vertical: the
+  /// covariance is widened by it.
+  double residual_correlation_horizontal = 0.0, residual_correlation_vertical = 0.0;
+
+  bool operator==(const Georeference& o) const {
+    return georeferenced == o.georeferenced && reason == o.reason &&
+           origin.latitude_deg == o.origin.latitude_deg &&
+           origin.longitude_deg == o.origin.longitude_deg &&
+           origin.altitude_m == o.origin.altitude_m && heading_deg == o.heading_deg &&
+           covariance == o.covariance && utm.zone == o.utm.zone && utm.north == o.utm.north &&
+           utm.epsg == o.utm.epsg && utm.easting == o.utm.easting &&
+           utm.northing == o.utm.northing && utm_heading_deg == o.utm_heading_deg &&
+           fixes_received == o.fixes_received && fixes_on_trajectory == o.fixes_on_trajectory &&
+           fixes_used == o.fixes_used && used_by_status == o.used_by_status && span_m == o.span_m &&
+           residual_horizontal_median_m == o.residual_horizontal_median_m &&
+           residual_horizontal_rms_m == o.residual_horizontal_rms_m &&
+           residual_horizontal_max_m == o.residual_horizontal_max_m &&
+           residual_vertical_rms_m == o.residual_vertical_rms_m &&
+           residual_correlation_horizontal == o.residual_correlation_horizontal &&
+           residual_correlation_vertical == o.residual_correlation_vertical;
   }
 };
 
@@ -131,11 +206,13 @@ struct MapData {
   std::string calibration_yaml;
   std::vector<TransitionRecord> transitions;
   std::vector<FloorData> floors;
+  /// Written when the run had GNSS fixes (`georef.yaml`, ADR-0191).
+  std::optional<Georeference> georef;
 
   bool operator==(const MapData& o) const {
     return strataslam_version == o.strataslam_version && format_version == o.format_version &&
            profile_yaml == o.profile_yaml && calibration_yaml == o.calibration_yaml &&
-           transitions == o.transitions && floors == o.floors;
+           transitions == o.transitions && floors == o.floors && georef == o.georef;
   }
 };
 
@@ -154,6 +231,9 @@ Result<void> write_map(const std::string& dir, const MapData& map);
 /// The floor clouds of `map` in the frame of its lowest floor, each placed by its `placement`;
 /// nullopt when a floor with a cloud has none (a map written before the field).
 std::optional<PointCloud> placed_global_cloud(const MapData& map);
+/// `georef.yaml`'s text for `g` (ADR-0191): written with the map, and by `strataslam fuse` with the
+/// floors it placed.
+std::string georef_to_yaml(const Georeference& g);
 /// Reads a map directory; unknown format versions are rejected with a clear error.
 Result<MapData> read_map(const std::string& dir);
 

@@ -53,6 +53,32 @@ def test_the_trajectory_has_the_route_driven_again(tmp_path: Path) -> None:
     assert traj[1, 1] == 0.5 and traj[3, 1] == 0.1
 
 
+GPS_HEADER = ",".join(mapio.GNSS_COLUMNS) + "\n"
+
+
+def test_the_gnss_files_are_read_and_checked(tmp_path: Path) -> None:
+    """ADR-0191: gps.csv column by column (an empty residual is NaN), georef.yaml as written, the map to ENU."""
+    root = make_map(tmp_path / "map")
+    assert mapio.read_gnss(root / "floor_000") is None and mapio.read_georef(root) is None
+    (root / "floor_000" / "gps.csv").write_text(
+        GPS_HEADER + "1500000000,40.28,-3.82,712,0,4,0,0,4,0,9,1,-0.2,0.1,0.3,1,0.3,0.1,1.5,0.4,-0.2,1\n"
+        "1600000000,40.28,-3.82,712,-1,0,0,0,0,0,0,0,-0.2,0.1,0.3,1,0.4,0.1,1.5,,,0\n")
+    (root / "georef.yaml").write_text(
+        "georeferenced: true\norigin: {latitude_deg: 40.28, longitude_deg: -3.82, altitude_m: 711}\nheading_deg: 90\n")
+    assert mapio.validate_map(root) == []
+    g = mapio.read_gnss(root / "floor_000")
+    assert g is not None and g["keyframe"].tolist() == [1, 1] and g["used"].tolist() == [1, 0]
+    assert g["residual_horizontal_m"][0] == 0.4 and np.isnan(g["residual_horizontal_m"][1])
+    geo = mapio.read_georef(root)
+    assert geo is not None and geo["georeferenced"]
+    assert np.allclose(mapio.map_to_enu(geo, np.array([[1.0, 0.0, 2.0]])), [[0.0, 1.0, 2.0]])
+    (root / "floor_000" / "gps.csv").write_text(
+        GPS_HEADER + "1500000000,40.28,-3.82,712,0,4,0,0,4,0,9,1,-0.2,0.1,0.3,7,0.3,0.1,1.5,0.4,-0.2,1\n")
+    assert any("gps.csv: keyframe 7 is not" in p for p in mapio.validate_map(root))
+    (root / "floor_000" / "gps.csv").write_text(GPS_HEADER + "1,2,3\n")
+    assert any("gps.csv: expected 22 columns" in p for p in mapio.validate_map(root))
+
+
 def test_unknown_format_version_and_missing_files(tmp_path: Path) -> None:
     root = make_map(tmp_path / "map")
     (root / "manifest.yaml").write_text("strataslam_version: x\nformat_version: 99\nfloors: []\n")

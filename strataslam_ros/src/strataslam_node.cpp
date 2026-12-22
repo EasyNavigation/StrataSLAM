@@ -45,6 +45,7 @@
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
+#include <sensor_msgs/msg/nav_sat_fix.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <set>
 #include <sstream>
@@ -741,6 +742,7 @@ class StrataslamNode : public rclcpp::Node {
     BarometerReference,
     ExternalOdometry,
     ExternalOdometryTf,
+    Gnss,
     Count
   };
   static constexpr size_t kInputs = static_cast<size_t>(Input::Count);
@@ -751,7 +753,8 @@ class StrataslamNode : public rclcpp::Node {
                                                "barometer",
                                                "barometer reference",
                                                "external odometry",
-                                               "external odometry (tf)"};
+                                               "external odometry (tf)",
+                                               "gnss"};
     return names[static_cast<size_t>(k)];
   }
   /// The most of one input waiting to be processed: the oldest is dropped beyond it. Scans and
@@ -1039,6 +1042,18 @@ class StrataslamNode : public rclcpp::Node {
                 },
                 small);
           });
+    if (s.gnss.enabled)
+      add(s.gnss.topic, imu_qos, [this, small, t = s.gnss.topic](const rclcpp::QoS& q) {
+        gnss_sub_ = create_subscription<sm::NavSatFix>(
+            t, q,
+            [this](sm::NavSatFix::ConstSharedPtr m) {
+              ingest(Input::Gnss, stamp_ns(m->header.stamp), [this, m] {
+                check_sim_clock();
+                guard("gnss", [&] { on_gnss(*m); });
+              });
+            },
+            small);
+      });
     if (s.external_odometry.enabled && !s.external_odometry.topic.empty())
       add(s.external_odometry.topic, imu_qos,
           [this, small, t = s.external_odometry.topic](const rclcpp::QoS& q) {
@@ -1312,6 +1327,7 @@ class StrataslamNode : public rclcpp::Node {
                                            : "sensor_msgs/msg/PointCloud2"});
     if (s.imu.enabled) wanted.push_back({s.imu.topic, "sensor_msgs/msg/Imu"});
     if (s.barometer.enabled) wanted.push_back({s.barometer.topic, "sensor_msgs/msg/FluidPressure"});
+    if (s.gnss.enabled) wanted.push_back({s.gnss.topic, "sensor_msgs/msg/NavSatFix"});
     if (s.external_odometry.enabled && !s.external_odometry.topic.empty())
       wanted.push_back({s.external_odometry.topic, "nav_msgs/msg/Odometry"});
     if (s.camera.enabled) {
@@ -1373,6 +1389,7 @@ class StrataslamNode : public rclcpp::Node {
     rclcpp::Serialization<sm::LaserScan> ser_scan;
     rclcpp::Serialization<sm::Imu> ser_imu;
     rclcpp::Serialization<sm::FluidPressure> ser_baro;
+    rclcpp::Serialization<sm::NavSatFix> ser_gnss;
     rclcpp::Serialization<nav_msgs::msg::Odometry> ser_odom;
     rclcpp::Serialization<tf2_msgs::msg::TFMessage> ser_tf;
     rclcpp::Serialization<sm::Image> ser_image;
@@ -1470,6 +1487,10 @@ class StrataslamNode : public rclcpp::Node {
           sm::FluidPressure m;
           ser_baro.deserialize_message(&raw, &m);
           on_baro_reference(m);
+        } else if (s.gnss.enabled && topic == s.gnss.topic) {
+          sm::NavSatFix m;
+          ser_gnss.deserialize_message(&raw, &m);
+          on_gnss(m);
         } else if (s.external_odometry.enabled && topic == s.external_odometry.topic) {
           nav_msgs::msg::Odometry m;
           ser_odom.deserialize_message(&raw, &m);
@@ -1608,6 +1629,52 @@ class StrataslamNode : public rclcpp::Node {
     const strataslam::BaroSample b{stamp_ns(m.header.stamp), m.fluid_pressure};
     last_baro_reference_ = b;
     if (slam_) slam_->add_baro_reference(b);
+  }
+
+  /// A GNSS fix: its antenna's place on the robot from TF (the fix's frame against the base, looked
+  /// up once per frame; the base itself, said once, when TF has none), kept by the pipeline to
+  /// place the map on the Earth at each save (ADR-0191). Before the pipeline starts there is no
+  /// trajectory to place it on.
+  void on_gnss(const sm::NavSatFix& m) {
+    strataslam::GnssFix f;
+    f.stamp = stamp_ns(m.header.stamp);
+    f.latitude_deg = m.latitude;
+    f.longitude_deg = m.longitude;
+    f.altitude_m = m.altitude;
+    f.status = static_cast<strataslam::GnssFix::Status>(std::clamp<int>(m.status.status, -1, 2));
+    f.covariance_known = m.position_covariance_type != sm::NavSatFix::COVARIANCE_TYPE_UNKNOWN;
+    for (int r = 0; r < 3; ++r)
+      for (int c = 0; c < 3; ++c) f.covariance(r, c) = m.position_covariance[3 * r + c];
+    f.antenna = gnss_antenna(m.header.frame_id);
+    sweep_hold_.later([this, f] {  // after a scan held before it (ADR-0188)
+      if (slam_) slam_->add_gnss(f);
+    });
+  }
+
+  Eigen::Vector3d gnss_antenna(const std::string& frame) {
+    const std::string& base = cfg_.robot.base_frame;
+    if (frame.empty() || frame == base) return Eigen::Vector3d::Zero();
+    const auto known = gnss_antenna_.find(frame);
+    if (known != gnss_antenna_.end()) return known->second;
+    try {
+      if (tf_buffer_->canTransform(base, frame, tf2::TimePointZero)) {
+        const Eigen::Vector3d t =
+            to_pose(tf_buffer_->lookupTransform(base, frame, tf2::TimePointZero).transform)
+                .translation();
+        RCLCPP_INFO(get_logger(), "gnss: antenna %s at (%.3f, %.3f, %.3f) m in %s", frame.c_str(),
+                    t.x(), t.y(), t.z(), base.c_str());
+        return gnss_antenna_[frame] = t;
+      }
+    } catch (const tf2::TransformException&) {
+    }
+    if (!gnss_antenna_warned_) {
+      gnss_antenna_warned_ = true;
+      RCLCPP_WARN(get_logger(),
+                  "gnss: no TF from %s to the fix's frame %s yet: its fixes are taken at %s's "
+                  "origin until there is",
+                  base.c_str(), frame.c_str(), base.c_str());
+    }
+    return Eigen::Vector3d::Zero();
   }
 
   void on_baro(const sm::FluidPressure& m) {
@@ -2926,6 +2993,9 @@ class StrataslamNode : public rclcpp::Node {
   rclcpp::Subscription<sm::Imu>::SharedPtr imu_sub_;
   rclcpp::Subscription<sm::FluidPressure>::SharedPtr baro_sub_;
   rclcpp::Subscription<sm::FluidPressure>::SharedPtr baro_ref_sub_;
+  rclcpp::Subscription<sm::NavSatFix>::SharedPtr gnss_sub_;
+  std::map<std::string, Eigen::Vector3d> gnss_antenna_;  ///< antenna in the base, by fix frame
+  bool gnss_antenna_warned_ = false;
   std::optional<strataslam::BaroSample> last_baro_reference_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr ext_odom_sub_;
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr ext_tf_sub_;

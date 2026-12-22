@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -303,6 +304,114 @@ FloorMetadata metadata_from_yaml(const std::string& text) {
   return m;
 }
 
+// ---- georef.yaml (ADR-0191) ----
+
+std::string georef_yaml(const Georeference& g) {
+  YAML::Emitter out;
+  setup_emitter(out);
+  out << YAML::BeginMap;
+  out << YAML::Key << "georeferenced" << YAML::Value << g.georeferenced;
+  if (!g.georeferenced) out << YAML::Key << "reason" << YAML::Value << g.reason;
+  if (g.georeferenced) {
+    out << YAML::Key << "origin" << YAML::Value << YAML::BeginMap;
+    out << YAML::Key << "latitude_deg" << YAML::Value << g.origin.latitude_deg;
+    out << YAML::Key << "longitude_deg" << YAML::Value << g.origin.longitude_deg;
+    out << YAML::Key << "altitude_m" << YAML::Value << g.origin.altitude_m;
+    out << YAML::EndMap;
+    out << YAML::Key << "heading_deg" << YAML::Value << g.heading_deg;
+    out << YAML::Key << "covariance" << YAML::Value << YAML::Flow << YAML::BeginSeq;
+    for (int r = 0; r < 4; ++r)
+      for (int c = 0; c < 4; ++c) out << g.covariance(r, c);
+    out << YAML::EndSeq;
+    const auto sd = [&](int i) { return std::sqrt(std::max(g.covariance(i, i), 0.0)); };
+    out << YAML::Key << "sigma" << YAML::Value << YAML::BeginMap;
+    out << YAML::Key << "heading_deg" << YAML::Value << sd(0) * 180.0 / 3.14159265358979323846;
+    out << YAML::Key << "east_m" << YAML::Value << sd(1);
+    out << YAML::Key << "north_m" << YAML::Value << sd(2);
+    out << YAML::Key << "up_m" << YAML::Value << sd(3);
+    out << YAML::EndMap;
+    out << YAML::Key << "utm" << YAML::Value << YAML::BeginMap;
+    out << YAML::Key << "zone" << YAML::Value << g.utm.zone;
+    out << YAML::Key << "hemisphere" << YAML::Value << (g.utm.north ? "north" : "south");
+    out << YAML::Key << "epsg" << YAML::Value << g.utm.epsg;
+    out << YAML::Key << "easting" << YAML::Value << g.utm.easting;
+    out << YAML::Key << "northing" << YAML::Value << g.utm.northing;
+    out << YAML::Key << "heading_deg" << YAML::Value << g.utm_heading_deg;
+    out << YAML::EndMap;
+  }
+  out << YAML::Key << "fixes" << YAML::Value << YAML::BeginMap;
+  out << YAML::Key << "received" << YAML::Value << g.fixes_received;
+  out << YAML::Key << "on_trajectory" << YAML::Value << g.fixes_on_trajectory;
+  out << YAML::Key << "used" << YAML::Value << g.fixes_used;
+  if (g.georeferenced) {
+    out << YAML::Key << "used_fix" << YAML::Value << g.used_by_status[0];
+    out << YAML::Key << "used_sbas" << YAML::Value << g.used_by_status[1];
+    out << YAML::Key << "used_gbas" << YAML::Value << g.used_by_status[2];
+  }
+  out << YAML::EndMap;
+  if (g.georeferenced) {
+    out << YAML::Key << "span_m" << YAML::Value << g.span_m;
+    out << YAML::Key << "residuals" << YAML::Value << YAML::BeginMap;
+    out << YAML::Key << "horizontal_median_m" << YAML::Value << g.residual_horizontal_median_m;
+    out << YAML::Key << "horizontal_rms_m" << YAML::Value << g.residual_horizontal_rms_m;
+    out << YAML::Key << "horizontal_max_m" << YAML::Value << g.residual_horizontal_max_m;
+    out << YAML::Key << "vertical_rms_m" << YAML::Value << g.residual_vertical_rms_m;
+    out << YAML::Key << "horizontal_correlation" << YAML::Value
+        << g.residual_correlation_horizontal;
+    out << YAML::Key << "vertical_correlation" << YAML::Value << g.residual_correlation_vertical;
+    out << YAML::EndMap;
+  }
+  out << YAML::EndMap;
+  return out.c_str();
+}
+
+Georeference georef_from_yaml(const std::string& text) {
+  const YAML::Node n = YAML::Load(text);
+  if (!n.IsMap() || !n["georeferenced"].IsDefined())
+    throw IoError("georef.yaml: expected a map with georeferenced");
+  Georeference g;
+  g.georeferenced = n["georeferenced"].as<bool>();
+  const YAML::Node fx = n["fixes"];
+  if (fx.IsDefined()) {
+    g.fixes_received = fx["received"].as<size_t>();
+    g.fixes_on_trajectory = fx["on_trajectory"].as<size_t>();
+    g.fixes_used = fx["used"].as<size_t>();
+  }
+  if (!g.georeferenced) {
+    if (n["reason"].IsDefined()) g.reason = n["reason"].as<std::string>();
+    return g;
+  }
+  const YAML::Node o = n["origin"];
+  g.origin = {o["latitude_deg"].as<double>(), o["longitude_deg"].as<double>(),
+              o["altitude_m"].as<double>()};
+  g.heading_deg = n["heading_deg"].as<double>();
+  const YAML::Node c = n["covariance"];
+  if (!c.IsSequence() || c.size() != 16) throw IoError("georef.yaml: covariance needs 16 numbers");
+  for (int k = 0; k < 16; ++k) g.covariance(k / 4, k % 4) = c[k].as<double>();
+  const YAML::Node u = n["utm"];
+  g.utm.zone = u["zone"].as<int>();
+  g.utm.north = u["hemisphere"].as<std::string>() == "north";
+  g.utm.epsg = u["epsg"].as<int>();
+  g.utm.easting = u["easting"].as<double>();
+  g.utm.northing = u["northing"].as<double>();
+  g.utm_heading_deg = u["heading_deg"].as<double>();
+  g.used_by_status = {fx["used_fix"].as<size_t>(), fx["used_sbas"].as<size_t>(),
+                      fx["used_gbas"].as<size_t>()};
+  g.span_m = n["span_m"].as<double>();
+  const YAML::Node r = n["residuals"];
+  g.residual_horizontal_median_m = r["horizontal_median_m"].as<double>();
+  g.residual_horizontal_rms_m = r["horizontal_rms_m"].as<double>();
+  g.residual_horizontal_max_m = r["horizontal_max_m"].as<double>();
+  g.residual_vertical_rms_m = r["vertical_rms_m"].as<double>();
+  g.residual_correlation_horizontal = r["horizontal_correlation"].as<double>();
+  g.residual_correlation_vertical = r["vertical_correlation"].as<double>();
+  const bool finite = std::isfinite(g.origin.latitude_deg) &&
+                      std::isfinite(g.origin.longitude_deg) && std::isfinite(g.origin.altitude_m) &&
+                      std::isfinite(g.heading_deg) && g.covariance.allFinite();
+  if (!finite) throw IoError("georef.yaml: a number that is not finite");
+  return g;
+}
+
 // ---- CSV ----
 
 constexpr const char* kKeyframesHeader = "id,stamp_ns,session,x,y,z,qx,qy,qz,qw";
@@ -379,6 +488,77 @@ std::vector<RevisitRecord> revisits_from_csv(const std::string& text, const std:
   return out;
 }
 
+constexpr const char* kGnssHeader =
+    "stamp_ns,latitude_deg,longitude_deg,altitude_m,status,cov_ee,cov_en,cov_eu,cov_nn,cov_nu,"
+    "cov_uu,covariance_known,antenna_x,antenna_y,antenna_z,keyframe,x,y,z,residual_horizontal_m,"
+    "residual_vertical_m,used";
+
+/// A residual: empty when there is none (the map not georeferenced).
+std::string fmt_optional(double v) { return std::isfinite(v) ? fmt_double(v) : ""; }
+
+std::string gnss_to_csv(const std::vector<GnssRecord>& rs) {
+  std::string s = std::string(kGnssHeader) + "\n";
+  for (const auto& r : rs) {
+    const GnssFix& f = r.fix;
+    const Eigen::Matrix3d& c = f.covariance;
+    s += std::to_string(f.stamp);
+    for (double v : {f.latitude_deg, f.longitude_deg, f.altitude_m}) s += "," + fmt_double(v);
+    s += "," + std::to_string(static_cast<int>(f.status));
+    for (double v : {c(0, 0), c(0, 1), c(0, 2), c(1, 1), c(1, 2), c(2, 2)})
+      s += "," + fmt_double(v);
+    s += std::string(",") + (f.covariance_known ? "1" : "0");
+    for (double v : {f.antenna.x(), f.antenna.y(), f.antenna.z()}) s += "," + fmt_double(v);
+    s += "," + std::to_string(r.keyframe);
+    for (double v : {r.antenna_in_floor.x(), r.antenna_in_floor.y(), r.antenna_in_floor.z()})
+      s += "," + fmt_double(v);
+    s += "," + fmt_optional(r.residual_horizontal_m) + "," + fmt_optional(r.residual_vertical_m);
+    s += std::string(",") + (r.used ? "1" : "0") + "\n";
+  }
+  return s;
+}
+
+std::vector<GnssRecord> gnss_from_csv(const std::string& text, const std::string& where) {
+  std::istringstream in(text);
+  std::string line;
+  std::getline(in, line);
+  if (line != kGnssHeader) throw IoError(where + ": unexpected header");
+  std::vector<GnssRecord> out;
+  const auto flag = [&](const std::string& v) {
+    if (v != "0" && v != "1") throw IoError(where + ": expected 0 or 1, not \"" + v + "\"");
+    return v == "1";
+  };
+  while (std::getline(in, line)) {
+    if (line.empty()) continue;
+    const auto f = split(line, ',');
+    if (f.size() != 22) throw IoError(where + ": expected 22 columns");
+    GnssRecord r;
+    GnssFix& x = r.fix;
+    x.stamp = parse_i64(f[0], where);
+    x.latitude_deg = parse_double(f[1], where);
+    x.longitude_deg = parse_double(f[2], where);
+    x.altitude_m = parse_double(f[3], where);
+    const int64_t st = parse_i64(f[4], where);
+    if (st < -1 || st > 2) throw IoError(where + ": status " + f[4] + " is not -1, 0, 1 or 2");
+    x.status = static_cast<GnssFix::Status>(st);
+    double c[6];
+    for (int k = 0; k < 6; ++k) c[k] = parse_double(f[5 + k], where);
+    x.covariance << c[0], c[1], c[2], c[1], c[3], c[4], c[2], c[4], c[5];
+    x.covariance_known = flag(f[11]);
+    x.antenna = {parse_double(f[12], where), parse_double(f[13], where),
+                 parse_double(f[14], where)};
+    r.keyframe = parse_u64(f[15], where);
+    r.antenna_in_floor = {parse_double(f[16], where), parse_double(f[17], where),
+                          parse_double(f[18], where)};
+    r.residual_horizontal_m =
+        f[19].empty() ? std::numeric_limits<double>::quiet_NaN() : parse_double(f[19], where);
+    r.residual_vertical_m =
+        f[20].empty() ? std::numeric_limits<double>::quiet_NaN() : parse_double(f[20], where);
+    r.used = flag(f[21]);
+    out.push_back(r);
+  }
+  return out;
+}
+
 std::string edges_to_csv(const std::vector<EdgeRecord>& edges) {
   std::string s = std::string(kEdgesHeader) + "\n";
   for (const auto& e : edges) {
@@ -423,6 +603,7 @@ void write_floor(const fs::path& dir, const FloorData& f) {
   write_text(dir / "metadata.yaml", metadata_to_yaml(f.metadata));
   write_text(dir / "keyframes.csv", keyframes_to_csv(f.keyframes));
   if (!f.revisits.empty()) write_text(dir / "revisits.csv", revisits_to_csv(f.revisits));
+  if (!f.gnss.empty()) write_text(dir / "gps.csv", gnss_to_csv(f.gnss));
   write_text(dir / "edges.csv", edges_to_csv(f.edges));
   for (const auto& [id, cloud] : f.clouds) {
     check(write_pcd((dir / "clouds" / (std::to_string(id) + ".pcd")).string(), cloud));
@@ -471,6 +652,7 @@ void check_floor(const FloorData& f, const fs::path& dir) {
     known(e.from, dir / "edges.csv");
     known(e.to, dir / "edges.csv");
   }
+  for (const auto& g : f.gnss) known(g.keyframe, dir / "gps.csv");
   for (const auto& r : f.revisits) {
     known(r.anchor, dir / "revisits.csv");
     if (std::abs(r.q.norm() - 1.0) > 1e-6)
@@ -495,6 +677,8 @@ FloorData read_floor(const fs::path& dir, const std::string& name, std::optional
     f.revisits =
         revisits_from_csv(read_text(dir / "revisits.csv"), (dir / "revisits.csv").string());
   f.edges = edges_from_csv(read_text(dir / "edges.csv"), (dir / "edges.csv").string());
+  if (fs::exists(dir / "gps.csv"))
+    f.gnss = gnss_from_csv(read_text(dir / "gps.csv"), (dir / "gps.csv").string());
   if (fs::exists(dir / "clouds")) {
     for (const auto& e : fs::directory_iterator(dir / "clouds")) {
       if (e.path().extension() == ".pcd")
@@ -545,8 +729,8 @@ void sync_path(const fs::path& p, bool whole_fs = false) {
 /// map's.
 bool of_the_map(const std::string& name) {
   return name == "profile.yaml" || name == "calibration.yaml" || name == "transitions.yaml" ||
-         name == "manifest.yaml" || name == "global_cloud.pcd" || name == "fused" ||
-         name == "export" || name.rfind("floor_", 0) == 0;
+         name == "georef.yaml" || name == "manifest.yaml" || name == "global_cloud.pcd" ||
+         name == "fused" || name == "export" || name.rfind("floor_", 0) == 0;
 }
 
 /// The map's files, written into `root` (a new, empty directory).
@@ -554,6 +738,7 @@ void write_map_files(const fs::path& root, const MapData& map) {
   write_text(root / "profile.yaml", map.profile_yaml);
   if (!map.calibration_yaml.empty()) write_text(root / "calibration.yaml", map.calibration_yaml);
   write_text(root / "transitions.yaml", transitions_to_yaml(map.transitions));
+  if (map.georef) write_text(root / "georef.yaml", georef_yaml(*map.georef));
   for (const auto& f : map.floors) write_floor(root / floor_dir_name(f.metadata.id), f);
   // The building as the live view shows it.
   if (const auto global = placed_global_cloud(map))
@@ -568,6 +753,7 @@ void write_map_files(const fs::path& root, const MapData& map) {
   if (!map.calibration_yaml.empty())
     out << YAML::Key << "calibration" << YAML::Value << "calibration.yaml";
   out << YAML::Key << "transitions" << YAML::Value << "transitions.yaml";
+  if (map.georef) out << YAML::Key << "georef" << YAML::Value << "georef.yaml";
   out << YAML::Key << "floors" << YAML::Value << YAML::BeginSeq;
   for (const auto& f : map.floors) {
     out << YAML::BeginMap << YAML::Key << "id" << YAML::Value << f.metadata.id << YAML::Key << "dir"
@@ -581,6 +767,8 @@ void write_map_files(const fs::path& root, const MapData& map) {
 std::atomic<unsigned> g_writes{0};
 
 }  // namespace
+
+std::string georef_to_yaml(const Georeference& g) { return georef_yaml(g); }
 
 namespace detail {
 std::function<void()> write_map_before_swap;
@@ -703,6 +891,8 @@ Result<MapData> read_map(const std::string& dir) {
     if (manifest["calibration"].IsDefined())
       map.calibration_yaml = read_text(root / "calibration.yaml");
     map.transitions = transitions_from_yaml(read_text(root / "transitions.yaml"));
+    if (manifest["georef"].IsDefined())
+      map.georef = georef_from_yaml(read_text(root / "georef.yaml"));
     // A manifest is checked before any floor is read: a hostile or corrupt one listing the same
     // floor 100 000 times made the reader load it that many times (11.9 GB, then bad_alloc; audit
     // AUD-035).

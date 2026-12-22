@@ -18,6 +18,7 @@ Every check prints ✔ (correct), ⚠ (warning) or ✘ (error) and, when not cor
 | LiDAR rate (PointCloud2, or LaserScan with `lidar.type: 2d`) | >= 5 Hz | 2-5 | < 2 |
 | IMU rate | >= 100 Hz | 50-100 | < 50 |
 | barometer rate | >= 5 Hz | 1-5 | < 1 |
+| GNSS rate (`sensors.gnss`) | >= 1 Hz | 0.2-1 | < 0.2 |
 | camera_info | valid K, size matches | non-standard distortion | missing, null or NaN K |
 | depth encoding | 16UC1 / 32FC1 | | other |
 | depth registered to color | same frame | | not registered |

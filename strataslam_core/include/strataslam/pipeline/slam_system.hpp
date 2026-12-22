@@ -118,6 +118,7 @@ struct InputRejections {
   size_t odom_invalid = 0;   ///< pose not finite
   size_t odom_stamp = 0;     ///< stamp not after the last one kept
   size_t odom_jump = 0;      ///< held: a pose further than any motion from the track (ADR-0185)
+  size_t gnss_invalid = 0;   ///< a GNSS fix, covariance or antenna place not finite
   size_t rgbd_invalid = 0;   ///< image sizes that do not match, intrinsics or keypoints not finite
   size_t rgbd_stamp = 0;     ///< stamp not after the previous frame's
   size_t lidar_stamp = 0;    ///< stamp not after the previous scan's
@@ -126,8 +127,8 @@ struct InputRejections {
   size_t keyframes = 0;      ///< keyframes the graph refused (its update undone)
   size_t total() const {
     return imu_invalid + imu_stamp + imu_frozen + imu_saturated + baro_invalid + baro_stamp +
-           baro_jump + odom_invalid + odom_stamp + odom_jump + rgbd_invalid + rgbd_stamp +
-           lidar_stamp + lidar_points + frontend_pose + keyframes;
+           baro_jump + odom_invalid + odom_stamp + odom_jump + gnss_invalid + rgbd_invalid +
+           rgbd_stamp + lidar_stamp + lidar_points + frontend_pose + keyframes;
   }
 };
 
@@ -149,6 +150,10 @@ class SlamSystem {
   /// differential.
   void add_baro_reference(const BaroSample& s);
   void add_odom(const OdomMeasurement& s);
+  /// A GNSS fix (`sensors.gnss`): kept, and at each save placed on the trajectory to place the map
+  /// on the Earth (`georef.yaml`, `gps.csv`, ADR-0191). It moves no pose. A map loaded keeps its
+  /// fixes.
+  void add_gnss(const GnssFix& f);
   void add_rgbd(const RgbdFrame& f);
   void add_lidar(const LidarScan& s);
 

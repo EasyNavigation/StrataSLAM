@@ -21,6 +21,7 @@
 #include "strataslam/common/logging.hpp"
 #include "strataslam/fusion/factors4.hpp"
 #include "strataslam/fusion/registration4.hpp"
+#include "strataslam/geo/georeference.hpp"
 
 namespace strataslam {
 
@@ -1029,6 +1030,31 @@ Result<void> write_fusion_outputs(const std::string& dir, const MapData& map,
     }
     if (!global.colors.empty() && global.colors.size() != global.points.size())
       global.colors.clear();
+    // The map on the Earth with the floors as fused: the fixes of every floor again, each floor
+    // placed by its fused transform (ADR-0191).
+    std::vector<GnssFix> fixes;
+    for (const auto& f : map.floors)
+      for (const auto& g : f.gnss) fixes.push_back(g.fix);
+    if (!fixes.empty()) {
+      MapData placed;  // the trajectories alone: not a copy of every cloud
+      for (const auto& f : map.floors) {
+        FloorData light;
+        light.metadata = f.metadata;
+        light.keyframes = f.keyframes;
+        light.revisits = f.revisits;
+        placed.floors.push_back(std::move(light));
+      }
+      for (auto& f : placed.floors) {
+        const auto X = r.floor_to_map.find(f.metadata.id);
+        f.metadata.placed = X != r.floor_to_map.end() && !r.unplaced.count(f.metadata.id);
+        if (X != r.floor_to_map.end())
+          f.metadata.placement =
+              Eigen::Vector4d(X->second.theta(), X->second.translation().x(),
+                              X->second.translation().y(), X->second.translation().z());
+      }
+      georeference_map(placed, fixes);
+      std::ofstream(dir + "/georef.yaml") << georef_to_yaml(*placed.georef);
+    }
     return write_pcd(dir + "/global_cloud.pcd", global);
   } catch (const std::exception& e) {
     return Error{e.what()};

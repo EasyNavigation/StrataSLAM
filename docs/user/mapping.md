@@ -194,6 +194,34 @@ has no intrinsics). With a camera and a LiDAR the loops are the camera's by defa
 the loaded keyframes are not searched: set `loop_closure_from: both` to have them. A map is loaded as a whole: a large
 one takes as much memory as the run that made it.
 
+## Placing the map on the Earth (GNSS)
+
+With a GNSS receiver on the robot, enable it in the profile:
+
+```yaml
+sensors:
+  gnss: {enabled: true, topic: /gps/fix}   # sensor_msgs/NavSatFix; its header.frame_id is the antenna's TF frame
+```
+
+Its fixes do not move the map. When the map is saved, each fix is placed on the trajectory at its stamp (the antenna's
+place on the robot from TF), and the map frame's origin and heading are fitted to them (ADR-0191): `georef.yaml` in
+the map folder gives the origin's latitude, longitude and height, the heading of the map's x axis (counterclockwise
+from east), their covariance, the UTM zone and the residuals; each floor's `gps.csv` lists its fixes, which were used
+and how far each was from the fit. A point (x, y, z) of the map is at east, north, up
+(x cos h - y sin h, x sin h + y cos h, z) of the origin ([data format](../data_format.md)):
+
+```python
+from strataslam_tools import mapio
+geo = mapio.read_georef("~/strataslam_maps/20261222_101500")
+enu = mapio.map_to_enu(geo, points)   # N x 3 map points -> east, north, up (m) of geo["origin"]
+```
+
+Fixes taken indoors, under bridges or among tall buildings are often metres off: those more than 2 m from the
+others' fit are not used, and `residuals` tells how well the rest agree. With under 10 fixes that agree, or with the
+robot within a few metres of where it started (the heading is not fixed), `georeferenced: false` says why. Only
+floors placed in the map frame take part; `strataslam fuse` writes `fused/georef.yaml` with the floors as it fused
+them.
+
 ## Watching a run live
 
 ```bash
