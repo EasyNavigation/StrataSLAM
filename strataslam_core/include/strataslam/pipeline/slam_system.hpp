@@ -192,6 +192,10 @@ class SlamSystem {
   /// Floor changes whose height the odometry lost, back at the height they left: the session after
   /// each was placed by its place, or opened a floor of its own (audit PIPE-04).
   size_t height_lost_transitions() const;
+  /// Times the LiDAR's motion over each second left the wheels' (the LiDAR's prior) by more than
+  /// their veto allows for 5 s on end, its registration not vetoed: people walking with the robot
+  /// it took for still, the wheels slipping or their scale wrong (ADR-0190). Each is said.
+  size_t odometry_disagreements() const;
   struct FloorStatus {
     FloorState state = FloorState::OnFloor;
     FloorId floor = 0;     ///< -1 while a transition is in progress or the floor is pending
