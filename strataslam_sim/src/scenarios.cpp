@@ -631,10 +631,12 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
         slam.add_rgbd(sim.rgbd(ev.index));
         output(ev.stamp);
         break;
-      case T::Lidar:
-        slam.add_lidar(sim.lidar(ev.index));
-        output(ev.stamp);
+      case T::Lidar: {
+        const auto scan = sim.lidar(ev.index);  // comes at its sweep's end, stamped at its start
+        slam.add_lidar(scan);
+        output(scan.stamp);
         break;
+      }
     }
   }
   ScenarioResult r;

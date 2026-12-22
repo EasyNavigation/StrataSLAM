@@ -5,6 +5,7 @@
 #include <Eigen/Core>
 #include <deque>
 #include <optional>
+#include <vector>
 
 #include "strataslam/sensors/measurements.hpp"
 
@@ -49,6 +50,12 @@ struct SensorFrame {
   /// What the base turned since the frontend's last pose, by the gyroscope (in the base frame at
   /// that pose, its heading drift taken out), when the IMU is trusted and covers both stamps.
   std::optional<gtsam::Rot3> gyro_delta;
+  /// LiDAR: what the base turned from the scan's stamp to `k * sweep_turn_step` s after it, by
+  /// the gyroscope (in the base frame at the stamp), over the whole sweep, when the IMU is trusted
+  /// and covers it: each point is turned back to the stamp by it (ADR-0188). Empty: at the scans'
+  /// constant velocity.
+  std::vector<gtsam::Rot3> sweep_turn;
+  double sweep_turn_step = 0.0;  ///< s
   /// m/s^2. The base's acceleration along up, gravity taken out, averaged over the IMU samples
   /// since the frontend's last pose, when the IMU is trusted. Not given for a ground robot: its
   /// base does not leave its floor, and in a cabin the IMU feels the ride.

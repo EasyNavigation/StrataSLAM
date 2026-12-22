@@ -11,6 +11,7 @@ namespace strataslam {
 enum class Platform { Handheld, Ground, Aerial };
 enum class FeatureType { Orb, Xfeat };
 enum class DeskewMode { Auto, True, False };
+enum class GravityPriors { Auto, True, False };
 /// `3d`: a 3D LiDAR's point cloud. `2d`: a planar laser scanner's sweep (sensor_msgs/LaserScan),
 /// registered in its own plane: x, y and heading only (ADR-0066).
 enum class LidarType { ThreeD, Planar };
@@ -50,6 +51,10 @@ struct LidarConfig {
   /// s added to the sensor's stamps: its clock against the others' (audit FUS-15, ADR-0126). A
   /// LiDAR stamped 50 ms late against its IMU takes -0.05.
   double time_offset = 0.0;
+  /// deg the registration's roll and pitch may stray from the IMU's gravity (ADR-0058); unset
+  /// (`auto`): 1, 4 on an aerial platform, whose IMU's gravity is not held to the floors
+  /// (ADR-0189).
+  std::optional<double> max_tilt_deg;
 };
 
 /// Continuous-time IMU noise densities (SI units).
@@ -80,10 +85,19 @@ struct ImuConfig {
   /// the floors is applied from then on, if it is no more than 3 deg (ADR-0074). `false`: only
   /// said.
   bool accel_bias_auto = true;
+  /// Whether the IMU's gravity holds the roll and pitch of the keyframes in the graph (ADR-0073).
+  /// `auto`: not on an aerial platform, whose accelerometer's offset cannot be measured against a
+  /// floor out of the LiDAR's reach (ADR-0072): a body-fixed 1.3-1.8 deg between its gravity and
+  /// the LiDAR tilted NTU VIRAL's flights (ADR-0189).
+  GravityPriors gravity_priors = GravityPriors::Auto;
   ImuNoise noise;
   /// s added to the sensor's stamps: its clock against the others' (audit FUS-15, ADR-0126). A
   /// LiDAR stamped 50 ms late against its IMU takes -0.05.
   double time_offset = 0.0;
+  /// Whether the gyroscope turns each point of a LiDAR sweep back to its start (ADR-0188), rather
+  /// than the scans' velocity. `auto`: on an aerial platform, whose turns change within a sweep; on
+  /// the recorded ground and hand-held data it did not help.
+  DeskewMode gyro_deskew = DeskewMode::Auto;
 };
 
 struct BarometerConfig {
@@ -219,6 +233,9 @@ struct ResolvedModes {
   LoopSource loop_closure;
   bool verify_loop_with_lidar;  ///< camera loop candidates verified with LiDAR registration
   bool odometry_prior;          ///< the external odometry is the tracking's motion prior
+  bool gravity_priors;          ///< the IMU's gravity holds the keyframes' roll and pitch
+  double lidar_max_tilt_deg;    ///< the LiDAR's roll and pitch bound around the IMU's gravity
+  bool gyro_deskew;             ///< the gyroscope deskews the LiDAR's sweeps (ADR-0188)
 };
 
 /// Resolve `auto` modes for a validated config.

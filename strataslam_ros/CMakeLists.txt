@@ -87,6 +87,9 @@ if(BUILD_TESTING)
   target_link_libraries(test_standard_views strataslam::core rclcpp::rclcpp ${sensor_msgs_TARGETS}
     ${geometry_msgs_TARGETS} ${visualization_msgs_TARGETS} ${strataslam_msgs_TARGETS})
   target_compile_options(test_standard_views PRIVATE ${STRATASLAM_WARNINGS})
+  # A LiDAR scan held until the IMU covers its sweep (header only).
+  ament_add_gtest(test_sweep_hold test/test_sweep_hold.cpp)
+  target_compile_options(test_sweep_hold PRIVATE ${STRATASLAM_WARNINGS})
   ament_add_pytest_test(test_profiles test/test_profiles.py TIMEOUT 120)
   ament_add_pytest_test(test_launch_validation test/test_launch_validation.py TIMEOUT 120)
   ament_add_pytest_test(test_viewer test/test_viewer.py TIMEOUT 120)

@@ -78,6 +78,7 @@
 #include "strataslam_msgs/msg/instance.hpp"
 #include "strataslam_msgs/msg/transition.hpp"
 #include "strataslam_msgs/srv/mark_floor_change.hpp"
+#include "sweep_hold.hpp"
 
 namespace strataslam_ros {
 
@@ -1186,7 +1187,14 @@ class StrataslamNode : public rclcpp::Node {
     const auto modes = strataslam::resolve_modes(cfg_);
     return modes.odometry_prior && modes.odometry == strataslam::OdometrySource::Lidar;
   }
+  /// With the gyroscope's deskew (`sensors.imu.gyro_deskew`), a scan waits until the IMU covers its
+  /// sweep (ADR-0188): a bag converted from another format records each scan at its sweep's start.
   void dispatch_cloud(sm::PointCloud2::ConstSharedPtr m) {
+    if (!strataslam::resolve_modes(cfg_).gyro_deskew) return dispatch_cloud_now(m);
+    sweep_hold_.push(stamp_ns(m->header.stamp),
+                     [this, m] { guard("lidar", [&] { dispatch_cloud_now(m); }); });
+  }
+  void dispatch_cloud_now(const sm::PointCloud2::ConstSharedPtr& m) {
     if (!lidar_waits()) return on_lidar(*m);
     queue_frame(stamp_ns(m->header.stamp), [this, m] { guard("lidar", [&] { on_lidar(*m); }); });
   }
@@ -1488,6 +1496,7 @@ class StrataslamNode : public rclcpp::Node {
         }
       });
     }
+    sweep_hold_.flush();
     drain_frames(true);
     if (interrupted) {
       RCLCPP_WARN(get_logger(),
@@ -1548,12 +1557,18 @@ class StrataslamNode : public rclcpp::Node {
     s.accel =
         Eigen::Vector3d(m.linear_acceleration.x, m.linear_acceleration.y, m.linear_acceleration.z);
     s.gyro = Eigen::Vector3d(m.angular_velocity.x, m.angular_velocity.y, m.angular_velocity.z);
-    if (slam_) {
-      slam_->add_imu(s);
-    } else {
-      imu_backlog_.push_back(s);
-      if (imu_backlog_.size() > 1200) imu_backlog_.pop_front();  // ~6 s at 200 Hz
-    }
+    // Its gyroscope now, for the sweep of a scan held before it; the sample itself after that scan,
+    // as it came (ADR-0188).
+    if (slam_) slam_->preview_imu(s);
+    sweep_hold_.later([this, s] {
+      if (slam_) {
+        slam_->add_imu(s);
+      } else {
+        imu_backlog_.push_back(s);
+        if (imu_backlog_.size() > 1200) imu_backlog_.pop_front();  // ~6 s at 200 Hz
+      }
+    });
+    sweep_hold_.imu(s.stamp);  // the scans whose sweep it covers
   }
 
   /// A disabled IMU's messages, read to say once whether the TF's base points its z where the IMU's
@@ -1597,12 +1612,14 @@ class StrataslamNode : public rclcpp::Node {
 
   void on_baro(const sm::FluidPressure& m) {
     const strataslam::BaroSample b{stamp_ns(m.header.stamp), m.fluid_pressure};
-    if (slam_) {
-      slam_->add_baro(b);
-    } else {
-      baro_backlog_.push_back(b);
-      if (baro_backlog_.size() > 400) baro_backlog_.pop_front();
-    }
+    sweep_hold_.later([this, b] {  // after a scan held before it (ADR-0188)
+      if (slam_) {
+        slam_->add_baro(b);
+      } else {
+        baro_backlog_.push_back(b);
+        if (baro_backlog_.size() > 400) baro_backlog_.pop_front();
+      }
+    });
   }
 
   static bool depth_to_meters(const sm::Image& img, strataslam::DepthImage* out) {
@@ -2913,7 +2930,8 @@ class StrataslamNode : public rclcpp::Node {
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr ext_odom_sub_;
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr ext_tf_sub_;
   std::deque<std::pair<Timestamp, std::function<void()>>>
-      frame_queue_;  ///< frames waiting for the external odometry
+      frame_queue_;                       ///< frames waiting for the external odometry
+  strataslam_ros::SweepHold sweep_hold_;  ///< scans waiting for the IMU to cover their sweep
   Timestamp newest_frame_ = 0, last_ext_stamp_ = 0;
   bool ext_tf_reported_ = false, ext_odom_warned_ = false;
   std::optional<Timestamp> first_unodometered_;  ///< first frame without external odometry

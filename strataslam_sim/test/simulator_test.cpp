@@ -262,6 +262,23 @@ TEST(Simulator, AFrozenImuRepeatsTheSampleBeforeTheWindowNewlyStamped) {
   EXPECT_EQ(b.imu(after).accel, a.imu(after).accel);
 }
 
+// A LiDAR's scan comes once its sweep is over, stamped at its start, as from a real driver: the
+// IMU's samples over the sweep come before it, for the gyroscope's deskew (ADR-0188).
+TEST(Simulator, ALidarScanComesWhenItsSweepIsOver) {
+  Fixture f;
+  SimConfig sc;
+  sc.lidar = true;
+  const Simulator s(f.b, f.t, sc);
+  size_t n = 0;
+  for (const auto& e : s.events()) {
+    if (e.type != SensorEvent::Type::Lidar) continue;
+    const auto scan = s.lidar(e.index);
+    EXPECT_EQ(e.stamp, scan.stamp + std::llround(1e9 / sc.lidar_hz));
+    ++n;
+  }
+  EXPECT_GT(n, 10u);
+}
+
 // C13: frames a node short of CPU dropped never come, the camera's and the LiDAR's alike; the IMU
 // goes on.
 TEST(Simulator, DroppedFramesNeverCome) {
@@ -271,10 +288,14 @@ TEST(Simulator, DroppedFramesNeverCome) {
   SimConfig dropped = sc;
   dropped.frame_drops = {{3.0, 5.0}};
   const Simulator a(f.b, f.t, sc), d(f.b, f.t, dropped);
-  const auto count = [](const Simulator& s, SensorEvent::Type type, double from, double to) {
+  // When each frame was taken: a LiDAR's scan comes once its sweep is over (ADR-0188).
+  const auto count = [&sc](const Simulator& s, SensorEvent::Type type, double from, double to) {
     size_t n = 0;
-    for (const auto& e : s.events())
-      if (e.type == type && s.time_of(e.stamp) >= from && s.time_of(e.stamp) < to) ++n;
+    for (const auto& e : s.events()) {
+      const double sweep = e.type == SensorEvent::Type::Lidar ? 1.0 / sc.lidar_hz : 0.0;
+      const double t = s.time_of(e.stamp) - sweep;
+      if (e.type == type && t >= from - 1e-9 && t < to - 1e-9) ++n;
+    }
     return n;
   };
   for (const auto type : {SensorEvent::Type::Rgbd, SensorEvent::Type::Lidar}) {

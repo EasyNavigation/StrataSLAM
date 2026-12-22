@@ -152,7 +152,8 @@ std::string profile_to_yaml(const Config& c) {
     << "    type: " << (s.lidar.type == LidarType::Planar ? "2d" : "3d") << "\n"
     << "    min_range: " << num(s.lidar.min_range) << "\n"
     << "    max_range: " << num(s.lidar.max_range) << "\n"
-    << "    deskew: " << tri(static_cast<int>(s.lidar.deskew)) << "\n";
+    << "    deskew: " << tri(static_cast<int>(s.lidar.deskew)) << "\n"
+    << "    max_tilt_deg: " << (s.lidar.max_tilt_deg ? num(*s.lidar.max_tilt_deg) : "auto") << "\n";
   o << "  imu:\n"
     << "    enabled: " << boolean(s.imu.enabled) << "\n"
     << "    time_offset: " << num(s.imu.time_offset) << "\n"
@@ -165,6 +166,8 @@ std::string profile_to_yaml(const Config& c) {
   } else {
     o << (s.imu.accel_bias_auto ? "auto" : "false") << "\n";
   }
+  o << "    gravity_priors: " << tri(static_cast<int>(s.imu.gravity_priors)) << "\n"
+    << "    gyro_deskew: " << tri(static_cast<int>(s.imu.gyro_deskew)) << "\n";
   o << "    noise:\n"
     << "      accel_noise_density: " << num(s.imu.noise.accel_noise_density) << "\n"
     << "      gyro_noise_density: " << num(s.imu.noise.gyro_noise_density) << "\n"

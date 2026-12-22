@@ -28,8 +28,10 @@ Simulator::Simulator(std::shared_ptr<const Building> b, std::shared_ptr<const Tr
     if (!enabled) return;
     const size_t n = static_cast<size_t>(std::floor(T * hz)) + 1;
     counts_[static_cast<int>(type)] = n;
+    // A LiDAR's scan comes once its sweep is over, stamped at its start (and its clock's offset):
+    // the IMU's samples over the sweep come before it, as from a real driver.
     const strataslam::Timestamp late =
-        type == Type::Lidar ? std::llround(cfg_.lidar_clock_offset_s * 1e9) : 0;
+        type == Type::Lidar ? std::llround((cfg_.lidar_clock_offset_s + 1.0 / hz) * 1e9) : 0;
     for (size_t i = 0; i < n; ++i) events_.push_back({stamp_at(i / hz) + late, type, i});
   };
   add(Type::Imu, cfg_.imu, cfg_.imu_hz);

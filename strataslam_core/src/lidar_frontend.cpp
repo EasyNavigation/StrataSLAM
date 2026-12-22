@@ -839,7 +839,7 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
   s.last_ext = frame.odom ? std::optional<OdomMeasurement>(*frame.odom) : std::nullopt;
 
   // Range filter (+ deskew to the scan-start frame: by the robot's odometry when there is one,
-  // else at constant velocity).
+  // else at constant velocity; its turn by the gyroscope when it covers the sweep, ADR-0188).
   const bool can_deskew = s.cfg.deskew && !scan.time_offsets_s.empty() && s.last_stamp > 0;
   const double dt_scan = s.last_stamp > 0 ? (frame.stamp - s.last_stamp) * 1e-9 : 0.1;
   gtsam::Vector6 twist = gtsam::Vector6::Zero();  // per-second body twist in the lidar frame
@@ -850,6 +850,20 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     const gtsam::Pose3 vel_lidar = s.T_base_lidar.inverse() * s.velocity * s.T_base_lidar;
     twist = gtsam::Pose3::Logmap(vel_lidar) / (s.velocity_dt > 0.0 ? s.velocity_dt : dt_scan);
   }
+  // The gyroscope's turn over the sweep: between its samples, at the turn's rate there.
+  const auto& turns = frame.sweep_turn;
+  const bool gyro_deskew = can_deskew && turns.size() >= 2 && frame.sweep_turn_step > 0.0;
+  std::vector<gtsam::Vector3> turn_steps;
+  if (gyro_deskew)
+    for (size_t k = 0; k + 1 < turns.size(); ++k)
+      turn_steps.push_back(gtsam::Rot3::Logmap(turns[k].between(turns[k + 1])));
+  const auto base_turn = [&](double t) {
+    const double at =
+        std::clamp(t / frame.sweep_turn_step, 0.0, static_cast<double>(turns.size() - 1));
+    const size_t k = std::min(static_cast<size_t>(at), turns.size() - 2);
+    return turns[k] * gtsam::Rot3::Expmap((at - static_cast<double>(k)) * turn_steps[k]);
+  };
+  const gtsam::Pose3 T_lidar_base_dsk = s.T_base_lidar.inverse();
   std::vector<Eigen::Vector3f> pts;
   pts.reserve(scan.points.size());
   for (size_t i = 0; i < scan.points.size(); ++i) {
@@ -857,7 +871,13 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     if (r < s.cfg.min_range || r > s.cfg.max_range) continue;
     if (can_deskew && i < scan.time_offsets_s.size()) {
       // The point was measured in the sensor frame at t_i; express it in the frame at scan start.
-      const gtsam::Pose3 T_start_i = gtsam::Pose3::Expmap(twist * scan.time_offsets_s[i]);
+      const double t = scan.time_offsets_s[i];
+      gtsam::Pose3 T_start_i = gtsam::Pose3::Expmap(twist * t);
+      if (gyro_deskew) {  // the base's turn by the gyroscope, its translation by the velocity
+        const gtsam::Pose3 T_base_i = s.T_base_lidar * T_start_i * T_lidar_base_dsk;
+        T_start_i =
+            T_lidar_base_dsk * gtsam::Pose3(base_turn(t), T_base_i.translation()) * s.T_base_lidar;
+      }
       const Eigen::Vector3d pv = scan.points[i].cast<double>();
       pts.push_back(T_start_i.transformFrom(pv).cast<float>());
     } else {

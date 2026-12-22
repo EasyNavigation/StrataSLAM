@@ -21,8 +21,8 @@ robot:   {platform: handheld, base_frame: base_link, odom_frame: odom, map_frame
 sensors:
   camera: {enabled: true, time_offset: 0.0, rgb_topic: /camera/color/image_raw, depth_topic: /camera/aligned_depth_to_color/image_raw,
            info_topic: /camera/color/camera_info, depth_min: 0.3, depth_max: 6.0, features: orb, max_features: 1000}
-  lidar:  {enabled: false, time_offset: 0.0, topic: /points, type: 3d, min_range: 0.5, max_range: 50.0, deskew: auto}
-  imu:    {enabled: true, time_offset: 0.0, topic: /camera/imu, floor_changes: true,
+  lidar:  {enabled: false, time_offset: 0.0, topic: /points, type: 3d, min_range: 0.5, max_range: 50.0, deskew: auto, max_tilt_deg: auto}
+  imu:    {enabled: true, time_offset: 0.0, topic: /camera/imu, floor_changes: true, gravity_priors: auto, gyro_deskew: auto,
            noise: {accel_noise_density: 2.0e-3, gyro_noise_density: 1.7e-4, accel_random_walk: 3.0e-3, gyro_random_walk: 2.0e-5}}
   barometer: {enabled: false, time_offset: 0.0, topic: /pressure, reference_topic: "", temperature_k: 288.15, settle_time_s: 2.0, max_vertical_speed: 5.0, jump_margin_m: 0.6, step_confirm_s: 0.5}
   external_odometry: {enabled: false, time_offset: 0.0, topic: /odom}   # or frame: odom (TF odom -> base_frame)
@@ -107,6 +107,17 @@ Rules (validated before anything starts, all errors reported at once as `config 
   (ADR-0074); beyond 3 deg it is no accelerometer's offset but a TF to fix, and it is only said. `false` only says
   it. With the offset known (given or measured), the IMU's gravity also holds the roll and pitch of every keyframe
   in the graph, not only of those taken at rest (ADR-0073).
+- `imu.gravity_priors` (`auto`, `true` or `false`): whether the IMU's gravity holds the roll and pitch of the keyframes
+  in the graph (ADR-0073), and `lidar.max_tilt_deg` (`auto` or degrees, more than 0 and at most 90): how far the
+  LiDAR's roll and pitch may stray from that gravity (ADR-0058). `auto` is `true` and 1 deg, except on an aerial
+  platform: no priors and 4 deg (ADR-0189). A flying robot seldom has the floor within the LiDAR's reach, so its
+  accelerometer's offset is not measured against it, and on NTU VIRAL's flights a body-fixed 1.3-1.8 deg between the
+  IMU's gravity and the LiDAR tilted the map. A drone whose IMU is calibrated may set them back.
+- `imu.gyro_deskew` (`auto`, `true` or `false`): the gyroscope turns each point of a LiDAR sweep back to the sweep's
+  start, instead of the velocity of the scans before (ADR-0188). A drone's turns change within a sweep: on NTU VIRAL's
+  flights the poses came out 20-40 ms late without it. `auto` is `true` on an aerial platform only: on the recorded
+  ground and hand-held data (Summit, Odyssey, GEODE, Elevator-VIGS) it did not help. The node then holds a scan until
+  the IMU covers its sweep, a sweep's delay in the live outputs.
 - Without `floor_height_prior` a level is matched within 0.6 m (0.4 x `min_vertical_change`), with one within 0.4
   priors. A floor reached by other stairs often comes back farther off: up to `min_vertical_change` (or half the
   prior) away, the node looks for the place on the level near it and, if the LiDAR or the camera finds it there at
