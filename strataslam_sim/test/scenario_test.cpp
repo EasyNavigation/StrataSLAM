@@ -289,6 +289,19 @@ TEST(Scenario, TheSavedBuildingIsContinuousAcrossTheStairs) {
     const Pose4 at_origin = *kb;  // floor `to` left at the origin of the map
     EXPECT_GT((at_origin.translation() - expected.translation()).norm(), 2.0)
         << t.from << "->" << t.to;
+    // Where the stairs leave and reach each floor on its plan, and the keyframes on them, each on
+    // one of the two floors (ADR-0193).
+    ASSERT_TRUE(t.at_from && t.at_to) << t.from << "->" << t.to;
+    EXPECT_LT(
+        (Eigen::Vector3d((*t.at_from)[0], (*t.at_from)[1], (*t.at_from)[2]) - ka->translation())
+            .norm(),
+        1e-6);
+    EXPECT_LT(
+        (Eigen::Vector3d((*t.at_to)[0], (*t.at_to)[1], (*t.at_to)[2]) - kb->translation()).norm(),
+        1e-6);
+    EXPECT_FALSE(t.transit.empty()) << t.from << "->" << t.to;
+    for (strataslam::KeyframeId id : t.transit)
+      EXPECT_TRUE(keyframe(t.from, id) || keyframe(t.to, id)) << "keyframe " << id;
     ++checked;
   }
   EXPECT_GE(checked, 1u);

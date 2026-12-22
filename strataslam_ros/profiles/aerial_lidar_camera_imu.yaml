@@ -98,6 +98,8 @@ output:
   #   localizer such as AMCL): then only floor_<k> -> strataslam_odom
   # fuse_on_save: false  # true: when the map is saved its floors are also fused into one building
   #   (<map>/fused/, as `strataslam fuse <map>`), which the live view shows in a tab of its own
+  # grid: true  # when the map is saved, each floor's occupancy grid beside it (floor_<k>/occupancy.pgm
+  #   + .yaml, nav2's map_server)
   # autosave_period_s: 0  # live runs: the map as it stands is also saved every so many seconds (10 or
   #   more), so that a crash loses at most that much of the run; 0: never
   # load_map: ""  # a saved map's folder: the run continues it, placed on it by relocalization, and the

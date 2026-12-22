@@ -25,7 +25,7 @@ install=("${apt[@]}" install -y --no-install-recommends)
 # make and ca-certificates: cmake and git only recommend them, and without the recommended packages a clean Ubuntu had
 # no build tool and could not fetch small_gicp over https (the CI's runner has both installed).
 common=(cmake make g++ git ca-certificates libeigen3-dev libyaml-cpp-dev libopencv-dev libpng-dev libjpeg-dev libgtest-dev libbenchmark-dev
-        python3-yaml python3-numpy python3-pytest)
+        python3-yaml python3-numpy python3-scipy python3-pytest)
 
 case "$mode" in
   ros)

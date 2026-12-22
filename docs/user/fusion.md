@@ -4,6 +4,7 @@
 strataslam fuse <map_dir> [--anchors anchors.yaml] [--floor-height-prior 3.0]
 strataslam export <map_dir> [--format pcd|ply]       # default: pcd
 strataslam export <map_dir> --format grid [--resolution 0.05] [--min-height 0.05] [--max-height 2.0]
+strataslam traversability <map_dir> [--max-step 0.08] [--max-slope 15] [--max-roughness 0.05] [--height 0.5]
 strataslam eval <map_dir> --gt <ground_truth_dir> [--json]
 ```
 
@@ -12,8 +13,10 @@ it saves the map, and the live view shows the result (ADR-0087). Run it again by
 floor height prior, `--same-level`): it rewrites `fused/`.
 
 `export --format grid` writes an occupancy grid per floor, `export/floor_<k>.pgm` and `.yaml` as nav2's map_server
-loads them (trinary), in the frame of that floor's cloud. A cell is occupied where the keyframes' points (and, with a
-planar scanner and a camera, their depth clouds) lie between `--min-height` and `--max-height` above the robot's base
+loads them (trinary); the node already saves the same grid with the defaults beside each floor,
+`floor_<k>/occupancy.pgm` (`output.grid`, ADR-0193), so this is for another band or resolution; in the frame of that
+floor's cloud. A cell is occupied where the keyframes' points (and, with a planar scanner and a camera, their depth
+clouds) lie between `--min-height` and `--max-height` above the robot's base
 (the obstacles a ground robot meets: the floor and a ceiling lamp are not), free where the rays from the sensor to
 the points cross it, and unknown where nothing was seen. The band is counted in layers of 0.1 m and a ray clears, at
 each step, the layer it is at: the scan passing under a table and the camera's rays passing over it to the wall do
@@ -22,6 +25,20 @@ it (a person who walked by leaves it free), and the cell is the darkest of its l
 from the map (`cloud_origin`, `depth_origin`); a map written before them has its rays start at the base, horizontal. Any map of a ground robot gives one: a planar scanner's (its sweep
 is the band), a 3D LiDAR's or a camera's. A map written
 before `cloud_frame` (ADR-0062) keeps its clouds in a sensor frame whose pose it does not know, and is refused (ADR-0067).
+
+`traversability` says what each floor's ground is like, for any robot, and makes the costmap of one (ADR-0194). In
+`<map_dir>/traversability/floor_<k>/`, on cells of `--resolution` m (default 0.1) of the floor's frame, a float32 TIFF
+a layer with `layers.yaml` (origin, resolution, units): `ground_height`, `step` (the largest jump to a neighbour: a
+kerb, a stair's edge), `slope` (deg) and `roughness` (the ground's spread about its plane over 0.5 m), `clearance`
+(from the ground up to the lowest thing above it), `no_ground` (openings seen down into: a stairwell, a well, a stair
+going down), `driven` (how far from the route), `transient` (what moved) and `observed_free`. Beside them
+`costmap.pgm` + `.yaml` for nav2's map_server: lethal where the robot's limits are passed (`--max-step` m,
+`--max-slope` deg, `--max-roughness` m, `--height`: the clearance it needs; openings unless `--allow-no-ground`),
+free where the ground was seen or the rays crossed the cell, unknown elsewhere. `--reuse` makes another robot's
+costmap from the layers already there; `--floors 0,2` only those. `traversability/transitions.yaml` gives each
+stairs and ramp its rise, run and mean and steepest slope. The layers come from the floor cloud's per-point fields of
+a 1.0.0 map (`keyframe`, `range`) and its occupancy grid; on an older map the openings are where the points below the
+floor are, which marks the floor around them too. Saving the map again in its directory removes `traversability/`.
 
 `fuse` puts every floor in the frame of the lowest floor, optimizing one `Pose4 = SE(2)×R` per floor (yaw
 about gravity + 3D translation). Constraints, most to least reliable: transitions with continuous tracking,

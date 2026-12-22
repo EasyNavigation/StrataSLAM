@@ -92,6 +92,7 @@ struct LidarScan {
   Timestamp stamp = 0;  ///< start of the sweep
   std::vector<Eigen::Vector3f> points;
   std::vector<float> time_offsets_s;  ///< per point, from `stamp`; empty if unknown
+  std::vector<float> intensities;     ///< per point, as the sensor gives it; empty if none
 };
 
 /// Fixed sensor extrinsics (T_base_sensor).

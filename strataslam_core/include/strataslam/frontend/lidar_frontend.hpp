@@ -126,6 +126,8 @@ class LidarFrontend final : public OdometryFrontend {
 
   /// Downsampled scan (lidar frame) of the last keyframe, for the backend; empty if not a keyframe.
   const std::vector<Eigen::Vector3f>& last_keyframe_cloud() const;
+  /// The mean intensity of each of its points (ADR-0193); empty when the scans have none.
+  const std::vector<float>& last_keyframe_intensity() const;
 
   /// Registers `source` to `target` (both in their own frames), returning T_target_source and the
   /// quality indicators. Exposed for loop-closure verification and tests.

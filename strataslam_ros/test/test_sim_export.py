@@ -11,13 +11,14 @@ import subprocess
 from pathlib import Path
 
 import rosbag2_py
+import yaml
 from nav_msgs.msg import Odometry
 from rclpy.serialization import deserialize_message
 from ros_helpers import export_bag
 from sensor_msgs.msg import Imu
 
 from strataslam_ros import _strataslam_py
-from strataslam_tools import mapio
+from strataslam_tools import cli, mapio
 
 # The simulator's noise (strataslam_sim::SimConfig): IMU densities and rate, the wheels' per-step sigmas and rate.
 ACCEL_DENSITY, GYRO_DENSITY, IMU_HZ = 2.0e-3, 1.7e-4, 200.0
@@ -121,4 +122,14 @@ def test_a_profile_that_fuses_on_save_leaves_the_fused_building_beside_the_map(t
     assert (map_dir / "fused" / "global_cloud.pcd").exists() and (map_dir / "fused" / "fusion_report.yaml").exists()
     assert "fused into" in log.read_text(), log.read_text()[-3000:]
     assert bag.exists()
+    # output.grid (on by default): each floor's occupancy grid beside it, the one `strataslam export --format grid`
+    # makes, to the pixel (ADR-0193).
+    assert "  grid: true\n" in text and "save_map: grid " in log.read_text(), log.read_text()[-3000:]
+    assert cli.main(["export", str(map_dir), "--format", "grid"]) == 0
+    for f in mapio.read_manifest(map_dir)["floors"]:
+        saved = map_dir / f["dir"] / "occupancy.pgm"
+        assert saved.exists() and (map_dir / f["dir"] / "occupancy.yaml").exists(), f
+        assert saved.read_bytes() == (map_dir / "export" / f"{f['dir']}.pgm").read_bytes(), f
+        a, b = (yaml.safe_load(p.read_text()) for p in (saved.with_suffix(".yaml"), map_dir / "export" / f"{f['dir']}.yaml"))
+        assert a["origin"] == b["origin"] and a["resolution"] == b["resolution"] and a["image"] == "occupancy.pgm"
 

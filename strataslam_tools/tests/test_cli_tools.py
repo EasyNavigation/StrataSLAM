@@ -36,6 +36,9 @@ def test_validate_and_read(tmp_path: Path) -> None:
     assert kf.shape == (2, 10) and kf[1, 3] == 1.0
     edges = mapio.read_edges(root / "floor_000")
     assert edges[0]["type"] == "odometry" and edges[0]["info_dim"] == 1 and edges[0]["information"] == [2.5]
+    assert mapio.read_unreliable(root / "floor_000") == {}
+    (root / "floor_000" / "unreliable.csv").write_text("keyframe,state\n1,degraded\n")  # ADR-0193
+    assert mapio.validate_map(root) == [] and mapio.read_unreliable(root / "floor_000") == {1: "degraded"}
 
 
 def test_the_trajectory_has_the_route_driven_again(tmp_path: Path) -> None:
@@ -107,6 +110,12 @@ def test_a_map_whose_files_disagree_is_invalid(tmp_path: Path) -> None:
             "stamp_ns,anchor,x,y,z,qx,qy,qz,qw\n3000000000,0,0,0,1.2,0,0,0,2\n"),
         "transition with a number": lambda r: (r / "transitions.yaml").write_text(
             "transitions:\n  - {type: stairs, from: 0, to: 0, delta_z: .nan, covariance: [], relative: ~}\n"),
+        "unreliable.csv: keyframe 4 is not": lambda r: (r / "floor_000" / "unreliable.csv").write_text(
+            "keyframe,state\n1,degraded\n4,lost\n"),
+        "neither degraded nor lost": lambda r: (r / "floor_000" / "unreliable.csv").write_text(
+            "keyframe,state\n1,shaky\n"),
+        "a transition with a number that is not": lambda r: (r / "transitions.yaml").write_text(
+            "transitions:\n  - {type: stairs, from: 0, to: 0, delta_z: 3, covariance: [], at_to: [1, .inf, 0]}\n"),
     }
     for i, (said, damage) in enumerate(cases.items()):
         root = make_map(tmp_path / f"map{i}")
@@ -135,6 +144,29 @@ def test_pcd_ply_writers_roundtrip_and_open3d_reads_them(tmp_path: Path, colored
         assert np.allclose(np.asarray(cloud.points), pts, atol=1e-6)
 
 
+def test_a_pcd_with_what_the_map_says_of_each_point_reads(tmp_path: Path) -> None:
+    """ADR-0193: x y z, rgb packed in a float as PCL writes it, the map's channels, and an unknown field."""
+    dtype = np.dtype([("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("intensity", "<f4"), ("rgb", "<f4"),
+                      ("floor", "<i4"), ("keyframe", "<u4"), ("seen", "<u2"), ("range", "<f4")])
+    arr = np.zeros(3, dtype=dtype)
+    arr["x"], arr["y"], arr["z"] = [1, 2, 3], [4, 5, 6], [7, 8, 9]
+    arr["rgb"] = np.array([0x102030, 0x405060, 0x708090], dtype="<u4").view("<f4")
+    arr["floor"], arr["keyframe"], arr["seen"], arr["range"] = [-1, 0, 2], [5, 6, 7], [1, 2, 40], [0.5, 1.5, 2.5]
+    head = ("VERSION 0.7\nFIELDS x y z intensity rgb floor keyframe seen range\nSIZE 4 4 4 4 4 4 4 2 4\n"
+            "TYPE F F F F F I U U F\nCOUNT 1 1 1 1 1 1 1 1 1\nWIDTH 3\nHEIGHT 1\nPOINTS 3\nDATA binary\n")
+    path = tmp_path / "m.pcd"
+    path.write_bytes(head.encode() + arr.tobytes())
+    pts, cols = mapio.read_pcd(path)
+    assert np.array_equal(pts[:, 2], [7, 8, 9])
+    assert cols is not None and cols[1].tolist() == [0x40, 0x50, 0x60]
+    f = mapio.read_pcd_fields(path)
+    assert f["floor"].tolist() == [-1, 0, 2] and f["seen"].tolist() == [1, 2, 40]
+    assert f["keyframe"].dtype == np.uint32 and np.allclose(f["range"], [0.5, 1.5, 2.5])
+    path.write_bytes(head.encode() + arr.tobytes()[:-4])
+    with pytest.raises(mapio.MapFormatError):
+        mapio.read_pcd(path)
+
+
 def test_export_converts_floor_clouds(tmp_path: Path) -> None:
     root = make_map(tmp_path / "map")
     assert cli.main(["export", str(root), "--format", "ply"]) == 0
@@ -144,6 +176,12 @@ def test_export_converts_floor_clouds(tmp_path: Path) -> None:
     assert cli.main(["export", str(root)]) == 0  # default format
     pts_pcd, _ = mapio.read_pcd(root / "export" / "floor_000.pcd")
     assert pts_pcd.shape == pts.shape
+    # A PCD keeps every field of its points (ADR-0193).
+    src = root / "floor_000" / "floor_cloud.pcd"
+    head = b"VERSION 0.7\nFIELDS x y z intensity\nSIZE 4 4 4 4\nTYPE F F F F\nCOUNT 1 1 1 1\nWIDTH 1\nHEIGHT 1\n"
+    src.write_bytes(head + b"POINTS 1\nDATA binary\n" + np.array([1, 2, 3, 7], dtype="<f4").tobytes())
+    assert cli.main(["export", str(root)]) == 0
+    assert mapio.read_pcd_fields(root / "export" / "floor_000.pcd")["intensity"].tolist() == [7.0]
 
 
 def test_export_takes_the_fused_building_or_else_the_one_saved_with_the_map(tmp_path: Path) -> None:
@@ -265,7 +303,7 @@ def test_eval_counts_a_loop_between_the_wrong_places_of_one_floor(
 def test_parser_covers_every_command() -> None:
     p = cli.build_parser()
     for argv in (["doctor", "p.yaml", "--bag", "b", "--json"], ["map", "p.yaml"], ["fuse", "m", "--anchors", "a.yaml"],
-                 ["export", "m", "--format", "pcd"], ["eval", "m", "--gt", "g"], ["vocab", "train", "imgs", "--out", "v.bin"]):
+                 ["export", "m", "--format", "pcd"], ["traversability", "m", "--max-step", "0.1"], ["eval", "m", "--gt", "g"], ["vocab", "train", "imgs", "--out", "v.bin"]):
         assert p.parse_args(argv).command == argv[0]
     assert p.parse_args(["export", "m"]).format == "pcd"  # PCD unless asked otherwise
     with pytest.raises(SystemExit):

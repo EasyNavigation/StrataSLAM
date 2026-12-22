@@ -4,6 +4,18 @@
 
 ### Added
 
+- `strataslam traversability <map>` (ADR-0194): what each floor's ground is like, for any robot (`ground_height`,
+  `step`, `slope`, `roughness`, `clearance`, `no_ground` for the openings seen down into, `driven`, `transient`,
+  `observed_free`; float32 TIFFs in `<map>/traversability/floor_<k>/`), the costmap of a robot's limits for nav2's
+  map_server (`--max-step`, `--max-slope`, `--max-roughness`, `--height`; `--reuse` for another robot from the same
+  layers) and each stairs' and ramp's rise, run and slope. The tools now depend on SciPy.
+- The map says more of what it holds (ADR-0193): its PCDs carry each point's LiDAR `intensity` and, in the floor and
+  global clouds, the keyframe that saw it nearest, how many saw it, from how far and its floor; `transitions.yaml`
+  places each transition on its floors' plans (`at_from`, `at_to`) with the keyframes on the stairs or ramp
+  (`transit`); `floor_<k>/unreliable.csv` lists the keyframes tracked degraded or lost; and with `output.grid` (on by
+  default) each floor's occupancy grid is saved beside it for nav2's map_server (`occupancy.pgm` + `.yaml`), made in
+  C++ (`strataslam_grid`), the same as `strataslam export --format grid`. PCD readers take any binary PCD by field name, and
+  `strataslam export` keeps every field of a PCD.
 - `output.localization_only` (with `output.load_map`): the run localizes on a saved map it does not change. Nothing is
   saved, no floor is added, the map's floors stay where it placed them; the robot is placed by relocalization once
   three keyframes' places agree (five where floors are alike), again after each floor change, and a scan near one of the

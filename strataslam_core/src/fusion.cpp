@@ -1021,15 +1021,13 @@ Result<void> write_fusion_outputs(const std::string& dir, const MapData& map,
     for (const auto& f : map.floors) {
       if (!f.floor_cloud || !r.floor_to_map.count(f.metadata.id) || r.unplaced.count(f.metadata.id))
         continue;
-      const PointCloud& cloud = *f.floor_cloud;
+      // With what the floor cloud says of each point and its floor (ADR-0193).
+      PointCloud placed = *f.floor_cloud;
       const Pose4& X = r.floor_to_map.at(f.metadata.id);
-      for (size_t i = 0; i < cloud.points.size(); ++i) {
-        global.points.push_back(X.act(cloud.points[i].cast<double>()).cast<float>());
-        if (!cloud.colors.empty()) global.colors.push_back(cloud.colors[i]);
-      }
+      for (auto& q : placed.points) q = X.act(q.cast<double>()).cast<float>();
+      placed.floor.assign(placed.points.size(), static_cast<int32_t>(f.metadata.id));
+      global.append(placed);
     }
-    if (!global.colors.empty() && global.colors.size() != global.points.size())
-      global.colors.clear();
     // The map on the Earth with the floors as fused: the fixes of every floor again, each floor
     // placed by its fused transform (ADR-0191).
     std::vector<GnssFix> fixes;

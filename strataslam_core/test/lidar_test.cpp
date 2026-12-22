@@ -129,6 +129,69 @@ TEST(Voxel, DownsampleAveragesAndIsDeterministic) {
 }
 
 // PERF-08: the floor cloud built keyframe by keyframe is the one downsampled from all the points.
+// ADR-0193: a voxel says how many keyframes reached it and which saw it nearest, at what range;
+// a keyframe's points in one voxel count once.
+TEST(VoxelAccumulator, EachVoxelKeepsItsNearestKeyframeAndHowManySawIt) {
+  VoxelAccumulator acc(0.5);
+  const Eigen::Matrix4d I = Eigen::Matrix4d::Identity();
+  // Keyframe 7, its sensor at the origin: a voxel 4 m away (two points) and one 1 m away, with
+  // their intensities.
+  const std::vector<float> lit = {10.0f, 20.0f, 5.0f};
+  acc.add({{4.1f, 0.1f, 0.1f}, {4.2f, 0.2f, 0.1f}, {1.1f, 0.1f, 0.1f}}, I, {}, {9, 9, 9},
+          {7, Eigen::Vector3f::Zero(), &lit});
+  // Keyframe 9, its sensor 3 m along x (the points in its frame are where it is): the far voxel
+  // from 1 m.
+  Eigen::Matrix4d T = I;
+  T(0, 3) = 3.0;
+  acc.add({{1.15f, 0.1f, 0.1f}}, T, {}, {9, 9, 9}, {9, Eigen::Vector3f::Zero()});
+  // Keyframe 11, with no intensity, alone 2 m up: its voxel has none.
+  acc.add({{0.1f, 0.1f, 2.1f}}, I, {}, {9, 9, 9}, {11, Eigen::Vector3f::Zero()});
+  const PointCloud c = acc.cloud(false);
+  ASSERT_EQ(c.points.size(), 3u);
+  ASSERT_EQ(c.seen.size(), 3u);
+  ASSERT_EQ(c.intensity.size(), 3u);
+  EXPECT_FLOAT_EQ(c.intensity[0], 15.0f);  // keyframe 9's point there had none
+  EXPECT_FLOAT_EQ(c.intensity[1], 5.0f);
+  EXPECT_TRUE(std::isnan(c.intensity[2]));
+  EXPECT_EQ(c.seen[0], 2u);  // the far voxel: keyframes 7 and 9
+  EXPECT_EQ(c.keyframe[0], 9u);
+  EXPECT_NEAR(c.range[0], std::hypot(1.15f, 0.1f, 0.1f), 1e-5);
+  EXPECT_EQ(c.seen[1], 1u);
+  EXPECT_EQ(c.keyframe[1], 7u);
+  EXPECT_TRUE(c.colors.empty());
+  // Without sources the cloud says nothing of them, as before.
+  VoxelAccumulator plain(0.5);
+  plain.add({{1.0f, 0.f, 0.f}}, I, {}, {1, 2, 3});
+  EXPECT_TRUE(plain.cloud(true).seen.empty());
+  EXPECT_TRUE(plain.cloud(true).intensity.empty());
+  // A scan's intensities, averaged where its points share a voxel.
+  std::vector<float> mean;
+  const auto pts = voxel_downsample({{0.1f, 0.f, 0.f}, {0.2f, 0.f, 0.f}, {3.f, 0.f, 0.f}}, 0.5,
+                                    {1.0f, 3.0f, 7.0f}, mean);
+  EXPECT_EQ(pts.size(), 2u);
+  EXPECT_EQ(mean, (std::vector<float>{2.0f, 7.0f}));
+  voxel_downsample({{0.1f, 0.f, 0.f}}, 0.5, {}, mean);
+  EXPECT_TRUE(mean.empty());
+  EXPECT_EQ(plain.cloud(true).colors.size(), 1u);
+}
+
+// A voxel's counts saturate (a cell of 64 bytes): its intensity is then the mean of its first
+// 65535 points', and the keyframes that saw it stop at 65535.
+TEST(VoxelAccumulator, AVoxelsCountsSaturate) {
+  VoxelAccumulator acc(0.5);
+  const Eigen::Matrix4d I = Eigen::Matrix4d::Identity();
+  const std::vector<Eigen::Vector3f> pts(65535, Eigen::Vector3f(0.1f, 0.1f, 0.1f));
+  const std::vector<float> ones(pts.size(), 1.0f);
+  acc.add(pts, I, {}, {0, 0, 0}, {1, Eigen::Vector3f::Zero(), &ones});
+  const std::vector<float> more(1, 1000.0f);
+  for (uint32_t k = 2; k < 65540; ++k)
+    acc.add({pts[0]}, I, {}, {0, 0, 0}, {k, Eigen::Vector3f::Zero(), &more});
+  const PointCloud c = acc.cloud(false);
+  ASSERT_EQ(c.points.size(), 1u);
+  EXPECT_FLOAT_EQ(c.intensity[0], 1.0f);
+  EXPECT_EQ(c.seen[0], 65535u);
+}
+
 TEST(Voxel, PointsAddedAsTheyComeGiveTheCloudOfAllThePoints) {
   std::mt19937 rng(3);
   std::uniform_real_distribution<float> u(-2.0f, 2.0f);

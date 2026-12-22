@@ -808,11 +808,13 @@ TEST(InputChecks, NonFinitePointsLeaveWithTheirTimeOffsets) {
   LidarScan s;
   s.points = {{1, 0, 0}, {NAN, 0, 0}, {2, 0, 0}, {0, INFINITY, 0}, {3, 0, 0}};
   s.time_offsets_s = {0.0f, 0.1f, 0.2f, 0.3f, 0.4f};
+  s.intensities = {10.0f, 11.0f, 12.0f, 13.0f, 14.0f};  // and their intensities (ADR-0193)
   EXPECT_EQ(drop_nonfinite_points(s), 2u);
   ASSERT_EQ(s.points.size(), 3u);
   ASSERT_EQ(s.time_offsets_s.size(), 3u);
   EXPECT_FLOAT_EQ(s.points[2].x(), 3.0f);
   EXPECT_FLOAT_EQ(s.time_offsets_s[1], 0.2f);
+  EXPECT_EQ(s.intensities, (std::vector<float>{10.0f, 12.0f, 14.0f}));
   // Offsets that are not one per point are left as they are.
   s.points.push_back({NAN, 0, 0});
   s.time_offsets_s = {0.5f};

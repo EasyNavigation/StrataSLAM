@@ -207,6 +207,10 @@ struct OutputConfig {
   /// `strataslam fuse <map>` with its defaults would; the saved map stays as the odometry left it
   /// (ADR-0064, ADR-0087). The live view shows the fused building as a layer of its own.
   bool fuse_on_save = false;
+  /// When the map is saved (at the end and by ~/save_map, not by an autosave), each floor's
+  /// occupancy grid is written beside it, `floor_<k>/occupancy.pgm` and `.yaml` for nav2's
+  /// map_server, as `strataslam export --format grid` with its defaults (ADR-0193).
+  bool grid = true;
   /// Live runs: every this many seconds the map as it stands is also saved, so that a crash loses
   /// at most that much of the run (audit ROB-08, ADR-0122). One folder per run, `map_dir` named
   /// when the first one is written; the map saved when the node stops goes there too. 0: never.
