@@ -175,6 +175,16 @@ class SlamSystem {
   SessionId current_session() const;
   TrackingQuality tracking_quality() const;
   std::optional<gtsam::Pose3> current_pose_odom() const;  ///< latest frontend pose
+  /// Covariance of `current_pose_odom()` in the odometry's frame, [x y z, rotation about x y z]:
+  /// what the odometry has drifted since it started, more where the scans do not observe the motion
+  /// and with the time it is lost or rides a cabin (ADR-0197). Positive definite.
+  Eigen::Matrix<double, 6, 6> odometry_covariance() const;
+  /// The base's velocity in its own frame by the odometry (m/s, rad/s): the mean of its last three
+  /// frames. None while it is lost or just restarted.
+  struct Velocity {
+    Eigen::Vector3d linear = Eigen::Vector3d::Zero(), angular = Eigen::Vector3d::Zero();
+  };
+  std::optional<Velocity> velocity() const;
   /// What the camera tracking did with each keypoint of the last RGB-D frame (empty before its map
   /// starts); nullopt when the camera is not the odometry source (its keypoints then only serve
   /// loop closures).
