@@ -27,6 +27,10 @@ barometer and external odometry are optional; everything is configured with one 
 map, and an offline tool fuses the floors, even without any visual overlap, in a gravity-aligned
 4-degree-of-freedom group (SE(2)×ℝ).
 
+<p align="center">
+  <img src="docs/media/floors.png" width="100%" alt="The same recording of a building with three floors that look the same, in one map (the floors collapse into one) and by StrataSLAM (each floor in its own map, at its height)">
+</p>
+
 Status: **v0.10.0**. Licensed under Apache-2.0; third-party dependencies are in [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## Why
@@ -37,6 +41,12 @@ origin in a dark stairwell. StrataSLAM keeps **one submap per floor** (no online
 between two floors it tells apart; a floor change it misses leaves two floors in one submap, see the
 [known limitations](docs/user/troubleshooting.md)), detects and classifies each transition, and fuses the floors offline with the
 transition constraints, the barometer, structural anchors and a weak floor-height prior.
+
+## What it needs and what you get
+
+<p align="center">
+  <img src="docs/media/overview.png" width="100%" alt="It needs a 3D LiDAR, an RGB-D camera or a 2D laser scanner, and a YAML profile; an IMU, a barometer, wheel odometry and GNSS are optional. It gives a 3D map of each floor, the whole building, a 2D grid of each floor, every floor change, the robot's live pose and floor, and a map to come back with">
+</p>
 
 ## Quick start
 
