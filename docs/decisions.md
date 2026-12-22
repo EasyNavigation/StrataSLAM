@@ -4964,12 +4964,16 @@ hand-held runs are those of the commit before.
 
 | Flight | horizontal LiDAR + IMU | | both LiDARs + IMU | |
 |---|---|---|---|---|
-| eee_01 | 0.164 | 0.041 | 1.079 | 0.454 |
+| eee_01 | 0.164 | 0.041 | 0.056 | 0.043 |
 | eee_03 | 0.071 | 0.020 | 0.080 | 0.035 |
-| nya_02 | 0.054 | 0.029 | 0.041 | 0.034 |
+| nya_02 | 0.054 | 0.029 | 0.040 | 0.033 |
 | rtp_01 | 0.553 | 0.089 | 0.063 | 0.057 |
-| sbs_01 | 0.083 | 0.033 | 0.055 | 0.039 |
+| sbs_01 | 0.083 | 0.033 | 0.071 | 0.036 |
 | spms_01 | 0.505 | 0.648 | 0.149 | 0.104 |
+
+Both LiDARs are one merged cloud, which the bags of eee_01, nya_02 and sbs_01 first had for 46-95 % of the scans
+only (their converter paired each horizontal cloud with the vertical one received before it): 0.454 m for eee_01
+after this change. The table is on the bags merged again by nearest stamp.
 
 With ADR-0189's options alone (no priors, 6 deg bound, velocity deskew) the horizontal LiDAR's were 0.071, 0.051,
 0.052, 0.129, 0.044 and 1.349; at the same bound the gyroscope takes 21-61 % off the first five, and spms_01 swings to
