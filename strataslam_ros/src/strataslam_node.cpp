@@ -1448,7 +1448,9 @@ class StrataslamNode : public rclcpp::Node {
 
   /// With the external odometry as the tracking's prior, a camera frame (and a LiDAR scan, when the
   /// LiDAR tracks: ADR-0071) waits until it covers the frame's stamp (wheel odometry trails the
-  /// sensors by a fraction of a second), at most kFrameWait behind the newest frame. In arrival
+  /// sensors by a fraction of a second), at most kFrameWait behind the newest frame. It waits for
+  /// the IMU too, unless that has been quiet for a second: live, its thread can fall behind the
+  /// frames', and a frame without its samples does not see a ride's push (ADR-0198). In arrival
   /// order, so a bag gives the same result run after run. `all`: process every frame waiting (end
   /// of a bag).
   void queue_frame(Timestamp stamp, std::function<void()> process) {
@@ -1459,10 +1461,10 @@ class StrataslamNode : public rclcpp::Node {
   void drain_frames(bool all) {
     constexpr Timestamp kFrameWait = 500'000'000;  // ns
     const bool prior = strataslam::resolve_modes(cfg_).odometry_prior;
-    const bool wait = prior && !all;
     while (!frame_queue_.empty()) {
       const Timestamp stamp = frame_queue_.front().first;
-      if (wait && stamp > last_ext_stamp_ && stamp + kFrameWait > newest_frame_) break;
+      const bool behind = (prior && stamp > last_ext_stamp_) || imu_behind(stamp);
+      if (!all && behind && stamp + kFrameWait > newest_frame_) break;
       if (prior) warn_if_no_ext_odometry(stamp);
       const auto process = std::move(frame_queue_.front().second);
       frame_queue_.pop_front();
@@ -1470,11 +1472,20 @@ class StrataslamNode : public rclcpp::Node {
     }
   }
 
-  /// A LiDAR message: queued with the camera frames when the wheel odometry is the LiDAR's prior,
-  /// so that it waits for the odometry to cover it (ADR-0071); processed at once otherwise.
+  /// The IMU, speaking, has not reached a frame's stamp yet.
+  bool imu_behind(Timestamp stamp) const {
+    constexpr Timestamp kQuiet = 1'000'000'000;  // ns
+    return cfg_.sensors.imu.enabled && last_imu_stamp_ != 0 && last_imu_stamp_ < stamp &&
+           last_imu_stamp_ + kQuiet > stamp;
+  }
+
+  /// A LiDAR message: queued with the camera frames when the LiDAR tracks and the wheel odometry is
+  /// its prior (ADR-0071) or there is an IMU (ADR-0198), so that it waits for them to cover it;
+  /// processed at once otherwise.
   bool lidar_waits() const {
     const auto modes = strataslam::resolve_modes(cfg_);
-    return modes.odometry_prior && modes.odometry == strataslam::OdometrySource::Lidar;
+    return modes.odometry == strataslam::OdometrySource::Lidar &&
+           (modes.odometry_prior || cfg_.sensors.imu.enabled);
   }
   /// With the gyroscope's deskew (`sensors.imu.gyro_deskew`), a scan waits until the IMU covers its
   /// sweep (ADR-0188): a bag converted from another format records each scan at its sweep's start.
@@ -1894,6 +1905,8 @@ class StrataslamNode : public rclcpp::Node {
       }
     });
     sweep_hold_.imu(s.stamp);  // the scans whose sweep it covers
+    last_imu_stamp_ = std::max(last_imu_stamp_, s.stamp);
+    drain_frames(false);
   }
 
   // The backup IMU (`sensors.imu.backup_topic`, ADR-0196): placed by its TF on the primary once
@@ -3591,7 +3604,7 @@ class StrataslamNode : public rclcpp::Node {
   std::deque<std::pair<Timestamp, std::function<void()>>>
       frame_queue_;                       ///< frames waiting for the external odometry
   strataslam_ros::SweepHold sweep_hold_;  ///< scans waiting for the IMU to cover their sweep
-  Timestamp newest_frame_ = 0, last_ext_stamp_ = 0;
+  Timestamp newest_frame_ = 0, last_ext_stamp_ = 0, last_imu_stamp_ = 0;
   bool ext_tf_reported_ = false, ext_odom_warned_ = false;
   std::optional<Timestamp> first_unodometered_;  ///< first frame without external odometry
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr save_srv_, session_srv_, discard_srv_;

@@ -186,3 +186,75 @@ def test_the_diagnostics_say_what_fails_and_the_covariance_grows(ros_domain, tmp
     # The barometer never spoke.
     baro = between("barometer", 3.0, 14.0)
     assert all(s[1] == error and "nothing received on /pressure" in s[2] for s in baro), baro
+
+
+def test_a_scan_waits_for_the_imu_to_cover_it(ros_domain, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    """A scan is processed once the IMU has reached its stamp (ADR-0198), and not held for ever when the IMU stops."""
+    profile = tmp_path / "profile.yaml"
+    profile.write_text(PROFILE.format(map_dir=tmp_path / "map"))
+    log_path = tmp_path / "node.log"
+    with open(log_path, "w") as log:
+        exe = Path(get_package_prefix("strataslam_ros")) / "lib" / "strataslam_ros" / "strataslam_node_exe"
+        proc = subprocess.Popen([str(exe), "--ros-args", "-p", f"profile:={profile}"],
+                                stdout=log, stderr=subprocess.STDOUT, env=dict(os.environ, RCUTILS_COLORIZED_OUTPUT="0"))
+    node = Node("strataslam_imu_wait_probe")
+    seen: set[int] = set()
+    node.create_subscription(Odometry, "/strataslam/odometry",
+                             lambda m: seen.add(m.header.stamp.sec * 10**9 + m.header.stamp.nanosec), 100)
+    points = node.create_publisher(PointCloud2, "/points", qos_profile_sensor_data)
+    imus = node.create_publisher(Imu, "/imu", qos_profile_sensor_data)
+
+    def stamp(ns: int):  # type: ignore[no-untyped-def]
+        s = node.get_clock().now().to_msg()
+        s.sec, s.nanosec = ns // 10**9, ns % 10**9
+        return s
+
+    def send_imu(ns: int) -> None:
+        m = Imu()
+        m.header.frame_id, m.header.stamp = "base_link", stamp(ns)
+        a = RNG.normal(0, 0.02, 3)
+        m.linear_acceleration.x, m.linear_acceleration.y, m.linear_acceleration.z = a[0], a[1], 9.81 + a[2]
+        m.orientation_covariance[0] = -1.0
+        imus.publish(m)
+
+    def spin(seconds: float) -> None:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            rclpy.spin_once(node, timeout_sec=0.01)
+
+    ms = 1_000_000
+    try:
+        end = time.monotonic() + 30.0
+        while (points.get_subscription_count() == 0 or imus.get_subscription_count() == 0) and time.monotonic() < end:
+            rclpy.spin_once(node, timeout_sec=0.1)
+        t = 1_000_000 * ms
+        for k in range(200):  # 2 s, each scan between two samples
+            send_imu(t + k * 10 * ms)
+            if k % 10 == 5:
+                points.publish(cloud(stamp(t + k * 10 * ms), scan(START)))
+            spin(0.01)
+        spin(0.5)
+        assert seen, log_path.read_text()[-3000:]
+        late = t + 2050 * ms
+        for k in range(200, 204):
+            send_imu(t + k * 10 * ms)
+        points.publish(cloud(stamp(late), scan(START)))
+        spin(0.4)
+        assert late not in seen, "processed before the IMU reached it"
+        send_imu(late)
+        spin(0.4)
+        assert late in seen, "not processed once the IMU reached it"
+        after = [late + k * 100 * ms for k in range(1, 9)]  # and no more IMU
+        for s in after:
+            points.publish(cloud(stamp(s), scan(START)))
+            spin(0.1)
+        spin(0.3)
+        assert after[0] in seen and after[2] in seen, sorted(seen)[-5:]
+        assert proc.poll() is None, log_path.read_text()[-3000:]
+    finally:
+        proc.send_signal(2)
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        node.destroy_node()

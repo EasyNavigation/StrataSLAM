@@ -5431,3 +5431,40 @@ Degraded and unobserved, a loss, a ride, what gravity and a plane hold, the pipe
 `test_diagnostics.py`: along that corridor the `slam` status leaves OK and the published sigma grows, every published
 covariance is positive definite, a frozen IMU is a warning with its reason, a stopped one and a barometer that never
 speaks are errors.
+
+## ADR-0198 · Each frame takes the IMU's samples up to its own stamp, and waits for them
+
+A Summit XL's E4 (2026-12-01), its three rides right from the bag, lost the third when the same bag was played to the
+live node: 7.3 m down, closed as no floor change, and the ground floor was mapped again on floor 2. One live run of
+seven lost it, and another measured it as -7.9 m.
+
+The floor manager is stepped once a frame with the mean vertical acceleration of the IMU's samples *that had come*
+since the last one. From a bag that is the samples up to the frame. Live, the IMU comes in a thread of its own (ADR-0123)
+and the frames may wait for the wheels (ADR-0071): with the machine busy, a second of samples came before the ten scans
+they were taken with; the first scan took their mean and the others had none. In the bad ride the manager had 473
+samples of 600 and read a brake of 0.50 m/s for 0.77.
+
+**Decision.**
+- *Core.* A frame takes the samples up to its stamp; the later ones wait for the next frame. An IMU whose clock runs over
+  2 s ahead of the frames' is taken as it comes, as before.
+- *Node.* A frame waits until the IMU has reached its stamp, 0.5 s at most and not once the IMU has been quiet for a
+  second, as it does for the wheels.
+
+**Consequences.** The odometry is published when the first IMU sample after the frame has come: 5-10 ms more with an IMU
+at 100-200 Hz, 0.1 s with one at 9 Hz. From a bag, the samples recorded between a frame's stamp and its message now go
+to the next frame, so that a ride can be seen a scan later: until then the pose stays on the floor left.
+
+The same E4, the rides by the IMU, from the bag and played to four live nodes at once (at twice the speed but one):
+
+| run | ride 1 (up) | ride 2 (up) | ride 3 (down) |
+|---|---|---|---|
+| from the bag, before | 3.535 | 3.576 | -7.342 |
+| live, before (7 runs) | 3.49 to 3.57 | 3.54 to 4.01 | lost, -7.91, and five -7.19 to -7.42 |
+| from the bag | 3.564 | 3.610 | -7.289 |
+| live (3 runs at 2×, 1 at 1×) | 3.564 | 3.609 to 3.610 | -7.288 to -7.289 |
+
+The map from the bag scores as before (heights 0.37 m RMSE at the marks for 0.39, revisits 0.45 m for 0.49; a run's
+spread is of that size).
+
+**Tests.** `ElevatorRide.ARideIsMeasuredTheSameWithTheImuAheadOfTheScans` (with the IMU a second ahead the ride was lost),
+`test_diagnostics.py::test_a_scan_waits_for_the_imu_to_cover_it`.

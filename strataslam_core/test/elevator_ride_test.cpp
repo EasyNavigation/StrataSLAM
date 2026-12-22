@@ -89,6 +89,10 @@ struct Ride {
   bool blind = false;       ///< the scans come and see nothing the odometry can track
   double imu_scale = 1.0;   ///< the accelerometer's scale error on the cabin's acceleration
   gtsam::Rot3 R_base_imu;   ///< the IMU's mounting, given to the pipeline too
+  /// > 0: the IMU's samples of this many scans come before the scans (a live node whose threads
+  /// take turns, or that keeps the frames for the wheels).
+  size_t imu_ahead = 0;
+  std::vector<LidarScan> waiting;
   std::function<void()> after_scan;  ///< called after every scan (a save during the run, say)
 
   /// `threads`: the pipeline's (0: automatic); 1 makes two runs of the same ride bit-identical.
@@ -141,7 +145,15 @@ struct Ride {
       for (const auto& p : halls)
         if (std::abs(p.z() - floor_z) < 3.2) see(p);  // a hall's slab hides the other one
     if (blind) s.points.resize(std::min<size_t>(s.points.size(), 3));
-    if (!scans_lost) slam->add_lidar(s);
+    if (imu_ahead == 0) {
+      if (!scans_lost) slam->add_lidar(s);
+    } else {
+      waiting.push_back(s);
+      if (waiting.size() >= imu_ahead) {
+        for (const auto& w : waiting) slam->add_lidar(w);
+        waiting.clear();
+      }
+    }
     t += 0.2;
     if (after_scan) after_scan();
   }
@@ -313,6 +325,30 @@ TEST(ElevatorRide, ARideBetweenScansFarApartIsMeasured) {
   ASSERT_TRUE(tr[0].delta_z.has_value());
   EXPECT_NEAR(*tr[0].delta_z, kStorey, 0.15);
   EXPECT_EQ(r.slam->current_floor(), 1);
+}
+
+// Live, the IMU comes in a thread of its own and the frames may wait for the wheels: a second of
+// its samples came before the scans they were taken with, the first of those scans took their mean
+// and the others none, and the push and the brake of a ride read short (a Summit XL: 473 samples of
+// 600 in the ride's minute, a brake of 0.50 m/s for 0.77; another run lost the ride). Each scan
+// takes the samples up to its own stamp, whatever the order they come in.
+TEST(ElevatorRide, ARideIsMeasuredTheSameWithTheImuAheadOfTheScans) {
+  std::vector<double> dz;
+  for (const size_t ahead : {size_t{0}, size_t{5}}) {
+    Ride r(/*with_baro=*/false, kStorey, /*threads=*/1);
+    r.imu_ahead = ahead;
+    r.stand(2);
+    r.elevator(kStorey);
+    r.stand(2);
+    const auto& tr = r.slam->transitions();
+    ASSERT_EQ(tr.size(), 1u) << ahead;
+    EXPECT_EQ(tr[0].type, TransitionType::Elevator);
+    ASSERT_TRUE(tr[0].delta_z.has_value());
+    dz.push_back(*tr[0].delta_z);
+    EXPECT_EQ(r.slam->current_floor(), 1);
+  }
+  EXPECT_NEAR(dz[0], kStorey, 0.15);
+  EXPECT_NEAR(dz[1], dz[0], 0.02);
 }
 
 // The odometry blind from before the ride to after it (re-audit C4: a camera's frames dark from 2.2
