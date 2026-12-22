@@ -21,7 +21,7 @@ jobs:
   build-test:
     name: ${{ inputs.distro }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 150  # 60-87 min on 2026-12-22 (PRs #18-#21); a slow runner cut PR #22 at 90, 82 on another
     container: ros:${{ inputs.distro }}
     env:
       MAKEFLAGS: -j2  # one package at a time, two compile jobs each (memory, as in core.yml)
