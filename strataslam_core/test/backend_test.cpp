@@ -234,6 +234,26 @@ TEST(Backend, ALoopAfterABlindGapPassesTheGate) {
   EXPECT_LT((be.pose_odom(10).translation() - real.translation()).norm(), 0.5);
 }
 
+// A session relocalized elsewhere (audit TEST-13): its keyframes to come enter the graph where the
+// correction takes its odometry, turned about the map's origin, not about the keyframe's own.
+TEST(Backend, ACorrectedSessionEntersWhereTheCorrectionPutsIt) {
+  Backend be(BackendConfig{});
+  const gtsam::Pose3 p(gtsam::Rot3(), Vector3d(0, 0, 1.2));
+  ASSERT_TRUE(be.add_keyframe(kf(0, 0, p, 0), std::nullopt, {}, std::nullopt).ok());
+  const gtsam::Pose3 T(gtsam::Rot3::Yaw(M_PI / 2), Vector3d(3, -2, 0));
+  be.correct_session(1, T);
+  const gtsam::Pose3 a(gtsam::Rot3::Yaw(0.3), Vector3d(1, 0.5, 1.2));
+  const gtsam::Pose3 b = a * gtsam::Pose3(gtsam::Rot3(), Vector3d(0.5, 0, 0));
+  ASSERT_TRUE(be.add_keyframe(kf(1, 0, a, 1), std::nullopt, {}, 0).ok());
+  ASSERT_TRUE(be.add_keyframe(kf(2, 0, b, 1), 1, a.between(b), std::nullopt).ok());
+  be.optimize_all();
+  // Turned 90 deg: (1, 0.5) goes to (-0.5, 1), and then by (3, -2).
+  EXPECT_NEAR(be.pose_odom(1).x(), 2.5, 1e-3);
+  EXPECT_NEAR(be.pose_odom(1).y(), -1.0, 1e-3);
+  EXPECT_NEAR(be.pose_odom(1).rotation().yaw(), 0.3 + M_PI / 2, 1e-3);
+  EXPECT_LT((be.pose_odom(2).translation() - (T * b).translation()).norm(), 1e-3);
+}
+
 // The bridge's uncertainty follows the blind time and the speed before it; within one session (a
 // floor revisited, measured by the odometry all along) it keeps the base sigmas.
 TEST(Backend, TheBridgeLoosensWithTheBlindTimeOnly) {
