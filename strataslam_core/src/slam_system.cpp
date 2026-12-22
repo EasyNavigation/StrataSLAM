@@ -204,7 +204,18 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   Timestamp last_pose_stamp = 0;  // of last_pose
   Timestamp restart_stamp = 0;    // of the frame the frontend was last restarted at
   size_t restarts = 0;            // of the frontend (odometry_restarts)
-  Timestamp frame_stamp = 0;      // of the frame being processed
+  // The LiDAR's motion against the wheels' over the last second (ADR-0190): the poses of both at
+  // each scan the wheels were the prior of, since the last restart.
+  struct WheelCheck {
+    Timestamp t;
+    gtsam::Pose3 lidar, wheels;
+  };
+  std::deque<WheelCheck> wheel_window;
+  size_t wheel_window_restarts = 0;
+  Timestamp wheels_disagree_since = -1;  // -1: they agree
+  bool disagreement_said = false;
+  size_t odometry_disagreements = 0;
+  Timestamp frame_stamp = 0;  // of the frame being processed
   // The body's attitude carried by the gyroscope alone (base frame, bias removed), every 20 ms over
   // the last 5 minutes: a frontend restarts from the last pose turned by what the body turned while
   // the odometry was blind (a person turning round in an elevator cabin: on a recorded ride the
@@ -483,6 +494,52 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                          gtsam::Point3(r.T_odom_base.x(), r.T_odom_base.y(), 0.0));
     if (last_pose) r.delta = last_pose->between(p);
     r.T_odom_base = p;
+  }
+
+  /// The LiDAR's motion over the last second against the wheels' when they are its prior
+  /// (ADR-0190). Beyond the frontend's veto (`odom_veto_m` + `odom_veto_ratio` of the wheels'
+  /// distance) for 5 s on end, the registration followed something the wheels did not: people
+  /// walking with the robot it took for still (re-audit PIPE-12), the wheels slipping or their
+  /// scale wrong. Each time, it is counted and said; the pose is left to the registration.
+  void check_against_wheels(Timestamp t, const gtsam::Pose3& lidar, const OdomMeasurement* odom) {
+    constexpr Timestamp kWindow = 1'000'000'000;  // ns
+    // A LiDAR held by a lift's moving doors left the wheels for up to 3 s on the Summit XL's
+    // recordings; a group walking with the robot, for 11 s at a time (ADR-0190).
+    constexpr Timestamp kHeld = 5'000'000'000;
+    if (!odom || wheel_window_restarts != restarts ||
+        (!wheel_window.empty() && t - wheel_window.back().t > kWindow)) {
+      wheel_window.clear();
+      wheel_window_restarts = restarts;
+      wheels_disagree_since = -1;
+      disagreement_said = false;
+      if (!odom) return;
+    }
+    wheel_window.push_back({t, lidar, odom->pose});
+    while (wheel_window.size() > 2 && wheel_window[1].t <= t - kWindow) wheel_window.pop_front();
+    const WheelCheck& from = wheel_window.front();
+    if (t - from.t < kWindow) return;
+    // On the floor's plane: the wheels do not see a ride's height.
+    const gtsam::Point3 l = from.lidar.between(lidar).translation();
+    const gtsam::Point3 w = from.wheels.between(odom->pose).translation();
+    const Eigen::Vector2d by_lidar(l.x(), l.y()), by_wheels(w.x(), w.y());
+    const double off = (by_lidar - by_wheels).norm();
+    const auto& fe = tuning.lidar;
+    if (off <= fe.odom_veto_m + fe.odom_veto_ratio * by_wheels.norm()) {
+      wheels_disagree_since = -1;
+      disagreement_said = false;
+      return;
+    }
+    if (wheels_disagree_since < 0) wheels_disagree_since = t;
+    if (disagreement_said || t - wheels_disagree_since < kHeld) return;
+    disagreement_said = true;
+    ++odometry_disagreements;
+    log->log(LogLevel::Warn,
+             strprintf("LiDAR odometry: for %.0f s it has left the wheels (over the last second it "
+                       "moved %.2f m, the wheels %.2f m, %.2f m apart): it followed something the "
+                       "wheels did not, such as people walking with the robot, or the wheels "
+                       "slipped; the map may be stretched or shortened here (%zu so far)",
+                       1e-9 * static_cast<double>(t - wheels_disagree_since), by_lidar.norm(),
+                       by_wheels.norm(), off, odometry_disagreements));
   }
 
   // ---------------- Input checks (ADR-0100) ----------------
@@ -3800,10 +3857,12 @@ void SlamSystem::add_lidar(const LidarScan& given) {
             int(r.quality.state), r.valid ? r.T_odom_base.rotation().yaw() * 180.0 / M_PI : 0.0,
             r.valid ? r.T_odom_base.z() : 0.0));
   if (!r.valid) {
+    s.wheel_window.clear();
     s.handle_lost(scan.stamp);
     s.feed_manager(r, scan.stamp);
     return;
   }
+  s.check_against_wheels(scan.stamp, r.T_odom_base, f.odom);
   s.lost_since = 0;
   s.last_pose = r.T_odom_base;
   s.last_pose_stamp = scan.stamp;
@@ -4089,6 +4148,7 @@ size_t SlamSystem::unknown_floor_relocalizations() const {
   return impl_->unknown_floor_relocalizations;
 }
 size_t SlamSystem::height_lost_transitions() const { return impl_->height_lost_transitions; }
+size_t SlamSystem::odometry_disagreements() const { return impl_->odometry_disagreements; }
 
 MapData SlamSystem::finalize(const std::string& profile_yaml) {
   auto& s = *impl_;

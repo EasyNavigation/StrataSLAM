@@ -23,6 +23,10 @@
   `height_known` in `/strataslam/floor_state` and `SlamSystem::floor_status()`, and in `strataslam fuse`'s
   `floor_transforms.yaml` and report while no transition, barometer or anchor with `use_z` measures it (re-audit C9,
   ADR-0174).
+- With the wheels as the LiDAR's prior, a warning when the LiDAR's motion over each second leaves the wheels' by more
+  than `odom_veto_m` plus `odom_veto_ratio` of their distance for 5 s on end: people walking with the robot, which the
+  scans register against, or the wheels slipping. Counted in `SlamSystem::odometry_disagreements()` (re-audit B-5,
+  ADR-0190).
 
 ### Changed
 
@@ -81,6 +85,12 @@
 - The last view at the end of a bag, after the saved map's optimization, is stamped with the time of the last data,
   not the last keyframe's: the odometry, the transforms and the floor's cloud went back in time by up to a keyframe's
   interval (it failed the Lyrical CI on the 0.10.0 tag, when a periodic cloud had been sent after that keyframe).
+
+### Known issues
+
+- A group of people walking with the robot, a few metres ahead at its speed, drags the LiDAR's odometry with it (8
+  people on a 60 m corridor: 35 m short); with the wheels as the prior it is said, not corrected (re-audit B-5,
+  ADR-0190).
 
 ## [0.10.0] - 2026-12-20
 

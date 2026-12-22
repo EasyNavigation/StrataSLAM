@@ -5024,3 +5024,53 @@ this. The offset is not learned in flight, which would let the IMU hold the atti
 **Tests.** `Rules.TheGravityPriorsAndTheLidarTiltBoundAreAutoOrGiven`, `ProfileWriter.ReadsBackAsTheSameConfiguration`,
 `Scenario.OnAnAerialPlatformTheImusGravityDoesNotTiltTheMap` (S02 flown with the IMU mounted 1.5 deg pitched from its
 TF: the keyframes' heights spread under 0.15 m; held by the IMU as before, over 0.3 m).
+
+## ADR-0190 · People walking with the robot are a known limitation, said against the wheels
+
+The re-audit's B-5 (PIPE-12): a group of people walking with the robot, a few metres ahead at its speed, is still to
+the LiDAR. On the audit's corridor (60 m, pilasters every 7 m on both walls, 16 rings), with 0, 2, 4 and 8 people
+walking 1.5-4.5 m ahead, the pose ends 0.76, 0.75, 7.57 and 35.4 m short, and the registration stays `Good`: along the
+corridor the scans' points facing the motion are the group's more than the pilasters'. With the wheels as the LiDAR's
+prior, exact in the simulation, 8 people still give 34.4 m: the odometry's veto (`odom_veto_m` 0.10 m plus
+`odom_veto_ratio` 0.2) holds only a `Degraded` registration, and a scan's 0.1 m step at 1 m/s is under it.
+
+Tried, the pose's error at the end of the 60 m (m):
+
+| change | 0 people | 8 people | why not |
+|---|---|---|---|
+| none | 0.76 | 35.4 | |
+| robust kernel (Cauchy, c = 1 m) in the GICP | 0.29 | 0.77 | a 3 rad/s turn went from 1 to 52 deg off; the featureless corridor (re-audit C1) 42.8 to 60 m short. c = 0.3: 8 people froze the pose (60 m); c = 3: 9.7 |
+| plain, then robust; or c graduated from 3 to 1 | | 9.5; 7.6 | turns kept, the group not |
+| keyframes carved by the rays through them | | 35.4 | the group is never seen through |
+| a keyframe's points kept only if the one before saw them | | 33-57 | the group walks with the keyframes |
+| an acceleration bound of 3 m/s^2 on `Good` | | | the deskew of a normal drive worsened, 0.54 to 0.95-3.27 m |
+| with wheels: the veto on `Good` too | | 18.9 | |
+| with wheels: the veto over a 1 s window (+ robust kernel) | | 5.7 (3.4) | a steady lag under the threshold goes through |
+| ... + a keyframe confirmed by the one before, + 1 deg | 0.48 | 2.06 | the same |
+| with wheels: scan points over 0.3 m from the map at the wheels' prediction dropped, and a direction with under 60 facing points carried by the wheels | 0.21 | 0.16 | on the Summit XL's RR a fifth, false floor (a +1.54 m ramp): new structure and ramps are dropped as the group is |
+| with wheels: under 60 facing points carried by the wheels, alone | | 0.50 | `PillarsInViewCorrectWheelsThatReadLong` 0.44 m (bound 0.3): pillars in view no longer correct wheels 5 % long. 40 points: 1.9 m; 50: 1.0 m and 0.34 m |
+| with wheels: facing points counted at the wheels' prediction, 0.1 m | | 0.70 | on the Summit XL's RR a fifth floor; E2 188 to 165 loops, E4 167 to 149 |
+| without wheels, the gyroscope only | | 35.4 | a group walking with the robot cannot be told from a corridor the robot stands in |
+
+Each change that let the wheels hold the group's direction also took from the LiDAR what it must correct the wheels
+with, or the new surfaces it must map. Without the wheels nothing in the scans tells the two apart.
+
+**Decision.** A known limitation (user's decision, 2026-12-22), documented in `docs/user/troubleshooting.md`. With the
+wheels as the LiDAR's prior (`external_odometry.prior: true`) it is said: when the LiDAR's motion on the floor's
+plane, over each second, leaves the wheels' by more than the veto allows (`odom_veto_m` + `odom_veto_ratio` x the
+wheels' distance) for 5 s on end, a warning names both and counts it, once until they agree again;
+`SlamSystem::odometry_disagreements()` gives the count. The motion is not changed.
+
+The 5 s are what tell it from a moment's disagreement. On the Summit XL's E1-E4 and RR the LiDAR left the wheels so,
+second by second, 3-39 times a run (by up to 2.9 m, the most in the lifts: the wheels still, the LiDAR held by the
+cabin's doors), never for more than 2.8 s on end; the group of 8 people, for 11 s on end.
+
+**Consequences.** With 8 people and exact wheels it is said at the 54th second, when the group's drag builds; the pose
+still ends 13.3 m short. On the Summit XL's E1-E4 and RR nothing is said and the maps are the same as without the
+check (189, 187, 176, 167 and 105 loops). Wheels stuck for 2 s, or reading 10 % long, are not said. What would close
+it: the registration and the wheels fused by the information each has along the motion, or the group's points told
+from the map's by their motion over several scans.
+
+**Tests.** `LidarDegeneracy.AGroupWalkingWithTheRobotIsSaidByTheWheels` (8 people with exact wheels: said),
+`LidarDegeneracy.WheelsTheLidarLeavesForAMomentAreNotSaid` (an empty corridor with wheels 10 % long, or exact wheels
+stuck for 2 s: not).

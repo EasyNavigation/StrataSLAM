@@ -1,15 +1,19 @@
 // Geometric degeneracy of the LiDAR odometry (ADR-0103): directions the scans do not observe.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <optional>
 #include <random>
+#include <string>
 #include <vector>
 
 #include "ray_world.hpp"
 #include "strataslam/backend/backend.hpp"
 #include "strataslam/frontend/lidar_frontend.hpp"
+#include "strataslam/pipeline/slam_system.hpp"
 
 using namespace strataslam;
 using Eigen::Vector3d;
@@ -289,4 +293,94 @@ TEST(LidarDegeneracy, AFalseLoopTurnedByHalfATurnInADegradedCorridorIsRefused) {
   const gtsam::Pose3 near(gtsam::Rot3::Yaw(M_PI / 180.0), gtsam::Point3(0.3 * kN + 1.0, 0, 0));
   EXPECT_TRUE(be.loop_consistent(0, kN, near).ok());
   EXPECT_TRUE(be.add_loop(0, kN, near).ok());
+}
+
+namespace {
+
+struct Said final : Logger {
+  std::vector<std::string> lines;
+  void log(LogLevel, const std::string& m) override { lines.push_back(m); }
+  bool said(const std::string& text) const {
+    return std::any_of(lines.begin(), lines.end(),
+                       [&](const std::string& m) { return m.find(text) != std::string::npos; });
+  }
+};
+
+/// A run of 60 s along a 2 m wide corridor with pilasters every 7 m, at 1 m/s, the wheels the
+/// LiDAR's prior (reading `wheel_scale` of the distance, and stuck for `stuck_s` from the 20th
+/// second, as a stalled driver), with `people` walking alongside at the robot's speed, 0.45 m off
+/// its axis, from 1.5 m ahead (re-audit PIPE-12). Returns how many times the LiDAR and the wheels
+/// disagreed, what was said, and the error at the end.
+struct GroupRun {
+  size_t disagreements = 0;
+  std::shared_ptr<Said> said;
+  double final_error = 0;
+};
+GroupRun walk_with(int people, double wheel_scale, double stuck_s = 0, int seconds = 60) {
+  Config cfg;
+  cfg.sensors.lidar.enabled = true;
+  cfg.sensors.lidar.max_range = 50;
+  cfg.sensors.external_odometry.enabled = true;
+  cfg.sensors.external_odometry.prior = OdometryPrior::True;
+  cfg.fusion.odometry_from = OdometryFrom::Lidar;
+  GroupRun out;
+  out.said = std::make_shared<Said>();
+  SlamSystem slam(cfg, Extrinsics(), SystemTuning(), out.said);
+  RayWorld w;
+  w.rings = 16;
+  w.azimuths = 1024;
+  w.range = 50;
+  w.ceiling_z = 1.6;
+  w.end_back = -80;
+  std::vector<strataslam::test::Box> still;
+  for (double x = -78; x < 78; x += 7.0) {
+    still.push_back({{x, -1.0, -1.0}, {x + 0.4, -0.75, 1.6}});
+    still.push_back({{x, 0.75, -1.0}, {x + 0.4, 1.0, 1.6}});
+  }
+  gtsam::Pose3 T;
+  for (int k = 0; k <= 10 * seconds; ++k) {
+    const double t = 0.1 * k;
+    T = gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(-60 + t, 0, 0));
+    w.boxes.clear();  // what the rays cannot reach is left out: the same scan, cast faster
+    for (const auto& b : still)
+      if (b.hi.x() > T.x() - w.range && b.lo.x() < T.x() + w.range) w.boxes.push_back(b);
+    for (int i = 0; i < people; ++i) {
+      const double lane = i % 2 ? 0.45 : -0.45, x0 = T.x() + 1.5 + 2.0 * (i / 2);
+      w.boxes.push_back({{x0, lane - 0.2, -1.0}, {x0 + 0.5, lane + 0.2, 0.8}});
+    }
+    const Timestamp stamp = 1'000'000'000LL + k * 100'000'000LL;
+    OdomMeasurement odom;
+    odom.stamp = stamp;
+    const double driven = t < 20 ? t : std::max(20.0, t - stuck_s);
+    odom.pose = gtsam::Pose3(T.rotation(), gtsam::Point3(-60 + wheel_scale * driven, 0, 0));
+    slam.add_odom(odom);
+    slam.add_lidar(w.scan(T, stamp));
+  }
+  out.disagreements = slam.odometry_disagreements();
+  const auto pose = slam.current_pose_odom();
+  out.final_error =
+      pose ? std::abs(pose->x() - (T.x() + 60)) : -1.0;  // odom starts at the first scan
+  return out;
+}
+
+}  // namespace
+
+// People walking with the robot look still to its LiDAR, and where little else holds the motion
+// along a corridor they hold the robot still with them: with 8 of them along 60 m the pose fell
+// 35 m behind, its registration "good" and the wheels never vetoing it (re-audit PIPE-12,
+// ADR-0190). Nothing found told them apart from what does not move without losing a wheel's
+// correction elsewhere: the LiDAR's motion against the wheels', away from them for seconds, says it
+// instead.
+TEST(LidarDegeneracy, AGroupWalkingWithTheRobotIsSaidByTheWheels) {
+  const GroupRun group = walk_with(8, 1.0);
+  EXPECT_GE(group.disagreements, 1u);
+  EXPECT_TRUE(group.said->said("the wheels")) << "error " << group.final_error;
+}
+
+// Nobody alongside, wheels reading 10 % long that the pilasters correct, or exact wheels stuck for
+// 2 s (on the Summit XL's recordings the LiDAR left them for up to 3 s, in the lifts): nothing to
+// say.
+TEST(LidarDegeneracy, WheelsTheLidarLeavesForAMomentAreNotSaid) {
+  EXPECT_EQ(walk_with(0, 1.1, 0, 30).disagreements, 0u);
+  EXPECT_EQ(walk_with(0, 1.0, 2.0, 30).disagreements, 0u);
 }
