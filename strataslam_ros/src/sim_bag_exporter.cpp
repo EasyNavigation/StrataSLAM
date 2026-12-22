@@ -338,7 +338,7 @@ int main(int argc, char** argv) {
           std::memcpy(&c.data[i * 16], s.points[i].data(), 12);
           std::memcpy(&c.data[i * 16 + 12], &s.time_offsets_s[i], 4);
         }
-        write(writer, lidar_t, c, s.stamp);
+        write(writer, lidar_t, c, ev.stamp);  // recorded once its sweep is over
         break;
       }
     }

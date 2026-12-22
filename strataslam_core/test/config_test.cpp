@@ -238,6 +238,63 @@ TEST(Rules, TheAccelerometerBiasIsThreeNumbersInMetresPerSecondSquared) {
                         "larger offset is no bias (is the unit right?)"));
 }
 
+// auto: the gyroscope deskews an aerial platform's sweeps (ADR-0188); on it, whose accelerometer's
+// offset is seldom measured against the floors, the IMU's gravity holds no keyframe's roll and
+// pitch and bounds the LiDAR's within 4 deg, not 1 (ADR-0189). Given, either is the profile's.
+TEST(Rules, TheGravityPriorsAndTheLidarTiltBoundAreAutoOrGiven) {
+  const auto load = [](const std::string& platform, const std::string& lidar,
+                       const std::string& imu) {
+    return load_profile_string("strataslam: {version: 1}\nrobot: {platform: " + platform +
+                               "}\nsensors: {lidar: {enabled: true, topic: /points" + lidar +
+                               "}, imu: {enabled: true, topic: /imu" + imu + "}}\n");
+  };
+  auto r = load("ground", "", "");
+  ASSERT_TRUE(r.ok()) << errors_of(r).front();
+  EXPECT_EQ(r.config->sensors.imu.gravity_priors, GravityPriors::Auto);
+  EXPECT_FALSE(r.config->sensors.lidar.max_tilt_deg.has_value());
+  EXPECT_TRUE(resolve_modes(*r.config).gravity_priors);
+  EXPECT_EQ(resolve_modes(*r.config).lidar_max_tilt_deg, 1.0);
+  EXPECT_FALSE(resolve_modes(*r.config).gyro_deskew);
+  r = load("ground", "", ", gyro_deskew: true");
+  ASSERT_TRUE(r.ok()) << errors_of(r).front();
+  EXPECT_TRUE(resolve_modes(*r.config).gyro_deskew);
+  r = load("aerial", "", ", gyro_deskew: false");
+  ASSERT_TRUE(r.ok()) << errors_of(r).front();
+  EXPECT_FALSE(resolve_modes(*r.config).gyro_deskew);
+  r = load_profile_string(  // without the IMU, no gyroscope
+      "strataslam: {version: 1}\nrobot: {platform: aerial}\nsensors: {lidar: {enabled: true, "
+      "topic: /points}, imu: {enabled: false, topic: /imu}}\n");
+  ASSERT_TRUE(r.ok()) << errors_of(r).front();
+  EXPECT_FALSE(resolve_modes(*r.config).gyro_deskew);
+  r = load("ground", "", "");
+  for (const char* p : {"handheld", "ground"}) {
+    r = load(p, ", max_tilt_deg: auto", ", gravity_priors: auto");
+    ASSERT_TRUE(r.ok()) << errors_of(r).front();
+    EXPECT_TRUE(resolve_modes(*r.config).gravity_priors) << p;
+    EXPECT_EQ(resolve_modes(*r.config).lidar_max_tilt_deg, 1.0) << p;
+  }
+  r = load("aerial", "", "");
+  ASSERT_TRUE(r.ok()) << errors_of(r).front();
+  EXPECT_FALSE(resolve_modes(*r.config).gravity_priors);
+  EXPECT_EQ(resolve_modes(*r.config).lidar_max_tilt_deg, 4.0);
+  EXPECT_TRUE(resolve_modes(*r.config).gyro_deskew);  // ADR-0188
+  r = load("aerial", ", max_tilt_deg: 2.5", ", gravity_priors: true");
+  ASSERT_TRUE(r.ok()) << errors_of(r).front();
+  EXPECT_TRUE(resolve_modes(*r.config).gravity_priors);
+  EXPECT_EQ(resolve_modes(*r.config).lidar_max_tilt_deg, 2.5);
+  r = load("ground", "", ", gravity_priors: false");
+  ASSERT_TRUE(r.ok()) << errors_of(r).front();
+  EXPECT_FALSE(resolve_modes(*r.config).gravity_priors);
+  for (const char* bad : {"0", "-1", "90.5", "level"})
+    EXPECT_TRUE(has_error(load("ground", std::string(", max_tilt_deg: ") + bad, ""),
+                          "config error: sensors.lidar.max_tilt_deg: auto or degrees, more than 0 "
+                          "and at most 90"))
+        << bad;
+  EXPECT_TRUE(load("ground", ", max_tilt_deg: 90", "").ok());
+  EXPECT_FALSE(load("ground", "", ", gravity_priors: maybe").ok());
+  EXPECT_FALSE(load("ground", "", ", gyro_deskew: maybe").ok());
+}
+
 TEST(Rules, ExternalOdometryIsAPriorOfTheTrackingNotAnOdometry) {
   auto r = load_profile_string(with(
       "  external_odometry: {enabled: true, topic: /odom}\nfusion: {odometry_from: external}\n"));
@@ -784,7 +841,7 @@ Config unusual_config() {
   c.robot = {Platform::Ground, "true", "odom: x", "map \"quoted\""};
   auto& s = c.sensors;
   s.camera = {true, "/rgb", "/depth", "/info", 0.25, 7.5, FeatureType::Xfeat, 600, 0.03};
-  s.lidar = {true, "/scan", LidarType::Planar, 0.1, 30.0, DeskewMode::False, -0.05};
+  s.lidar = {true, "/scan", LidarType::Planar, 0.1, 30.0, DeskewMode::False, -0.05, 3.5};
   s.imu.enabled = true;
   s.imu.topic = "/imu/data";
   s.imu.floor_changes = false;
@@ -792,6 +849,8 @@ Config unusual_config() {
   s.imu.accel_bias_auto = false;
   s.imu.noise = {1e-3, 2e-4, 0.1, 3e-6};
   s.imu.time_offset = 0.002;
+  s.imu.gravity_priors = GravityPriors::False;
+  s.imu.gyro_deskew = DeskewMode::True;
   s.barometer = {true, "/baro", "/baro_ref", 290.5, 3.0, 7.5, 0.8, 1.5, 0.4};
   s.external_odometry = {true, "/odom", "", OdometryPrior::True, -1.0};
   c.fusion.odometry_from = OdometryFrom::Lidar;
@@ -838,6 +897,9 @@ TEST(ProfileWriter, ReadsBackAsTheSameConfiguration) {
   EXPECT_EQ(b.sensors.camera.time_offset, 0.03);
   EXPECT_EQ(b.sensors.lidar.time_offset, -0.05);
   EXPECT_EQ(b.sensors.imu.time_offset, 0.002);
+  EXPECT_EQ(b.sensors.imu.gravity_priors, GravityPriors::False);
+  EXPECT_EQ(b.sensors.imu.gyro_deskew, DeskewMode::True);
+  EXPECT_EQ(b.sensors.lidar.max_tilt_deg, 3.5);
   EXPECT_EQ(b.sensors.barometer.time_offset, 0.4);
   EXPECT_EQ(b.sensors.barometer.max_vertical_speed, 7.5);
   EXPECT_EQ(b.sensors.barometer.jump_margin_m, 0.8);
@@ -942,6 +1004,16 @@ TEST(ProfileWriter, WritesEveryChoiceAsTheLoaderSpellsIt) {
     c.sensors.lidar.deskew = d;
     EXPECT_EQ(reads_back(c).sensors.lidar.deskew, d);
   }
+  for (const auto g : {GravityPriors::Auto, GravityPriors::True, GravityPriors::False}) {
+    c.sensors.imu.gravity_priors = g;
+    EXPECT_EQ(reads_back(c).sensors.imu.gravity_priors, g);
+  }
+  for (const auto d : {DeskewMode::Auto, DeskewMode::True, DeskewMode::False}) {
+    c.sensors.imu.gyro_deskew = d;
+    EXPECT_EQ(reads_back(c).sensors.imu.gyro_deskew, d);
+  }
+  c.sensors.lidar.max_tilt_deg.reset();
+  EXPECT_FALSE(reads_back(c).sensors.lidar.max_tilt_deg.has_value());
   for (const auto p : {OdometryPrior::Auto, OdometryPrior::True, OdometryPrior::False}) {
     c.sensors.external_odometry.prior = p;
     EXPECT_EQ(reads_back(c).sensors.external_odometry.prior, p);

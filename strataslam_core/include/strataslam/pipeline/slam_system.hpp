@@ -139,6 +139,11 @@ class SlamSystem {
   ~SlamSystem();
 
   void add_imu(const ImuSample& s);
+  /// An IMU sample ahead of the data before it: only its gyroscope's rate is kept, to deskew the
+  /// LiDAR sweep it was taken in (ADR-0188). A scan recorded at its sweep's start comes before the
+  /// IMU samples of its sweep; the node holds it until they have been previewed, and gives them
+  /// with `add_imu` after it, in the order they came. `add_imu` previews its sample too.
+  void preview_imu(const ImuSample& s);
   void add_baro(const BaroSample& s);
   /// A sample of the fixed base station (`barometer.reference_topic`): the rover's height becomes
   /// differential.

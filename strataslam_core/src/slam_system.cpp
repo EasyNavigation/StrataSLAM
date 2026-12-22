@@ -210,6 +210,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // the odometry was blind (a person turning round in an elevator cabin: on a recorded ride the
   // second floor was mapped heading back the way the first had come).
   std::deque<std::pair<Timestamp, Eigen::Quaterniond>> gyro_att;
+  // The gyroscope's rates as they came, in the IMU frame, ahead of the rest (preview_imu): the
+  // turn over a LiDAR sweep (ADR-0188).
+  std::deque<std::pair<Timestamp, Eigen::Vector3d>> gyro_preview;
   // Unaligned: a 16-byte aligned member here pads the struct (clang-analyzer Padding).
   Eigen::Quaternion<double, Eigen::DontAlign> gyro_q =
       Eigen::Quaternion<double, Eigen::DontAlign>::Identity();
@@ -391,6 +394,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     lc.threads = threads;
     lc.deskew = cfg.sensors.lidar.deskew != DeskewMode::False;
     lc.ground_contact = cfg.robot.platform == Platform::Ground;
+    lc.max_tilt_error_deg = modes.lidar_max_tilt_deg;
     if (cfg.sensors.lidar.type == LidarType::Planar) {
       // A planar scanner (ADR-0066): a few hundred points a sweep, a few metres to the walls, all
       // of them in one plane. Its sampling is that of an indoor map (5 cm, the scanner's own
@@ -660,6 +664,50 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (gyro_att.empty() || stamp - gyro_att.back().first >= kStep)
       gyro_att.push_back({stamp, gyro_q});
     while (gyro_att.front().first < stamp - kKeep) gyro_att.pop_front();
+  }
+
+  void note_preview(const ImuSample& raw) {
+    if (!raw.gyro.allFinite() || (!gyro_preview.empty() && raw.stamp <= gyro_preview.back().first))
+      return;
+    gyro_preview.push_back({raw.stamp, raw.gyro});
+    constexpr Timestamp kKeep = 2'000'000'000;
+    while (gyro_preview.front().first < raw.stamp - kKeep) gyro_preview.pop_front();
+  }
+
+  /// The gyroscope's turn from `from` to `from + k step` for k = 0..n, in the base frame at `from`,
+  /// from its previewed rates (each held since the sample before it, as `integrate_gyro` takes
+  /// them): none if they do not cover it. A ground robot's IMU whose heading is not learned: the
+  /// yaw alone, as `gyro_delta`.
+  std::vector<gtsam::Rot3> sweep_turns(Timestamp from, Timestamp step, int n) const {
+    constexpr Timestamp kSlack = 20'000'000;  // ns: one record step
+    const Timestamp to = from + step * n;
+    if (gyro_preview.empty() || gyro_preview.front().first > from ||
+        gyro_preview.back().first + kSlack < to)
+      return {};
+    const Eigen::Matrix3d R = ext.T_base_imu.rotation().matrix();
+    const Eigen::Vector3d bias = gravity.gyro_bias();
+    const bool yaw_only = cfg.robot.platform == Platform::Ground && !imu_learned;
+    auto it = std::upper_bound(gyro_preview.begin(), gyro_preview.end(), from,
+                               [](Timestamp v, const auto& e) { return v < e.first; });
+    Eigen::Quaterniond q = Eigen::Quaterniond::Identity();
+    Timestamp t = from;
+    std::vector<gtsam::Rot3> out;
+    out.reserve(static_cast<size_t>(n) + 1);
+    for (int k = 0; k <= n; ++k) {
+      const Timestamp target = from + step * k;
+      while (t < target) {
+        const bool past = it == gyro_preview.end();
+        const Eigen::Vector3d& rate = past ? std::prev(it)->second : it->second;
+        const Timestamp end = past ? target : std::min(it->first, target);
+        const Eigen::Vector3d w = (R * rate - bias) * ((end - t) * 1e-9);
+        if (w.norm() > 0) q = q * Eigen::Quaterniond(Eigen::AngleAxisd(w.norm(), w.normalized()));
+        t = end;
+        if (!past && t >= it->first) ++it;
+      }
+      const gtsam::Rot3 turn(q.normalized().toRotationMatrix());
+      out.push_back(yaw_only ? gtsam::Rot3::Yaw(turn.yaw()) : turn);
+    }
+    return out;
   }
 
   /// The gyroscope's record covers `from` to `to`.
@@ -1622,7 +1670,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // Not on a ground robot whose IMU heading is not learned yet: a TF that has it turned half
     // around reads every tilt backwards, and these priors tilted the floor its keyframes were on
     // (0.6 deg, a 2.5 m drop over 120 m that the odometry did not have).
-    if (imu_now && (cfg.robot.platform != Platform::Ground || imu_learned))
+    // Not on an aerial platform unless the profile asks: its accelerometer's offset is seldom
+    // measured against the floors, out of the LiDAR's reach (ADR-0189).
+    if (imu_now && modes.gravity_priors && (cfg.robot.platform != Platform::Ground || imu_learned))
       in.up_body = quasi_static_up();
     // In motion, with a calibrated accelerometer, its mean over the last 2 s, looser (ADR-0073).
     // Uncalibrated, its offset (0.5-1.5 deg on recorded hand-held rides) would tilt every floor by
@@ -1635,8 +1685,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // back over its time constant, a heading-dependent tilt that bent recorded floors by 0.2-0.3 m.
     // The mean has the offset the start was levelled with. Not in a ride the IMU measures (the
     // cabin accelerates), nor on a ground robot whose IMU heading is not learned yet.
-    if (!in.up_body && imu_now && imu_trusted && accel_bias && !mgr.in_unobserved_transition() &&
-        (cfg.robot.platform != Platform::Ground || imu_learned))
+    if (!in.up_body && imu_now && modes.gravity_priors && imu_trusted && accel_bias &&
+        !mgr.in_unobserved_transition() && (cfg.robot.platform != Platform::Ground || imu_learned))
       // Not while the base accelerates by more than the prior allows: the mean leans with it.
       if (const auto up = mean_up(2'000'000'000);
           up && base_still_for(tuning.moving_gravity_sigma)) {
@@ -3472,6 +3522,7 @@ void SlamSystem::add_imu(const ImuSample& given) {
                     "dropped as missing until it changes");
   }
   s.imu_arrived = true;
+  s.note_preview(raw);
   s.watch_imu_gaps(raw.stamp, before);
   // The accelerometer's calibration, in its own frame, before anything reads it (the mounting,
   // the gravity, the vertical acceleration): ADR-0072.
@@ -3490,6 +3541,13 @@ void SlamSystem::add_imu(const ImuSample& given) {
     s.check_imu_against_tf();
   else if (s.imu_trusted)
     s.use_imu(m, true, !saturated);
+}
+
+void SlamSystem::preview_imu(const ImuSample& given) {
+  auto& s = *impl_;
+  if (!s.cfg.sensors.imu.enabled) return;
+  std::optional<ImuSample> moved;
+  s.note_preview(on_common_clock(given, s.cfg.sensors.imu.time_offset, moved));
 }
 
 void SlamSystem::add_baro(const BaroSample& given) {
@@ -3700,6 +3758,17 @@ void SlamSystem::add_lidar(const LidarScan& given) {
     // confined space nothing else re-estimates the rotation it gives.
     f.gyro_delta = gtsam::Rot3::ClosestTo(
         (R.inverse() * gtsam::Rot3::Yaw(-s.heading_drift() * turn_s) * R * *raw_turn).matrix());
+  }
+  // The gyroscope's turn over the sweep, every 10 ms, when it covers the sweep (ADR-0188): a
+  // sweep deskewed at the scans' velocity took the turn it changed in at the velocity before, and
+  // put the pose that much after its stamp (20 to 40 ms on a drone's turns, NTU VIRAL).
+  if (s.modes.gyro_deskew && s.imu_trusted && !scan.time_offsets_s.empty()) {
+    constexpr Timestamp kStep = 10'000'000;  // ns
+    const double sweep = *std::max_element(scan.time_offsets_s.begin(), scan.time_offsets_s.end());
+    if (sweep > 0.0 && sweep < 0.5) {
+      f.sweep_turn = s.sweep_turns(scan.stamp, kStep, static_cast<int>(std::ceil(sweep / 0.01)));
+      f.sweep_turn_step = 0.01;
+    }
   }
   FrontendResult r = s.lidar_fe->process(f);
   s.check_frontend(r);

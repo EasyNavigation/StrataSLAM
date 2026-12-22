@@ -109,6 +109,82 @@ TEST(Scenario, ALidarClockOffsetIsTakenOutByItsTimeOffset) {
   EXPECT_NEAR(corrected, on_time, 0.1 * on_time) << late;
 }
 
+namespace {
+// How late (s) the keyframes' turns are against the true ones: the shift of the truth's clock, in
+// steps of 5 ms, that brings the turns between consecutive keyframes nearest to the truth's.
+double turn_lag(const ScenarioSpec& spec) {
+  const ScenarioResult r = run_scenario(spec);
+  const Simulator sim(spec.building, spec.trajectory, spec.sim);
+  const auto& kfs = r.keyframes;
+  const double t00 = 1e-9 * static_cast<double>(sim.stamp_at(0.0));
+  double best = 0.0, best_m = -1.0;
+  for (int i = -20; i <= 20; ++i) {
+    const double d = i * 0.005;
+    double m = 0.0;
+    for (size_t k = 1; k < kfs.size(); ++k) {
+      const double ta = 1e-9 * static_cast<double>(kfs[k - 1].stamp) - t00 + d,
+                   tb = 1e-9 * static_cast<double>(kfs[k].stamp) - t00 + d;
+      if (ta < 0.2 || tb > sim.trajectory().duration() - 0.2 || tb - ta > 0.5) continue;
+      const double est = gtsam::Rot3::Logmap(kfs[k - 1].T_odom_base.rotation().between(
+                                                 kfs[k].T_odom_base.rotation()))
+                             .norm(),
+                   tru = gtsam::Rot3::Logmap(sim.trajectory().pose_at(ta).rotation().between(
+                                                 sim.trajectory().pose_at(tb).rotation()))
+                             .norm();
+      m += (est - tru) * (est - tru);
+    }
+    if (best_m < 0.0 || m < best_m) best_m = m, best = d;
+  }
+  return best;
+}
+}  // namespace
+
+// A sweep is taken while the robot turns, and its turn changes in it: deskewed at the velocity of
+// the scans before, the LiDAR's pose came out 20 ms after its stamp on S02's turns (on a drone's,
+// NTU VIRAL, 25 ms). With `sensors.imu.gyro_deskew` (`auto`: on an aerial platform), the gyroscope
+// turns each point back to the sweep's start (ADR-0188): the pose is the stamp's.
+TEST(Scenario, TheGyroscopeDeskewsASweepToItsStamp) {
+  ScenarioSpec spec = make_scenario("S02");
+  spec.sim.imu = true;
+  spec.slam.sensors.imu.enabled = true;
+  spec.slam.sensors.imu.topic = "/imu";
+  EXPECT_GE(std::abs(turn_lag(spec)), 0.015);  // a hand-held rig's auto: the scans' velocity
+  spec.slam.sensors.imu.gyro_deskew = strataslam::DeskewMode::True;
+  EXPECT_LE(std::abs(turn_lag(spec)), 0.005);
+}
+
+namespace {
+// m, how far the keyframes of a flat floor strayed from one height.
+double height_spread(const ScenarioResult& r) {
+  double lo = 1e9, hi = -1e9;
+  for (const auto& k : r.keyframes) {
+    lo = std::min(lo, k.T_odom_base.z());
+    hi = std::max(hi, k.T_odom_base.z());
+  }
+  return hi - lo;
+}
+}  // namespace
+
+// The IMU mounted 1.5 deg pitched from its TF, so its gravity is 1.5 deg off. With its gravity
+// holding the keyframes' attitude and bounding the LiDAR's within 1 deg (a ground robot's, a
+// hand-held rig's), the floor comes out tilted; on an aerial platform, whose accelerometer's offset
+// is seldom measured against the floors (ADR-0189), the LiDAR keeps its own attitude within 4 deg
+// and the graph takes none from the IMU: the floor stays flat.
+TEST(Scenario, OnAnAerialPlatformTheImusGravityDoesNotTiltTheMap) {
+  ScenarioSpec spec = make_scenario("S02");
+  spec.sim.imu = true;
+  spec.sim.imu_mount_error_deg = Eigen::Vector3d(0.0, 1.5, 0.0);
+  spec.slam.sensors.imu.enabled = true;
+  spec.slam.sensors.imu.topic = "/imu";
+  spec.slam.robot.platform = strataslam::Platform::Aerial;
+  const double aerial = height_spread(run_scenario(spec));
+  spec.slam.sensors.imu.gravity_priors = strataslam::GravityPriors::True;
+  spec.slam.sensors.lidar.max_tilt_deg = 1.0;
+  const double held = height_spread(run_scenario(spec));
+  EXPECT_LT(aerial, 0.15);  // 0.05 m
+  EXPECT_GT(held, 0.3);     // 0.56 m
+}
+
 TEST(Scenario, S02_MapSurvivesDiskRoundTrip) {
   const ScenarioSpec spec = make_scenario("S02");
   const ScenarioResult r = run_scenario(spec);

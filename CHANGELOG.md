@@ -4,6 +4,15 @@
 
 ### Added
 
+- `sensors.imu.gravity_priors` (`auto`, `true`, `false`) and `sensors.lidar.max_tilt_deg` (`auto` or degrees, in
+  (0, 90]): whether the IMU's gravity holds the keyframes' roll and pitch, and how far the LiDAR's may stray from it.
+  `auto` keeps a ground robot's and a hand-held rig's priors and 1 deg; an aerial platform, whose accelerometer offset
+  is seldom measured against the floors, has no priors and 4 deg. On NTU VIRAL's flights a body-fixed 1.3-1.8 deg
+  between the IMU's gravity and the LiDAR had tilted the map (ADR-0189).
+- `sensors.imu.gyro_deskew` (`auto`, `true`, `false`): the gyroscope turns each point of a LiDAR sweep back to its
+  start, instead of the scans' velocity; `auto`: on an aerial platform. The node then holds a scan until the IMU covers
+  its sweep, the rest of the data behind it in the order it came, and `SlamSystem::preview_imu` takes the gyroscope's
+  rates ahead. On NTU VIRAL's flights the poses had come out 20-40 ms late (ADR-0188).
 - With `sensors.imu.enabled: false` the node still reads `sensors.imu.topic`, only to warn once when the IMU's gravity
   puts the TF's base z more than 90 deg from up: without the IMU the map's up is the TF's, and a z-down `base_link`
   (an FRD IMU's frame) drew the map upside down in silence (ADR-0184).
@@ -22,6 +31,8 @@
 
 ### Fixed
 
+- The simulator delivers a LiDAR scan at the end of its sweep, stamped at its start, as a driver does, and the bags it
+  writes record it then: it came at its stamp, before the IMU samples of its sweep (ADR-0188).
 - An accelerometer at its full scale is told by its largest value read ten times in a second over 1.1 g: the samples at
   it are counted in `InputRejections::imu_saturated` and their force is not read for the mounting, the gravity nor the
   rides (the gyroscope still is), its scale is no longer learned, and a warning says so. A +-11 m/s^2 accelerometer

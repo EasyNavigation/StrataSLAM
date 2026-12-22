@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -259,6 +260,15 @@ void parse_lidar(Section s, LidarConfig& l, Diagnostics* d) {
   s.get_enum(
       "deskew", l.deskew,
       {{"auto", DeskewMode::Auto}, {"true", DeskewMode::True}, {"false", DeskewMode::False}});
+  if (s.present("max_tilt_deg")) {
+    const auto v = s.scalar("max_tilt_deg");
+    char* end = nullptr;
+    const double deg = v ? std::strtod(v->c_str(), &end) : 0.0;
+    if (v && end != v->c_str() && *end == '\0' && deg > 0.0 && deg <= 90.0)
+      l.max_tilt_deg = deg;
+    else if (!v || *v != "auto")
+      d->error(s.child_path("max_tilt_deg"), "auto or degrees, more than 0 and at most 90");
+  }
   if (l.enabled) {
     if (l.topic.empty()) d->error(s.child_path("topic"), "required");
     if (l.min_range < 0.0) d->error(s.child_path("min_range"), "must not be negative");
@@ -294,6 +304,13 @@ void parse_imu(Section s, ImuConfig& i, Diagnostics* d) {
         d->error(s.child_path("accel_bias"),
                  "m/s^2, at most 2 per axis: a larger offset is no bias (is the unit right?)");
   }
+  s.get_enum(
+      "gyro_deskew", i.gyro_deskew,
+      {{"auto", DeskewMode::Auto}, {"true", DeskewMode::True}, {"false", DeskewMode::False}});
+  s.get_enum("gravity_priors", i.gravity_priors,
+             {{"auto", GravityPriors::Auto},
+              {"true", GravityPriors::True},
+              {"false", GravityPriors::False}});
   s.removed("noise_preset",
             "camera presets were removed (ADR-0053): give the IMU noise in `noise:` (or leave it "
             "out for the "
@@ -612,6 +629,14 @@ ResolvedModes resolve_modes(const Config& c) {
       }
       break;
   }
+  // A flying robot's accelerometer offset is seldom measured against the floors (out of reach): its
+  // gravity neither holds the keyframes nor bounds the LiDAR tightly (ADR-0189).
+  const bool aerial = c.robot.platform == Platform::Aerial;
+  m.gravity_priors = s.imu.gravity_priors == GravityPriors::True ||
+                     (s.imu.gravity_priors == GravityPriors::Auto && !aerial);
+  m.lidar_max_tilt_deg = s.lidar.max_tilt_deg.value_or(aerial ? 4.0 : 1.0);
+  m.gyro_deskew = s.imu.enabled && (s.imu.gyro_deskew == DeskewMode::True ||
+                                    (s.imu.gyro_deskew == DeskewMode::Auto && aerial));
   return m;
 }
 

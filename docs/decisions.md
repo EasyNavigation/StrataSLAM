@@ -4923,3 +4923,100 @@ pitching: 0.3 deg against over 1 deg read), `SlamSystemRobustness.OnlyAnAccelero
 (clipped under a vibration: its z samples at 11 m/s^2 counted; quantized peaks under the range and an IMU at rest:
 none), `Scenario.AnAccelerometerAtItsFullScaleDrawsNoFloorThatIsNotThere` (S06, 3 m/s^2 at 30 Hz cut at 11 m/s^2,
 along z and along every axis: at most two floors, none a storey off; three floors, 8.7 and 19 m off, before).
+
+## ADR-0188 · A drone's sweeps are deskewed by the gyroscope
+
+A LiDAR turns while it sweeps, and its own turn changes over the sweep. Each sweep was deskewed at the velocity of the
+scans before it, so a turn that started or stopped within the sweep was taken at the old rate: the keyframes' turns
+came out after the truth's, 20 ms on S02's at 10 Hz (10 ms at 20 Hz, 30 ms without deskew), 45-50 ms on
+Elevator-VIGS's hand-held walks against their ground truth, 20-40 ms on NTU VIRAL's flights against the gyroscope.
+The IMU measures that turn and was not used for it, and on a bag converted from another format (NTU VIRAL,
+Elevator-VIGS, KITTI) it could not have been: those record each scan at its stamp, the sweep's start, before the IMU
+samples taken during it. The simulator did the same.
+
+**Decision.**
+- `sensors.imu.gyro_deskew` (`auto`, `true`, `false`): with a trusted IMU and points that carry their time, the
+  gyroscope's turn from the scan's stamp is taken every 10 ms over the sweep, and each point is turned back to the
+  sweep's start by it, interpolated between the steps; its translation is still the scans' velocity's. If the
+  gyroscope's rates do not cover the sweep, the sweep is deskewed as before. `auto`: on an aerial platform.
+- The rates come ahead of the rest: `SlamSystem::preview_imu` keeps a sample's gyroscope rate only (`add_imu` previews
+  its own). With the gyroscope's deskew the node previews every IMU sample as it comes and holds a scan until a sample a
+  sweep after its stamp has been previewed (the sweep is the time between the scans, at most 0.5 s); what came after
+  the scan (the IMU's samples, the barometer's) is held behind it and goes in the order it came. The scan goes without
+  the preview if the IMU has been quiet for a second, if two scans are already held, and at the end of a bag.
+- The simulator delivers a scan once its sweep is over, stamped at its start, as a driver does, and the bags it writes
+  record it then.
+
+Holding the scan alone, the rest of the IMU going on ahead of it by a sweep, moved every recorded run that has an IMU:
+the floor manager took a sweep of the IMU's acceleration in the wrong frame, the gravity priors and the tracker's up a
+sweep late. Taking only the IMU up to each frame's stamp did not undo it; keeping the order did (the runs with the
+gyroscope's deskew off are those of the commit before, to the digit).
+
+The gyroscope's deskew put the keyframes' turns on the truth's (Elevator-VIGS: 0-5 ms off), and with ADR-0189 lowered
+the error of eleven of NTU VIRAL's twelve runs (Consequences). On the ground data it did not help: Summit E4 drew a false ramp and a fourth
+floor, RR a fifth, GEODE's stairs measured 1.3-7.2 m differently, Odyssey's ATE rose 0.02-0.07 m, and Elevator-VIGS
+moved both ways (Residential3 lost a level and came back 3.1 m off, Office4 1.2 m off; Office1 and Residential2 came
+closer by 0.3 and 0.7 m). Why it hurts there is not found; so `auto` keeps it to aerial platforms, and the ground and
+hand-held runs are those of the commit before.
+
+**Consequences.** NTU VIRAL's six flights with the stock profiles (`auto`), ATE in m, before (gravity priors,
+1 deg, velocity deskew) and after (this and ADR-0189):
+
+| Flight | horizontal LiDAR + IMU | | both LiDARs + IMU | |
+|---|---|---|---|---|
+| eee_01 | 0.164 | 0.041 | 1.079 | 0.454 |
+| eee_03 | 0.071 | 0.020 | 0.080 | 0.035 |
+| nya_02 | 0.054 | 0.029 | 0.041 | 0.034 |
+| rtp_01 | 0.553 | 0.089 | 0.063 | 0.057 |
+| sbs_01 | 0.083 | 0.033 | 0.055 | 0.039 |
+| spms_01 | 0.505 | 0.648 | 0.149 | 0.104 |
+
+With ADR-0189's options alone (no priors, 6 deg bound, velocity deskew) the horizontal LiDAR's were 0.071, 0.051,
+0.052, 0.129, 0.044 and 1.349; at the same bound the gyroscope takes 21-61 % off the first five, and spms_01 swings to
+3.2 m, one reason ADR-0189 settles on 4 deg. spms_01, 20 m up, is the one run that does worse than before, and still
+better than the LiDAR alone (4.72). The live outputs of a drone come a sweep later (0.1 s at 10 Hz) when its bag or driver
+publishes a scan before its sweep's IMU samples.
+
+**Tests.** `Scenario.TheGyroscopeDeskewsASweepToItsStamp` (S02 with the IMU: the keyframes' turns lag the truth's by
+20 ms with `auto` on a hand-held rig, at most 5 ms with `gyro_deskew: true`), `Simulator.ALidarScanComesWhenItsSweepIsOver`,
+`SweepHold.AScanComesOutOnceTheImuCoversItsSweep`, `SweepHold.AScanAfterItsSweepIsNotHeld`,
+`SweepHold.AQuietImuHoldsNoScanForLong`, `SweepHold.WhatCameAfterAHeldScanGoesAfterIt`,
+`Rules.TheGravityPriorsAndTheLidarTiltBoundAreAutoOrGiven` (its `auto`).
+
+## ADR-0189 · An aerial platform's IMU does not hold the map's attitude
+
+On NTU VIRAL's flights the IMU still made the LiDAR's map worse after ADR-0183: its gravity and the LiDAR's disagree by
+a fixed 1.3-1.8 deg in the body (eee_01, rtp_01), and both the gravity priors on the keyframes (ADR-0073) and the
+1 deg bound on the LiDAR's roll and pitch (ADR-0058) pulled the map to the IMU's. On a ground robot or a hand-held rig
+such an offset is measured against the floors the LiDAR sees and taken out (ADR-0072, ADR-0074); a flying robot seldom
+has the floor within the LiDAR's reach, and on these flights it was never measured. NTU VIRAL with the LiDAR and the
+IMU (`hi`), ATE RMSE (m):
+
+| priors, bound, deskew | eee_01 | eee_03 | nya_02 | rtp_01 | sbs_01 | spms_01 |
+|---|---|---|---|---|---|---|
+| priors, 1 deg, velocity (before) | 0.164 | 0.071 | 0.054 | 0.553 | 0.083 | 0.505 |
+| priors, 1 deg, gyroscope | 0.282 | 0.027 | 0.030 | 0.116 | 0.185 | 0.490 |
+| none, 2 deg, velocity | 0.066 | 0.051 | 0.053 | 0.144 | 0.043 | 2.239 |
+| none, 6 deg, velocity | 0.071 | 0.051 | 0.052 | 0.129 | 0.044 | 1.349 |
+| none, 2 deg, gyroscope | 0.041 | 0.020 | 0.029 | 0.069 | 0.033 | 1.050 |
+| none, 4 deg, gyroscope | 0.041 | 0.020 | 0.029 | 0.089 | 0.033 | 0.648 |
+| none, 6 deg, gyroscope | 0.041 | 0.020 | 0.029 | 0.102 | 0.033 | 3.212 |
+
+The LiDAR alone: 0.071, 0.051, 0.052, 0.115, 0.044, 4.72. Without the priors the IMU no longer harms, and with the
+gyroscope's deskew (ADR-0188) it helps. spms_01, 20 m up where the LiDAR alone drifts, moves by metres with the bound
+and is the one flight the priors held better.
+
+**Decision.** Two options of the profile, each with `auto`:
+- `sensors.imu.gravity_priors` (`auto`, `true`, `false`): whether the IMU's gravity holds the keyframes' roll and
+  pitch in the graph, at rest and in motion. `auto`: not on an aerial platform.
+- `sensors.lidar.max_tilt_deg` (`auto` or degrees, more than 0 and at most 90): how far the LiDAR's roll and pitch may
+  stray from the IMU's gravity. `auto`: 1 deg, 4 deg on an aerial platform.
+
+Ground robots and hand-held rigs keep what they had. A drone whose IMU is calibrated to its LiDAR may set them back.
+
+**Consequences.** spms_01 stays the worst flight (MOLA's mapper: 0.09 m), worse than with the priors: its drift is not
+this. The offset is not learned in flight, which would let the IMU hold the attitude again; that is left open.
+
+**Tests.** `Rules.TheGravityPriorsAndTheLidarTiltBoundAreAutoOrGiven`, `ProfileWriter.ReadsBackAsTheSameConfiguration`,
+`Scenario.OnAnAerialPlatformTheImusGravityDoesNotTiltTheMap` (S02 flown with the IMU mounted 1.5 deg pitched from its
+TF: the keyframes' heights spread under 0.15 m; held by the IMU as before, over 0.3 m).
