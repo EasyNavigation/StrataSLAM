@@ -5167,14 +5167,14 @@ same), each through 2-4 elevator rides, all relocalized on the right floor after
 
 | run on map | placed after | localized | added / map keyframes | to the map's route, p95 (max) |
 |---|---|---|---|---|
-| E3 on E3 (the bag that made the map) | 10.6 s | 94.6 % | 322 / 2756 | at the map's keyframe stamps: RMS 0.045 m, p95 0.020 m (0.59 m) |
-| E3b on E3 | 16.9 s | 95.9 % | 1126 / 2756 | 0.32 m (0.93 m) floor 0; 1.14 m (6.5 m, a side of a loop the map lacks) floor 1 |
-| E4b on E4 | 5.1 s | 96.3 % | 1125 / 3157 | 0.23-0.40 m (1.08 m) |
+| E3b on E3b (the bag that made the map) | 10.6 s | 94.6 % | 322 / 2756 | at the map's keyframe stamps: RMS 0.045 m, p95 0.020 m (0.59 m) |
+| E3 on E3b | 16.9 s | 95.9 % | 1126 / 2756 | 0.32 m (0.93 m) floor 0; 1.14 m (6.5 m, a side of a loop the map lacks) floor 1 |
+| E4 on E4b | 5.1 s | 96.3 % | 1125 / 3157 | 0.23-0.40 m (1.08 m) |
 | E2 on E1 | 34.8 s | 95.6 % | 828 / 2500 | 0.19-0.41 m (0.54 m) |
 
-One keyframe placing it, E3b on E3's floor 0 was 11 m off at p95 (14 m). E3 on E3's 0.59 m is the arrival on floor 1,
+One keyframe placing it, E3 on E3b's floor 0 was 11 m off at p95 (14 m). E3b on E3b's 0.59 m is the arrival on floor 1,
 placed 0.5 m off by the hall's places and drawn back within 20 s. The same runs continuing the map (ADR-0146) were
-never placed on it (E3b: floors 0 and 1 verify together, new floors 2 and 3). Simulated: S02 localized 0.9 s after its
+never placed on it (E3: floors 0 and 1 verify together, new floors 2 and 3). Simulated: S02 localized 0.9 s after its
 start, 0.013 m RMS, 14 keyframes added to 284; S11 from floor 1 through the elevator 0.23 m RMS (the map's own 0.17 m);
 S11 from nowhere placed after 100 s, 0.14 m RMS, on the right floor.
 
