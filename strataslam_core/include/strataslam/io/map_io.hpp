@@ -141,11 +141,16 @@ struct FloorData {
   std::optional<PointCloud> floor_cloud;
   /// The GNSS fixes taken on the floor (`gps.csv`, ADR-0191). Written only when present.
   std::vector<GnssRecord> gnss;
+  /// The keyframes the odometry did not track well (ADR-0193): "degraded" (a weak registration,
+  /// or the robot's odometry carrying it) or "lost". Written only when there are some
+  /// (`unreliable.csv`).
+  std::map<KeyframeId, std::string> unreliable;
 
   bool operator==(const FloorData& o) const {
     return metadata == o.metadata && keyframes == o.keyframes && revisits == o.revisits &&
            edges == o.edges && clouds == o.clouds && depth_clouds == o.depth_clouds &&
-           visual == o.visual && lidar == o.lidar && floor_cloud == o.floor_cloud && gnss == o.gnss;
+           visual == o.visual && lidar == o.lidar && floor_cloud == o.floor_cloud &&
+           gnss == o.gnss && unreliable == o.unreliable;
   }
 };
 
@@ -228,6 +233,8 @@ extern std::function<void()> write_map_before_swap;
 /// in `dir` whole, or not at all (files of the user's there are kept); a directory that is not
 /// empty and holds no map is refused.
 Result<void> write_map(const std::string& dir, const MapData& map);
+/// The folder of floor `id` in a map: "floor_007".
+std::string floor_directory(FloorId id);
 /// The floor clouds of `map` in the frame of its lowest floor, each placed by its `placement`;
 /// nullopt when a floor with a cloud has none (a map written before the field).
 std::optional<PointCloud> placed_global_cloud(const MapData& map);

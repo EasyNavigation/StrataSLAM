@@ -451,6 +451,7 @@ void parse_output(Section s, OutputConfig& o, Diagnostics* d) {
   s.get("keyframe_rotation_deg", o.keyframe_rotation_deg);
   s.get("publish_tf", o.publish_tf);
   s.get("fuse_on_save", o.fuse_on_save);
+  s.get("grid", o.grid);
   s.get("autosave_period_s", o.autosave_period_s);
   s.get("load_map", o.load_map);
   s.get("start_floor", o.start_floor);

@@ -359,6 +359,11 @@ struct LidarFrontend::Impl {
   }
   TrackingQuality last_quality;
   std::vector<Eigen::Vector3f> last_kf_cloud;
+  // Intensities (ADR-0193), each empty when the sensor gives none: the current scan's, one per
+  // point it keeps; those of the keyframe cloud made last; and those of `last_kf_cloud`.
+  std::vector<float> scan_intensity;
+  std::vector<float> kf_intensity;
+  std::vector<float> last_kf_intensity;
   int lost_count = 0;
   Timestamp unobserved_since = 0;  // first scan of an unobserved direction carried by nothing else
   bool force_kf = false;
@@ -402,6 +407,12 @@ struct LidarFrontend::Impl {
     return c + v * (t - t0) * 1e-9 + imu_p;
   }
 
+  /// The keyframe cloud of `pts`, the current scan's points, and in `kf_intensity` their mean
+  /// intensities.
+  std::vector<Eigen::Vector3f> keyframe_cloud(const std::vector<Eigen::Vector3f>& pts) {
+    return voxel_downsample(pts, cfg.keyframe_cloud_voxel, scan_intensity, kf_intensity);
+  }
+
   /// The registration lost the scan, or slid where the robot's odometry says it could not have
   /// gone: the pose follows the odometry (degraded, so the backend weighs it less) and no tracking
   /// loss reaches the pipeline (ADR-0071). After a loss (`restart_pts`) the local map, which no
@@ -425,7 +436,7 @@ struct LidarFrontend::Impl {
     if (restart_pts) {
       const gtsam::Pose3 T_ol = new_base * T_base_lidar;
       const gtsam::Pose3 rel = last_keyframe_pose.between(T_ol);
-      Keyframe kf{T_ol, voxel_downsample(*restart_pts, cfg.keyframe_cloud_voxel)};
+      Keyframe kf{T_ol, keyframe_cloud(*restart_pts)};
       keyframes.clear();
       keyframes.push_back(kf);
       rebuild_map(T_ol);
@@ -433,6 +444,7 @@ struct LidarFrontend::Impl {
           gtsam::Rot3::Logmap(rel.rotation()).norm() * 180.0 / M_PI > cfg.keyframe_rotation_deg) {
         last_keyframe_pose = T_ol;
         last_kf_cloud = kf.cloud;
+        last_kf_intensity = kf_intensity;
         res.is_keyframe = true;
       }
     }
@@ -468,6 +480,9 @@ TrackingQuality LidarFrontend::quality() const { return impl_->last_quality; }
 const std::vector<Eigen::Vector3f>& LidarFrontend::last_keyframe_cloud() const {
   return impl_->last_kf_cloud;
 }
+const std::vector<float>& LidarFrontend::last_keyframe_intensity() const {
+  return impl_->last_kf_intensity;
+}
 
 void LidarFrontend::request_keyframe() { impl_->force_kf = true; }
 
@@ -489,6 +504,7 @@ void LidarFrontend::reset(const gtsam::Pose3& T_init) {
   s.imu_stamp = 0;
   s.last_quality = TrackingQuality();
   s.last_kf_cloud.clear();
+  s.last_kf_intensity.clear();
 }
 
 namespace {
@@ -866,9 +882,12 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
   const gtsam::Pose3 T_lidar_base_dsk = s.T_base_lidar.inverse();
   std::vector<Eigen::Vector3f> pts;
   pts.reserve(scan.points.size());
+  const bool lit = scan.intensities.size() == scan.points.size();
+  s.scan_intensity.clear();
   for (size_t i = 0; i < scan.points.size(); ++i) {
     const float r = scan.points[i].norm();
     if (r < s.cfg.min_range || r > s.cfg.max_range) continue;
+    if (lit) s.scan_intensity.push_back(scan.intensities[i]);
     if (can_deskew && i < scan.time_offsets_s.size()) {
       // The point was measured in the sensor frame at t_i; express it in the frame at scan start.
       const double t = scan.time_offsets_s[i];
@@ -939,7 +958,7 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     else if (gyro_led)
       s.T_odom_base = s.T_odom_base * gtsam::Pose3(*frame.gyro_delta, gtsam::Point3(0, 0, 0));
     const gtsam::Pose3 T_ol = s.T_odom_base * s.T_base_lidar;
-    Impl::Keyframe kf{T_ol, voxel_downsample(pts, s.cfg.keyframe_cloud_voxel)};
+    Impl::Keyframe kf{T_ol, s.keyframe_cloud(pts)};
     s.keyframes.push_back(kf);
     s.rebuild_map(T_ol);
     s.initialized = true;
@@ -950,6 +969,7 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     s.recent.clear();
     s.recent.push_back({frame.stamp, s.T_odom_base});
     s.last_kf_cloud = kf.cloud;
+    s.last_kf_intensity = s.kf_intensity;
     s.last_quality = TrackingQuality();
     res.valid = true;
     res.is_keyframe = true;
@@ -1226,12 +1246,13 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
   if (rel.translation().norm() > s.cfg.keyframe_translation || rot > s.cfg.keyframe_rotation_deg ||
       s.force_kf) {
     s.force_kf = false;
-    Impl::Keyframe kf{T_ol, voxel_downsample(pts, s.cfg.keyframe_cloud_voxel)};
+    Impl::Keyframe kf{T_ol, s.keyframe_cloud(pts)};
     s.keyframes.push_back(kf);
     while (static_cast<int>(s.keyframes.size()) > s.cfg.map_max_keyframes) s.keyframes.pop_front();
     s.rebuild_map(T_ol);
     s.last_keyframe_pose = T_ol;
     s.last_kf_cloud = kf.cloud;
+    s.last_kf_intensity = s.kf_intensity;
     res.is_keyframe = true;
   }
   return res;

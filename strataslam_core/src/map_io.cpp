@@ -159,6 +159,18 @@ std::string transitions_to_yaml(const std::vector<TransitionRecord>& list) {
       out << YAML::EndSeq;
       out << YAML::Key << "blind_reach_m" << YAML::Value << t.blind_reach_m;
     }
+    // Where it is on the plan (ADR-0193), also only when known.
+    for (const auto& [key, at] : {std::pair{"at_from", &t.at_from}, std::pair{"at_to", &t.at_to}}) {
+      if (!*at) continue;
+      out << YAML::Key << key << YAML::Value << YAML::Flow << YAML::BeginSeq;
+      for (double v : **at) out << v;
+      out << YAML::EndSeq;
+    }
+    if (!t.transit.empty()) {
+      out << YAML::Key << "transit" << YAML::Value << YAML::Flow << YAML::BeginSeq;
+      for (KeyframeId id : t.transit) out << id;
+      out << YAML::EndSeq;
+    }
     out << YAML::EndMap;
   }
   out << YAML::EndSeq << YAML::EndMap;
@@ -197,6 +209,17 @@ std::vector<TransitionRecord> transitions_from_yaml(const std::string& text) {
       t.blind_point =
           std::array<double, 3>{b[0].as<double>(), b[1].as<double>(), b[2].as<double>()};
       t.blind_reach_m = n["blind_reach_m"].IsDefined() ? n["blind_reach_m"].as<double>() : 0.0;
+    }
+    for (const auto& [key, at] : {std::pair{"at_from", &t.at_from}, std::pair{"at_to", &t.at_to}}) {
+      const YAML::Node a = n[key];
+      if (!a.IsDefined() || a.IsNull()) continue;
+      if (!a.IsSequence() || a.size() != 3)
+        throw IoError(std::string("transitions.yaml: ") + key + " needs 3 values");
+      *at = std::array<double, 3>{a[0].as<double>(), a[1].as<double>(), a[2].as<double>()};
+    }
+    if (const YAML::Node tr = n["transit"]; tr.IsDefined() && !tr.IsNull()) {
+      if (!tr.IsSequence()) throw IoError("transitions.yaml: transit is a list of keyframes");
+      for (const auto& k : tr) t.transit.push_back(k.as<KeyframeId>());
     }
     list.push_back(t);
   }
@@ -559,6 +582,33 @@ std::vector<GnssRecord> gnss_from_csv(const std::string& text, const std::string
   return out;
 }
 
+constexpr const char* kUnreliableHeader = "keyframe,state";
+
+std::string unreliable_to_csv(const std::map<KeyframeId, std::string>& u) {
+  std::string s = std::string(kUnreliableHeader) + "\n";
+  for (const auto& [id, state] : u) s += std::to_string(id) + "," + state + "\n";
+  return s;
+}
+
+std::map<KeyframeId, std::string> unreliable_from_csv(const std::string& text,
+                                                      const std::string& where) {
+  std::istringstream in(text);
+  std::string line;
+  std::getline(in, line);
+  if (line != kUnreliableHeader) throw IoError(where + ": unexpected header");
+  std::map<KeyframeId, std::string> out;
+  while (std::getline(in, line)) {
+    if (line.empty()) continue;
+    const auto f = split(line, ',');
+    if (f.size() != 2) throw IoError(where + ": expected 2 columns");
+    if (f[1] != "degraded" && f[1] != "lost")
+      throw IoError(where + ": state \"" + f[1] + "\" is neither degraded nor lost");
+    if (!out.emplace(parse_u64(f[0], where), f[1]).second)
+      throw IoError(where + ": keyframe " + f[0] + " listed twice");
+  }
+  return out;
+}
+
 std::string edges_to_csv(const std::vector<EdgeRecord>& edges) {
   std::string s = std::string(kEdgesHeader) + "\n";
   for (const auto& e : edges) {
@@ -604,6 +654,7 @@ void write_floor(const fs::path& dir, const FloorData& f) {
   write_text(dir / "keyframes.csv", keyframes_to_csv(f.keyframes));
   if (!f.revisits.empty()) write_text(dir / "revisits.csv", revisits_to_csv(f.revisits));
   if (!f.gnss.empty()) write_text(dir / "gps.csv", gnss_to_csv(f.gnss));
+  if (!f.unreliable.empty()) write_text(dir / "unreliable.csv", unreliable_to_csv(f.unreliable));
   write_text(dir / "edges.csv", edges_to_csv(f.edges));
   for (const auto& [id, cloud] : f.clouds) {
     check(write_pcd((dir / "clouds" / (std::to_string(id) + ".pcd")).string(), cloud));
@@ -653,6 +704,7 @@ void check_floor(const FloorData& f, const fs::path& dir) {
     known(e.to, dir / "edges.csv");
   }
   for (const auto& g : f.gnss) known(g.keyframe, dir / "gps.csv");
+  for (const auto& u : f.unreliable) known(u.first, dir / "unreliable.csv");
   for (const auto& r : f.revisits) {
     known(r.anchor, dir / "revisits.csv");
     if (std::abs(r.q.norm() - 1.0) > 1e-6)
@@ -676,6 +728,9 @@ FloorData read_floor(const fs::path& dir, const std::string& name, std::optional
   if (fs::exists(dir / "revisits.csv"))
     f.revisits =
         revisits_from_csv(read_text(dir / "revisits.csv"), (dir / "revisits.csv").string());
+  if (fs::exists(dir / "unreliable.csv"))
+    f.unreliable =
+        unreliable_from_csv(read_text(dir / "unreliable.csv"), (dir / "unreliable.csv").string());
   f.edges = edges_from_csv(read_text(dir / "edges.csv"), (dir / "edges.csv").string());
   if (fs::exists(dir / "gps.csv"))
     f.gnss = gnss_from_csv(read_text(dir / "gps.csv"), (dir / "gps.csv").string());
@@ -725,12 +780,13 @@ void sync_path(const fs::path& p, bool whole_fs = false) {
 }
 
 /// What a map directory holds of the map: what is written there, and what the tools make of it
-/// (`fused/`, `export/`: of the map it replaces). The rest, a user's anchors or notes, is not the
-/// map's.
+/// (`fused/`, `export/`, `traversability/`: of the map it replaces). The rest, a user's anchors or
+/// notes, is not the map's.
 bool of_the_map(const std::string& name) {
   return name == "profile.yaml" || name == "calibration.yaml" || name == "transitions.yaml" ||
          name == "georef.yaml" || name == "manifest.yaml" || name == "global_cloud.pcd" ||
-         name == "fused" || name == "export" || name.rfind("floor_", 0) == 0;
+         name == "fused" || name == "export" || name == "traversability" ||
+         name.rfind("floor_", 0) == 0;
 }
 
 /// The map's files, written into `root` (a new, empty directory).
@@ -779,6 +835,8 @@ std::function<void()> write_map_before_swap;
 /// half a map (audit ARQ-01: written in place, a map saved over another kept the other's floors,
 /// clouds and fused/ folder, and read back as one map). A directory that holds no map and is not
 /// empty is not overwritten.
+std::string floor_directory(FloorId id) { return floor_dir_name(id); }
+
 Result<void> write_map(const std::string& dir, const MapData& map) {
   if (map.format_version != kMapFormatVersion) {
     return Error{"cannot write format version " + std::to_string(map.format_version)};
@@ -845,14 +903,13 @@ std::optional<PointCloud> placed_global_cloud(const MapData& map) {
     const Eigen::Matrix3f R =
         Eigen::AngleAxisf(static_cast<float>(p(0)), Eigen::Vector3f::UnitZ()).toRotationMatrix();
     const Eigen::Vector3f t = p.tail<3>().cast<float>();
-    const PointCloud& cloud = *f.floor_cloud;
-    for (size_t i = 0; i < cloud.points.size(); ++i) {
-      global.points.push_back(R * cloud.points[i] + t);
-      if (!cloud.colors.empty()) global.colors.push_back(cloud.colors[i]);
-    }
+    // The floor's points placed, with what the floor cloud says of each and its floor (ADR-0193).
+    PointCloud placed = *f.floor_cloud;
+    for (auto& q : placed.points) q = R * q + t;
+    placed.floor.assign(placed.points.size(), static_cast<int32_t>(f.metadata.id));
+    global.append(placed);
   }
   if (!any) return std::nullopt;
-  if (!global.colors.empty() && global.colors.size() != global.points.size()) global.colors.clear();
   return global;
 }
 
@@ -911,6 +968,9 @@ Result<MapData> read_map(const std::string& dir) {
       if (!dirs.insert(name).second)
         return Error{"manifest: floor directory \"" + name + "\" listed twice"};
     }
+    const auto finite3 = [](const std::optional<std::array<double, 3>>& a) {
+      return !a || std::all_of(a->begin(), a->end(), [](double x) { return std::isfinite(x); });
+    };
     for (const auto& t : map.transitions) {
       const bool finite =
           (!t.delta_z || std::isfinite(*t.delta_z)) && t.covariance.allFinite() &&
@@ -918,7 +978,7 @@ Result<MapData> read_map(const std::string& dir) {
                                       [](double x) { return std::isfinite(x); })) &&
           (!t.blind_point || std::all_of(t.blind_point->begin(), t.blind_point->end(),
                                          [](double x) { return std::isfinite(x); })) &&
-          std::isfinite(t.blind_reach_m);
+          std::isfinite(t.blind_reach_m) && finite3(t.at_from) && finite3(t.at_to);
       if (!finite) return Error{"transitions.yaml: a transition with a number that is not finite"};
     }
     std::set<FloorId> ids;

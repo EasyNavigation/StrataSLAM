@@ -67,6 +67,13 @@ def _floor_problems(d: Path, listed: Any) -> list[str]:
         if not np.isfinite(edge["measurement"] + edge["information"]).all():
             problems.append(f"{d / 'edges.csv'}: a number that is not finite")
     try:
+        unreliable = read_unreliable(d)
+    except ValueError as e:
+        return problems + [f"{d / 'unreliable.csv'}: {e}"]
+    for k in unreliable:
+        if k not in known:
+            problems.append(f"{d / 'unreliable.csv'}: keyframe {k} is not in keyframes.csv")
+    try:
         rv = read_revisits(d)
     except ValueError as e:
         return problems + [f"{d / 'revisits.csv'}: {e}"]
@@ -113,6 +120,7 @@ def validate_map(map_dir: str | Path) -> list[str]:
         doc = yaml.safe_load((root / "transitions.yaml").read_text()) or {}
         for t in doc.get("transitions") or []:
             values = [t.get("delta_z")] + list(t.get("covariance") or []) + list(t.get("relative") or [])
+            values += list(t.get("at_from") or []) + list(t.get("at_to") or [])  # ADR-0193
             if not all(v is None or np.isfinite(float(v)) for v in values):
                 problems.append(f"{root / 'transitions.yaml'}: a transition with a number that is not finite")
     return problems
@@ -180,6 +188,28 @@ def map_to_enu(georef: dict[str, Any], points: Array) -> Array:
     return np.column_stack([c * p[:, 0] - s * p[:, 1], s * p[:, 0] + c * p[:, 1], p[:, 2]])
 
 
+def read_unreliable(floor_dir: str | Path) -> dict[int, str]:
+    """The keyframes the odometry did not track well, and how: "degraded" or "lost" (ADR-0193). Empty without
+    `unreliable.csv`."""
+    path = Path(floor_dir) / "unreliable.csv"
+    if not path.exists():
+        return {}
+    lines = path.read_text().splitlines()
+    if not lines or lines[0] != "keyframe,state":
+        raise ValueError("unexpected header")
+    out: dict[int, str] = {}
+    for line in lines[1:]:
+        if not line:
+            continue
+        k, state = line.split(",")
+        if state not in ("degraded", "lost"):
+            raise ValueError(f'state "{state}" is neither degraded nor lost')
+        if int(k) in out:
+            raise ValueError(f"keyframe {k} listed twice")
+        out[int(k)] = state
+    return out
+
+
 def read_trajectory(floor_dir: str | Path) -> Array:
     """The floor's whole trajectory in time order, columns stamp_ns, x, y, z, qx, qy, qz, qw: its keyframes and the
     route driven again, which added none (ADR-0135)."""
@@ -236,23 +266,38 @@ def apply_pose4(theta: float, t: Array, pts: Array) -> Array:
 
 # ------------------------------------------------------------------ point clouds
 
-def read_pcd(path: str | Path) -> tuple[Array, NDArray[np.uint8] | None]:
+_PCD_TYPES = {("F", 4): "<f4", ("F", 8): "<f8", ("U", 1): "u1", ("U", 2): "<u2", ("U", 4): "<u4", ("U", 8): "<u8",
+              ("I", 1): "i1", ("I", 2): "<i2", ("I", 4): "<i4", ("I", 8): "<i8"}
+
+
+def read_pcd_fields(path: str | Path) -> dict[str, NDArray[np.generic]]:
+    """Every field of a binary PCD by name: x, y, z, and rgb, intensity, floor, keyframe, seen, range (ADR-0193) or any other."""
     raw = Path(path).read_bytes()
     end = raw.index(b"DATA binary\n") + len(b"DATA binary\n")
-    header = raw[:end].decode().splitlines()
-    n = int(next(h.split()[1] for h in header if h.startswith("POINTS")))
-    fields = next(h.split()[1:] for h in header if h.startswith("FIELDS"))
-    has_rgb = "rgb" in fields
-    step = 16 if has_rgb else 12
-    buf = raw[end:end + n * step]
-    if len(buf) != n * step:
+    header = {h.split()[0]: h.split()[1:] for h in raw[:end].decode().splitlines() if h and not h.startswith("#")}
+    n = int(header["POINTS"][0])
+    names, sizes, types = header["FIELDS"], [int(x) for x in header["SIZE"]], header["TYPE"]
+    counts = [int(x) for x in header.get("COUNT", ["1"] * len(names))]
+    try:
+        dtype = np.dtype([(name, _PCD_TYPES[(t, sz)], (c,) if c > 1 else ())
+                          for name, sz, t, c in zip(names, sizes, types, counts)])
+    except KeyError as e:
+        raise MapFormatError(f"{path}: unsupported PCD field type {e}") from e
+    buf = raw[end:end + n * dtype.itemsize]
+    if len(buf) != n * dtype.itemsize:
         raise MapFormatError(f"{path}: truncated PCD data")
-    if not has_rgb:
-        return np.frombuffer(buf, dtype="<f4").reshape(n, 3).astype(np.float64), None
-    arr = np.frombuffer(buf, dtype=np.dtype([("xyz", "<f4", 3), ("rgb", "<u4")]))
-    rgb = arr["rgb"]
+    arr = np.frombuffer(buf, dtype=dtype)
+    return {name: np.array(arr[name]) for name in names}
+
+
+def read_pcd(path: str | Path) -> tuple[Array, NDArray[np.uint8] | None]:
+    f = read_pcd_fields(path)
+    xyz = np.stack([f["x"], f["y"], f["z"]], axis=1).astype(np.float64).reshape(-1, 3)
+    if "rgb" not in f:
+        return xyz, None
+    rgb = f["rgb"].view("<u4") if f["rgb"].dtype.kind == "f" else f["rgb"].astype(np.uint32)  # PCL packs it in a float
     colors = np.stack([(rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255], axis=1).astype(np.uint8)
-    return arr["xyz"].astype(np.float64), colors
+    return xyz, colors
 
 
 def read_ply(path: str | Path) -> tuple[Array, NDArray[np.uint8] | None]:

@@ -197,7 +197,8 @@ TEST(MapLoad, AFloorWithAnEdgeThatIsNoPoseIsNotLoaded) {
 
 TEST(MapLoad, TheSystemTakesTheSavedFloorsKeyframesAndLevels) {
   SlamSystem slam(lidar_config(), Extrinsics(), SystemTuning());
-  const MapData m = saved_map(3);
+  MapData m = saved_map(3);
+  m.floors[2].unreliable = {{5, "lost"}};  // tracked badly when the map was made (ADR-0193)
   ASSERT_TRUE(slam.load_map(m));
   EXPECT_EQ(slam.keyframes().size(), 6u);
   EXPECT_EQ(slam.transitions().size(), 2u);
@@ -213,8 +214,16 @@ TEST(MapLoad, TheSystemTakesTheSavedFloorsKeyframesAndLevels) {
   ASSERT_EQ(out.floors.size(), 3u);
   EXPECT_EQ(out.floors[2].keyframes.size(), 2u);
   EXPECT_EQ(out.floors[2].clouds.at(5).points.size(), 2u);
+  EXPECT_EQ(out.floors[2].unreliable, m.floors[2].unreliable);
   EXPECT_LT((out.floors[2].keyframes[1].t - Eigen::Vector3d(1, 0, 0)).norm(), 0.01);
-  EXPECT_EQ(out.transitions, m.transitions);
+  // Its transitions as they were, and now where each is on the plan (ADR-0193).
+  std::vector<TransitionRecord> as_loaded = out.transitions;
+  for (auto& t : as_loaded) {
+    EXPECT_TRUE(t.at_from && t.at_to) << t.from << "->" << t.to;
+    t.at_from.reset();
+    t.at_to.reset();
+  }
+  EXPECT_EQ(as_loaded, m.transitions);
   EXPECT_EQ(out.floors[2].edges.size(), 1u);
 }
 

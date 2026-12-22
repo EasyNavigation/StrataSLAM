@@ -20,8 +20,11 @@ ros2 service call /strataslam_node/save_map std_srvs/srv/Trigger   # prints the 
 # 4. Clouds (PCD), the fusion of the two floors into one building, and the error against the ground truth.
 MAP=$(ls -dt ~/strataslam_maps/*/ | head -1)   # the most recent map (the path save_map printed)
 strataslam export $MAP      # -> $MAP/export/global_cloud.pcd (the building as saved), floor_000.pcd, floor_001.pcd
-strataslam export $MAP --format grid   # -> $MAP/export/floor_000.pgm/.yaml, ... (occupancy grids for nav2)
+strataslam export $MAP --format grid   # -> $MAP/export/floor_000.pgm/.yaml, ... (occupancy grids for nav2; the
+                                       #    node saved them with the defaults as $MAP/floor_000/occupancy.pgm)
 strataslam fuse $MAP        # -> $MAP/fused/global_cloud.pcd, floor_transforms.yaml, fusion_report.yaml
+strataslam traversability $MAP   # -> $MAP/traversability/floor_000/*.tif, costmap.pgm/.yaml, ... (the ground's
+                                 #    layers and a robot's costmap for nav2)
 strataslam eval $MAP --gt ~/strataslam_demo   # ATE against trajectory.tum
 ```
 

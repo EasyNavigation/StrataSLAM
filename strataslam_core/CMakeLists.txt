@@ -58,6 +58,7 @@ add_library(strataslam_core SHARED
   src/bow.cpp
   src/scan_context.cpp
   src/voxel_grid.cpp
+  src/occupancy_grid.cpp
   src/floor_graph.cpp
   src/backend.cpp
   src/slam_system.cpp
@@ -121,20 +122,22 @@ add_executable(strataslam_tum_run tools/tum_run.cpp)
 target_link_libraries(strataslam_tum_run PRIVATE strataslam_core strataslam_image_io)
 add_executable(strataslam_fuse tools/fuse_tool.cpp)
 target_link_libraries(strataslam_fuse PRIVATE strataslam_core)
+add_executable(strataslam_grid tools/grid_tool.cpp)
+target_link_libraries(strataslam_grid PRIVATE strataslam_core)
 add_executable(strataslam_eval_tool tools/eval_tool.cpp)
 target_link_libraries(strataslam_eval_tool PRIVATE strataslam_core)
 add_executable(strataslam_kitti_run tools/kitti_run.cpp)
 target_link_libraries(strataslam_kitti_run PRIVATE strataslam_core)
 
 # Same warning policy as the library for every tool (spec 12.9; audit AUD-019 found 16 translation units without it).
-foreach(t strataslam_write_sample_clouds strataslam_tum_run strataslam_fuse strataslam_eval_tool strataslam_kitti_run)
+foreach(t strataslam_write_sample_clouds strataslam_tum_run strataslam_fuse strataslam_grid strataslam_eval_tool strataslam_kitti_run)
   target_compile_options(${t} PRIVATE -Wall -Wextra -Werror)
 endforeach()
 
 if(STRATASLAM_BUILD_TESTS)
   include(CTest)  # enable_testing() plus the DartConfiguration that `colcon test` (ctest) looks for
   find_package(GTest REQUIRED)
-  add_executable(strataslam_core_tests test/config_test.cpp test/io_test.cpp test/pose4_test.cpp test/metrics_test.cpp test/lidar_test.cpp test/visual_test.cpp test/floor_manager_test.cpp test/h6_test.cpp test/colorize_test.cpp test/fusion_test.cpp test/backend_test.cpp test/stacking_test.cpp test/imu_mount_test.cpp test/floor_revisit_test.cpp test/elevator_ride_test.cpp test/turning_car_test.cpp test/image_io_test.cpp test/robustness_test.cpp test/degeneracy_test.cpp test/loop_ambiguity_test.cpp test/live_output_test.cpp test/map_load_test.cpp test/georef_test.cpp)
+  add_executable(strataslam_core_tests test/config_test.cpp test/io_test.cpp test/pose4_test.cpp test/metrics_test.cpp test/lidar_test.cpp test/visual_test.cpp test/floor_manager_test.cpp test/h6_test.cpp test/colorize_test.cpp test/fusion_test.cpp test/backend_test.cpp test/stacking_test.cpp test/imu_mount_test.cpp test/floor_revisit_test.cpp test/elevator_ride_test.cpp test/turning_car_test.cpp test/image_io_test.cpp test/robustness_test.cpp test/degeneracy_test.cpp test/loop_ambiguity_test.cpp test/live_output_test.cpp test/map_load_test.cpp test/georef_test.cpp test/occupancy_grid_test.cpp)
   target_link_libraries(strataslam_core_tests PRIVATE strataslam_core strataslam_image_io GTest::gtest_main)
   target_compile_options(strataslam_core_tests PRIVATE -Wall -Wextra -Werror)
   target_compile_definitions(strataslam_core_tests PRIVATE
@@ -147,7 +150,7 @@ endif()
 
 include(GNUInstallDirs)
 install(TARGETS strataslam_core strataslam_image_io EXPORT strataslam_coreTargets LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} RUNTIME DESTINATION bin)
-install(TARGETS strataslam_fuse strataslam_eval_tool strataslam_write_sample_clouds RUNTIME DESTINATION lib/strataslam_core)
+install(TARGETS strataslam_fuse strataslam_grid strataslam_eval_tool strataslam_write_sample_clouds RUNTIME DESTINATION lib/strataslam_core)
 install(DIRECTORY include/ DESTINATION include)
 install(EXPORT strataslam_coreTargets NAMESPACE strataslam:: DESTINATION share/strataslam_core/cmake)
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/strataslam_coreConfig.cmake

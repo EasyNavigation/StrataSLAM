@@ -1,4 +1,4 @@
-"""The `strataslam` command line: doctor, map, fuse, export, eval, vocab train, imu-noise."""
+"""The `strataslam` command line: doctor, map, fuse, export, traversability, eval, vocab train, imu-noise."""
 
 from __future__ import annotations
 
@@ -110,9 +110,12 @@ def cmd_export(args: argparse.Namespace) -> int:
     for src in sources:
         if not src.exists():
             continue
-        pts, colors = reader[src.suffix](src)
         name = "global_cloud" if src.name.startswith("global_cloud") else src.parent.name
-        writer(out / f"{name}.{args.format}", pts, colors)
+        if args.format == "pcd" and src.suffix == ".pcd":  # as it is, with every field of its points (ADR-0193)
+            shutil.copyfile(src, out / f"{name}.pcd")
+        else:
+            pts, colors = reader[src.suffix](src)
+            writer(out / f"{name}.{args.format}", pts, colors)
         count += 1
     print(f"exported {count} cloud(s) to {out}")
     return 0 if count else 1
@@ -137,6 +140,23 @@ def export_grids(args: argparse.Namespace, root: Path, out: Path) -> int:
               f"{int(np.sum(occ >= grid.OCCUPIED_THRESH))} occupied, {int(np.sum(occ <= grid.FREE_THRESH))} free")
         count += 1
     return 0 if count else 1
+
+
+def cmd_traversability(args: argparse.Namespace) -> int:
+    """The traversability layers of each floor and the costmap of a robot's limits (ADR-0194)."""
+    problems = mapio.validate_map(args.map_dir)
+    if problems:
+        print("\n".join(problems), file=sys.stderr)
+        return 1
+    from . import traversability as tv
+
+    robot = tv.RobotLimits(args.max_step, args.max_slope, args.max_roughness, args.height, not args.allow_no_ground)
+    floors = [int(f) for f in args.floors.split(",")] if args.floors else None
+    done = tv.build(Path(args.map_dir), robot, args.resolution, floors, args.reuse)
+    for fid, out, img in done:
+        print(f"floor {fid}: {out} ({img.shape[1]} x {img.shape[0]} cells of {args.resolution} m, "
+              f"{int(np.sum(img == tv.FREE))} free, {int(np.sum(img == tv.LETHAL))} lethal)")
+    return 0 if done else 1
 
 
 def cmd_eval(args: argparse.Namespace) -> int:
@@ -271,6 +291,22 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--max-height", type=float, default=2.0,
                    help="grid: obstacles up to this height above the robot's base, m (default 2.0)")
     e.set_defaults(func=cmd_export)
+
+    t = sub.add_parser("traversability",
+                       help="traversability layers of each floor and a robot's costmap (nav2 PGM + YAML)")
+    t.add_argument("map_dir")
+    t.add_argument("--resolution", type=float, default=0.1, help="cell size in m (default 0.1)")
+    t.add_argument("--max-step", type=float, default=0.08, help="highest step the robot climbs, m (default 0.08)")
+    t.add_argument("--max-slope", type=float, default=15.0, help="steepest slope it climbs, deg (default 15)")
+    t.add_argument("--max-roughness", type=float, default=0.05,
+                   help="roughest ground it crosses: the spread about the ground's plane, m (default 0.05)")
+    t.add_argument("--height", type=float, default=0.5, help="the clearance it needs, m (default 0.5)")
+    t.add_argument("--allow-no-ground", action="store_true",
+                   help="do not make the openings seen down into lethal (a robot that flies)")
+    t.add_argument("--floors", help='only these floors, e.g. "0,2"')
+    t.add_argument("--reuse", action="store_true",
+                   help="the layers written before, if any: only the costmap of these limits is made")
+    t.set_defaults(func=cmd_traversability)
 
     v = sub.add_parser("eval", help="evaluate a map against ground truth")
     v.add_argument("map_dir")

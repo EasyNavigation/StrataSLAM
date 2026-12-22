@@ -4,6 +4,7 @@
 #include <array>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "strataslam/common/types.hpp"
 
@@ -33,6 +34,13 @@ struct TransitionRecord {
   /// the odometry's turned by an unknown angle about that point.
   std::optional<std::array<double, 3>> blind_point;
   double blind_reach_m = 0.0;
+  /// Where it is on the plan (ADR-0193), written at save: the base at `kf_before` in the frame of
+  /// floor `from` and at `kf_after` in that of floor `to`, (x, y, z) m; unset when the keyframe is
+  /// on no floor of the map. And the keyframes taken on the way (on the stairs or the ramp), on
+  /// either floor.
+  std::optional<std::array<double, 3>> at_from;
+  std::optional<std::array<double, 3>> at_to;
+  std::vector<KeyframeId> transit;
 
   /// A sensor measured the turn across it: not Unknown, and its heading known to less than 90 deg
   /// (a camera blind in a turn without a gyroscope is not, ADR-0168).
@@ -42,7 +50,8 @@ struct TransitionRecord {
     return type == o.type && from == o.from && to == o.to && kf_before == o.kf_before &&
            kf_after == o.kf_after && delta_z == o.delta_z && covariance == o.covariance &&
            continuous_tracking == o.continuous_tracking && relative == o.relative &&
-           blind_point == o.blind_point && blind_reach_m == o.blind_reach_m;
+           blind_point == o.blind_point && blind_reach_m == o.blind_reach_m &&
+           at_from == o.at_from && at_to == o.at_to && transit == o.transit;
   }
 };
 

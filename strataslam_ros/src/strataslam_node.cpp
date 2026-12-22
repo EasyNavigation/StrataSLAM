@@ -69,6 +69,7 @@
 #include "strataslam/frontend/feature_extractor.hpp"
 #include "strataslam/fusion/fusion.hpp"
 #include "strataslam/io/map_io.hpp"
+#include "strataslam/mapping/occupancy_grid.hpp"
 #include "strataslam/pipeline/live_output.hpp"
 #include "strataslam/pipeline/slam_system.hpp"
 #include "strataslam/sensors/barometer.hpp"
@@ -229,6 +230,12 @@ size_t field_size(const sm::PointField& f) {
       return 4;
     case sm::PointField::FLOAT64:
       return 8;
+    case sm::PointField::UINT16:
+    case sm::PointField::INT16:
+      return 2;
+    case sm::PointField::UINT8:
+    case sm::PointField::INT8:
+      return 1;
     default:
       return 0;
   }
@@ -285,6 +292,20 @@ double read_field(const uint8_t* p, const sm::PointField& f) {
       std::memcpy(&v, p + f.offset, 4);
       return v;
     }
+    case sm::PointField::UINT16: {
+      uint16_t v;
+      std::memcpy(&v, p + f.offset, 2);
+      return v;
+    }
+    case sm::PointField::INT16: {
+      int16_t v;
+      std::memcpy(&v, p + f.offset, 2);
+      return v;
+    }
+    case sm::PointField::UINT8:
+      return p[f.offset];
+    case sm::PointField::INT8:
+      return static_cast<int8_t>(p[f.offset]);
     default:
       return 0.0;
   }
@@ -1979,9 +2000,11 @@ class StrataslamNode : public rclcpp::Node {
     ++lidar_received_;
     lidar_frame_pending_ = m.header.frame_id;
     if (!ensure_system(camera_frame_pending_, m.header.frame_id, imu_frame_pending_)) return;
-    const sm::PointField *fx = nullptr, *fy = nullptr, *fz = nullptr, *ft = nullptr;
+    const sm::PointField *fx = nullptr, *fy = nullptr, *fz = nullptr, *ft = nullptr, *fi = nullptr;
     for (const auto& f : m.fields) {
-      if (f.name == "x")
+      if (f.name == "intensity")  // kept with the map's points (ADR-0193)
+        fi = &f;
+      else if (f.name == "x")
         fx = &f;
       else if (f.name == "y")
         fy = &f;
@@ -1991,6 +2014,8 @@ class StrataslamNode : public rclcpp::Node {
         ft = &f;
     }
     if (!fx || !fy || !fz) return;
+    // An intensity that cannot be read is left out, the scan is not.
+    if (fi && !cloud_layout_error(m, {fi}).empty()) fi = nullptr;
     if (const std::string err = cloud_layout_error(m, {fx, fy, fz, ft}); !err.empty()) {
       ++lidar_malformed_;
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
@@ -2014,6 +2039,7 @@ class StrataslamNode : public rclcpp::Node {
       if (!pt.allFinite()) continue;
       scan.points.push_back(pt);
       if (ft) times.push_back(read_field(p, *ft));
+      if (fi) scan.intensities.push_back(static_cast<float>(read_field(p, *fi)));
     }
     if (ft && !times.empty()) {
       // The driver's convention, from the times themselves (audit FUS-10): their unit, and whether
@@ -2066,6 +2092,7 @@ class StrataslamNode : public rclcpp::Node {
       const double a = m.angle_min + static_cast<double>(i) * m.angle_increment;
       scan.points.emplace_back(static_cast<float>(r * std::cos(a)),
                                static_cast<float>(r * std::sin(a)), 0.0f);
+      if (m.intensities.size() == m.ranges.size()) scan.intensities.push_back(m.intensities[i]);
       if (m.time_increment != 0.0f) times.push_back(static_cast<double>(i) * m.time_increment);
     }
     if (!times.empty()) {
@@ -2681,6 +2708,7 @@ class StrataslamNode : public rclcpp::Node {
     if (kfs == 0 || kfs == keyframes_at_autosave_) return;
     if (autosave_dir_.empty()) autosave_dir_ = expand_map_dir(cfg_.output.map_dir);
     if (autosave_writer_.joinable()) autosave_writer_.join();
+    grid_writer_.join();  // the same folder: the grids of the last save first
     auto map = std::make_shared<const strataslam::MapData>(slam_->snapshot(profile_text_));
     keyframes_at_autosave_ = kfs;
     autosave_busy_ = true;
@@ -2715,10 +2743,12 @@ class StrataslamNode : public rclcpp::Node {
     // The map of the run's end goes where the autosaves went: one folder per run, not a stale
     // autosave beside it. Never two writers of one folder at once (map_dir without {time}).
     if (autosave_writer_.joinable()) autosave_writer_.join();
+    grid_writer_.join();
     const std::string dir =
         end_of_run && !autosave_dir_.empty() ? autosave_dir_ : expand_map_dir(cfg_.output.map_dir);
-    const strataslam::MapData map =
-        end_of_run ? slam_->finalize(profile_text_) : slam_->snapshot(profile_text_);
+    const auto saved = std::make_shared<const strataslam::MapData>(
+        end_of_run ? slam_->finalize(profile_text_) : slam_->snapshot(profile_text_));
+    const strataslam::MapData& map = *saved;
     const size_t undecided = end_of_run ? 0 : slam_->undecided_keyframes();
     if (undecided > 0)
       RCLCPP_WARN(get_logger(),
@@ -2729,6 +2759,13 @@ class StrataslamNode : public rclcpp::Node {
     res->success = static_cast<bool>(w);
     res->message = w ? dir : w.error().message;
     if (w) keyframes_at_last_save_ = slam_->keyframes().size();
+    // Each floor's occupancy grid beside it, for nav2's map_server (ADR-0193): by a thread of its
+    // own, the run going on (a building of 2700 keyframes takes half a minute).
+    if (w && cfg_.output.grid)
+      grid_writer_.start([this, saved, dir] {
+        for (const std::string& line : strataslam::write_floor_grids(dir, *saved))
+          RCLCPP_INFO(get_logger(), "save_map: grid %s", line.c_str());
+      });
     // The jumps of the robot as published in map (ADR-0137): beside the map, for a scorer.
     if (w) {
       std::ofstream jumps(std::filesystem::path(dir) / "output_jumps.csv");
@@ -3067,6 +3104,20 @@ class StrataslamNode : public rclcpp::Node {
   size_t keyframes_at_autosave_ = 0;
   std::thread autosave_writer_;
   std::atomic<bool> autosave_busy_{false};
+  /// A thread joined before it starts again and when the node is destroyed (after the map saved
+  /// by the destructor): the occupancy grids of the last save still being written.
+  struct JoinedThread {
+    std::thread t;
+    void join() {
+      if (t.joinable()) t.join();
+    }
+    void start(std::function<void()> f) {
+      join();
+      t = std::thread(std::move(f));
+    }
+    ~JoinedThread() { join(); }
+  };
+  JoinedThread grid_writer_;
   rclcpp::Service<strataslam_msgs::srv::MarkFloorChange>::SharedPtr mark_srv_;
   rclcpp::TimerBase::SharedPtr cloud_timer_;
 };

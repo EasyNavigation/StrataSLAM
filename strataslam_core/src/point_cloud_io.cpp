@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -19,59 +21,127 @@ Error bad(const std::string& path, const std::string& what) { return Error{path 
 
 }  // namespace
 
-Result<void> write_pcd(const std::string& path, const PointCloud& cloud) {
-  if (!cloud.colors.empty() && cloud.colors.size() != cloud.points.size()) {
-    return bad(path, "colors and points differ in size");
+bool PointCloud::consistent() const {
+  const size_t n = points.size();
+  const auto fits = [n](size_t k) { return k == 0 || k == n; };
+  return fits(colors.size()) && fits(intensity.size()) && fits(floor.size()) &&
+         fits(keyframe.size()) && fits(seen.size()) && fits(range.size());
+}
+
+bool PointCloud::same(const std::vector<float>& a, const std::vector<float>& b) {
+  return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](float x, float y) {
+           return x == y || (std::isnan(x) && std::isnan(y));
+         });
+}
+
+void PointCloud::append(const PointCloud& o) {
+  const bool first = points.empty();
+  const auto join = [&](auto& mine, const auto& theirs) {
+    if (first || (!mine.empty() && !theirs.empty()))
+      mine.insert(mine.end(), theirs.begin(), theirs.end());
+    else
+      mine.clear();
+  };
+  join(colors, o.colors);
+  join(intensity, o.intensity);
+  join(floor, o.floor);
+  join(keyframe, o.keyframe);
+  join(seen, o.seen);
+  join(range, o.range);
+  points.insert(points.end(), o.points.begin(), o.points.end());
+  if (!consistent()) {  // a cloud with no point but a channel, or one without points: drop them
+    const size_t n = points.size();
+    if (colors.size() != n) colors.clear();
+    if (intensity.size() != n) intensity.clear();
+    if (floor.size() != n) floor.clear();
+    if (keyframe.size() != n) keyframe.clear();
+    if (seen.size() != n) seen.clear();
+    if (range.size() != n) range.clear();
   }
-  const bool rgb = !cloud.colors.empty();
+}
+
+namespace {
+
+/// A field of the PCD: its name, PCD size and type, and where it goes in the cloud.
+struct Field {
+  std::string name;
+  int size;
+  char type;
+};
+
+const std::vector<Field>& known_fields() {
+  static const std::vector<Field> f = {{"rgb", 4, 'U'},   {"intensity", 4, 'F'},
+                                       {"floor", 4, 'I'}, {"keyframe", 4, 'U'},
+                                       {"seen", 2, 'U'},  {"range", 4, 'F'}};
+  return f;
+}
+
+}  // namespace
+
+Result<void> write_pcd(const std::string& path, const PointCloud& cloud) {
+  if (!cloud.consistent()) return bad(path, "a channel and the points differ in size");
+  const size_t n = cloud.points.size();
+  const std::vector<bool> has = {!cloud.colors.empty(), !cloud.intensity.empty(),
+                                 !cloud.floor.empty(),  !cloud.keyframe.empty(),
+                                 !cloud.seen.empty(),   !cloud.range.empty()};
+  std::string fields = "x y z", sizes = "4 4 4", types = "F F F", counts = "1 1 1";
+  for (size_t k = 0; k < has.size(); ++k) {
+    if (!has[k]) continue;
+    const Field& f = known_fields()[k];
+    fields += " " + f.name;
+    sizes += " " + std::to_string(f.size);
+    types += std::string(" ") + f.type;
+    counts += " 1";
+  }
   std::ofstream out(path, std::ios::binary);
   if (!out) return bad(path, "cannot open for writing");
-  const size_t n = cloud.points.size();
-  out << "# .PCD v0.7 - Point Cloud Data file format\nVERSION 0.7\n"
-      << (rgb ? "FIELDS x y z rgb\nSIZE 4 4 4 4\nTYPE F F F U\nCOUNT 1 1 1 1\n"
-              : "FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\n")
-      << "WIDTH " << n << "\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS " << n << "\nDATA binary\n";
+  out << "# .PCD v0.7 - Point Cloud Data file format\nVERSION 0.7\nFIELDS " << fields << "\nSIZE "
+      << sizes << "\nTYPE " << types << "\nCOUNT " << counts << "\nWIDTH " << n
+      << "\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS " << n << "\nDATA binary\n";
+  const auto put = [&out](const auto& v) {
+    out.write(reinterpret_cast<const char*>(&v), sizeof(v));
+  };
   for (size_t i = 0; i < n; ++i) {
     out.write(reinterpret_cast<const char*>(cloud.points[i].data()), 12);
-    if (rgb) {
-      const uint32_t v = pack_rgb(cloud.colors[i]);
-      out.write(reinterpret_cast<const char*>(&v), 4);
-    }
+    if (has[0]) put(pack_rgb(cloud.colors[i]));
+    if (has[1]) put(cloud.intensity[i]);
+    if (has[2]) put(cloud.floor[i]);
+    if (has[3]) put(cloud.keyframe[i]);
+    if (has[4]) put(cloud.seen[i]);
+    if (has[5]) put(cloud.range[i]);
   }
   if (!out) return bad(path, "write failed");
   return {};
 }
 
 Result<PointCloud> read_pcd(const std::string& path) {
-  // Reads the binary layout write_pcd produces (x y z [rgb], 4-byte fields, one value each). The
-  // declared point count is checked against the bytes in the file before anything is allocated.
+  // Binary PCD, one value a field. x y z must be 4-byte floats; the fields write_pcd knows are read
+  // where their size and type are its own, any other is skipped. The declared point count is
+  // checked against the bytes in the file before anything is allocated.
   std::ifstream in(path, std::ios::binary);
   if (!in) return bad(path, "cannot open");
   std::string line;
-  bool rgb = false, binary = false, have_points = false;
-  int nfields = 0;
+  bool binary = false, have_points = false;
   uint64_t n = 0;
-  std::string size, type, count;
+  std::vector<std::string> names, sizes, types, counts;
+  const auto words = [](std::istringstream& ls) {
+    std::vector<std::string> w;
+    std::string x;
+    while (ls >> x) w.push_back(x);
+    return w;
+  };
   while (std::getline(in, line)) {
     std::istringstream ls(line);
     std::string key;
     ls >> key;
     if (key == "FIELDS") {
-      std::string f;
-      std::vector<std::string> fields;
-      while (ls >> f) fields.push_back(f);
-      nfields = static_cast<int>(fields.size());
-      if (nfields == 3 && fields[0] == "x" && fields[1] == "y" && fields[2] == "z") {
-      } else if (nfields == 4 && fields[0] == "x" && fields[1] == "y" && fields[2] == "z" &&
-                 fields[3] == "rgb") {
-        rgb = true;
-      } else {
-        return bad(path, "unsupported PCD fields");
-      }
-    } else if (key == "SIZE" || key == "TYPE" || key == "COUNT") {
-      std::string rest;
-      std::getline(ls >> std::ws, rest);
-      (key == "SIZE" ? size : key == "TYPE" ? type : count) = rest;
+      names = words(ls);
+    } else if (key == "SIZE") {
+      sizes = words(ls);
+    } else if (key == "TYPE") {
+      types = words(ls);
+    } else if (key == "COUNT") {
+      counts = words(ls);
     } else if (key == "POINTS") {
       if (!(ls >> n)) return bad(path, "invalid POINTS");
       have_points = true;
@@ -83,12 +153,48 @@ Result<PointCloud> read_pcd(const std::string& path) {
       break;
     }
   }
-  if (!binary || nfields == 0 || !have_points) return bad(path, "invalid PCD header");
-  if (size != (rgb ? "4 4 4 4" : "4 4 4") || type != (rgb ? "F F F U" : "F F F") ||
-      count != (rgb ? "1 1 1 1" : "1 1 1")) {
+  if (!binary || names.empty() || !have_points) return bad(path, "invalid PCD header");
+  if (sizes.size() != names.size() || types.size() != names.size() ||
+      (!counts.empty() && counts.size() != names.size()))
     return bad(path, "unsupported PCD field layout (SIZE/TYPE/COUNT)");
+  // Each field: its offset in a point, its byte size, and which of the cloud's it is (-1 none).
+  struct Slot {
+    size_t offset;
+    size_t bytes;
+    int what;  // 0-2 x y z, 3 + the index in known_fields()
+  };
+  std::vector<Slot> slots;
+  size_t stride = 0;
+  for (size_t k = 0; k < names.size(); ++k) {
+    int sz = 0, cnt = 1;
+    try {
+      sz = std::stoi(sizes[k]);
+      if (!counts.empty()) cnt = std::stoi(counts[k]);
+    } catch (const std::exception&) {
+      return bad(path, "unsupported PCD field layout (SIZE/TYPE/COUNT)");
+    }
+    if (sz <= 0 || sz > 8 || cnt <= 0 || cnt > 1024 || types[k].size() != 1)
+      return bad(path, "unsupported PCD field layout (SIZE/TYPE/COUNT)");
+    int what = -1;
+    if (names[k] == "x" || names[k] == "y" || names[k] == "z") {
+      if (sz != 4 || types[k] != "F" || cnt != 1)
+        return bad(path, "unsupported PCD field layout (SIZE/TYPE/COUNT)");
+      what = names[k][0] - 'x';
+    } else {
+      for (size_t f = 0; f < known_fields().size(); ++f) {
+        const Field& kf = known_fields()[f];
+        // PCL writes rgb as a float of the same bits.
+        const bool type_ok = types[k][0] == kf.type || (f == 0 && types[k][0] == 'F');
+        if (names[k] == kf.name && sz == kf.size && type_ok && cnt == 1)
+          what = 3 + static_cast<int>(f);
+      }
+    }
+    slots.push_back({stride, static_cast<size_t>(sz) * static_cast<size_t>(cnt), what});
+    stride += static_cast<size_t>(sz) * static_cast<size_t>(cnt);
   }
-  const uint64_t stride = rgb ? 16 : 12;
+  int xyz = 0;
+  for (const Slot& s : slots) xyz |= s.what >= 0 && s.what < 3 ? (1 << s.what) : 0;
+  if (xyz != 7) return bad(path, "unsupported PCD fields: no x y z");
   const std::streamoff start = in.tellg();
   in.seekg(0, std::ios::end);
   const uint64_t available = static_cast<uint64_t>(in.tellg() - start);
@@ -97,13 +203,49 @@ Result<PointCloud> read_pcd(const std::string& path) {
     return bad(path, "truncated PCD data (" + std::to_string(n) + " points declared)");
   PointCloud cloud;
   cloud.points.resize(n);
-  if (rgb) cloud.colors.resize(n);
+  for (const Slot& s : slots) {
+    if (s.what == 3) cloud.colors.resize(n);
+    if (s.what == 4) cloud.intensity.resize(n);
+    if (s.what == 5) cloud.floor.resize(n);
+    if (s.what == 6) cloud.keyframe.resize(n);
+    if (s.what == 7) cloud.seen.resize(n);
+    if (s.what == 8) cloud.range.resize(n);
+  }
+  std::vector<char> buf(stride);
   for (size_t i = 0; i < n; ++i) {
-    in.read(reinterpret_cast<char*>(cloud.points[i].data()), 12);
-    if (rgb) {
-      uint32_t v = 0;
-      in.read(reinterpret_cast<char*>(&v), 4);
-      cloud.colors[i] = {uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v)};
+    in.read(buf.data(), static_cast<std::streamsize>(stride));
+    for (const Slot& s : slots) {
+      const char* at = buf.data() + s.offset;
+      switch (s.what) {
+        case 0:
+        case 1:
+        case 2:
+          std::memcpy(&cloud.points[i][s.what], at, 4);
+          break;
+        case 3: {
+          uint32_t v = 0;
+          std::memcpy(&v, at, 4);
+          cloud.colors[i] = {uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v)};
+          break;
+        }
+        case 4:
+          std::memcpy(&cloud.intensity[i], at, 4);
+          break;
+        case 5:
+          std::memcpy(&cloud.floor[i], at, 4);
+          break;
+        case 6:
+          std::memcpy(&cloud.keyframe[i], at, 4);
+          break;
+        case 7:
+          std::memcpy(&cloud.seen[i], at, 2);
+          break;
+        case 8:
+          std::memcpy(&cloud.range[i], at, 4);
+          break;
+        default:
+          break;
+      }
     }
   }
   if (!in) return bad(path, "truncated PCD data");
@@ -111,6 +253,7 @@ Result<PointCloud> read_pcd(const std::string& path) {
 }
 
 Result<void> write_ply(const std::string& path, const PointCloud& cloud) {
+  // x y z [rgb] only: PLY readers know no floor or keyframe (ADR-0193 keeps them in the PCD).
   if (!cloud.colors.empty() && cloud.colors.size() != cloud.points.size()) {
     return bad(path, "colors and points differ in size");
   }

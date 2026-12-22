@@ -5187,3 +5187,101 @@ it. The camera's places are not used (ADR-0146): a camera-only map does not loca
 `MapLoad.TheProfileAsksForLocalizationOnly`, `Scenario.ARunLocalizesOnAFrozenMap`,
 `Scenario.AFrozenMapIsLocalizedOnAcrossARide`, `Scenario.AFrozenMapOfFloorsAlikeIsPlacedWhereMostKeyframesAgree`,
 `test_continue_map.py::test_a_run_only_localizes_on_a_frozen_map`.
+
+## ADR-0193 · A map says what it knows of each point, transition and keyframe, and has its grids
+
+A map kept where its points are, the keyframes and the transitions between floors, but not what a map manager or a
+planner needs beside them: which floor and keyframe a point of the building is of, how often and from how far it was
+seen, the LiDAR's intensity (dropped at the driver's message), where on each floor's plan an elevator or a stairway
+is, where the odometry was unsure, and an occupancy grid, which only `strataslam export --format grid` made, in
+Python, 2.5 min for a building of 2700 keyframes.
+
+**Decision.** Written by the map, each optional for a reader (maps before 1.0.0 have none):
+- PCD fields by name (`PointCloud` gains `intensity`, `floor`, `keyframe`, `seen`, `range`): the keyframe clouds carry
+  the LiDAR's `intensity` (any integer or float `intensity` field of a PointCloud2, a LaserScan's intensities; one
+  that cannot be read leaves the scan in, without it), averaged where the scan and the floor's voxels merge points;
+  `floor_cloud.pcd` adds, per voxel, the keyframe that saw it nearest, how many keyframes saw it and from how far;
+  the global clouds add each point's floor. `read_pcd` (C++ and Python) reads any binary PCD by field name and skips
+  what it does not know (rgb also as PCL's float).
+- `transitions.yaml`: `at_from` and `at_to`, the base at `kf_before` and `kf_after` in their floors' frames, as
+  `keyframes.csv` places them at save; `transit`, the keyframes taken on the stairs or the ramp that a floor kept.
+- `floor_<k>/unreliable.csv`: the keyframes tracked `degraded` or `lost`, kept across a run that continues the map.
+- `floor_<k>/occupancy.pgm` + `.yaml` (`output.grid`, on by default): the grid of `strataslam_tools.grid` ported to
+  the core (`floor_grid`, `strataslam_grid`), the same pixels; written by a thread of the node after the map, not by
+  an autosave.
+
+Summit E3 (2758 keyframes, the bag that made ADR-0192's map) with it: the run is the same to the keyframe (180 loops,
+the same output jumps); every keyframe and voxel has an intensity (1-255); 17 of floor 0's 1822 keyframes and 48 of
+floor 1's 934 are degraded; both rides placed on the plans. The map grows from 119 to 174 MB (the floor and global
+clouds 26 bytes a point instead of 12). Its grids: 37 s in C++ against 2 min 39 s in Python, identical to the pixel;
+up to 4 bytes a cell and layer of 0.1 m while they are made (340 MB for floor 0's 2803 x 1503 cells; refused over
+4 GB, a coarser resolution then).
+
+**Consequences.** A voxel's `seen` counts keyframes only when each keyframe's points come in one call (as the floor
+cloud is built). The grid's height band and resolution at save are the exporter's defaults (0.05-2.0 m, 0.05 m); for
+another robot, `strataslam export --format grid` with its own. Traversability (ADR-0194) builds on these fields.
+
+**Tests.** `Clouds.PcdKeepsWhatTheMapSaysOfEachPoint`, `VoxelAccumulator.EachVoxelKeepsItsNearestKeyframeAndHowManySawIt`,
+`InputChecks.NonFinitePointsLeaveWithTheirTimeOffsets`, `MapIo.ATransitionsPlacesOnThePlanAreSavedAndOlderMapsHaveNone`,
+`MapIo.TheKeyframesTrackedBadlyAreSaved`, `MapLoad.TheSystemTakesTheSavedFloorsKeyframesAndLevels`,
+`Scenario.TheSavedBuildingIsContinuousAcrossTheStairs`, `OccupancyGrid.*`,
+`test_malformed_clouds.py::test_the_lidars_intensity_reaches_the_maps_points`,
+`test_sim_export.py::test_a_profile_that_fuses_on_save_leaves_the_fused_building_beside_the_map` (the saved grid
+against the Python exporter's), `test_cli_tools.py::test_a_pcd_with_what_the_map_says_of_each_point_reads`.
+
+## ADR-0194 · Traversability: what the ground is like, for any robot, and a robot's costmap
+
+A map had an occupancy grid (ADR-0193), the obstacles in a band of heights; not whether the ground between them can
+be driven: a kerb, a stair's edge, a ramp, a rough patch, a table a robot passes under or not, an opening down to the
+level below. What a robot can drive depends on the robot, so the map cannot say it once; what the ground is like does
+not.
+
+**Decision.** `strataslam traversability <map>` (`strataslam_tools.traversability`, Python with numpy and SciPy;
+nothing in the core, no dependency on nav2 nor on a costmap library: it writes files) measures, on cells of 0.1 m of
+each floor's frame, from its `floor_cloud.pcd`, keyframes, route and occupancy grid:
+- `ground_height`: the 20th percentile of the cell's points within 0.3 m of where the ground should be (under the
+  nearest pose of the route, as far below its base as the ground is under the keyframes): a low quantile, neither the
+  lowest point (a stray) nor the median (a box on the ground); at least three points.
+- `step`, the largest jump to a neighbour of the ground's 3 x 3 median (the passes over a floor disagree by a few cm);
+  `slope` and `roughness`, the plane fitted to the ground of 0.5 x 0.5 m about the cell (by box-filtered sums: a floor
+  of a million cells in a second) and the spread about it.
+- `clearance`: from the ground (or where it should be) to the lowest point more than 0.3 m above it, not counting
+  what the occupancy grid saw through more often than it hit (a person who walked along, a door opened since).
+- `no_ground`: openings seen down into. The cells where the rays to the points well below the ground crossed its
+  height, with no ground there, two rays at least; never within 0.3 m of the route (the robot stood there). Not the
+  cells the points are in: through an opening a LiDAR sees the level below under the floor around it. The ray
+  starts at the keyframe that saw the point nearest (`keyframe`, ADR-0193), as high above its base as the point's
+  `range` says.
+- `driven` (how far from the route), `transient` (the share of a cell's observations that saw through it),
+  `observed_free` (the grid's free cells).
+Each a float32 TIFF (GDAL, OpenCV, PIL read it) with `layers.yaml` (origin, resolution, units) in
+`<map>/traversability/floor_<k>/`. From them and a robot's limits (`--max-step`, `--max-slope`, `--max-roughness`,
+`--height`, `--allow-no-ground`), `costmap.pgm` + `.yaml` for nav2's map_server: lethal where a limit is passed, free
+where the ground was seen or the rays crossed the cell, unknown elsewhere; `--reuse` makes another robot's costmap
+from the layers already written. `traversability/transitions.yaml`: each stairs or ramp with its `transit`
+keyframes, its rise, its run (the way's length in plan on both floors) and its mean and steepest (over 1 m) slope.
+A map saved again in the directory removes `traversability/`, as it does `fused/`.
+
+Summit E3: the hall of each floor has a round well about 3.5 m across, one above the other, which the robot went
+around; floor 0's points below the floor (down to 4 m, a level's height) lie all over the hall, under the floor
+around the well. Marking the cells the points were in made 4400 cells of the hall `no_ground`; where their rays
+crossed the floor, the well comes out whole, on both floors, and 1800 and 1600 cells in all (the wells, another
+opening on floor 1, speckles off the route), none on the route. On the route 136 of 13538 and 99 of 9233 cells are
+lethal with the default limits (rough or sloped patches where the passes disagree, 1 %). S15: the
+stairwell down from floors 1-3; the stairs' steepest slope 34-38 deg. S17: the ramp's 3.04 deg against its 2.9.
+Both floors of E3 in 2 s and 680 MB.
+
+**Rejected.** A ray that crossed the floor's height on ground was bounced (a polished floor, whose mirror image
+of the hall is points below it) or went through glass; but the crossing cell has no ground often too (far from the
+LiDAR a floor gives few points), so the test is only whether there is ground there. Points seen by more than one
+keyframe, the mirror image's counterpart above the floor, the size of the patch: none told E3's speckles from S15's
+stairwell. Each stair's riser from the keyframes' clouds: 150-500 points a flight in S15, the steps' heights did not
+come out (0.03-0.14 m against 0.175 m); `step` along the stairs is as close as the clouds allow.
+
+**Consequences.** SciPy is a dependency of the tools (`python3-scipy`; AUD-015 had removed it unused). The layers
+and the costmap are of a floor's frame, as its occupancy grid; a fused building's costmap is not made. The mean slope of
+a transition counts the landings and the walk onto it: the steepest is the stair's or ramp's own.
+
+**Tests.** `test_traversability.py` (the ground, steps, slopes, clearance, an opening against a polished floor, a map
+without the per-point fields, the costmap of two robots, the occupancy grid's free and transient cells, the TIFFs,
+a ramp's profile, the command), `MapIo.ASavedMapReplacesTheOneInItsDirectoryWhole`.

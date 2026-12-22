@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -93,6 +94,11 @@ FloorData make_floor(std::mt19937& rng, FloorId id) {
   l.ring_key = {1.f, 2.f, 3.f};
   f.lidar[100 * id + 1] = l;
   f.floor_cloud = random_cloud(rng, 200, false);
+  for (size_t i = 0; i < f.floor_cloud->points.size(); ++i) {  // ADR-0193
+    f.floor_cloud->keyframe.push_back(static_cast<uint32_t>(i));
+    f.floor_cloud->seen.push_back(static_cast<uint16_t>(1 + i % 5));
+    f.floor_cloud->range.push_back(0.1f * static_cast<float>(i));
+  }
   return f;
 }
 
@@ -145,13 +151,16 @@ int leftovers(const fs::path& parent) {
 }  // namespace
 
 // A map saved where another was replaces it whole: none of the other's floors, clouds or fusion
-// stays to be read as part of it (audit ARQ-01), and a file of the user's there is kept.
+// stays to be read as part of it (audit ARQ-01), nor what the tools made of it (its traversability,
+// ADR-0194), and a file of the user's there is kept.
 TEST(MapIo, ASavedMapReplacesTheOneInItsDirectoryWhole) {
   TempDir dir;
   const fs::path map_dir = dir.path() / "map";
   ASSERT_TRUE(write_map(map_dir.string(), make_map(7)).ok());
   fs::create_directories(map_dir / "fused");
   std::ofstream(map_dir / "fused" / "floor_transforms.yaml") << "stale\n";
+  fs::create_directories(map_dir / "traversability" / "floor_000");
+  std::ofstream(map_dir / "traversability" / "floor_000" / "layers.yaml") << "stale\n";
   std::ofstream(map_dir / "anchors.yaml") << "anchors: []\n";
   MapData smaller = make_map(8);
   smaller.floors.pop_back();
@@ -163,6 +172,7 @@ TEST(MapIo, ASavedMapReplacesTheOneInItsDirectoryWhole) {
   EXPECT_TRUE(r.value() == smaller);
   EXPECT_FALSE(fs::exists(map_dir / "floor_001"));
   EXPECT_FALSE(fs::exists(map_dir / "fused"));
+  EXPECT_FALSE(fs::exists(map_dir / "traversability"));
   EXPECT_TRUE(fs::exists(map_dir / "anchors.yaml"));
   EXPECT_EQ(leftovers(dir.path()), 0);
 }
@@ -374,6 +384,10 @@ TEST(MapIo, TheBuildingAsTheOdometryLeftItIsSavedWithTheFloors) {
   const Eigen::Vector3f p = c1.points[0];
   EXPECT_TRUE(global.value().points[c0.points.size()].isApprox(
       Eigen::Vector3f(-p.y() + 1, p.x() + 2, p.z() + 3), 1e-5f));
+  // Each point says its floor (ADR-0193).
+  ASSERT_EQ(global.value().floor.size(), global.value().points.size());
+  EXPECT_EQ(global.value().floor.front(), 0);
+  EXPECT_EQ(global.value().floor.back(), 1);
   // Saved again with a floor that has no placement: no building to place, and none left behind.
   m.floors[1].metadata.placement.reset();
   ASSERT_TRUE(write_map(dir.str(), m).ok());
@@ -401,6 +415,51 @@ TEST(MapIo, FloorsWithoutAPlacementAreThoseOfOlderMaps) {
   r = read_map(dir.str());
   ASSERT_FALSE(r.ok());
   EXPECT_NE(r.error().message.find("placement"), std::string::npos) << r.error().message;
+}
+
+// Where a transition is on the plan and its keyframes on the way (ADR-0193) are saved exactly; a
+// map written before them has none, and a position that is not finite is refused.
+TEST(MapIo, ATransitionsPlacesOnThePlanAreSavedAndOlderMapsHaveNone) {
+  TempDir dir;
+  MapData m = make_map(2);
+  m.transitions[0].at_from = std::array<double, 3>{1.0 / 3.0, -2.25, 0.125};
+  m.transitions[0].at_to = std::array<double, 3>{4.5, 0.0, 3.0625};
+  m.transitions[0].transit = {7, 8, 9};
+  ASSERT_TRUE(write_map(dir.str(), m).ok());
+  auto r = read_map(dir.str());
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_TRUE(r.value() == m);
+  EXPECT_EQ((*r.value().transitions[0].at_from)[0], 1.0 / 3.0);
+  EXPECT_EQ(r.value().transitions[0].transit, (std::vector<KeyframeId>{7, 8, 9}));
+  EXPECT_FALSE(r.value().transitions[1].at_to);
+  EXPECT_TRUE(r.value().transitions[1].transit.empty());
+  m.transitions[0].at_to = std::array<double, 3>{std::nan(""), 0.0, 0.0};
+  ASSERT_TRUE(write_map(dir.str(), m).ok());
+  EXPECT_FALSE(read_map(dir.str()).ok());
+}
+
+// The keyframes the odometry did not track well (ADR-0193) are saved; a state of another name or a
+// keyframe the floor does not have is refused, and a map written before has none.
+TEST(MapIo, TheKeyframesTrackedBadlyAreSaved) {
+  TempDir dir;
+  MapData m = make_map(2);
+  ASSERT_GE(m.floors[0].keyframes.size(), 2u);
+  const KeyframeId a = m.floors[0].keyframes[0].id, b = m.floors[0].keyframes[1].id;
+  m.floors[0].unreliable = {{a, "degraded"}, {b, "lost"}};
+  ASSERT_TRUE(write_map(dir.str(), m).ok());
+  auto r = read_map(dir.str());
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_TRUE(r.value() == m);
+  EXPECT_TRUE(r.value().floors[1].unreliable.empty());
+  EXPECT_FALSE(fs::exists(dir.path() / "floor_001" / "unreliable.csv"));
+  const fs::path csv = dir.path() / "floor_000" / "unreliable.csv";
+  std::ofstream(csv) << "keyframe,state\n" << a << ",shaky\n";
+  EXPECT_FALSE(read_map(dir.str()).ok());
+  std::ofstream(csv) << "keyframe,state\n999999,lost\n";
+  r = read_map(dir.str());
+  ASSERT_FALSE(r.ok());
+  EXPECT_NE(r.error().message.find("unreliable.csv: keyframe 999999"), std::string::npos)
+      << r.error().message;
 }
 
 // A floor the run did not place and the point where the body was blind across the turn that
@@ -618,6 +677,62 @@ TEST(Clouds, PcdAndPlyRoundTrip) {
     EXPECT_TRUE(p.value() == c);
     EXPECT_TRUE(y.value() == c);
   }
+}
+
+// ADR-0193: a map's clouds say of each point its intensity, its floor, the keyframe that saw it
+// nearest, how many keyframes saw it and how far; a reader takes the fields it knows in any order
+// and skips others.
+TEST(Clouds, PcdKeepsWhatTheMapSaysOfEachPoint) {
+  TempDir dir;
+  std::mt19937 rng(4);
+  PointCloud c = random_cloud(rng, 500, true);
+  for (size_t i = 0; i < c.points.size(); ++i) {
+    c.intensity.push_back(i % 50 == 0 ? std::nanf("") : 0.25f * static_cast<float>(i));
+    c.floor.push_back(static_cast<int32_t>(i % 3) - 1);
+    c.keyframe.push_back(static_cast<uint32_t>(7 * i));
+    c.seen.push_back(static_cast<uint16_t>(1 + i % 40));
+    c.range.push_back(0.5f + 0.01f * static_cast<float>(i));
+  }
+  ASSERT_TRUE(write_pcd(dir.str() + "/m.pcd", c).ok());
+  const auto back = read_pcd(dir.str() + "/m.pcd");
+  ASSERT_TRUE(back.ok());
+  EXPECT_TRUE(back.value() == c);
+  PointCloud no_floor = c;
+  no_floor.floor.clear();
+  no_floor.colors.clear();
+  ASSERT_TRUE(write_pcd(dir.str() + "/n.pcd", no_floor).ok());
+  EXPECT_TRUE(read_pcd(dir.str() + "/n.pcd").value() == no_floor);
+  // Another tool's cloud: intensity between y and z, a normal (skipped), rgb last as PCL's float.
+  const std::string other = dir.str() + "/pcl.pcd";
+  {
+    std::ofstream out(other, std::ios::binary);
+    out << "# .PCD v0.7\nVERSION 0.7\nFIELDS x y intensity z normal_x rgb\nSIZE 4 4 4 4 4 4\n"
+           "TYPE F F F F F F\nCOUNT 1 1 1 1 1 1\nWIDTH 2\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\n"
+           "POINTS 2\nDATA binary\n";
+    const float a[] = {1, 2, 99, 3, 0.5f}, b[] = {4, 5, 98, 6, 0.5f};
+    const uint32_t ca = 0x102030, cb = 0x405060;
+    out.write(reinterpret_cast<const char*>(a), 20);
+    out.write(reinterpret_cast<const char*>(&ca), 4);
+    out.write(reinterpret_cast<const char*>(b), 20);
+    out.write(reinterpret_cast<const char*>(&cb), 4);
+  }
+  const auto o = read_pcd(other);
+  ASSERT_TRUE(o.ok()) << o.error().message;
+  ASSERT_EQ(o.value().points.size(), 2u);
+  EXPECT_EQ(o.value().points[1], Eigen::Vector3f(4, 5, 6));
+  EXPECT_EQ(o.value().colors[0], (std::array<uint8_t, 3>{0x10, 0x20, 0x30}));
+  EXPECT_EQ(o.value().intensity, (std::vector<float>{99, 98}));
+  EXPECT_TRUE(o.value().keyframe.empty());
+  PointCloud bad = c;
+  bad.seen.pop_back();
+  EXPECT_FALSE(write_pcd(dir.str() + "/b.pcd", bad).ok());
+  // Appending: a channel both have is kept, one only one has is dropped.
+  PointCloud joined = c;
+  joined.append(no_floor);
+  EXPECT_EQ(joined.points.size(), 1000u);
+  EXPECT_EQ(joined.keyframe.size(), 1000u);
+  EXPECT_TRUE(joined.floor.empty());
+  EXPECT_TRUE(joined.colors.empty());
 }
 
 TEST(Clouds, EmptyCloudAndMismatchedColors) {

@@ -38,16 +38,19 @@ double imu_up_from_base_z_deg(const Eigen::Matrix3d& R_base_imu,
 
 size_t drop_nonfinite_points(LidarScan& scan) {
   const bool offsets = scan.time_offsets_s.size() == scan.points.size();
+  const bool lit = scan.intensities.size() == scan.points.size();
   size_t kept = 0;
   for (size_t i = 0; i < scan.points.size(); ++i) {
     if (!scan.points[i].allFinite()) continue;
     scan.points[kept] = scan.points[i];
     if (offsets) scan.time_offsets_s[kept] = scan.time_offsets_s[i];
+    if (lit) scan.intensities[kept] = scan.intensities[i];
     ++kept;
   }
   const size_t dropped = scan.points.size() - kept;
   scan.points.resize(kept);
   if (offsets) scan.time_offsets_s.resize(kept);
+  if (lit) scan.intensities.resize(kept);
   return dropped;
 }
 

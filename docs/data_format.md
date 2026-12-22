@@ -29,15 +29,21 @@ not finite, a quaternion that is not unit, a cloud, payload or edge of a keyfram
 │   │                    trajectory)
 │   ├── edges.csv        type,from,to,measurement,info_dim,information
 │   ├── gps.csv          the GNSS fixes taken on the floor (optional, ADR-0191; columns below)
+│   ├── unreliable.csv   keyframe,state (optional, ADR-0193): the keyframes the odometry tracked `degraded` or `lost`
 │   ├── clouds/<id>.pcd  per-keyframe cloud (binary PCD v0.7: x y z [rgb], float32), in the frame `cloud_frame` names
 │   ├── depth_clouds/<id>.pcd  a planar scanner's keyframe with a camera: the depth image's cloud, x y z [rgb], in
 │   │                    the keyframe's base frame (ADR-0068)
 │   ├── visual/<id>.bin  keypoints + descriptors (only keyframes with a camera observation)
 │   ├── lidar/<id>.bin   Scan Context + metadata (only when loop closure uses the LiDAR)
-│   └── floor_cloud.pcd  voxelized floor cloud (optional)
+│   ├── floor_cloud.pcd  voxelized floor cloud (optional)
+│   └── occupancy.pgm    the floor's occupancy grid + occupancy.yaml (nav2 map_server, trinary; optional,
+│                        `output.grid`, ADR-0193)
 ├── floor_001/ ...
 ├── export/              written by `strataslam export` (optional): the clouds (PCD or PLY), or with `--format grid`
 │                        an occupancy grid per floor, floor_<k>.pgm + floor_<k>.yaml (nav2 map_server, trinary)
+├── traversability/      written by `strataslam traversability` (optional, ADR-0194)
+│   ├── floor_000/       layers.yaml + <layer>.tif (float32 TIFF, one a layer) and costmap.pgm + costmap.yaml
+│   └── transitions.yaml each stairs and ramp: type, from, to, rise, run, mean_slope_deg, steepest_slope_deg
 └── fused/               written by `strataslam fuse`, or by the node at save time with output.fuse_on_save (optional)
     ├── floor_transforms.yaml   T_map_floor of every floor (Pose4: yaw, x, y, z) and its covariance
     ├── fusion_report.yaml      constraints used/rejected, warnings, same-level candidates
@@ -45,7 +51,8 @@ not finite, a quaternion that is not unit, a cloud, payload or edge of a keyfram
     └── global_cloud.pcd        all floor clouds in the map frame (binary PCD; ADR-0039)
 ```
 
-`visual/`, `lidar/`, `clouds/`, `depth_clouds/`, `revisits.csv`, `gps.csv` and `floor_cloud.pcd` are optional: a reader must accept a floor
+`visual/`, `lidar/`, `clouds/`, `depth_clouds/`, `revisits.csv`, `gps.csv`, `unreliable.csv`, `occupancy.pgm` and
+`floor_cloud.pcd` are optional: a reader must accept a floor
 without them (a camera + LiDAR map whose loops are closed by the camera has no `lidar/`, a LiDAR-only map no
 `visual/`).
 
@@ -64,6 +71,30 @@ frame and with the colours of its pixels; `floor_cloud.pcd` holds both. `cloud_o
 metadata are where the sensor of each sits in the base frame (the origin of their rays, for an occupancy grid);
 maps written before have neither, and readers must accept a floor without them. Per-keyframe clouds carry `rgb` when
 the map was coloured.
+
+Unreliable keyframes (ADR-0193): `unreliable.csv` lists the floor's keyframes the odometry did not track well,
+`degraded` (a weak registration, or the robot's own odometry carrying the pose across) or `lost`; the map is less sure
+around them, and a run continuing the map keeps them so. Absent when there are none, and in maps written before
+1.0.0. Where the robot published in `map` jumped is in `output_jumps.csv` at the root, by stamp.
+
+Occupancy grids (ADR-0193): with `output.grid` (on by default) the node writes, beside each floor's files, its
+occupancy grid as nav2's map_server reads it: `occupancy.pgm` (0 occupied ... 254 free, 205 unknown) and
+`occupancy.yaml`, in the floor's frame, from the points between 0.05 and 2.0 m above the base of the keyframe that saw
+them, cells of 0.05 m, the same grid as `strataslam export --format grid` with its defaults.
+
+Traversability (ADR-0194): `strataslam traversability` writes `traversability/floor_<k>/`, in the floor's frame:
+`layers.yaml` (`resolution`, `origin` of the lower-left cell's corner, `rows`, `cols`, `base_above_ground` and each
+layer's `file` and `unit`) and one single-band float32 TIFF a layer, the top row at the highest y as in an image:
+`ground_height` (m, NaN where no ground was seen), `step` (m), `slope` (deg), `roughness` (m), `clearance` (m, inf
+where nothing above was seen), `no_ground` (0/1), `driven` (m), `transient` (0-1) and `observed_free` (0/1); and
+`costmap.pgm` + `.yaml` for nav2's map_server (trinary, as `occupancy.pgm`) of the robot's limits it was given.
+
+Per-point fields (ADR-0193): beside `x y z` (float32) and `rgb` (uint32, 0x00RRGGBB), a PCD may carry, by name,
+`floor` (int32: the floor a point of the root or fused `global_cloud.pcd` belongs to), `keyframe` (uint32: in
+`floor_cloud.pcd`, the keyframe that saw the voxel nearest), `seen` (uint16: how many keyframes saw it, saturating)
+and `range` (float32: metres from that keyframe's sensor to the point). Maps written before 1.0.0 have none of
+them. Readers find fields by name, skip the ones they do not know and must accept a cloud without any of them;
+`COUNT` above 1 and `DATA ascii` are not written. A PLY export keeps `x y z` and the colours only.
 
 Floor placement: `placement: {theta, t: [x, y, z]}` in `metadata.yaml` is where the odometry left the floor, as
 T_map_floor (Pose4: yaw about gravity and a translation) in the frame of the map's lowest floor (whose placement is
@@ -153,6 +184,10 @@ height of the base at `kf_after` above the base at `kf_before`.
 carry `blind_point: [x, y, z]`, where the body was when the odometry restarted, in the gravity-aligned frame of the
 base at `kf_after` (yaw only), and `blind_reach_m`, how far the body may have gone from it while blind; maps written
 before have neither (ADR-0170).
+Where a transition is on the plan (ADR-0193): `at_from: [x, y, z]`, the base at `kf_before` in the frame of floor
+`from`, and `at_to`, the base at `kf_after` in that of floor `to`, as `keyframes.csv` places them (absent when the
+keyframe is on no floor of the map); `transit: [ids]`, the keyframes taken on the way (on the stairs or the ramp),
+each on floor `from` or `to`. Maps written before 1.0.0 have none of them.
 
 ## Edges
 

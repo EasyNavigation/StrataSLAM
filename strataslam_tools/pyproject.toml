@@ -7,7 +7,7 @@ name = "strataslam_tools"
 version = "0.10.0"
 description = "Command-line tools, evaluation and export for StrataSLAM"
 license = { text = "Apache-2.0" }
-dependencies = ["numpy>=1.26", "pyyaml>=6.0"]
+dependencies = ["numpy>=1.26", "pyyaml>=6.0", "scipy>=1.11"]
 
 [project.optional-dependencies]
 # colcon picks pytest from `test` (as in setup.py, which a newer setuptools overrides with this table: ROS 2 Lyrical).
@@ -35,7 +35,7 @@ exclude = ["tests/"]
 [[tool.mypy.overrides]]
 # ROS 2 Python packages are only present in a sourced ROS environment; they are imported lazily.
 module = ["rclpy.*", "rosbag2_py.*", "rosidl_runtime_py.*", "tf2_msgs.*", "sensor_msgs.*", "open3d.*", "setuptools.*",
-          "matplotlib.*", "rerun", "rerun.*", "strataslam_ros", "ament_index_python.*"]
+          "matplotlib.*", "rerun", "rerun.*", "scipy", "scipy.*", "strataslam_ros", "ament_index_python.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

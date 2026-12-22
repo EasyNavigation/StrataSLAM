@@ -58,6 +58,7 @@ artifacts loads it today.
 | mypy | mypy | 1.9.0 (pinned) | MIT | Python type checks (CI) | pip | active |
 | numpy | numpy, python3-numpy | >= 1.26, < 2 with ROS 2 Jazzy (tested 1.26.4) | BSD-3-Clause | Python evaluation | pip / apt | active |
 | PyYAML | pyyaml, python3-yaml | 6.0 (tested 6.0.1) | MIT | Profiles and map metadata in the CLI and the doctor | pip / apt | active |
+| SciPy | scipy, python3-scipy | >= 1.11 (tested 1.11.4) | BSD-3-Clause | Traversability layers (`strataslam traversability`, ADR-0194): distances to the route, the ground under the keyframes | pip / apt | active |
 | Open3D | open3d | >= 0.18 (tested 0.20.0) | MIT | Compatibility tests; viewer and export in tools (not in the core) | pip | active |
 | small_gicp | small_gicp | v1.0.0 (commit fd29d8c) | MIT | Point cloud registration (GICP); contains a kd-tree derived from nanoflann and SO(3) code from Sophus (rows below) | FetchContent (pinned commit) | active |
 | OpenCV | OpenCV, libopencv-dev, libopencv_* | 4.6 | Apache-2.0 | ORB, PnP RANSAC (not imgcodecs: on Ubuntu it loads GDAL and poppler, GPL; ADR-0047) | apt | active |

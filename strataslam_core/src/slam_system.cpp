@@ -155,6 +155,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     std::vector<bool> seen;
   };
   std::map<KeyframeId, KfColors> keyframe_colors;
+  // The LiDAR's intensity of each point of a keyframe's cloud, when it gives one (ADR-0193).
+  std::map<KeyframeId, std::vector<float>> keyframe_intensity;
   // A planar scanner with a camera: each keyframe's depth cloud in its base frame, the 3D of the
   // map that the scan cannot see (ADR-0068). The scan stays the keyframe's cloud (loops, grid).
   std::map<KeyframeId, PointCloud> depth_clouds;
@@ -420,6 +422,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         kfs.end());
     path_at.erase(id);
     keyframe_colors.erase(id);
+    keyframe_intensity.erase(id);
     visual_kf.erase(id);
     depth_clouds.erase(id);
   }
@@ -1869,6 +1872,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       ++rejected.keyframes;
       log->log(LogLevel::Error, added.error().message);
       keyframe_colors.erase(in.id);
+      keyframe_intensity.erase(in.id);
       next_kf = in.id;
       return false;
     }
@@ -2049,6 +2053,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     t.to = open_tr.to;
     t.kf_before = open_tr.kf_before.value_or(first_on_new_floor.id);
     t.kf_after = first_on_new_floor.id;
+    t.transit = transit_kfs;  // the keyframes on the way (ADR-0193)
     t.delta_z = open_tr.dz;
     // A gap in the tracking leaves the climb measured (the frontend restarted at the last pose) but
     // the horizontal motion during the loss unknown: the relative pose is kept, with a wide
@@ -4137,10 +4142,11 @@ void SlamSystem::add_lidar(const LidarScan& given) {
       vis = Impl::VisualKf{obs.keypoints, obs.p_cam, image->first->K, image->second};
     }
     const KeyframeId id = s.next_kf;
-    if (!s.insert_keyframe(r, s.lidar_fe->last_keyframe_cloud(), s.ext.T_base_lidar, scan.stamp,
-                           vis) ||
-        !image)
-      return;
+    const bool added = s.insert_keyframe(r, s.lidar_fe->last_keyframe_cloud(), s.ext.T_base_lidar,
+                                         scan.stamp, vis);
+    if (added && !s.lidar_fe->last_keyframe_intensity().empty())
+      s.keyframe_intensity[id] = s.lidar_fe->last_keyframe_intensity();
+    if (!added || !image) return;
     const RgbdFrame& img = *image->first;
     const gtsam::Pose3& T_base_cam = image->second;
     if (s.cfg.fusion.colorize_cloud && !img.rgb.empty()) {
@@ -4569,6 +4575,8 @@ Result<void> SlamSystem::load_map(const MapData& map, std::optional<FloorId> sta
       kf.floor = md.id;
       kf.T_odom_base = T_map_floor * pose(k.t, k.q);
       kf.T_base_sensor = s.ext.T_base_lidar;
+      if (const auto u = fd->unreliable.find(k.id); u != fd->unreliable.end())
+        kf.tracking = u->second == "lost" ? TrackingState::Lost : TrackingState::Degraded;
       if (const auto c = fd->clouds.find(k.id); c != fd->clouds.end())
         kf.cloud = transform_points(c->second.points, T_lb.matrix());
       in.push_back(std::move(kf));
@@ -4595,6 +4603,10 @@ Result<void> SlamSystem::load_map(const MapData& map, std::optional<FloorId> sta
                                               !c->second.colors.empty())
         s.keyframe_colors[id] = {c->second.colors,
                                  std::vector<bool>(c->second.colors.size(), true)};
+      if (const auto c = fd->clouds.find(id);
+          c != fd->clouds.end() && c->second.intensity.size() == c->second.points.size() &&
+          !c->second.intensity.empty())
+        s.keyframe_intensity[id] = c->second.intensity;
       if (const auto d = fd->depth_clouds.find(id); d != fd->depth_clouds.end())
         s.depth_clouds[id] = d->second;
     }
@@ -4667,6 +4679,15 @@ MapData SlamSystem::Impl::build_map(const std::string& profile_yaml, bool batch)
   m.profile_yaml = profile_yaml;
   m.calibration_yaml = s.calibration_yaml();
   m.transitions = s.transitions;
+  // A transition's keyframes on the way that a floor kept (one forgotten since is no place to
+  // draw).
+  for (TransitionRecord& t : m.transitions)
+    t.transit.erase(std::remove_if(t.transit.begin(), t.transit.end(),
+                                   [&](KeyframeId id) {
+                                     return !s.backend.has_keyframe(id) ||
+                                            s.backend.keyframe(id).floor < 0;
+                                   }),
+                    t.transit.end());
   // Every floor where the odometry left it, in the frame of the lowest one: the building as the
   // live view draws it (ADR-0064).
   const auto floors = s.backend.floors();
@@ -4724,6 +4745,9 @@ MapData SlamSystem::Impl::build_map(const std::string& profile_yaml, bool batch)
       kr.t = X.translation();
       kr.q = Eigen::Quaterniond(X.rotation().matrix());
       fd.keyframes.push_back(kr);
+      // A keyframe the odometry did not track well: where the map is less sure (ADR-0193).
+      if (const TrackingState st = s.backend.keyframe(id).tracking; st != TrackingState::Good)
+        fd.unreliable[id] = st == TrackingState::Lost ? "lost" : "degraded";
       if (std::find(fd.metadata.sessions.begin(), fd.metadata.sessions.end(), node.session) ==
           fd.metadata.sessions.end()) {
         fd.metadata.sessions.push_back(node.session);
@@ -4737,7 +4761,13 @@ MapData SlamSystem::Impl::build_map(const std::string& profile_yaml, bool batch)
         // the images around it, a camera's from their own pixels (ADR-0068, ADR-0069); kept with
         // the keyframe's cloud as well.
         std::vector<std::array<uint8_t, 3>> c = s.map_colors(g, pose_of, id, *cloud);
-        floor_acc.add(*cloud, (X * s.backend.keyframe(id).T_base_sensor).matrix(), c, grey);
+        // And the LiDAR's intensities, which the floor's voxels average (ADR-0193).
+        const auto lit = s.keyframe_intensity.find(id);
+        if (lit != s.keyframe_intensity.end() && lit->second.size() == cloud->size())
+          pc.intensity = lit->second;
+        floor_acc.add(*cloud, (X * s.backend.keyframe(id).T_base_sensor).matrix(), c, grey,
+                      {static_cast<uint32_t>(id), Eigen::Vector3f::Zero(),
+                       pc.intensity.empty() ? nullptr : &pc.intensity});
         if (!c.empty()) {
           colored = true;
           colors_fit = colors_fit && c.size() == cloud->size();
@@ -4769,22 +4799,26 @@ MapData SlamSystem::Impl::build_map(const std::string& profile_yaml, bool batch)
       if (dc != s.depth_clouds.end() && !dc->second.points.empty()) {
         const bool own = dc->second.colors.size() == dc->second.points.size();
         floor_acc.add(dc->second.points, X.matrix(),
-                      own ? dc->second.colors : std::vector<std::array<uint8_t, 3>>(), grey);
+                      own ? dc->second.colors : std::vector<std::array<uint8_t, 3>>(), grey,
+                      {static_cast<uint32_t>(id), s.ext.T_base_camera.translation().cast<float>()});
         colored = colored || own;
         fd.depth_clouds[id] = dc->second;
         fd.metadata.depth_origin = s.ext.T_base_camera.translation();
       }
     }
     fd.edges = g.edge_records();
-    if (floor_acc.size() > 0) {
-      if (colored && colors_fit) {
-        fd.floor_cloud = floor_acc.colored();
-      } else {
-        PointCloud fc;
-        fc.points = floor_acc.points();
-        fd.floor_cloud = std::move(fc);
-      }
+    // Where each transition leaves and reaches this floor, as keyframes.csv places its keyframes
+    // (ADR-0193); and its keyframes on the way that are on this floor.
+    for (TransitionRecord& t : m.transitions) {
+      const auto at = [&](KeyframeId id) {
+        const gtsam::Point3 p = pose_of(id).translation();
+        return std::array<double, 3>{p.x(), p.y(), p.z()};
+      };
+      if (t.from == f && g.has(t.kf_before)) t.at_from = at(t.kf_before);
+      if (t.to == f && g.has(t.kf_after)) t.at_to = at(t.kf_after);
     }
+    // Each voxel with the keyframe that saw it nearest, how many saw it and how far (ADR-0193).
+    if (floor_acc.size() > 0) fd.floor_cloud = floor_acc.cloud(colored && colors_fit);
     m.floors.push_back(std::move(fd));
   }
   // The map on the Earth, from the GNSS fixes on its trajectory (ADR-0191).
