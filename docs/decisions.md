@@ -5285,3 +5285,51 @@ a transition counts the landings and the walk onto it: the steepest is the stair
 **Tests.** `test_traversability.py` (the ground, steps, slopes, clearance, an opening against a polished floor, a map
 without the per-point fields, the costmap of two robots, the occupancy grid's free and transient cells, the TIFFs,
 a ramp's profile, the command), `MapIo.ASavedMapReplacesTheOneInItsDirectoryWhole`.
+
+## ADR-0195 · More LiDARs join the primary's sweeps, each point at its own time, and lead while it is silent
+
+A profile had one LiDAR. A robot with two (front and back, or horizontal and vertical as NTU VIRAL's drone) had to
+merge them into one topic before the node, as NTU's bags were converted: each horizontal cloud paired with the
+vertical one nearest in stamp, so the vertical's points were tied to a sweep 0-60 ms off, and a pairing that went
+wrong lost half the clouds without a word (the first conversion of eee_01 kept 1830 of 3987, ADR-0188). And when the
+one LiDAR stopped the run had no scans.
+
+**Decision.** `sensors.lidar.extra_topics`: a list of 3D LiDARs (sensor_msgs/PointCloud2), each placed on the primary
+(`lidar.topic`) by the TF of its clouds' `frame_id`, looked up once per frame. `LidarMerger` (core):
+- Each extra point keeps its own time, from its sweep's per-point times (or its stamp). A scan takes the extras'
+  points up to the end of the primary's sweep and starts at the earliest point it holds; what came later waits for
+  the next scan, so a point is in one scan only, and none is before the scan before it (dropped and counted).
+- A primary's sweep waits until every extra speaking (one within the last second) has reached its end, at most until
+  the primary's next sweep. An extra's own range limits apply from its own origin, before it is moved onto the
+  primary's frame (the robot's body is near it, not near the primary). They share the primary's `time_offset`.
+- The primary silent for three of its periods (at least 0.3 s): the first extra speaking leads, each of its sweeps a
+  scan with the others' points. The primary's next sweep leads again; one the extras have led past is dropped. The
+  node says when the primary stops and when it is back, and the extras' messages go in order with the primary's
+  (after the scans the gyroscope holds, ADR-0188, and with the frames that wait for the wheel odometry, ADR-0071), so
+  that a sweep waiting there is not taken as silence.
+- The primary must speak once for the pipeline to start: the others are placed on its frame. `strataslam doctor`
+  listens to the extras and checks their mountings; `/diagnostics` counts them as `extra lidars`.
+
+NTU VIRAL, the six flights with the IMU, `/ntu/lidar_horz` with `extra_topics: [/ntu/lidar_vert]` against the bag's
+`/ntu/lidar_merged` (re-merged by nearest stamp, ADR-0188), the same code, ATE RMSE (max):
+
+| flight | merged in the bag | horizontal + vertical as an extra |
+|---|---|---|
+| eee_01 | 0.043 m (0.092) | 0.040 m (0.090) |
+| eee_03 | 0.035 m (0.148) | 0.026 m (0.054) |
+| sbs_01 | 0.036 m (0.076) | 0.034 m (0.273) |
+| nya_02 | 0.033 m (0.089) | 0.026 m (0.059) |
+| rtp_01 | 0.057 m (0.188) | 0.048 m (0.135) |
+| spms_01 | 0.104 m (0.638) | 0.081 m (0.335) |
+
+eee_03 with the horizontal LiDAR cut from 60 to 80 s of the bag (200 sweeps): with the vertical as an extra the
+vertical leads for those 20 s and the flight ends at 0.041 m (0.233); without it, 2.326 m (4.684).
+
+**Consequences.** A scan is as long as the primary's sweep plus what an extra started before it (the gyroscope's
+deskew covers up to 0.5 s). Extra points older than half a second before a scan's end are dropped, and an extra's
+points wait two seconds at most. A 2D scanner has no extras. Several cameras are not in this decision (1.1.0).
+
+**Tests.** `LidarMerger.*` (a primary alone, an extra's sweep at its own times, an extra lagging or quiet, the
+extras leading and the primary back, old and untimed sweeps, a primary sweep overtaken), `Rules.ExtraLidarsAreOtherThreeDTopics`,
+`test_extra_lidars.py` (a room split between two LiDARs, one turned and raised, and the primary stopping),
+`test_doctor.py::test_extra_lidars_are_listened_to_and_their_mountings_checked`.

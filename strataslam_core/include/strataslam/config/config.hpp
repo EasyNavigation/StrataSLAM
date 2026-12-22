@@ -55,6 +55,9 @@ struct LidarConfig {
   /// (`auto`): 1, 4 on an aerial platform, whose IMU's gravity is not held to the floors
   /// (ADR-0189).
   std::optional<double> max_tilt_deg;
+  /// More 3D LiDARs (sensor_msgs/PointCloud2), each placed by its TF: their sweeps join the
+  /// primary's, and lead while the primary is silent (ADR-0195).
+  std::vector<std::string> extra_topics;
 };
 
 /// Continuous-time IMU noise densities (SI units).

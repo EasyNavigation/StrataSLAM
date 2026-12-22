@@ -22,7 +22,7 @@
 # StrataSLAM
 
 Open multi-floor 3D SLAM for ROS 2: **one point cloud per floor and a global one, without the floors
-collapsing into each other.** RGB-D camera, 3D LiDAR or both, or a 2D laser scanner on a ground robot; IMU,
+collapsing into each other.** RGB-D camera, one or more 3D LiDARs or both, or a 2D laser scanner on a ground robot; IMU,
 barometer and external odometry are optional; everything is configured with one YAML profile. `strataslam doctor` checks your setup before you
 map, and an offline tool fuses the floors, even without any visual overlap, in a gravity-aligned
 4-degree-of-freedom group (SE(2)×ℝ).

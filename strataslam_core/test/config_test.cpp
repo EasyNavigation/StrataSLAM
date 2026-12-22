@@ -853,7 +853,7 @@ Config unusual_config() {
   c.robot = {Platform::Ground, "true", "odom: x", "map \"quoted\""};
   auto& s = c.sensors;
   s.camera = {true, "/rgb", "/depth", "/info", 0.25, 7.5, FeatureType::Xfeat, 600, 0.03};
-  s.lidar = {true, "/scan", LidarType::Planar, 0.1, 30.0, DeskewMode::False, -0.05, 3.5};
+  s.lidar = {true, "/scan", LidarType::Planar, 0.1, 30.0, DeskewMode::False, -0.05, 3.5, {}};
   s.imu.enabled = true;
   s.imu.topic = "/imu/data";
   s.imu.floor_changes = false;
@@ -1042,4 +1042,42 @@ TEST(ProfileWriter, WritesEveryChoiceAsTheLoaderSpellsIt) {
     c.sensors.lidar.type = t;
     EXPECT_EQ(reads_back(c).sensors.lidar.type, t);
   }
+  c.sensors.lidar.type = LidarType::ThreeD;
+  c.sensors.lidar.extra_topics = {"/lidar_b/points", "/lidar c"};
+  EXPECT_EQ(reads_back(c).sensors.lidar.extra_topics, c.sensors.lidar.extra_topics);
+  c.sensors.lidar.extra_topics.clear();
+  EXPECT_TRUE(reads_back(c).sensors.lidar.extra_topics.empty());
+}
+
+// More LiDARs join the primary (ADR-0195): 3D ones, each topic once and none the primary's.
+TEST(Rules, ExtraLidarsAreOtherThreeDTopics) {
+  const auto load = [](const std::string& lidar) {
+    return load_profile_string(
+        "strataslam: {version: 1}\nrobot: {platform: ground}\nsensors: {lidar: {enabled: true, "
+        "topic: /a" +
+        lidar + "}}\n");
+  };
+  auto r = load(", extra_topics: [/b, /c]");
+  ASSERT_TRUE(r.ok()) << errors_of(r).front();
+  EXPECT_EQ(r.config->sensors.lidar.extra_topics, (std::vector<std::string>{"/b", "/c"}));
+  r = load("");
+  ASSERT_TRUE(r.ok());
+  EXPECT_TRUE(r.config->sensors.lidar.extra_topics.empty());
+  EXPECT_TRUE(load(", extra_topics: []").ok());
+  EXPECT_TRUE(has_error(load(", extra_topics: [/b, /a]"),
+                        "config error: sensors.lidar.extra_topics: \"/a\" is the primary's topic"));
+  EXPECT_TRUE(has_error(load(", extra_topics: [/b, /b]"),
+                        "config error: sensors.lidar.extra_topics: \"/b\" is listed twice"));
+  EXPECT_TRUE(has_error(load(", extra_topics: [\"\"]"),
+                        "config error: sensors.lidar.extra_topics: a topic must not be empty"));
+  EXPECT_TRUE(
+      has_error(load(", extra_topics: /b"),
+                "config error: sensors.lidar.extra_topics: expected a list of names, [a, b]"));
+  EXPECT_TRUE(
+      has_error(load(", extra_topics: [[/b]]"),
+                "config error: sensors.lidar.extra_topics: expected a list of names, [a, b]"));
+  EXPECT_TRUE(
+      has_error(load(", type: 2d, extra_topics: [/b]"),
+                "config error: sensors.lidar.extra_topics: only with a 3D LiDAR (type: 3d): "
+                "a planar scanner's sweeps are not merged"));
 }

@@ -4,6 +4,9 @@
 
 ### Added
 
+- `sensors.lidar.extra_topics`: more 3D LiDARs, each placed by its TF on the primary's. Their sweeps are merged into
+  the primary's, each point at its own time, and while the primary is silent they lead, so the scans go on; the node
+  says when it stops and when it is back (ADR-0195).
 - `strataslam traversability <map>` (ADR-0194): what each floor's ground is like, for any robot (`ground_height`,
   `step`, `slope`, `roughness`, `clearance`, `no_ground` for the openings seen down into, `driven`, `transient`,
   `observed_free`; float32 TIFFs in `<map>/traversability/floor_<k>/`), the costmap of a robot's limits for nav2's

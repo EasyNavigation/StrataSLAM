@@ -136,6 +136,27 @@ class Section {
     }
   }
 
+  /// A list of strings, `[a, b]`.
+  void get(const char* key, std::vector<std::string>& out) {
+    known_.insert(key);
+    if (!node_.IsMap()) return;
+    YAML::Node n = node_[key];
+    if (!n.IsDefined() || n.IsNull()) return;
+    if (!n.IsSequence()) {
+      diag_->error(child_path(key), "expected a list of names, [a, b]");
+      return;
+    }
+    std::vector<std::string> v;
+    for (const auto& e : n) {
+      if (!e.IsScalar()) {
+        diag_->error(child_path(key), "expected a list of names, [a, b]");
+        return;
+      }
+      v.push_back(e.Scalar());
+    }
+    out = std::move(v);
+  }
+
   template <typename E>
   void get_enum(const char* key, E& out, std::initializer_list<std::pair<const char*, E>> table) {
     known_.insert(key);
@@ -278,6 +299,21 @@ void parse_lidar(Section s, LidarConfig& l, Diagnostics* d) {
   }
   s.get("time_offset", l.time_offset);
   check_time_offset(d, s.child_path("time_offset"), l.time_offset);
+  s.get("extra_topics", l.extra_topics);
+  if (l.enabled && !l.extra_topics.empty()) {
+    const std::string at = s.child_path("extra_topics");
+    if (l.type != LidarType::ThreeD)
+      d->error(at, "only with a 3D LiDAR (type: 3d): a planar scanner's sweeps are not merged");
+    std::set<std::string> seen{l.topic};
+    for (const auto& t : l.extra_topics) {
+      if (t.empty())
+        d->error(at, "a topic must not be empty");
+      else if (t == l.topic)
+        d->error(at, "\"" + t + "\" is the primary's topic");
+      else if (!seen.insert(t).second)
+        d->error(at, "\"" + t + "\" is listed twice");
+    }
+  }
   s.finish();
 }
 

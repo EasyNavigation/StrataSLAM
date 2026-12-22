@@ -74,6 +74,7 @@
 #include "strataslam/pipeline/slam_system.hpp"
 #include "strataslam/sensors/barometer.hpp"
 #include "strataslam/sensors/input_checks.hpp"
+#include "strataslam/sensors/lidar_merger.hpp"
 #include "strataslam_msgs/msg/camera_view.hpp"
 #include "strataslam_msgs/msg/feature_frame.hpp"
 #include "strataslam_msgs/msg/floor_state.hpp"
@@ -643,6 +644,9 @@ class StrataslamNode : public rclcpp::Node {
                   map_to_load_->floors.size());
     }
     orb_ = strataslam::make_orb_extractor(cfg_.sensors.camera.max_features);
+    const auto& l = cfg_.sensors.lidar;
+    if (l.enabled && l.type == strataslam::LidarType::ThreeD && !l.extra_topics.empty())
+      start_merger();
   }
 
   bool lookup(const std::string& frame, gtsam::Pose3* out) {
@@ -769,6 +773,7 @@ class StrataslamNode : public rclcpp::Node {
 
   enum class Input : size_t {
     Lidar,
+    LidarExtra,
     Camera,
     Imu,
     Barometer,
@@ -781,6 +786,7 @@ class StrataslamNode : public rclcpp::Node {
   static constexpr size_t kInputs = static_cast<size_t>(Input::Count);
   static const char* input_name(Input k) {
     static const char* const names[kInputs] = {"lidar",
+                                               "extra lidars",
                                                "camera",
                                                "imu",
                                                "barometer",
@@ -793,7 +799,7 @@ class StrataslamNode : public rclcpp::Node {
   /// The most of one input waiting to be processed: the oldest is dropped beyond it. Scans and
   /// frames weigh megabytes; the rest, a few hundred bytes.
   static size_t max_queued(Input k) {
-    return k == Input::Lidar ? 100 : k == Input::Camera ? 60 : 100000;
+    return k == Input::Lidar || k == Input::LidarExtra ? 100 : k == Input::Camera ? 60 : 100000;
   }
   struct InputStats {
     uint64_t received = 0;  ///< messages that reached the node
@@ -1034,6 +1040,21 @@ class StrataslamNode : public rclcpp::Node {
             },
             opts);
       });
+    if (merger_) {
+      for (size_t i = 0; i < s.lidar.extra_topics.size(); ++i)
+        add(s.lidar.extra_topics[i], qos,
+            [this, opts, i, t = s.lidar.extra_topics[i]](const rclcpp::QoS& q) {
+              extra_subs_.push_back(create_subscription<sm::PointCloud2>(
+                  t, q,
+                  [this, i](sm::PointCloud2::ConstSharedPtr m) {
+                    ingest(Input::LidarExtra, stamp_ns(m->header.stamp), [this, i, m] {
+                      check_sim_clock();
+                      guard("lidar", [&] { dispatch_extra(i, m); });
+                    });
+                  },
+                  opts));
+            });
+    }
     if (s.imu.enabled)
       add(s.imu.topic, imu_qos, [this, small, t = s.imu.topic](const rclcpp::QoS& q) {
         imu_sub_ = create_subscription<sm::Imu>(
@@ -1358,6 +1379,9 @@ class StrataslamNode : public rclcpp::Node {
       wanted.push_back({s.lidar.topic, s.lidar.type == strataslam::LidarType::Planar
                                            ? "sensor_msgs/msg/LaserScan"
                                            : "sensor_msgs/msg/PointCloud2"});
+    if (s.lidar.enabled && s.lidar.type == strataslam::LidarType::ThreeD)
+      for (const auto& t : s.lidar.extra_topics)
+        wanted.push_back({t, "sensor_msgs/msg/PointCloud2"});
     if (s.imu.enabled) wanted.push_back({s.imu.topic, "sensor_msgs/msg/Imu"});
     if (s.barometer.enabled) wanted.push_back({s.barometer.topic, "sensor_msgs/msg/FluidPressure"});
     if (s.gnss.enabled) wanted.push_back({s.gnss.topic, "sensor_msgs/msg/NavSatFix"});
@@ -1501,6 +1525,11 @@ class StrataslamNode : public rclcpp::Node {
           ser_cloud.deserialize_message(&raw, m.get());
           ++n_lidar;
           dispatch_cloud(m);
+        } else if (const auto x = extra_index(topic)) {
+          auto m = std::make_shared<sm::PointCloud2>();
+          ser_cloud.deserialize_message(&raw, m.get());
+          ++n_lidar;
+          dispatch_extra(*x, m);
         } else if (s.imu.enabled && topic == s.imu.topic) {
           sm::Imu m;
           ser_imu.deserialize_message(&raw, &m);
@@ -1552,6 +1581,7 @@ class StrataslamNode : public rclcpp::Node {
     }
     sweep_hold_.flush();
     drain_frames(true);
+    flush_merger();
     if (interrupted) {
       RCLCPP_WARN(get_logger(),
                   "bag interrupted after %zu of %zu messages: saving the map of what was processed",
@@ -1991,15 +2021,29 @@ class StrataslamNode : public rclcpp::Node {
   }
 
   size_t lidar_received_ = 0;
-  bool distortion_warned_ = false;   ///< a camera_info with distortion was said
-  bool lidar_times_logged_ = false;  ///< the per-point times' convention was said
-  std::string lidar_times_problem_;  ///< the last reason the per-point times were not used
-  size_t lidar_malformed_ =
-      0;  ///< PointCloud2 messages dropped because their layout is inconsistent
+  bool distortion_warned_ = false;  ///< a camera_info with distortion was said
+  /// What a LiDAR topic's clouds have said: their per-point times' convention, why they were not
+  /// used, the malformed ones dropped.
+  struct CloudLog {
+    bool times_logged = false;
+    std::string times_problem;
+    size_t malformed = 0;
+  };
+  CloudLog lidar_log_;
   void on_lidar(const sm::PointCloud2& m) {
     ++lidar_received_;
     lidar_frame_pending_ = m.header.frame_id;
     if (!ensure_system(camera_frame_pending_, m.header.frame_id, imu_frame_pending_)) return;
+    auto scan = read_cloud(m, cfg_.sensors.lidar.topic, lidar_log_);
+    if (!scan) return;
+    if (!merger_) return process_scan(*scan);
+    for (const auto& s : merger_->primary(*scan)) process_scan(s);
+    say_merger();
+  }
+
+  /// A PointCloud2 as a sweep: its points, intensities and per-point times; none if malformed.
+  std::optional<strataslam::LidarScan> read_cloud(const sm::PointCloud2& m,
+                                                  const std::string& topic, CloudLog& log) {
     const sm::PointField *fx = nullptr, *fy = nullptr, *fz = nullptr, *ft = nullptr, *fi = nullptr;
     for (const auto& f : m.fields) {
       if (f.name == "intensity")  // kept with the map's points (ADR-0193)
@@ -2013,15 +2057,15 @@ class StrataslamNode : public rclcpp::Node {
       else if (f.name == "t" || f.name == "time" || f.name == "timestamp")
         ft = &f;
     }
-    if (!fx || !fy || !fz) return;
+    if (!fx || !fy || !fz) return std::nullopt;
     // An intensity that cannot be read is left out, the scan is not.
     if (fi && !cloud_layout_error(m, {fi}).empty()) fi = nullptr;
     if (const std::string err = cloud_layout_error(m, {fx, fy, fz, ft}); !err.empty()) {
-      ++lidar_malformed_;
+      ++log.malformed;
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
-                           "dropping malformed PointCloud2 on %s (%zu so far): %s",
-                           cfg_.sensors.lidar.topic.c_str(), lidar_malformed_, err.c_str());
-      return;
+                           "dropping malformed PointCloud2 on %s (%zu so far): %s", topic.c_str(),
+                           log.malformed, err.c_str());
+      return std::nullopt;
     }
     strataslam::LidarScan scan;
     scan.stamp = stamp_ns(m.header.stamp);
@@ -2046,34 +2090,156 @@ class StrataslamNode : public rclcpp::Node {
       // they count from the stamp (before it, for a sweep stamped at its end) or on a clock.
       auto st = strataslam::sweep_times(times, integer_times, scan.stamp);
       if (!st.problem.empty()) {
-        if (st.problem != lidar_times_problem_)
+        if (st.problem != log.times_problem)
           RCLCPP_WARN(get_logger(),
                       "%s: the per-point times (field '%s') are not used, the sweep is not "
                       "deskewed: %s",
-                      cfg_.sensors.lidar.topic.c_str(), ft->name.c_str(), st.problem.c_str());
-        lidar_times_problem_ = st.problem;
+                      topic.c_str(), ft->name.c_str(), st.problem.c_str());
+        log.times_problem = st.problem;
       } else {
-        if (!lidar_times_logged_ && !st.offsets_s.empty() && st.offsets_s.size() == times.size()) {
-          lidar_times_logged_ = true;
+        if (!log.times_logged && !st.offsets_s.empty() && st.offsets_s.size() == times.size()) {
+          log.times_logged = true;
           const double sweep_ms = 1e3 * *std::max_element(st.offsets_s.begin(), st.offsets_s.end());
           RCLCPP_INFO(get_logger(),
                       "%s: per-point times (field '%s') in %s %s, a sweep of %.1f ms starting "
                       "%.1f ms from the message's stamp",
-                      cfg_.sensors.lidar.topic.c_str(), ft->name.c_str(),
+                      topic.c_str(), ft->name.c_str(),
                       st.unit_s == 1.0    ? "s"
                       : st.unit_s == 1e-6 ? "us"
                                           : "ns",
                       st.absolute ? "on a clock" : "from the stamp", sweep_ms,
                       1e-6 * static_cast<double>(st.start - scan.stamp));
         }
-        lidar_times_problem_.clear();
+        log.times_problem.clear();
         scan.stamp = st.start;
         scan.time_offsets_s = std::move(st.offsets_s);
       }
     }
+    return scan;
+  }
+
+  void start_merger() {
+    merger_ = std::make_unique<strataslam::LidarMerger>(cfg_.sensors.lidar.extra_topics.size());
+    extra_logs_.assign(cfg_.sensors.lidar.extra_topics.size(), CloudLog{});
+  }
+  /// The sweeps the merger holds (the end of a bag).
+  void flush_merger() {
+    if (!merger_ || !slam_) return;
+    for (const auto& s : merger_->flush()) process_scan(s);
+  }
+
+  void process_scan(const strataslam::LidarScan& scan) {
     slam_->add_lidar(scan);
     publish_state(scan.stamp);
     publish_live(*scan_pub_, scan.points, ext_.T_base_lidar, scan.stamp, next_scan_pub_);
+  }
+
+  // More 3D LiDARs (`sensors.lidar.extra_topics`, ADR-0195): each sweep in the primary's frame, by
+  // TF, merged into the primary's sweeps; leading while the primary is silent.
+  std::unique_ptr<strataslam::LidarMerger> merger_;
+  std::vector<CloudLog> extra_logs_;
+  std::vector<rclcpp::Subscription<sm::PointCloud2>::SharedPtr> extra_subs_;
+  std::map<std::string, gtsam::Pose3> T_lidar_extra_;  ///< by frame
+  bool merger_silent_said_ = false;
+  size_t merger_late_said_ = 0;
+  size_t merger_overtaken_said_ = 0;
+
+  /// An extra LiDAR's message: in order with the primary's (after the scans the gyroscope holds,
+  /// with the frames that wait for the wheel odometry), so that the primary is not taken as silent
+  /// while its sweeps wait.
+  std::optional<size_t> extra_index(const std::string& topic) const {
+    if (!merger_) return std::nullopt;
+    const auto& x = cfg_.sensors.lidar.extra_topics;
+    const auto it = std::find(x.begin(), x.end(), topic);
+    if (it == x.end()) return std::nullopt;
+    return static_cast<size_t>(it - x.begin());
+  }
+
+  void dispatch_extra(size_t i, sm::PointCloud2::ConstSharedPtr m) {
+    auto go = [this, i, m] { guard("lidar", [&] { on_extra_lidar(i, *m); }); };
+    auto queued = [this, m, go] {
+      if (lidar_waits())
+        queue_frame(stamp_ns(m->header.stamp), go);
+      else
+        go();
+    };
+    if (strataslam::resolve_modes(cfg_).gyro_deskew)
+      sweep_hold_.later(queued);
+    else
+      queued();
+  }
+
+  void on_extra_lidar(size_t i, const sm::PointCloud2& m) {
+    // The primary starts the pipeline: its frame is where the others' points go.
+    if (!slam_ || !merger_ || i >= extra_logs_.size()) return;
+    const std::string& topic = cfg_.sensors.lidar.extra_topics[i];
+    auto scan = read_cloud(m, topic, extra_logs_[i]);
+    if (!scan) return;
+    const std::string& frame = m.header.frame_id;
+    auto it = T_lidar_extra_.find(frame);
+    if (it == T_lidar_extra_.end()) {
+      gtsam::Pose3 T_base_extra;
+      if (frame.empty()) {
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+                             "%s: its clouds carry no frame_id, they cannot be placed on the "
+                             "primary LiDAR's: dropped. Set the driver's frame_id and its TF",
+                             topic.c_str());
+        return;
+      }
+      if (!lookup(frame, &T_base_extra)) return;
+      it = T_lidar_extra_.emplace(frame, ext_.T_base_lidar.inverse() * T_base_extra).first;
+      RCLCPP_INFO(get_logger(), "%s (%s) joins the LiDAR %s, %.2f m from it", topic.c_str(),
+                  frame.c_str(), cfg_.sensors.lidar.topic.c_str(), it->second.translation().norm());
+    }
+    // Its own range first: the robot's body is near it, not near the primary.
+    const Eigen::Matrix3f R = it->second.rotation().matrix().cast<float>();
+    const Eigen::Vector3f t = it->second.translation().cast<float>();
+    const double lo = cfg_.sensors.lidar.min_range, hi = cfg_.sensors.lidar.max_range;
+    const bool timed = scan->time_offsets_s.size() == scan->points.size();
+    const bool lit = scan->intensities.size() == scan->points.size();
+    size_t kept = 0;
+    for (size_t k = 0; k < scan->points.size(); ++k) {
+      const double r = scan->points[k].norm();
+      if (r < lo || r > hi) continue;
+      scan->points[kept] = R * scan->points[k] + t;
+      if (timed) scan->time_offsets_s[kept] = scan->time_offsets_s[k];
+      if (lit) scan->intensities[kept] = scan->intensities[k];
+      ++kept;
+    }
+    scan->points.resize(kept);
+    if (timed) scan->time_offsets_s.resize(kept);
+    if (lit) scan->intensities.resize(kept);
+    for (const auto& s : merger_->extra(i, *scan)) process_scan(s);
+    say_merger();
+  }
+
+  /// The extras leading, the primary back, and what was dropped: said once each time.
+  void say_merger() {
+    if (merger_->primary_silent() != merger_silent_said_) {
+      merger_silent_said_ = merger_->primary_silent();
+      if (merger_silent_said_)
+        RCLCPP_WARN(get_logger(),
+                    "the LiDAR %s is silent: the scans go on with sensors.lidar.extra_topics alone",
+                    cfg_.sensors.lidar.topic.c_str());
+      else
+        RCLCPP_INFO(get_logger(), "the LiDAR %s is back: its sweeps lead again",
+                    cfg_.sensors.lidar.topic.c_str());
+    }
+    if (merger_->overtaken() > merger_overtaken_said_) {
+      merger_overtaken_said_ = merger_->overtaken();
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+                           "%s: %zu sweep(s) dropped, they came after the extra LiDARs had led "
+                           "past them",
+                           cfg_.sensors.lidar.topic.c_str(), merger_overtaken_said_);
+    }
+    // A few are a sweep that straddled a scan; said again every hundred thousand more.
+    if (merger_->late_points() > merger_late_said_ + 100000) {
+      merger_late_said_ = merger_->late_points();
+      RCLCPP_WARN(get_logger(),
+                  "sensors.lidar.extra_topics: %zu point(s) dropped so far, they came after the "
+                  "scan they belonged to (an extra LiDAR's clock or transport late by a sweep?)",
+                  merger_late_said_);
+    }
   }
 
   /// A planar scanner's sweep (`lidar.type: 2d`, ADR-0066): its rays as points in its own plane,
