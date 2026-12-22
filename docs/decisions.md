@@ -5333,3 +5333,61 @@ points wait two seconds at most. A 2D scanner has no extras. Several cameras are
 extras leading and the primary back, old and untimed sweeps, a primary sweep overtaken), `Rules.ExtraLidarsAreOtherThreeDTopics`,
 `test_extra_lidars.py` (a room split between two LiDARs, one turned and raised, and the primary stopping),
 `test_doctor.py::test_extra_lidars_are_listened_to_and_their_mountings_checked`.
+
+## ADR-0196 · A backup IMU stands in for the primary while it is silent, frozen or saturated
+
+A profile had one IMU. When it stopped, the run went on without gravity, without the gyroscope's deskew (ADR-0188)
+and without elevator rides: a ride with the IMU silent was seen by nothing on a robot whose odometry does not measure
+it. Many robots carry a second IMU, in the camera or the LiDAR, that nobody read.
+
+**Decision.** `sensors.imu.backup_topic`: another sensor_msgs/Imu, placed on the primary (`imu.topic`) by the TF of
+its messages' `frame_id`. `ImuFailover` (core), before the pipeline, which goes on seeing one IMU:
+- The backup leads while the primary is silent (no sample for five of its periods, at least 20 ms), frozen or
+  saturated (the same rules as the pipeline's), if the backup itself speaks. The primary leads again after a second
+  healthy. Without a backup speaking, the primary's samples go whatever they are, as before.
+- Its samples go as the primary would have read them: turned into its axes, with the centripetal acceleration of the
+  lever arm between them, less the offsets learned while both were healthy. The mounting, scale and biases the
+  pipeline learns of the primary therefore hold for them. The lever arm's tangential term (the angular acceleration's)
+  is left out: it averages out, and differentiating the rate adds its noise.
+- The offsets come from both streams' means over half-second windows, each window weighted by the inverse of its
+  variance, over the last five minutes. A robot standing says a hundred times more of them than one shaken by its
+  wheels; an average of the last ten seconds took in 0.14 m/s^2 of the wheels' noise, and a ride integrates it twice.
+- The rotation between them is the TF's unless their readings show another: the one that best takes the backup's
+  pushes and turns (biases apart) and its gravity to the primary's, used when it is over 10 deg from the TF's and the
+  TF's leaves 1.25 times more unexplained. The pipeline learns the primary's mounting when its TF is wrong; turned by
+  that wrong TF, the backup's samples would not be in the axes it learned.
+- A primary not heard yet is not silent: the pipeline starts from it, and the failover starts from its last two
+  samples. The first runs on the Summit had the backup, heard first, lead for the first second.
+- The node says who leads, why and with which offsets; `strataslam doctor` listens to the backup and checks its
+  mounting; `/diagnostics` counts it as `imu backup`.
+
+- A backup under 50 Hz aliases the wheels' shaking: the node warns that a ride it measures alone may be missed or
+  mismeasured. The odometry restarted out of a ride is levelled by the IMU at rest from 8 samples in the last second (20
+  before, which an IMU at 9 Hz never gave).
+
+NUFR-M3F's ISEC (1540 s, six elevator rides over five floors, one ring in four of the Ouster's 128), the VN-100 (200 Hz)
+silent for 38-55 s over each ride, the Ouster's own IMU (100 Hz) as the backup; no reference, scored by the route:
+
+| run | rides measured | false floor changes | floors (5) | rides' sum (0) |
+|---|---|---|---|---|
+| the VN-100 whole | 6 of 6 | 0 | 5, each its own | +0.00 m |
+| silent over the rides, no backup | 0 of 6 | 2 | 4 | - |
+| silent over the rides, the backup | 6 of 6 | 0 | 5, each its own | -0.18 m |
+
+The backup's rides differ from the VN-100's by 0.01-0.57 m (the largest, 13.66 m against 13.09).
+
+A Summit XL's E4 (2026-12-01), its IMU silent over the three rides, its camera's IMU recorded at 8.7 Hz as the backup,
+is the case under 50 Hz: the first two rides 3.42 and 3.47 m (3.53 and 3.58 by the primary), the third -25.6 m (-7.3), a
+bump 18 s before it taken for its push, and two false ramps. Without the backup, no ride is seen. The primary's TF is
+168-172 deg off the camera's IMU by their readings at the three takeovers. With the primary whole, the backup changes
+nothing (the same map).
+
+**Consequences.** The backup shares the primary's `time_offset` and `noise`: while it leads the run is as good as the
+backup is. Two IMUs are not fused: with both healthy the backup only has its offsets learned. The primary must speak
+once.
+
+**Tests.** `ImuFailover.*` (the offsets learned, a silent primary replaced as it would have read, frozen and saturated,
+no backup speaking, the backup heard first, a TF half a turn off, a right TF kept, the offsets of a shaken robot),
+`Rules.ABackupImuIsAnotherTopic`, `test_imu_backup.py` (the primary silent for two seconds: one takeover, one return,
+tracking throughout), `Gravity.ASlowImuAtRestGivesTheUpDirectionToo`,
+`test_doctor.py::test_a_backup_imu_is_listened_to_and_its_mounting_checked`.

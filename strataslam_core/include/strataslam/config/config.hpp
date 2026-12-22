@@ -75,6 +75,10 @@ struct ImuConfig {
   /// out that a tracking loss hid one. Off: the IMU only gives gravity (the attitude), which is
   /// what a ground robot's vibrating base allows (ADR-0032).
   bool floor_changes = true;
+  /// A second IMU (sensor_msgs/Imu), placed by its TF: its samples go in the primary's place,
+  /// as the primary would have read them, while the primary is silent, frozen or at its
+  /// accelerometer's full scale (ADR-0196). Empty: none.
+  std::string backup_topic;
   /// m/s^2, in the IMU's own frame (that of its messages): subtracted from every accelerometer
   /// sample. An uncalibrated accelerometer's offset tilts the gravity it gives, and the LiDAR's
   /// attitude, bounded by it (ADR-0058), turns every metre walked into a climb: 0.3 m/s^2 is

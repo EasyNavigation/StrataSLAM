@@ -163,6 +163,7 @@ std::string profile_to_yaml(const Config& c) {
     << "    time_offset: " << num(s.imu.time_offset) << "\n"
     << "    topic: " << str(s.imu.topic) << "\n"
     << "    floor_changes: " << boolean(s.imu.floor_changes) << "\n"
+    << "    backup_topic: " << str(s.imu.backup_topic) << "\n"
     << "    accel_bias: ";
   if (s.imu.accel_bias) {
     const auto& b = *s.imu.accel_bias;

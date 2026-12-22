@@ -326,6 +326,19 @@ def test_extra_lidars_are_listened_to_and_their_mountings_checked() -> None:
     assert "/points_b" not in doctor.topics_for_profile(prof)
 
 
+def test_a_backup_imu_is_listened_to_and_its_mounting_checked(prof) -> None:  # type: ignore[no-untyped-def]
+    # ADR-0196: sensors.imu.backup_topic is an Imu the node reads, placed by its TF.
+    prof["sensors"]["imu"]["backup_topic"] = "/imu_b"
+    assert doctor.topics_for_profile(prof)["/imu_b"] == "sensor_msgs/msg/Imu"
+    data = good_data(prof)
+    assert status(doctor.run_checks(prof, data), "topics") == doctor.FAIL
+    data.topics["/imu_b"] = topic([1000.0], [ns(header=hdr("imu_b", 1000.0))])
+    c = next(c for c in doctor.run_checks(prof, data) if c.name == "tf_chain")
+    assert c.status == doctor.FAIL and "imu_b (imu backup) is missing" in c.detail
+    data.tf_static.append(tf("base_link", "imu_b"))
+    assert status(doctor.run_checks(prof, data), "tf_chain") == doctor.OK
+
+
 def test_external_odometry_topic_is_listened_to_and_its_tf_frame_checked(prof, tmp_path) -> None:  # type: ignore[no-untyped-def]
     prof = dict(prof)
     prof["sensors"] = dict(prof["sensors"], external_odometry={"topic": "/wheel_odom"})

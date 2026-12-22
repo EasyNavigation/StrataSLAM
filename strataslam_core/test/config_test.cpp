@@ -1047,6 +1047,26 @@ TEST(ProfileWriter, WritesEveryChoiceAsTheLoaderSpellsIt) {
   EXPECT_EQ(reads_back(c).sensors.lidar.extra_topics, c.sensors.lidar.extra_topics);
   c.sensors.lidar.extra_topics.clear();
   EXPECT_TRUE(reads_back(c).sensors.lidar.extra_topics.empty());
+  c.sensors.imu.backup_topic = "/zed/imu";
+  EXPECT_EQ(reads_back(c).sensors.imu.backup_topic, "/zed/imu");
+}
+
+// A backup IMU is another topic (ADR-0196).
+TEST(Rules, ABackupImuIsAnotherTopic) {
+  const auto load = [](const std::string& imu) {
+    return load_profile_string(
+        "strataslam: {version: 1}\nrobot: {platform: ground}\nsensors: {lidar: {enabled: true, "
+        "topic: /points}, imu: {enabled: true, topic: /imu" +
+        imu + "}}\n");
+  };
+  auto r = load(", backup_topic: /imu2");
+  ASSERT_TRUE(r.ok()) << errors_of(r).front();
+  EXPECT_EQ(r.config->sensors.imu.backup_topic, "/imu2");
+  r = load("");
+  ASSERT_TRUE(r.ok());
+  EXPECT_TRUE(r.config->sensors.imu.backup_topic.empty());
+  EXPECT_TRUE(has_error(load(", backup_topic: /imu"),
+                        "config error: sensors.imu.backup_topic: is the primary's topic"));
 }
 
 // More LiDARs join the primary (ADR-0195): 3D ones, each topic once and none the primary's.

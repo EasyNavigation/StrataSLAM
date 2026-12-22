@@ -23,7 +23,7 @@ sensors:
            info_topic: /camera/color/camera_info, depth_min: 0.3, depth_max: 6.0, features: orb, max_features: 1000}
   lidar:  {enabled: false, time_offset: 0.0, topic: /points, type: 3d, min_range: 0.5, max_range: 50.0, deskew: auto, max_tilt_deg: auto,
            extra_topics: []}
-  imu:    {enabled: true, time_offset: 0.0, topic: /camera/imu, floor_changes: true, gravity_priors: auto, gyro_deskew: auto,
+  imu:    {enabled: true, time_offset: 0.0, topic: /camera/imu, backup_topic: "", floor_changes: true, gravity_priors: auto, gyro_deskew: auto,
            noise: {accel_noise_density: 2.0e-3, gyro_noise_density: 1.7e-4, accel_random_walk: 3.0e-3, gyro_random_walk: 2.0e-5}}
   barometer: {enabled: false, time_offset: 0.0, topic: /pressure, reference_topic: "", temperature_k: 288.15, settle_time_s: 2.0, max_vertical_speed: 5.0, jump_margin_m: 0.6, step_confirm_s: 0.5}
   external_odometry: {enabled: false, time_offset: 0.0, topic: /odom}   # or frame: odom (TF odom -> base_frame)
@@ -67,6 +67,17 @@ Rules (validated before anything starts, all errors reported at once as `config 
   periods, at least 0.3 s), the extras lead: each sweep of the first one speaking is a scan, until the primary is back;
   the node says both in the log. The primary must speak once for the pipeline to start, since the others are placed on
   its frame. 3D LiDARs only (ADR-0195).
+- `imu.backup_topic` (empty by default): another IMU (sensor_msgs/Imu), placed by the TF of its messages' `frame_id`
+  on the primary's (`imu.topic`). While the primary is silent (five of its periods, at least 20 ms), frozen (the
+  same sample again and again) or at its accelerometer's full scale, the backup's samples stand in for its own, as
+  the primary would have read them: turned into its axes (the TF's, or those their readings show when the TF is
+  over 10 deg off them), with the centripetal acceleration of the lever arm between the two, and less the gyroscope
+  and accelerometer offsets learned while both were healthy, best from the moments the robot stands (half-second
+  windows). The primary leads again after a second healthy; the node says both in the log. The primary must speak
+  once for the pipeline to start, since the backup is placed on its frame. The backup shares the
+  primary's `time_offset` and `noise`, and the run is as good as the backup while it leads: under 50 Hz it aliases
+  the wheels' shaking, and an elevator ride it measures alone may be missed or mismeasured (the node warns; a
+  barometer measures it) (ADR-0196).
 - `external_odometry` needs a `topic` (nav_msgs/Odometry) or a `frame` (the TF `frame -> base_frame`, what the
   wheel odometry of most ROS robots publishes), not both; `odometry_from: camera|lidar` needs that sensor. The TF may
   move a frame above the base (`odom -> base_footprint`, with `base_footprint -> base_link` fixed in the URDF and

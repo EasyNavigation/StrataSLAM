@@ -73,6 +73,7 @@
 #include "strataslam/pipeline/live_output.hpp"
 #include "strataslam/pipeline/slam_system.hpp"
 #include "strataslam/sensors/barometer.hpp"
+#include "strataslam/sensors/imu_failover.hpp"
 #include "strataslam/sensors/input_checks.hpp"
 #include "strataslam/sensors/lidar_merger.hpp"
 #include "strataslam_msgs/msg/camera_view.hpp"
@@ -776,6 +777,7 @@ class StrataslamNode : public rclcpp::Node {
     LidarExtra,
     Camera,
     Imu,
+    ImuBackup,
     Barometer,
     BarometerReference,
     ExternalOdometry,
@@ -789,6 +791,7 @@ class StrataslamNode : public rclcpp::Node {
                                                "extra lidars",
                                                "camera",
                                                "imu",
+                                               "imu backup",
                                                "barometer",
                                                "barometer reference",
                                                "external odometry",
@@ -1067,7 +1070,19 @@ class StrataslamNode : public rclcpp::Node {
             },
             small);
       });
-    else if (!s.imu.topic.empty())
+    if (s.imu.enabled && !s.imu.backup_topic.empty())
+      add(s.imu.backup_topic, imu_qos, [this, small, t = s.imu.backup_topic](const rclcpp::QoS& q) {
+        imu_backup_sub_ = create_subscription<sm::Imu>(
+            t, q,
+            [this](sm::Imu::ConstSharedPtr m) {
+              ingest(Input::ImuBackup, stamp_ns(m->header.stamp), [this, m] {
+                check_sim_clock();
+                guard("imu", [&] { on_imu_backup(*m); });
+              });
+            },
+            small);
+      });
+    else if (!s.imu.enabled && !s.imu.topic.empty())
       // Read only to check the TF's up against its gravity (check_tf_up).
       imu_sub_ = create_subscription<sm::Imu>(
           s.imu.topic, imu_qos, [this](sm::Imu::ConstSharedPtr m) { check_tf_up(*m); }, small);
@@ -1383,6 +1398,8 @@ class StrataslamNode : public rclcpp::Node {
       for (const auto& t : s.lidar.extra_topics)
         wanted.push_back({t, "sensor_msgs/msg/PointCloud2"});
     if (s.imu.enabled) wanted.push_back({s.imu.topic, "sensor_msgs/msg/Imu"});
+    if (s.imu.enabled && !s.imu.backup_topic.empty())
+      wanted.push_back({s.imu.backup_topic, "sensor_msgs/msg/Imu"});
     if (s.barometer.enabled) wanted.push_back({s.barometer.topic, "sensor_msgs/msg/FluidPressure"});
     if (s.gnss.enabled) wanted.push_back({s.gnss.topic, "sensor_msgs/msg/NavSatFix"});
     if (s.external_odometry.enabled && !s.external_odometry.topic.empty())
@@ -1534,6 +1551,10 @@ class StrataslamNode : public rclcpp::Node {
           sm::Imu m;
           ser_imu.deserialize_message(&raw, &m);
           on_imu(m);
+        } else if (s.imu.enabled && !s.imu.backup_topic.empty() && topic == s.imu.backup_topic) {
+          sm::Imu m;
+          ser_imu.deserialize_message(&raw, &m);
+          on_imu_backup(m);
         } else if (!s.imu.enabled && !s.imu.topic.empty() && topic == s.imu.topic) {
           if (!tf_up_checked_) {
             sm::Imu m;
@@ -1646,6 +1667,16 @@ class StrataslamNode : public rclcpp::Node {
     s.accel =
         Eigen::Vector3d(m.linear_acceleration.x, m.linear_acceleration.y, m.linear_acceleration.z);
     s.gyro = Eigen::Vector3d(m.angular_velocity.x, m.angular_velocity.y, m.angular_velocity.z);
+    if (!imu_failover_) {
+      imu_before_failover_[0] = imu_before_failover_[1];
+      imu_before_failover_[1] = s;
+      return deliver_imu(s);
+    }
+    for (const auto& o : imu_failover_->primary(s)) deliver_imu(o);
+    say_imu_failover();
+  }
+
+  void deliver_imu(const strataslam::ImuSample& s) {
     // Its gyroscope now, for the sweep of a scan held before it; the sample itself after that scan,
     // as it came (ADR-0188).
     if (slam_) slam_->preview_imu(s);
@@ -1658,6 +1689,71 @@ class StrataslamNode : public rclcpp::Node {
       }
     });
     sweep_hold_.imu(s.stamp);  // the scans whose sweep it covers
+  }
+
+  // The backup IMU (`sensors.imu.backup_topic`, ADR-0196): placed by its TF on the primary once
+  // the pipeline has started (the primary's mounting is then known).
+  std::unique_ptr<strataslam::ImuFailover> imu_failover_;
+  // The primary's last two samples before the failover: it starts knowing the primary's rate.
+  std::array<std::optional<strataslam::ImuSample>, 2> imu_before_failover_;
+  bool imu_failover_said_ = false;
+  void on_imu_backup(const sm::Imu& m) {
+    if (!slam_) return;
+    strataslam::ImuSample s;
+    s.stamp = stamp_ns(m.header.stamp);
+    s.accel =
+        Eigen::Vector3d(m.linear_acceleration.x, m.linear_acceleration.y, m.linear_acceleration.z);
+    s.gyro = Eigen::Vector3d(m.angular_velocity.x, m.angular_velocity.y, m.angular_velocity.z);
+    if (!imu_failover_) {
+      gtsam::Pose3 T_base_backup;
+      if (!lookup(m.header.frame_id, &T_base_backup)) return;
+      const Eigen::Matrix3d R_bi = ext_.T_base_imu.rotation().matrix();
+      const Eigen::Matrix3d R_pb = R_bi.transpose() * T_base_backup.rotation().matrix();
+      const Eigen::Vector3d lever =
+          R_bi.transpose() * (ext_.T_base_imu.translation() - T_base_backup.translation());
+      imu_failover_ = std::make_unique<strataslam::ImuFailover>(R_pb, lever);
+      for (const auto& p : imu_before_failover_)
+        if (p) imu_failover_->primary(*p);  // delivered already: what it returns is not sent again
+      RCLCPP_INFO(
+          get_logger(),
+          "%s (%s) is the backup of the IMU %s, %.2f m from it: it takes over while the "
+          "IMU is silent, frozen or saturated",
+          cfg_.sensors.imu.backup_topic.c_str(),
+          m.header.frame_id.empty() ? cfg_.robot.base_frame.c_str() : m.header.frame_id.c_str(),
+          cfg_.sensors.imu.topic.c_str(), lever.norm());
+    }
+    for (const auto& o : imu_failover_->backup(s)) deliver_imu(o);
+    say_imu_failover();
+  }
+  void say_imu_failover() {
+    if (imu_failover_->on_backup() == imu_failover_said_) return;
+    imu_failover_said_ = imu_failover_->on_backup();
+    const auto& g = imu_failover_->gyro_offset();
+    const auto& a = imu_failover_->accel_offset();
+    const double turned = imu_failover_->turned_from_tf_deg();
+    if (imu_failover_said_) {
+      RCLCPP_WARN(get_logger(),
+                  "the IMU %s is %s: its samples come from %s as it would have read them "
+                  "(offsets %s: gyroscope %.4f rad/s, accelerometer %.3f m/s^2%s)",
+                  cfg_.sensors.imu.topic.c_str(), imu_failover_->reason().c_str(),
+                  cfg_.sensors.imu.backup_topic.c_str(),
+                  imu_failover_->offsets_learned() ? "learned" : "not learned yet", g.norm(),
+                  a.norm(),
+                  turned > 0.0 ? strataslam::strprintf("; its axes against the IMU's as their "
+                                                       "readings show them, %.0f deg from the TF",
+                                                       turned)
+                                     .c_str()
+                               : "");
+      if (imu_failover_->backup_slow() && cfg_.sensors.imu.floor_changes)
+        RCLCPP_WARN(get_logger(),
+                    "%s comes at %.0f Hz: an elevator ride it measures alone may be missed or "
+                    "mismeasured (%.0f Hz or more for it, or a barometer)",
+                    cfg_.sensors.imu.backup_topic.c_str(), imu_failover_->backup_rate(),
+                    strataslam::ImuFailover::kRideRate);
+    } else {
+      RCLCPP_INFO(get_logger(), "the IMU %s is back: its samples lead again",
+                  cfg_.sensors.imu.topic.c_str());
+    }
   }
 
   /// A disabled IMU's messages, read to say once whether the TF's base points its z where the IMU's
@@ -3249,6 +3345,7 @@ class StrataslamNode : public rclcpp::Node {
   rclcpp::Subscription<sm::PointCloud2>::SharedPtr lidar_sub_;
   rclcpp::Subscription<sm::LaserScan>::SharedPtr scan_sub_;
   rclcpp::Subscription<sm::Imu>::SharedPtr imu_sub_;
+  rclcpp::Subscription<sm::Imu>::SharedPtr imu_backup_sub_;
   rclcpp::Subscription<sm::FluidPressure>::SharedPtr baro_sub_;
   rclcpp::Subscription<sm::FluidPressure>::SharedPtr baro_ref_sub_;
   rclcpp::Subscription<sm::NavSatFix>::SharedPtr gnss_sub_;
