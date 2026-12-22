@@ -10,7 +10,7 @@ namespace strataslam {
 
 std::optional<GravityFromImu> estimate_gravity_from_imu(const std::vector<ImuSample>& s,
                                                         double max_gyro, double accel_tol) {
-  if (s.size() < 20) return std::nullopt;
+  if (s.size() < kMinRestSamples) return std::nullopt;
   Eigen::Vector3d a = Eigen::Vector3d::Zero(), w = Eigen::Vector3d::Zero();
   for (const auto& m : s) {
     a += m.accel;

@@ -43,6 +43,7 @@ sensors:
     enabled: true
     # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     topic: /imu  # sensor_msgs/Imu, the robot's; its mounting comes from the TF or is learned from the motion
+    # backup_topic: ""  # another IMU (sensor_msgs/Imu), placed by its TF: it stands in, as this one would have read it, while this one is silent, frozen or saturated (ADR-0196)
     floor_changes: true  # elevator rides: a cabin carries the robot standing still, so the IMU measures a ride only
     #   while the base does not travel, and its vibration while driving is ignored (ADR-0070); with the barometer
     #   below, the two measure each ride together

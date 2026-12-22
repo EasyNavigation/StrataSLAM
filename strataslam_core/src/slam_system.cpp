@@ -3144,7 +3144,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       for (auto it = imu_buf.rbegin();
            it != imu_buf.rend() && (imu_buf.back().stamp - it->stamp) * 1e-9 <= 1.0; ++it)
         w.push_back(*it);
-      if (w.size() >= 20 && (imu_buf.back().stamp - w.back().stamp) * 1e-9 >= 0.9)
+      if (w.size() >= kMinRestSamples && (imu_buf.back().stamp - w.back().stamp) * 1e-9 >= 0.8)
         if (const auto g = estimate_gravity_from_imu(w, 0.02, 0.15)) {
           up_base = ext.T_base_imu.rotation().matrix() * g->up_body;
           up_from_imu = true;

@@ -368,6 +368,9 @@ void parse_imu(Section s, ImuConfig& i, Diagnostics* d) {
   if (i.enabled && i.topic.empty()) d->error(s.child_path("topic"), "required");
   s.get("time_offset", i.time_offset);
   check_time_offset(d, s.child_path("time_offset"), i.time_offset);
+  s.get("backup_topic", i.backup_topic);
+  if (i.enabled && !i.backup_topic.empty() && i.backup_topic == i.topic)
+    d->error(s.child_path("backup_topic"), "is the primary's topic");
   s.finish();
 }
 

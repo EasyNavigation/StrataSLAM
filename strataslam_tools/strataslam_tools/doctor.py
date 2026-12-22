@@ -170,6 +170,7 @@ def check_topics(prof: dict[str, Any], data: DoctorData) -> Check:
         wanted += extra_lidars(prof)
     if enabled(prof, "imu"):
         wanted.append(s["imu"].get("topic", "/imu"))
+        wanted.append(str(s["imu"].get("backup_topic") or ""))  # ADR-0196
     if enabled(prof, "barometer"):
         wanted.append(s["barometer"].get("topic", "/pressure"))
         wanted.append(s["barometer"].get("reference_topic", ""))
@@ -296,6 +297,7 @@ def frames_of(prof: dict[str, Any], data: DoctorData) -> dict[str, str]:
         ("camera", prof["sensors"].get("camera", {}).get("depth_topic", "")),
         ("lidar", prof["sensors"].get("lidar", {}).get("topic", "")),
         ("imu", prof["sensors"].get("imu", {}).get("topic", "")),
+        ("imu backup", (prof["sensors"].get("imu") or {}).get("backup_topic", "") if enabled(prof, "imu") else ""),
         *((f"lidar {t}", t) for t in extra_lidars(prof)),
     ):
         t = data.topic(topic) if topic else None
@@ -585,6 +587,8 @@ def topics_for_profile(prof: dict[str, Any]) -> dict[str, str]:
             out[t] = "sensor_msgs/msg/PointCloud2"
     if enabled(prof, "imu"):
         out[s["imu"].get("topic", "/imu")] = "sensor_msgs/msg/Imu"
+        if s["imu"].get("backup_topic"):
+            out[s["imu"]["backup_topic"]] = "sensor_msgs/msg/Imu"
     if enabled(prof, "barometer"):
         out[s["barometer"].get("topic", "/pressure")] = "sensor_msgs/msg/FluidPressure"
         if s["barometer"].get("reference_topic"):

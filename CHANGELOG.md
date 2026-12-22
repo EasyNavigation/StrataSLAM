@@ -4,6 +4,10 @@
 
 ### Added
 
+- `sensors.imu.backup_topic`: a second IMU, placed by its TF on the primary's. While the primary is silent, frozen or
+  saturated, the backup's samples stand in for its own as it would have read them: turned (by the TF, or as their
+  readings show when the TF is wrong), with the lever arm's centripetal term, less the offsets learned while both were
+  healthy. The node says when it takes over and when the primary is back (ADR-0196).
 - `sensors.lidar.extra_topics`: more 3D LiDARs, each placed by its TF on the primary's. Their sweeps are merged into
   the primary's, each point at its own time, and while the primary is silent they lead, so the scans go on; the node
   says when it stops and when it is back (ADR-0195).

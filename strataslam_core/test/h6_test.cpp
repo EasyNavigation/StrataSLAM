@@ -157,6 +157,18 @@ TEST(Gravity, ImuAtRestGivesTheUpDirection) {
   EXPECT_LT((rotation_from_up(g->up_body).matrix() * g->up_body - Vector3d::UnitZ()).norm(), 1e-9);
 }
 
+// An IMU recorded nine times a second still levels a second at rest; three samples do not.
+TEST(Gravity, ASlowImuAtRestGivesTheUpDirectionToo) {
+  std::vector<ImuSample> s(9);
+  const gtsam::Rot3 R_wb = gtsam::Rot3::RzRyRx(0.02, 0.0, 0.0);
+  for (auto& m : s) m.accel = R_wb.unrotate(Vector3d(0, 0, kStandardGravity));
+  const auto g = estimate_gravity_from_imu(s);
+  ASSERT_TRUE(g.has_value());
+  EXPECT_LT((g->up_body - R_wb.unrotate(Vector3d(0, 0, 1))).norm(), 1e-9);
+  s.resize(3);
+  EXPECT_FALSE(estimate_gravity_from_imu(s).has_value());
+}
+
 TEST(Gravity, MovingOrWrongUnitsAreRejected) {
   std::vector<ImuSample> moving;
   for (int i = 0; i < 100; ++i) {

@@ -15,6 +15,11 @@ struct GravityFromImu {
   double accel_norm = 0;    ///< m/s^2, mean specific force magnitude
 };
 
+/// The fewest samples a window at rest gives the gravity from: a second of a camera's IMU recorded
+/// at its frame rate. At 20, a 9 Hz one never levelled the odometry out of an elevator (a Summit
+/// XL's backup IMU, ADR-0196: 1.15 deg left, a false ramp on each floor reached).
+inline constexpr size_t kMinRestSamples = 8;
+
 /// Gravity direction from a static window of IMU samples (specific force points up at rest).
 /// Returns nullopt unless the window is static: gyro below `max_gyro` and |a| within `accel_tol` of
 /// g.

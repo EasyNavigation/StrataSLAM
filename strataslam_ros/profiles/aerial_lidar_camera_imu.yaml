@@ -39,6 +39,7 @@ sensors:
     enabled: true
     # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     topic: /camera/imu  # the D435i's BMI055 (unite_imu_method:=2 above)
+    # backup_topic: ""  # another IMU (sensor_msgs/Imu), placed by its TF: it stands in, as this one would have read it, while this one is silent, frozen or saturated (ADR-0196)
     # floor_changes: true  # false: the IMU gives gravity only, not elevators (a vibrating robot base)
     # accel_bias: auto  # the accelerometer's offset: auto (measured against the floors a LiDAR sees and applied, ADR-0074) | false | [x, y, z] m/s^2 in the IMU frame (ADR-0072)
     # gravity_priors: auto  # auto | true | false: the IMU's gravity holds the keyframes' roll and pitch (auto: not on an aerial platform, whose accelerometer offset is seldom measured against the floors; ADR-0189)
