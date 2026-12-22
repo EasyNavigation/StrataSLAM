@@ -812,7 +812,14 @@ class StrataslamNode : public rclcpp::Node {
     Timestamp last_stamp = 0;
     double period_s = 0.0;  ///< the sensor's period, followed from its stamps
     uint64_t reported_dropped = 0, reported_missed = 0, received_at_report = 0;
+    size_t reported_refused = 0;  ///< by the core
+    std::string topic;            ///< empty: not an input of this profile
+    std::chrono::steady_clock::time_point last_arrival = std::chrono::steady_clock::now();
+    double arrival_period_s = 0.0;  ///< between arrivals, by the wall clock (a bag may play slower)
+    bool silent = false;            ///< it stopped, and it was said
   };
+  /// An input is silent after this long without a message, or five of its periods if longer.
+  static constexpr double kSilentAfterS = 2.0;
 
   void start_ingest() {
     ingest_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive,
@@ -858,6 +865,13 @@ class StrataslamNode : public rclcpp::Node {
   void ingest(Input k, Timestamp stamp, std::function<void()> process) {
     std::lock_guard<std::mutex> lock(ingest_mutex_);
     InputStats& s = ingest_stats_[static_cast<size_t>(k)];
+    const auto arrival = std::chrono::steady_clock::now();
+    if (s.received > 0 && !s.silent) {
+      const double gap = std::chrono::duration<double>(arrival - s.last_arrival).count();
+      s.arrival_period_s =
+          s.arrival_period_s > 0.0 ? s.arrival_period_s + 0.05 * (gap - s.arrival_period_s) : gap;
+    }
+    s.last_arrival = arrival;
     ++s.received;
     if (stamp > 0 && s.last_stamp > 0 && stamp > s.last_stamp) {
       const double dt = 1e-9 * static_cast<double>(stamp - s.last_stamp);
@@ -900,56 +914,225 @@ class StrataslamNode : public rclcpp::Node {
     }
   }
 
-  /// /diagnostics, once a second: every input's counts; a warning in the log when some were lost
-  /// since the last one.
+  /// What the core refused of an input so far (InputRejections). Points that were not finite, taken
+  /// out of their scans, are not refusals: many drivers send them in every scan.
+  static size_t refused_by_core(Input k, const strataslam::InputRejections& r) {
+    switch (k) {
+      case Input::Lidar:
+        return r.lidar_stamp;
+      case Input::Camera:
+        return r.rgbd_invalid + r.rgbd_stamp;
+      case Input::Imu:
+        return r.imu_invalid + r.imu_stamp + r.imu_frozen + r.imu_saturated;
+      case Input::Barometer:
+        return r.baro_invalid + r.baro_stamp + r.baro_jump;
+      case Input::ExternalOdometry:
+      case Input::ExternalOdometryTf:
+        return r.odom_invalid + r.odom_stamp + r.odom_jump;
+      case Input::Gnss:
+        return r.gnss_invalid;
+      default:
+        return 0;
+    }
+  }
+
+  /// The reasons of those refusals, as key and count (those that happened).
+  static std::vector<std::pair<const char*, size_t>> refusal_reasons(
+      Input k, const strataslam::InputRejections& r) {
+    std::vector<std::pair<const char*, size_t>> all;
+    switch (k) {
+      case Input::Lidar:
+        all = {{"refused: stamp not after the last", r.lidar_stamp},
+               {"points not finite, left out", r.lidar_points}};
+        break;
+      case Input::Camera:
+        all = {{"refused: invalid", r.rgbd_invalid},
+               {"refused: stamp not after the last", r.rgbd_stamp}};
+        break;
+      case Input::Imu:
+        all = {{"refused: invalid", r.imu_invalid},
+               {"refused: stamp not after the last", r.imu_stamp},
+               {"refused: frozen", r.imu_frozen},
+               {"refused: saturated", r.imu_saturated}};
+        break;
+      case Input::Barometer:
+        all = {{"refused: invalid", r.baro_invalid},
+               {"refused: stamp not after the last", r.baro_stamp},
+               {"refused: jump", r.baro_jump}};
+        break;
+      case Input::ExternalOdometry:
+      case Input::ExternalOdometryTf:
+        all = {{"refused: invalid", r.odom_invalid},
+               {"refused: stamp not after the last", r.odom_stamp},
+               {"refused: jump", r.odom_jump}};
+        break;
+      case Input::Gnss:
+        all = {{"refused: invalid", r.gnss_invalid}};
+        break;
+      default:
+        break;
+    }
+    all.erase(std::remove_if(all.begin(), all.end(), [](const auto& e) { return e.second == 0; }),
+              all.end());
+    return all;
+  }
+
+  static void add_value(diagnostic_msgs::msg::DiagnosticStatus& st, const std::string& key,
+                        const std::string& value) {
+    diagnostic_msgs::msg::KeyValue v;
+    v.key = key;
+    v.value = value;
+    st.values.push_back(v);
+  }
+
+  /// /diagnostics, once a second: every input's state and counts, and the SLAM's own (ADR-0197); a
+  /// warning in the log when messages were lost since the last one, or an input stopped.
   void publish_diagnostics() {
     diagnostic_msgs::msg::DiagnosticArray a;
     a.header.stamp = now();
+    a.status.push_back(slam_status());
+    const strataslam::InputRejections refusals =
+        slam_ ? slam_->input_rejections() : strataslam::InputRejections();
     std::lock_guard<std::mutex> lock(ingest_mutex_);
-    for (size_t i = 0; i < kInputs; ++i) {
-      InputStats& s = ingest_stats_[i];
-      if (s.received == 0) continue;
-      const char* name = input_name(static_cast<Input>(i));
-      const uint64_t dropped = s.dropped - s.reported_dropped,
-                     missed = s.missed - s.reported_missed;
-      const uint64_t received = s.received - s.received_at_report;
-      diagnostic_msgs::msg::DiagnosticStatus st;
-      st.name = std::string(get_name()) + ": " + name;
-      st.hardware_id = get_fully_qualified_name();
-      st.level = dropped + missed > 0 ? diagnostic_msgs::msg::DiagnosticStatus::WARN
-                                      : diagnostic_msgs::msg::DiagnosticStatus::OK;
-      st.message = dropped + missed > 0 ? "messages lost in the last second" : "OK";
-      const auto kv = [&](const char* key, const std::string& value) {
-        diagnostic_msgs::msg::KeyValue v;
-        v.key = key;
-        v.value = value;
-        st.values.push_back(v);
-      };
-      kv("received", std::to_string(s.received));
-      kv("dropped by the node (processing behind)", std::to_string(s.dropped));
-      kv("missed before the node (gaps in the stamps)", std::to_string(s.missed));
-      kv("waiting to be processed", std::to_string(s.queued));
-      kv("rate (Hz)", strataslam::strprintf("%.1f", static_cast<double>(received)));
-      a.status.push_back(st);
-      if (dropped > 0)
-        RCLCPP_WARN(get_logger(),
-                    "%s: %lu message(s) dropped by the node in the last second, the processing was "
-                    "%zu behind (%lu since the start)",
-                    name, static_cast<unsigned long>(dropped), s.queued,
-                    static_cast<unsigned long>(s.dropped));
-      if (missed > 0)
-        RCLCPP_WARN(get_logger(),
-                    "%s: %lu message(s) never reached the node in the last second (gaps in the "
-                    "stamps; %lu since the start): the driver or the transport lost them, or this "
-                    "process was too short of CPU to read them in time (its own share of a core: "
-                    "see the node's CPU use); with a best-effort subscription, large messages can "
-                    "be lost on the way",
-                    name, static_cast<unsigned long>(missed), static_cast<unsigned long>(s.missed));
-      s.reported_dropped = s.dropped;
-      s.reported_missed = s.missed;
-      s.received_at_report = s.received;
+    for (size_t i = 0; i < kInputs; ++i)
+      if (ingest_stats_[i].received > 0 || !ingest_stats_[i].topic.empty())
+        a.status.push_back(input_status(static_cast<Input>(i), refusals));
+    diagnostics_pub_->publish(a);
+  }
+
+  /// One input's status, and what changed said in the log. Under ingest_mutex_.
+  diagnostic_msgs::msg::DiagnosticStatus input_status(Input k,
+                                                      const strataslam::InputRejections& r) {
+    using Status = diagnostic_msgs::msg::DiagnosticStatus;
+    InputStats& s = ingest_stats_[static_cast<size_t>(k)];
+    const char* name = input_name(k);
+    const uint64_t dropped = s.dropped - s.reported_dropped, missed = s.missed - s.reported_missed;
+    const uint64_t received = s.received - s.received_at_report;
+    const size_t refused_total = refused_by_core(k, r);
+    // Fewer than before: the pipeline started again.
+    const size_t refused =
+        refused_total - (refused_total >= s.reported_refused ? s.reported_refused : 0);
+    const double quiet_s =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - s.last_arrival).count();
+    const bool silent = quiet_s > std::max(kSilentAfterS, 5.0 * s.arrival_period_s);
+    Status st;
+    st.name = std::string(get_name()) + ": " + name;
+    st.hardware_id = get_fully_qualified_name();
+    st.level = Status::OK;
+    st.message = "OK";
+    if (silent) {
+      st.level = Status::ERROR;
+      st.message = s.received == 0 ? "nothing received on " + s.topic
+                                   : strataslam::strprintf("silent for %.1f s", quiet_s);
+    } else if (refused > 0) {
+      st.level = Status::WARN;
+      st.message = "samples refused by the SLAM in the last second";
+    } else if (dropped + missed > 0) {
+      st.level = Status::WARN;
+      st.message = "messages lost in the last second";
     }
-    if (!a.status.empty()) diagnostics_pub_->publish(a);
+    add_value(st, "received", std::to_string(s.received));
+    add_value(st, "dropped by the node (processing behind)", std::to_string(s.dropped));
+    add_value(st, "missed before the node (gaps in the stamps)", std::to_string(s.missed));
+    add_value(st, "waiting to be processed", std::to_string(s.queued));
+    add_value(st, "rate (Hz)", strataslam::strprintf("%.1f", static_cast<double>(received)));
+    add_value(st, "refused by the SLAM", std::to_string(refused_total));
+    for (const auto& [reason, count] : refusal_reasons(k, r))
+      add_value(st, reason, std::to_string(count));
+    if (silent && !s.silent)
+      RCLCPP_WARN(get_logger(), "%s: %s (%s)", name, st.message.c_str(), s.topic.c_str());
+    else if (!silent && s.silent)
+      RCLCPP_INFO(get_logger(), "%s: messages come again", name);
+    s.silent = silent;
+    if (dropped > 0)
+      RCLCPP_WARN(get_logger(),
+                  "%s: %lu message(s) dropped by the node in the last second, the processing was "
+                  "%zu behind (%lu since the start)",
+                  name, static_cast<unsigned long>(dropped), s.queued,
+                  static_cast<unsigned long>(s.dropped));
+    if (missed > 0)
+      RCLCPP_WARN(get_logger(),
+                  "%s: %lu message(s) never reached the node in the last second (gaps in the "
+                  "stamps; %lu since the start): the driver or the transport lost them, or this "
+                  "process was too short of CPU to read them in time (its own share of a core: "
+                  "see the node's CPU use); with a best-effort subscription, large messages can "
+                  "be lost on the way",
+                  name, static_cast<unsigned long>(missed), static_cast<unsigned long>(s.missed));
+    s.reported_dropped = s.dropped;
+    s.reported_missed = s.missed;
+    s.received_at_report = s.received;
+    s.reported_refused = refused_total;
+    return st;
+  }
+
+  /// The SLAM's own status: the tracking over the last second, the floor and how sure the map is
+  /// of it, what was refused, and the odometry's sigmas.
+  diagnostic_msgs::msg::DiagnosticStatus slam_status() {
+    using Status = diagnostic_msgs::msg::DiagnosticStatus;
+    using strataslam::TrackingState;
+    Status st;
+    st.name = std::string(get_name()) + ": slam";
+    st.hardware_id = get_fully_qualified_name();
+    if (!slam_) {
+      st.level = Status::WARN;
+      st.message = "waiting for the sensors' first messages and transforms";
+      return st;
+    }
+    const auto q = slam_->tracking_quality();
+    const auto floor = slam_->floor_status();
+    const auto& refused = slam_->input_rejections();
+    const size_t kf_refused =
+        refused.keyframes - (refused.keyframes >= reported_kf_refused_ ? reported_kf_refused_ : 0);
+    reported_kf_refused_ = refused.keyframes;
+    const auto [good, degraded, lost] = std::exchange(frames_, {});
+    const size_t frames = good + degraded + lost;
+    std::string warnings;
+    const auto warn = [&](const char* text) {
+      warnings += (warnings.empty() ? "" : "; ") + std::string(text);
+    };
+    if (frames > 0 && 2 * degraded > frames)
+      warn("tracking degraded: the scans or images hold the motion poorly");
+    if (floor.pending)
+      warn("on no known floor since a tracking loss: waiting to be relocalized");
+    else if (!floor.localized)
+      warn("not localized on the map");
+    if (!floor.height_known) warn("the floor's height was not measured");
+    if (!floor.placed) warn("the floor is not placed against the others");
+    if (kf_refused > 0) warn("keyframes refused by the graph");
+    if (q.state == TrackingState::Lost) {
+      st.level = Status::ERROR;
+      st.message = "tracking lost" + (warnings.empty() ? "" : "; " + warnings);
+    } else {
+      st.level = warnings.empty() ? Status::OK : Status::WARN;
+      st.message = warnings.empty() ? "OK" : warnings;
+    }
+    const auto yes = [](bool b) { return std::string(b ? "yes" : "no"); };
+    add_value(st, "tracking",
+              q.state == TrackingState::Good       ? "good"
+              : q.state == TrackingState::Degraded ? "degraded"
+                                                   : "lost");
+    add_value(st, "frames in the last second (good, degraded, lost)",
+              strataslam::strprintf("%zu, %zu, %zu", good, degraded, lost));
+    add_value(st, "inliers", std::to_string(q.inliers));
+    const auto P = slam_->odometry_covariance();
+    add_value(st, "odometry sigma x, y, z (m)",
+              strataslam::strprintf("%.3f, %.3f, %.3f", std::sqrt(P(0, 0)), std::sqrt(P(1, 1)),
+                                    std::sqrt(P(2, 2))));
+    add_value(st, "odometry sigma heading (deg)",
+              strataslam::strprintf("%.2f", std::sqrt(P(5, 5)) * 180.0 / M_PI));
+    add_value(st, "floor", std::to_string(floor.floor));
+    add_value(st, "floors", std::to_string(floor.num_floors));
+    add_value(st, "floor height known", yes(floor.height_known));
+    add_value(st, "floor placed", yes(floor.placed));
+    add_value(st, "localized", yes(floor.localized));
+    add_value(st, "keyframes", std::to_string(slam_->keyframes().size()));
+    add_value(st, "keyframes waiting for a floor", std::to_string(slam_->undecided_keyframes()));
+    add_value(st, "keyframes refused by the graph", std::to_string(refused.keyframes));
+    add_value(st, "loops", std::to_string(slam_->loops().size()));
+    add_value(st, "ambiguous loops refused", std::to_string(slam_->ambiguous_loops_refused()));
+    add_value(st, "odometry restarts", std::to_string(slam_->odometry_restarts()));
+    add_value(st, "disagreements with the wheels", std::to_string(slam_->odometry_disagreements()));
+    return st;
   }
 
   /// What reached the node and what was lost, for the summary of a save.
@@ -992,6 +1175,28 @@ class StrataslamNode : public rclcpp::Node {
       make(q);
       sensor_topics_.push_back({topic, std::move(make), q, false});
     };
+    // Expected from now on: one that never speaks is said too.
+    const auto expect = [this](Input k, bool on, const std::string& topic) {
+      if (!on) return;
+      std::lock_guard<std::mutex> lock(ingest_mutex_);
+      ingest_stats_[static_cast<size_t>(k)].topic = topic;
+      ingest_stats_[static_cast<size_t>(k)].last_arrival = std::chrono::steady_clock::now();
+    };
+    expect(Input::Camera, s.camera.enabled, s.camera.depth_topic);
+    expect(Input::Lidar, s.lidar.enabled, s.lidar.topic);
+    expect(Input::LidarExtra, merger_ != nullptr,
+           s.lidar.extra_topics.empty() ? std::string() : s.lidar.extra_topics.front());
+    expect(Input::Imu, s.imu.enabled, s.imu.topic);
+    expect(Input::ImuBackup, s.imu.enabled && !s.imu.backup_topic.empty(), s.imu.backup_topic);
+    expect(Input::Barometer, s.barometer.enabled, s.barometer.topic);
+    expect(Input::BarometerReference, s.barometer.enabled && !s.barometer.reference_topic.empty(),
+           s.barometer.reference_topic);
+    expect(Input::Gnss, s.gnss.enabled, s.gnss.topic);
+    expect(Input::ExternalOdometry,
+           s.external_odometry.enabled && !s.external_odometry.topic.empty(),
+           s.external_odometry.topic);
+    expect(Input::ExternalOdometryTf,
+           s.external_odometry.enabled && !s.external_odometry.frame.empty(), "/tf");
     if (s.camera.enabled) {
       add(s.camera.depth_topic, qos, [this, opts, t = s.camera.depth_topic](const rclcpp::QoS& q) {
         subscribe(depth_sub_, this, t, q, opts);
@@ -2425,6 +2630,10 @@ class StrataslamNode : public rclcpp::Node {
       return p;
     };
     const auto pose = finite_or_none(slam_->current_pose_odom(), "the odometry pose");
+    const auto tracking = slam_->tracking_quality().state;
+    ++(tracking == strataslam::TrackingState::Good       ? frames_.good
+       : tracking == strataslam::TrackingState::Degraded ? frames_.degraded
+                                                         : frames_.lost);
     const auto st = slam_->floor_status();
     // output.publish_tf: false leaves map and odom to another node (a localizer that owns map ->
     // odom): the SLAM keeps only its own branch floor_<k> -> strataslam_odom.
@@ -2467,6 +2676,23 @@ class StrataslamNode : public rclcpp::Node {
       o.pose.pose.position.y = t.translation.y;
       o.pose.pose.position.z = t.translation.z;
       o.pose.pose.orientation = t.rotation;
+      const Eigen::Matrix<double, 6, 6> P = slam_->odometry_covariance();
+      for (int r = 0; r < 6; ++r)
+        for (int c = 0; c < 6; ++c) o.pose.covariance[static_cast<size_t>(6 * r + c)] = P(r, c);
+      // The velocity in the base's frame; unknown (lost, just restarted), zero with sigmas no
+      // filter takes for a measurement.
+      const auto v = slam_->velocity();
+      if (v) {
+        o.twist.twist.linear.x = v->linear.x();
+        o.twist.twist.linear.y = v->linear.y();
+        o.twist.twist.linear.z = v->linear.z();
+        o.twist.twist.angular.x = v->angular.x();
+        o.twist.twist.angular.y = v->angular.y();
+        o.twist.twist.angular.z = v->angular.z();
+      }
+      const double worse = tracking == strataslam::TrackingState::Good ? 1.0 : 10.0;
+      const double sv = v ? kVelocitySigma * worse : 1e3, sw = v ? kRateSigma * worse : 1e3;
+      for (size_t k = 0; k < 6; ++k) o.twist.covariance[7 * k] = k < 3 ? sv * sv : sw * sw;
       odom_pub_->publish(o);
     }
     // On a loaded map the run's odometry is in the map's frame only once it is placed on it.
@@ -3333,6 +3559,14 @@ class StrataslamNode : public rclcpp::Node {
   std::mutex ingest_mutex_;
   std::deque<std::pair<Input, std::function<void()>>> ingest_queue_;  ///< guarded by ingest_mutex_
   std::array<InputStats, kInputs> ingest_stats_{};                    ///< guarded by ingest_mutex_
+  struct Frames {
+    size_t good = 0, degraded = 0, lost = 0;
+  };
+  Frames frames_;                   ///< tracked since the last /diagnostics, by how
+  size_t reported_kf_refused_ = 0;  ///< keyframes the graph refused, at the last /diagnostics
+  /// m/s and rad/s: the odometry's velocity over three frames (0.3 s of scans), with 1-2 cm and
+  /// 0.1-0.2 deg of noise in each pose.
+  static constexpr double kVelocitySigma = 0.05, kRateSigma = 0.01;
   rclcpp::TimerBase::SharedPtr drain_timer_, diagnostics_timer_;
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr odom_watch_sub_;
   std::vector<SensorTopic> sensor_topics_;         ///< the live sensor topics (match_reliability)

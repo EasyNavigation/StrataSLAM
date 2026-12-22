@@ -4,6 +4,10 @@
 
 ### Added
 
+- `/strataslam/odometry` carries its pose covariance (what the odometry has drifted since it started, more where the
+  scans do not observe the motion and while it is lost) and the base's velocity with its own. `/diagnostics` has each
+  sensor's state (an error when it stops or never speaks, a warning when the SLAM refuses its samples, with the
+  reasons) and a `slam` status: tracking, floor, localization, keyframes and loops (ADR-0197).
 - `sensors.imu.backup_topic`: a second IMU, placed by its TF on the primary's. While the primary is silent, frozen or
   saturated, the backup's samples stand in for its own as it would have read them: turned (by the TF, or as their
   readings show when the TF is wrong), with the lever arm's centripetal term, less the offsets learned while both were

@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "strataslam/backend/odometry_uncertainty.hpp"
+
 namespace strataslam {
 
 Backend::Backend(const BackendConfig& config, std::shared_ptr<Logger> logger)
@@ -99,15 +101,8 @@ Result<void> Backend::insert_into_graph(const KeyframeInput& kf,
     // isotropic x10 loosened the five directions a corridor measures well as much as its axis).
     // A step whose scans faced every direction keeps the rule of its keyframe's state: a Hessian
     // weak only by its regularization says too little to shape the covariance (ADR-0103).
-    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 6, 6>> es(
-        0.5 * (*kf.unobserved + kf.unobserved->transpose()));
-    const gtsam::Vector6 w = es.eigenvalues().cwiseMax(0.0).cwiseMin(1.0);
-    if (w.maxCoeff() > 1e-6) {
-      const gtsam::Vector6 d =
-          gtsam::Vector6::Ones() + (cfg_.degraded_scale * cfg_.degraded_scale - 1.0) * w;
-      shape = es.eigenvectors() * d.asDiagonal() * es.eigenvectors().transpose();
-      scale = 1.0;
-    }
+    shape = unobserved_inflation(*kf.unobserved, cfg_.degraded_scale);
+    if (shape) scale = 1.0;
   }
   // Only link with a keyframe that lives in this graph.
   std::optional<KeyframeId> from = (odom_from && fg.has(*odom_from)) ? odom_from : std::nullopt;

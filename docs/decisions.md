@@ -5391,3 +5391,43 @@ no backup speaking, the backup heard first, a TF half a turn off, a right TF kep
 `Rules.ABackupImuIsAnotherTopic`, `test_imu_backup.py` (the primary silent for two seconds: one takeover, one return,
 tracking throughout), `Gravity.ASlowImuAtRestGivesTheUpDirectionToo`,
 `test_doctor.py::test_a_backup_imu_is_listened_to_and_its_mounting_checked`.
+
+## ADR-0197 · The odometry carries its covariance, and /diagnostics the state of each sensor and of the SLAM
+
+`/strataslam/odometry` had a covariance of zeros: a filter that fuses it took it for exact, also in a corridor whose
+axis no scan observes (audit MAT-08, re-audit MAT-06). `/diagnostics` (ADR-0123) counted the messages of each input
+and nothing else: a sensor that stopped stayed OK for ever, what the core refused (a frozen IMU, ADR-0186) was
+nowhere, against what ADR-0100 says (CIERRE-01), and neither a lost tracking nor a floor of doubtful height was said
+outside the log and `floor_state`.
+
+**Decision.**
+- *Covariance.* `OdometryUncertainty` (core) keeps the covariance of the odometry's pose in its own frame since it
+  started, with the noise the floor's graph gives the same motion: `odom_sigma_*` per keyframe step, ten times that
+  when Degraded, along the unobserved directions only when the scans say which (ADR-0103, the same function in both).
+  The heading's error carries over the distance driven. It counts the distance, not the scans, so a robot standing for
+  an hour adds nothing. Along a direction no scan observes and the prediction carries, time adds as much as walking
+  pace would. Lost, or out of a restart, it grows by `bridge_speed` and `bridge_turn_rate`, as the link between two
+  sessions does; a ride adds a tenth of the height it gave. Gravity holds roll and pitch at the frontend's bound (on
+  a ground robot whose IMU's heading is not learned yet, that and twice the tilt it reads), and `mode: planar` the
+  height.
+- It is not reset by a loop closure. The closure moves `floor_<k> -> odom`, not the odometry (REP-105): a filter that
+  wants the odometry's motion takes the velocity, whose covariance does not grow.
+- The twist is filled too, in the base's frame: the mean velocity of the last three frames, or zero with a sigma of
+  1000 when there is none (lost, just restarted).
+- */diagnostics.* Per input: ERROR when it is silent for 2 s (or five of its periods, if longer) or never spoke, WARN
+  when the core refused samples of it in the last second or messages were lost, with the refusals by reason. A sensor
+  that stops, and one that is back, are said in the log. Points that are not finite are counted and no warning: many
+  drivers send them in every scan.
+- One status more, `slam`: ERROR when the tracking is lost; WARN when most frames of the last second were Degraded, the
+  robot waits to be relocalized, the floor's height was not measured (ADR-0174) or nothing places it (ADR-0168), or the
+  graph refused a keyframe. Its values have the odometry's sigmas and the counts of keyframes, loops, ambiguous loops
+  refused, restarts and disagreements with the wheels.
+
+**Consequences.** The covariance is the noise model's, not a measurement: it is as good as `odom_sigma_*` are for the
+sensor. A wrong registration taken for Good is not in it. Offline (`bag:=`) there is no `/diagnostics`, as before.
+
+**Tests.** `OdometryUncertainty.*` (against the same steps drawn at random, scans of 1 and 25 cm, an hour standing,
+Degraded and unobserved, a loss, a ride, what gravity and a plane hold, the pipeline along a featureless corridor), and
+`test_diagnostics.py`: along that corridor the `slam` status leaves OK and the published sigma grows, every published
+covariance is positive definite, a frozen IMU is a warning with its reason, a stopped one and a barometer that never
+speaks are errors.

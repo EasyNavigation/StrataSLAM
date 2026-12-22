@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "strataslam/backend/odometry_uncertainty.hpp"
 #include "strataslam/common/version.hpp"
 #include "strataslam/floors/transition_frame.hpp"
 #include "strataslam/fusion/fusion.hpp"
@@ -61,6 +62,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::unique_ptr<VisualFrontend> visual_fe;
   OdometryFrontend* odom_fe = nullptr;  // the frontend that provides odometry
   Backend backend;
+  OdometryUncertainty uncertainty;  ///< of last_pose, in the odometry's frame
   FloorManager mgr;
   std::unique_ptr<BaroFilter> baro_filter;
   std::deque<OdomMeasurement>
@@ -206,9 +208,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // Last pose the frontend tracked as Good: a loss is usually preceded by a few Degraded frames
   // whose pose (in particular the attitude) is the least reliable one to restart from.
   std::optional<std::pair<Timestamp, gtsam::Pose3>> last_good;
-  Timestamp last_pose_stamp = 0;  // of last_pose
-  Timestamp restart_stamp = 0;    // of the frame the frontend was last restarted at
-  size_t restarts = 0;            // of the frontend (odometry_restarts)
+  Timestamp last_pose_stamp = 0;    // of last_pose
+  Timestamp unseen_ride_since = 0;  ///< 0: no ride the odometry does not see under way
+  Timestamp restart_stamp = 0;      // of the frame the frontend was last restarted at
+  size_t restarts = 0;              // of the frontend (odometry_restarts)
   // The LiDAR's motion against the wheels' over the last second (ADR-0190): the poses of both at
   // each scan the wheels were the prior of, since the last restart.
   struct WheelCheck {
@@ -468,6 +471,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         tuning(t),
         log(std::move(l)),
         backend(t.backend, log),
+        uncertainty(t.backend, c.output.keyframe_translation,
+                    c.output.keyframe_rotation_deg * M_PI / 180.0),
         mgr(floor_config(c, t.floors)) {
     mgr.set_logger(log);
     gravity.set_fast_convergence(cfg.robot.platform == Platform::Ground);
@@ -1124,6 +1129,31 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       return;
     }
     for (const auto& m : recent) use_imu(m);
+  }
+
+  /// The odometry's covariance after a tracked frame, before `last_pose` is this one's (ADR-0197).
+  /// `f` is what the frontend was given. A tilt whose direction is not known (`up_tilt_only`)
+  /// holds the attitude within the bound and the two tilts, the IMU's and the odometry's, as if
+  /// they were opposite.
+  void follow_uncertainty(const FrontendResult& r, Timestamp stamp, const SensorFrame& f) {
+    // Weakly observed is not unobserved: a robot parked in a corridor is seen to stand.
+    const bool carried = r.quality.translation_facing < tuning.lidar.min_facing_points ||
+                         r.quality.rotation_facing < tuning.lidar.min_facing_points;
+    if (last_pose)
+      uncertainty.moved(*last_pose, r.T_odom_base, r.quality.state, r.unobserved,
+                        carried ? (stamp - last_pose_stamp) * 1e-9 : 0.0);
+    if (planar()) {
+      uncertainty.hold_height(tuning.backend.plane_sigma);
+      uncertainty.hold_attitude(tuning.backend.plane_attitude_sigma);
+    } else if (f.up_base) {
+      const double tilt =
+          f.up_tilt_only ? std::acos(std::clamp(f.up_base->normalized().z(), -1.0, 1.0)) : 0.0;
+      uncertainty.hold_attitude(modes.lidar_max_tilt_deg * M_PI / 180.0 + 2.0 * tilt);
+    }
+    if (!mgr.in_unobserved_transition())
+      unseen_ride_since = 0;
+    else if (unseen_ride_since == 0)
+      unseen_ride_since = stamp;
   }
 
   /// The base's velocity and rate by the odometry, kept over its last second (base_acceleration).
@@ -3232,6 +3262,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     heading_obs.clear();  // another frame
     scan_poses.clear();
     vel_stamp = 0;  // the first increment after a restart is not the body's motion
+    uncertainty.restarted(*last_pose, restart, (frame_stamp - last_pose_stamp) * 1e-9,
+                          turn.has_value(), restart.z() - before.z());
     last_pose = restart;
     last_pose_stamp = frame_stamp;
     restart_stamp = frame_stamp;
@@ -3978,6 +4010,7 @@ void SlamSystem::add_rgbd(const RgbdFrame& given) {
     return;
   }
   s.lost_since = 0;
+  s.follow_uncertainty(r, f.stamp, sf);
   s.last_pose = r.T_odom_base;
   s.last_pose_stamp = f.stamp;
   if (r.quality.state == TrackingState::Good) s.last_good = {f.stamp, r.T_odom_base};
@@ -4107,6 +4140,7 @@ void SlamSystem::add_lidar(const LidarScan& given) {
   }
   s.check_against_wheels(scan.stamp, r.T_odom_base, f.odom);
   s.lost_since = 0;
+  s.follow_uncertainty(r, scan.stamp, f);
   s.last_pose = r.T_odom_base;
   s.last_pose_stamp = scan.stamp;
   if (r.unobserved) {  // in the odometry frame until the keyframe (ADR-0103)
@@ -4402,6 +4436,28 @@ TrackingQuality SlamSystem::tracking_quality() const {
   return impl_->odom_fe ? impl_->odom_fe->quality() : TrackingQuality();
 }
 std::optional<gtsam::Pose3> SlamSystem::current_pose_odom() const { return impl_->last_pose; }
+Eigen::Matrix<double, 6, 6> SlamSystem::odometry_covariance() const {
+  const auto& s = *impl_;
+  const double lost_s = s.lost_since ? (s.frame_stamp - s.last_pose_stamp) * 1e-9 : 0.0;
+  Eigen::Matrix<double, 6, 6> P = s.uncertainty.covariance_lost_for(lost_s);
+  if (s.unseen_ride_since) {  // the cabin carries the robot, the odometry sees it still
+    const double z = s.tuning.backend.bridge_speed * (s.frame_stamp - s.unseen_ride_since) * 1e-9;
+    P(2, 2) += z * z;
+  }
+  return P;
+}
+std::optional<SlamSystem::Velocity> SlamSystem::velocity() const {
+  const auto& s = *impl_;
+  if (s.lost_since || s.vel_recent.empty()) return std::nullopt;
+  Velocity v;
+  const size_t n = std::min<size_t>(3, s.vel_recent.size());
+  for (auto it = s.vel_recent.end() - static_cast<std::ptrdiff_t>(n); it != s.vel_recent.end();
+       ++it) {
+    v.linear += it->v / static_cast<double>(n);
+    v.angular += it->w / static_cast<double>(n);
+  }
+  return v;
+}
 std::optional<std::vector<KeypointUse>> SlamSystem::keypoint_use() const {
   const auto& s = *impl_;
   if (!s.visual_fe || s.modes.odometry != OdometrySource::Camera) return std::nullopt;

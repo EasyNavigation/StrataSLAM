@@ -74,6 +74,15 @@ and nothing starts.
   loss is also said in the log, and the counts are in the summary of every save (ADR-0123). The node subscribes to a
   sensor reliably when every publisher of the topic is reliable (as `ros2 bag record` does), best effort otherwise;
   many scans missed with a best-effort publisher point at the network, not at the SLAM.
+- **What state it is in.** In the same `/diagnostics`, a sensor is an error when it has been silent for 2 s or never
+  spoke, and a warning when the SLAM refused samples of it (frozen, saturated, stamps that go back; the reasons and
+  counts are in its values). The `slam` status is an error when the tracking is lost, and a warning when it is degraded
+  (a featureless corridor), the robot waits to be relocalized, or the floor's height or place was not measured.
+- **How sure the odometry is.** `/strataslam/odometry` has its pose covariance in the odometry's frame: what it has
+  drifted since it started. It grows with the distance, faster where the scans do not observe the motion, and with the
+  time it is lost; a loop closure corrects `floor_<k> -> odom` and does not shrink it. It is the noise the
+  map's own graph assumes, on the safe side. A filter that has other odometries (`robot_localization`) should take the
+  velocity in the message, which has a covariance of its own that does not grow (ADR-0197).
 - **TF.** The node owns the frames above the robot's odometry, as a SLAM does in REP-105:
   `map -> floor_<k> -> odom -> base_frame`. `map` (`robot.map_frame`) is the first floor; every other floor hangs from
   it where the robot entered it, as the floor it came from had it on its corrected map, its height included
