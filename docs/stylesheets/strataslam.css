@@ -1,0 +1,26 @@
+/* StrataSLAM's colours, those of its logo and videos: navy, blue, cyan, aqua green, magenta. */
+:root {
+  --md-primary-fg-color: #12286e;
+  --md-primary-fg-color--light: #005ac8;
+  --md-primary-fg-color--dark: #0a1a40;
+  --md-accent-fg-color: #eb46ff;
+  --md-accent-fg-color--transparent: #eb46ff1a;
+}
+[data-md-color-scheme="slate"] {
+  --md-default-bg-color: #0c1230;
+  --md-default-bg-color--light: #141c44;
+  --md-typeset-a-color: #00dcff;
+}
+.md-typeset .strata-hero { text-align: center; margin: 1.5rem 0 1rem; }
+.md-typeset .strata-hero img { width: 180px; }
+.md-typeset .strata-tagline { font-size: 1.25rem; margin: 0.5rem auto 1.5rem; max-width: 42rem; }
+.md-typeset .strata-band {
+  height: 6px; border-radius: 3px; margin: 1rem 0 2rem;
+  background: linear-gradient(90deg, #005ac8, #00dcff, #00ffaa, #eb46ff);
+}
+[data-md-color-scheme="slate"] .md-typeset .md-button:not(.md-button--primary) {
+  color: #00dcff; border-color: #00dcff;
+}
+[data-md-color-scheme="slate"] .md-typeset .md-button--primary {
+  background-color: #005ac8; border-color: #005ac8;
+}

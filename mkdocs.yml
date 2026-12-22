@@ -1,0 +1,75 @@
+# The documentation site (GitHub Pages): the Markdown of docs/, published with each release (.github/workflows/docs.yml).
+site_name: StrataSLAM
+site_description: Open multi-floor 3D SLAM for ROS 2
+site_url: https://easynavigation.github.io/StrataSLAM/
+repo_url: https://github.com/EasyNavigation/StrataSLAM
+repo_name: EasyNavigation/StrataSLAM
+edit_uri: edit/main/docs/
+copyright: StrataSLAM is licensed under Apache-2.0
+docs_dir: docs
+exclude_docs: |
+  release_checklist.md
+  *.json
+hooks:
+  - site_hooks/repo_links.py
+theme:
+  name: material
+  logo: media/logo.png
+  favicon: media/logo.png
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle: {icon: material/weather-night, name: Dark mode}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle: {icon: material/weather-sunny, name: Light mode}
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+    - toc.follow
+extra_css:
+  - stylesheets/strataslam.css
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc: {permalink: true}
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight: {anchor_linenums: true}
+  - pymdownx.inlinehilite
+  - pymdownx.tabbed: {alternate_style: true}
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/EasyNavigation/StrataSLAM
+nav:
+  - Home: index.md
+  - User guide:
+      - Overview: user/README.md
+      - Install and build: user/install.md
+      - Write a profile: user/profiles.md
+      - Check your setup: user/doctor.md
+      - Map a building: user/mapping.md
+      - Fuse, export and evaluate: user/fusion.md
+      - Measure an IMU's noise: user/imu-noise.md
+      - Troubleshooting: user/troubleshooting.md
+  - Results:
+      - Results: results.md
+      - Scenarios: scenarios.md
+      - Benchmarks: benchmarks.md
+  - Reference:
+      - Map format: data_format.md
+      - Design decisions: decisions.md
+      - Pose4 mathematics: math/pose4.md

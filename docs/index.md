@@ -1,0 +1,95 @@
+---
+hide:
+  - navigation
+---
+
+<div class="strata-hero" markdown>
+![StrataSLAM logo](media/logo.png)
+
+# StrataSLAM
+
+<p class="strata-tagline">Open multi-floor 3D SLAM for ROS 2: <strong>one point cloud per floor and a global one,
+without the floors collapsing into each other.</strong></p>
+
+[Get started](user/install.md){ .md-button .md-button--primary }
+[User guide](user/README.md){ .md-button }
+[GitHub](https://github.com/EasyNavigation/StrataSLAM){ .md-button }
+</div>
+
+<div class="strata-band"></div>
+
+When a robot changes floor (elevator, stairs, ramp, drone) SLAM systems lose the height (an elevator cabin moves
+with the sensor), close false loops between identical-looking floors, or reset the origin in a dark stairwell.
+StrataSLAM keeps **one submap per floor**, detects and classifies each transition, and fuses the floors offline
+with the transition constraints, the barometer, structural anchors and a weak floor-height prior.
+
+![A three-floor building mapped by a ground robot, after `strataslam fuse`, coloured by height in StrataSLAM's Rerun viewer](media/rerun_height.jpg)
+
+## What it does
+
+<div class="grid cards" markdown>
+
+-   **Your sensors**
+
+    An RGB-D camera, a 3D LiDAR or both, or a 2D laser scanner on a ground robot. An IMU, a barometer and
+    external odometry are optional. Ground robots, hand-held rigs and drones.
+
+-   **One YAML profile**
+
+    Copy the template of your kind of robot, set its topics and frames: [profiles](user/profiles.md).
+
+-   **`strataslam doctor`**
+
+    Checks topics, rates, TF and synchronization against the profile before you map:
+    [doctor](user/doctor.md).
+
+-   **Floors fused offline**
+
+    `strataslam fuse` places the floors, even without visual overlap, in a gravity-aligned four-degree-of-freedom
+    group: [fusion](user/fusion.md).
+
+-   **For navigation**
+
+    `map -> floor_<k> -> odom` (REP-105) for Nav2 or EasyNav while it maps, and an occupancy grid per floor to
+    export.
+
+-   **Live views**
+
+    Its own Rerun viewer, or RViz2, Foxglove and PlotJuggler with the layouts that come with it:
+    [mapping](user/mapping.md).
+
+</div>
+
+## Quick start
+
+```bash
+# ROS 2 Jazzy (Ubuntu 24.04) or Lyrical (Ubuntu 26.04: lyrical for jazzy below).
+mkdir -p ~/strataslam_ws/src && cd ~/strataslam_ws/src
+git clone https://github.com/EasyNavigation/StrataSLAM.git && cd ..
+source /opt/ros/jazzy/setup.bash
+src/StrataSLAM/scripts/install_deps.sh ros
+colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release
+source install/setup.bash
+strataslam --help
+```
+
+No sensor at hand? [A first map, start to finish](user/mapping.md#a-first-map-start-to-finish-simulated-building)
+maps a simulated two-storey building from a rosbag the simulator writes.
+
+With a robot, or a recorded rosbag:
+
+```bash
+strataslam doctor ~/my_robot.yaml                       # --bag my_run for a recorded bag
+ros2 launch strataslam_ros strataslam.launch.py profile:=$HOME/my_robot.yaml viewer:=true   # bag:=my_run
+strataslam fuse ~/strataslam_maps/<run>                 # the floors into one building
+```
+
+![The Rerun viewer during a run: the 3D map, the top view, the level line, the IMU and the log](media/rerun_live.jpg)
+
+## Citing
+
+Archived on Zenodo: [10.5281/zenodo.24682464](https://doi.org/10.5281/zenodo.24682464) (every version; each
+release has its own DOI there too). The citation metadata are in
+[CITATION.cff](https://github.com/EasyNavigation/StrataSLAM/blob/main/CITATION.cff).
+
+This work is part of the project AURORAS (PID2024-161761OB-C22), funded by MICIU/AEI/10.13039/501100011033.
