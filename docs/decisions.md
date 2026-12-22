@@ -5133,3 +5133,57 @@ over its sigma 0.5-2 with errors that last and that do not),
 `Georeference.ARunWithAReceiverIsSavedOnTheEarth`, `Georeference.TheFusionPlacesTheMapOnTheEarthWithItsFloors`,
 `Rules.AGnssReceiverNeedsATopic`, `test_gnss.py` (a simulated run with a receiver 0.8 m above the base: the heading
 within 1.5 deg), `test_a_gnss_receiver_is_listened_to_and_its_rate_checked`, `test_the_gnss_files_are_read_and_checked`.
+
+## ADR-0192 · A run localizes on a saved map it does not change
+
+A run could continue a saved map (ADR-0146) but not only use it: each run saved a map of both, added the route
+driven again where ADR-0135 anchors only on the run's own keyframes, and opened a floor of its own when it was not
+relocalized. A robot that only needs its place on a map made before (the localization mode of other SLAM systems)
+had none, and on a loaded map the node published the first floor the run stood on as `map`.
+
+**Decision.** `output.localization_only: true`, with `output.load_map` (refused without it, and with an autosave):
+`SlamSystem::load_map(map, start_floor, frozen = true)`.
+- The map is frozen: nothing is saved (`~/save_map` refuses; the node saves nothing at the end), no floor is opened
+  (`~/mark_floor_change` to a new floor refuses) and its floors stay where it placed them (`online_placement` is the
+  map's; the live placement takes the map's floor 0 as `map`, `LiveFloorPlacement::set_loaded`).
+- The run is placed by relocalization on any floor, or on `output.start_floor`. It keeps trying, its latest keyframes
+  only, instead of giving up. Each keyframe's verified places are votes for where they put the robot (a floor and the
+  session's placement, within `loop_rival` of each other); it is placed where `frozen_confirmations` (3) keyframes
+  voted, twice as many as anywhere else, by the latest one's place; after the place verified on several floors
+  together, unless the floor is given, `frozen_alike_confirmations` (5). Nothing moves a frozen map's placement back:
+  out of a Summit's elevator one keyframe (its other places torn 20-110 deg apart) placed the robot 2-3 m off, every
+  loop after was refused against it for 150 s and the pose ran 14 m off along a corridor; floors alike in an elevator
+  hall verify on one floor at a time, and S11's start, five in a row on one floor alone, was placed a storey off.
+- A floor change ends with the robot placed again, by a place of the floor reached: the level the odometry measured
+  decides the floor (a level the map does not have: not localized until it is back on one), no transition is recorded.
+- A scan within 2 m and 45 deg of one of the map's keyframes is anchored on it as on a route driven again (ADR-0135
+  over the map, whatever its keyframe's session and age): off the map's routes the run adds keyframes, held in memory.
+- `FloorStatus::localized` and `FloorState.localized`: placed and not between floors. The node publishes nothing in
+  `map` before the first placement, and says at the end when it was placed, how much of the run it was localized and
+  how many keyframes it added.
+
+Summit bags on maps of other recordings of the same buildings (0.10.0 maps; maps made again by this code gave the
+same), each through 2-4 elevator rides, all relocalized on the right floor after each:
+
+| run on map | placed after | localized | added / map keyframes | to the map's route, p95 (max) |
+|---|---|---|---|---|
+| E3 on E3 (the bag that made the map) | 10.6 s | 94.6 % | 322 / 2756 | at the map's keyframe stamps: RMS 0.045 m, p95 0.020 m (0.59 m) |
+| E3b on E3 | 16.9 s | 95.9 % | 1126 / 2756 | 0.32 m (0.93 m) floor 0; 1.14 m (6.5 m, a side of a loop the map lacks) floor 1 |
+| E4b on E4 | 5.1 s | 96.3 % | 1125 / 3157 | 0.23-0.40 m (1.08 m) |
+| E2 on E1 | 34.8 s | 95.6 % | 828 / 2500 | 0.19-0.41 m (0.54 m) |
+
+One keyframe placing it, E3b on E3's floor 0 was 11 m off at p95 (14 m). E3 on E3's 0.59 m is the arrival on floor 1,
+placed 0.5 m off by the hall's places and drawn back within 20 s. The same runs continuing the map (ADR-0146) were
+never placed on it (E3b: floors 0 and 1 verify together, new floors 2 and 3). Simulated: S02 localized 0.9 s after its
+start, 0.013 m RMS, 14 keyframes added to 284; S11 from floor 1 through the elevator 0.23 m RMS (the map's own 0.17 m);
+S11 from nowhere placed after 100 s, 0.14 m RMS, on the right floor.
+
+**Consequences.** Placing takes at least three keyframes, five where floors are alike, and in a building alike all
+through it waits for the floor to be given. The run's keyframes off the map's routes stay in memory for the run. A
+map written by 0.10.0 or before does not say which keyframes an elevator cabin took (ADR-0179): they are places to
+it. The camera's places are not used (ADR-0146): a camera-only map does not localize.
+
+**Tests.** `MapLoad.AFrozenMapIsNotAddedToAndTakesTheFloorGiven`, `MapLoad.AFrozenMapPlacesTheRobotWhereKeyframesAgree`,
+`MapLoad.TheProfileAsksForLocalizationOnly`, `Scenario.ARunLocalizesOnAFrozenMap`,
+`Scenario.AFrozenMapIsLocalizedOnAcrossARide`, `Scenario.AFrozenMapOfFloorsAlikeIsPlacedWhereMostKeyframesAgree`,
+`test_continue_map.py::test_a_run_only_localizes_on_a_frozen_map`.

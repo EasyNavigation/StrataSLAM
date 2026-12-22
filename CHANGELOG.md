@@ -4,6 +4,11 @@
 
 ### Added
 
+- `output.localization_only` (with `output.load_map`): the run localizes on a saved map it does not change. Nothing is
+  saved, no floor is added, the map's floors stay where it placed them; the robot is placed by relocalization once
+  three keyframes' places agree (five where floors are alike), again after each floor change, and a scan near one of the
+  map's keyframes is anchored on it. `localized` in `/strataslam/floor_state` and `SlamSystem::FloorStatus`; the node
+  says at the end when the run was placed and how much of it was localized (ADR-0192).
 - `sensors.imu.gravity_priors` (`auto`, `true`, `false`) and `sensors.lidar.max_tilt_deg` (`auto` or degrees, in
   (0, 90]): whether the IMU's gravity holds the keyframes' roll and pitch, and how far the LiDAR's may stray from it.
   `auto` keeps a ground robot's and a hand-held rig's priors and 1 deg; an aerial platform, whose accelerometer offset
@@ -42,6 +47,8 @@
 
 ### Fixed
 
+- On a loaded map `map` is the map's floor 0: a run that started on another floor published that floor as `map`, and
+  the node published in `map` before the run was placed on it (ADR-0192).
 - The simulator delivers a LiDAR scan at the end of its sweep, stamped at its start, as a driver does, and the bags it
   writes record it then: it came at its stamp, before the IMU samples of its sweep (ADR-0188).
 - An accelerometer at its full scale is told by its largest value read ten times in a second over 1.1 g: the samples at

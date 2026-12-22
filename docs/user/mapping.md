@@ -222,6 +222,33 @@ robot within a few metres of where it started (the heading is not fixed), `geore
 floors placed in the map frame take part; `strataslam fuse` writes `fused/georef.yaml` with the floors as it fused
 them.
 
+## Localizing on a saved map
+
+A robot that only needs its place on a map made before runs with `output.localization_only: true` beside
+`output.load_map` (ADR-0192):
+
+```yaml
+output: {load_map: "~/strataslam_maps/20261213_101500", localization_only: true}
+```
+
+The map is frozen: nothing of the run is saved (`~/save_map` refuses, and the node saves nothing when it stops), its
+floors stay where the map placed them, and no floor is added. The run is placed on the map by relocalization, on any
+floor (or on `output.start_floor`); until then `floor_state.localized` is false and nothing is published in `map`. Where
+the map has a keyframe within 2 m, the run adds none: it goes on from the map's (ADR-0135 over the map), so a robot on
+the mapped routes keeps the memory of the map; off them it adds keyframes as it maps, held in memory only. A run that is
+not placed keeps trying, holding its latest keyframes only. A floor change (stairs, ramp, elevator) ends with the robot
+placed again by a place of the floor it reached; `localized` is false between floors and until then, and on a level the
+map does not have, until the robot is back on one it has. One keyframe's place does not place the robot (an elevator
+cabin or hall has twin spots, and nothing moves a frozen map's placement back): each keyframe's verified places vote for
+where they put the robot, and it is placed where 3 keyframes voted, twice as many as anywhere else. A place that
+verifies on several floors (an elevator hall alike on each) does not tell which one the robot is on: the run says so,
+and then needs 5 votes, or its floor given, by `output.start_floor` or at run time by `~/mark_floor_change` with the
+floor (`target_floor`), which while it is not localized only says where it is. On floors built alike all through, where
+the map covers a part of one floor only, that floor alone verifies there whichever floor the robot is on: give the
+floor. `map` is the map's floor 0, whichever floor the run starts on. A map written by 0.10.0 or before does not say which of
+its keyframes were taken in an elevator cabin (ADR-0179): they are places to it, and a cabin looks the same on every
+floor; map the building again for localization.
+
 ## Watching a run live
 
 ```bash

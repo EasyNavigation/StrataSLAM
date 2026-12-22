@@ -454,6 +454,12 @@ void parse_output(Section s, OutputConfig& o, Diagnostics* d) {
   s.get("autosave_period_s", o.autosave_period_s);
   s.get("load_map", o.load_map);
   s.get("start_floor", o.start_floor);
+  s.get("localization_only", o.localization_only);
+  if (o.localization_only && o.load_map.empty())
+    d->error(s.child_path("localization_only"), "localizes on a saved map: set load_map");
+  if (o.localization_only && o.autosave_period_s != 0.0)
+    d->error(s.child_path("autosave_period_s"),
+             "must be 0 with localization_only: the map is frozen, nothing is saved");
   if (o.start_floor < -1) d->error(s.child_path("start_floor"), "must be -1 (any) or a floor id");
   if (o.start_floor >= 0 && o.load_map.empty())
     d->error(s.child_path("start_floor"), "is the floor of a loaded map: set load_map");

@@ -358,7 +358,96 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     /// Other floors the place verified on meanwhile: nothing then checks the floor given, or it
     /// contradicts it (re-audit ROB-12, ADR-0181).
     std::set<FloorId> verified_elsewhere;
+    /// On a frozen map: floors its place verified on together (floors built alike). One of them
+    /// alone later says only that the others' candidates were not found that time (audit PIPE-04).
+    std::set<FloorId> alike;
+    /// On a frozen map: where the keyframes' verified places put the session (a floor and the
+    /// session's placement), with the keyframes that voted for each (ADR-0192).
+    struct Hypothesis {
+      FloorId floor = -1;
+      gtsam::Pose3 T_odom_session;
+      int votes = 0;
+      int last_try = 0;
+    };
+    std::vector<Hypothesis> hypotheses;
+    int tries = 0;  ///< keyframes tried
+    /// On a frozen map: said once that the session keeps trying, and that floors are alike.
+    bool searching_said = false;
+    bool alike_said = false;
   } pending;
+  /// A place a keyframe verified at, on a frozen map: a vote for where it puts the session.
+  struct Vote {
+    FloorId floor;
+    KeyframeId cand;
+    gtsam::Pose3 rel;
+  };
+
+  // ---------------- a frozen map (ADR-0192) ----------------
+  /// The run localizes on a loaded map it does not change.
+  bool frozen = false;
+  /// The loaded map's keyframes are those with an id below this.
+  KeyframeId loaded_kf_end = 0;
+  /// When the robot was first placed on the map.
+  std::optional<Timestamp> localized_at;
+  /// The floor manager's level is the map's: the run was placed on the map since, or started on a
+  /// floor given. Until then a floor change does not say which floor it reached.
+  bool level_known = true;
+  /// T_map_floor of each floor of a loaded map that it placed.
+  std::map<FloorId, gtsam::Pose3> loaded_placement;
+  /// A floor of the map: one the map loaded has a graph of.
+  bool mapped_floor(FloorId f) const {
+    if (f < 0) return false;
+    const auto fl = backend.floors();
+    return std::find(fl.begin(), fl.end(), f) != fl.end();
+  }
+  /// The keyframes of a session waiting for its place on a frozen map but its first (where
+  /// `pending_reach` measures from) and its latest `pending_keyframes_for_new_floor`: the others
+  /// are forgotten, so that a robot that is not localized for an hour does not hold an hour of
+  /// clouds.
+  void trim_pending() {
+    const auto keep = static_cast<size_t>(std::max(1, tuning.pending_keyframes_for_new_floor));
+    if (pending.kfs.size() <= keep + 1) return;
+    const auto from = pending.kfs.begin() + 1;
+    const auto to = pending.kfs.end() - static_cast<std::ptrdiff_t>(keep);
+    for (auto it = from; it != to; ++it) forget_keyframe(*it);
+    pending.kfs.erase(from, to);
+  }
+  /// A keyframe on no floor (pending, or of a floor change on a frozen map) forgotten for good.
+  void forget_keyframe(KeyframeId id) {
+    if (!backend.forget_unassigned(id)) return;
+    kfs.erase(
+        std::remove_if(kfs.begin(), kfs.end(), [id](const KeyframeInfo& k) { return k.id == id; }),
+        kfs.end());
+    path_at.erase(id);
+    keyframe_colors.erase(id);
+    visual_kf.erase(id);
+    depth_clouds.erase(id);
+  }
+  /// On a frozen map the robot reached floor `f` (a floor change ended): its place there is not
+  /// known until a relocalization on that floor finds it. The keyframes of the change are dropped.
+  void await_place_on(FloorId f) {
+    for (KeyframeId id : transit_kfs) forget_keyframe(id);
+    transit_kfs.clear();
+    for (KeyframeId id : pending.kfs) forget_keyframe(id);
+    const std::set<FloorId> alike = pending.alike;
+    start_pending(f);
+    pending.kf_before.reset();  // anywhere on the floor: a ride does not say where it opens
+    pending.floor_given = level_known;
+    if (!level_known) {
+      // From a level that was never the map's: any floor, as at the start.
+      pending.height_cues = false;
+      pending.on_loaded_map = true;
+      pending.alike = alike;
+    }
+    if (mapped_floor(f))
+      log->log(LogLevel::Info,
+               strprintf("frozen map: on floor %d, not localized until a place of it is found", f));
+    else
+      log->log(LogLevel::Warn,
+               strprintf("frozen map: a level the map does not have (%.2f m above floor 0): not "
+                         "localized until the robot is back on a floor of the map",
+                         mgr.altitude()));
+  }
 
   static FloorManagerConfig floor_config(const Config& c, FloorManagerConfig base) {
     base.floor_height_prior = c.multifloor.floor_height_prior;
@@ -1612,14 +1701,19 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const gtsam::Pose3 X_now = g.pose(*last_kf) * last_kf_pose->between(r.T_odom_base);
     const Timestamp min_age = static_cast<Timestamp>(std::llround(tuning.revisit_min_age_s * 1e9));
     std::optional<KeyframeId> best;
-    double best_d = tuning.revisit_distance;
+    double best_d = frozen ? std::max(tuning.revisit_distance, tuning.frozen_anchor_distance)
+                           : tuning.revisit_distance;
+    const double max_angle =
+        frozen ? std::max(tuning.revisit_angle_deg, tuning.frozen_anchor_angle_deg)
+               : tuning.revisit_angle_deg;
     for (KeyframeId j : g.keyframe_ids()) {
       const KeyframeInput& k = backend.keyframe(j);
-      if (k.session != session || k.stamp + min_age > stamp) continue;
+      // On a frozen map the map's own keyframes too, whatever their stamps (another recording's).
+      const bool of_map = frozen && j < loaded_kf_end;
+      if (!of_map && (k.session != session || k.stamp + min_age > stamp)) continue;
       const gtsam::Pose3 d = g.pose(j).between(X_now);
       const double dist = d.translation().norm();
-      if (dist <= best_d &&
-          gtsam::Rot3::Logmap(d.rotation()).norm() * 180.0 / M_PI <= tuning.revisit_angle_deg) {
+      if (dist <= best_d && gtsam::Rot3::Logmap(d.rotation()).norm() * 180.0 / M_PI <= max_angle) {
         best_d = dist;
         best = j;
       }
@@ -2598,7 +2692,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // is on is unknown, and so is the place of one floor that would decide it (floors built alike
     // look the same at the same spot, and the only floor in the map then verifies: audit PIPE-04,
     // a second floor placed on the first). A floor of its own, as a loss without a place.
-    if (pending.height_lost) {
+    if (pending.height_lost && !frozen) {
       give_up_pending();
       return;
     }
@@ -2621,7 +2715,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // On a loaded map by the LiDAR too: its keyframes keep their clouds, not what the camera needs
     // (the map has no intrinsics), ADR-0146.
     const bool lidar_reloc =
-        lidar_kf && (modes.loop_closure != LoopSource::Camera || pending.on_loaded_map);
+        lidar_kf && (modes.loop_closure != LoopSource::Camera || pending.on_loaded_map || frozen);
     const bool camera_reloc =
         vis && tuning.vocabulary && (modes.loop_closure != LoopSource::Lidar || !lidar_kf);
     // Each floor's first verified candidate. A place that verifies on two floors or more does not
@@ -2641,8 +2735,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       const FloorId f = backend.floor_of(cand);
       return f >= 0 && (!same_floor || f == pending.from_floor) && !torn.count(f);
     };
+    // On a frozen map every verified place is a vote for where it puts the session.
+    std::vector<Vote> votes;
     const auto verified = [&](KeyframeId cand, const gtsam::Pose3& rel) {
       const FloorId f = backend.floor_of(cand);
+      if (frozen) votes.push_back({f, cand, rel});
       const auto [it, first] = found.emplace(f, std::make_pair(cand, rel));
       if (first) return;
       const gtsam::Pose3 d = (backend.pose_odom(it->second.first) * it->second.second)
@@ -2721,6 +2818,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         }
       }
     }
+    if (frozen) {
+      vote_frozen(cur, votes);
+      return;
+    }
     // A floor change unobservable (no height sensor sending all along the loss, blind for as long
     // as one takes): a place that verifies on the floor left only does not say the session is still
     // there. Floors built alike look the same at the same spot, and the floor left, the last one
@@ -2775,10 +2876,112 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       give_up_pending();
   }
 
+  /// A frozen map's relocalization (ADR-0192): each keyframe's verified places are votes for where
+  /// they put the session, a floor and a placement (within `loop_rival` of each other). The session
+  /// is placed where `frozen_confirmations` keyframes voted, twice as many as for any other
+  /// placement; after the place verified on several floors together (floors built alike, unless
+  /// the floor is given), `frozen_alike_confirmations`. Nothing moves a frozen map's placement
+  /// back, so one keyframe does not decide: out of a Summit's elevator one placed it 2-3 m off, the
+  /// loops after were refused against it and the pose ran 14 m off along a corridor; floors alike
+  /// in an elevator hall verify on one floor at a time, and the wrong one five keyframes in a row.
+  void vote_frozen(const KeyframeInput& cur, const std::vector<Vote>& votes) {
+    auto& hs = pending.hypotheses;
+    const int now = ++pending.tries;
+    std::set<FloorId> floors;
+    for (const auto& v : votes) floors.insert(v.floor);
+    if (floors.size() > 1 && !pending.floor_given) {
+      ++ambiguous_relocalizations;
+      pending.alike.insert(floors.begin(), floors.end());
+      if (!pending.alike_said) {
+        pending.alike_said = true;
+        log->log(
+            LogLevel::Warn,
+            strprintf("frozen map: the place verifies on floors %s (floors built alike?): the "
+                      "robot is placed where %d keyframes verify, twice as many as anywhere "
+                      "else, or on the floor given (`output.start_floor`, ~/mark_floor_change)",
+                      floor_list(floors).c_str(), tuning.frozen_alike_confirmations));
+      }
+    }
+    // One vote a keyframe for each placement, whichever of the map's keyframes gave it: the first
+    // verified (the keyframe before the loss, then the place recognition's best).
+    std::map<size_t, const Vote*> voted;  // hypothesis -> this keyframe's vote
+    for (const auto& v : votes) {
+      const gtsam::Pose3 T =
+          backend.pose_odom(v.cand) * v.rel * backend.keyframe(cur.id).T_odom_base.inverse();
+      size_t i = 0;
+      for (; i < hs.size(); ++i) {
+        if (hs[i].floor != v.floor) continue;
+        const gtsam::Pose3 d = hs[i].T_odom_session.between(T);
+        if (d.translation().norm() <= tuning.loop_rival.min_offset &&
+            gtsam::Rot3::Logmap(d.rotation()).norm() * 180.0 / M_PI <=
+                tuning.loop_rival.min_turn_deg)
+          break;
+      }
+      if (i == hs.size()) hs.push_back({v.floor, T, 0, now});
+      if (voted.emplace(i, &v).second) {
+        ++hs[i].votes;
+        hs[i].last_try = now;
+        hs[i].T_odom_session = T;  // the latest: it follows the odometry's drift
+      }
+    }
+    if (!hs.empty()) {
+      size_t best = 0;
+      for (size_t i = 1; i < hs.size(); ++i)
+        if (hs[i].votes > hs[best].votes) best = i;
+      int second = 0;
+      for (size_t i = 0; i < hs.size(); ++i)
+        if (i != best) second = std::max(second, hs[i].votes);
+      const bool alike = !pending.floor_given && !pending.alike.empty();
+      const int needed = alike ? tuning.frozen_alike_confirmations : tuning.frozen_confirmations;
+      if (debug_channel("LOOPS"))
+        log->log(LogLevel::Debug,
+                 strprintf("frozen map: kf %lu: %zu placement(s); the most voted on floor %d, %d "
+                           "keyframe(s) (needed %d), the next %d",
+                           static_cast<unsigned long>(cur.id), hs.size(), hs[best].floor,
+                           hs[best].votes, needed, second));
+      // Placed by this keyframe's vote, in the odometry's frame as it is now: placed by an earlier
+      // voter's, the session took the tilt the frontend's restart after a ride had levelled off
+      // since (2.4 m of height 60 m on).
+      const auto it = voted.find(best);
+      if (it != voted.end() && hs[best].votes >= needed && hs[best].votes >= 2 * second) {
+        const Vote& v = *it->second;
+        if (alike || second > 0)
+          log->log(LogLevel::Info,
+                   strprintf("frozen map: placed on floor %d, where %d keyframes verified (%d at "
+                             "any other place)",
+                             v.floor, hs[best].votes, second));
+        if (pending.floor_given && !pending.verified_elsewhere.empty())
+          log->log(LogLevel::Warn,
+                   strprintf("start floor %d: the place verifies on floor(s) %s as well (floors "
+                             "built alike?): nothing checks the floor given (`output.start_floor`)",
+                             v.floor, floor_list(pending.verified_elsewhere).c_str()));
+        place_pending_on(v.floor, v.cand, cur.id, v.rel);
+        return;
+      }
+    }
+    // A placement no keyframe voted for lately is forgotten.
+    const int keep = 2 * std::max(1, tuning.pending_keyframes_for_new_floor);
+    hs.erase(std::remove_if(hs.begin(), hs.end(),
+                            [&](const Pending::Hypothesis& h) { return now - h.last_try > keep; }),
+             hs.end());
+    if (static_cast<int>(pending.kfs.size()) >= tuning.pending_keyframes_for_new_floor)
+      give_up_pending();
+  }
+
   /// Relocalization gave up (enough keyframes without a match, or the end of the run): with height
   /// sensors the session stays on its floor, otherwise the change was unobservable and it gets a
   /// new floor.
   void give_up_pending() {
+    if (frozen) {
+      // A frozen map opens no floor and places no session it did not relocalize: the session keeps
+      // trying, with its latest keyframes (ADR-0192).
+      trim_pending();
+      if (!pending.searching_said) {
+        pending.searching_said = true;
+        log->log(LogLevel::Warn, "frozen map: not localized yet; still trying");
+      }
+      return;
+    }
     if (floor_kept()) {
       // Not relocalized, but the height sensors saw no change: a new session of the same floor.
       const FloorId f = pending.from_floor;
@@ -2863,7 +3066,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         }
       }
     }
-    if (pending.active && !pending.kfs.empty()) {
+    if (pending.active && !pending.kfs.empty() && !frozen) {
       log->log(LogLevel::Info, "end of the run with a session not relocalized yet");
       give_up_pending();
     }
@@ -2876,6 +3079,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// every loop after). The relocalization says where `cur` is: the sessions enter the floor from
   /// there.
   void place_pending_on(FloorId target, KeyframeId cand, KeyframeId cur, const gtsam::Pose3& rel) {
+    if (!localized_at) localized_at = backend.keyframe(cur).stamp;
+    level_known = true;
     const gtsam::Pose3 T_odom_session =
         backend.pose_odom(cand) * rel * backend.keyframe(cur).T_odom_base.inverse();
     for (KeyframeId id : pending.kfs)
@@ -3191,7 +3396,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // floor reached took the first of them, still on the floor left, as its own (a flight that lost
     // its camera at the take-off: the climb in the floor reached, a storey off in the fusion).
     if (ev.kind == FloorEvent::Kind::TransitionStarted && pending.active && !pending.kfs.empty() &&
-        ev.from == pending.from_floor && floor_kept())
+        ev.from == pending.from_floor && floor_kept() && !frozen)
       commit_pending(pending.from_floor,
                      last_kf_on_floor.count(pending.from_floor)
                          ? std::optional<KeyframeId>(last_kf_on_floor[pending.from_floor])
@@ -3228,7 +3433,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (pending.active && pending.kfs.empty()) {
         // Lost before the ride and nothing tracked since: the walk into the cabin was not seen.
         if (pending.blind_start != 0) lost_before_ride = {pending.blind_start, event_stamp};
-        pending = Pending{};
+        if (!frozen) pending = Pending{};  // a frozen map's session waits for its place still
       }
       return ev;
     }
@@ -3265,7 +3470,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       // Its keyframes join the floor (a pending session keeps waiting for its relocalization, as
       // before). Ended by a ride the IMU measures from now on, a session lost before it was on
       // the floor the ride leaves: the ride's end would otherwise place it on the floor it reaches.
-      if (ev.ride_follows && pending.active)
+      if (ev.ride_follows && pending.active && !frozen)
         commit_pending(pending.from_floor,
                        last_kf_on_floor.count(pending.from_floor)
                            ? std::optional<KeyframeId>(last_kf_on_floor[pending.from_floor])
@@ -3278,6 +3483,24 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                "height change was not a floor change: keeping its keyframes on floor " +
                    std::to_string(ev.to));
       absorb_transit_keyframes(ev.to);
+      return ev;
+    }
+    if (frozen) {
+      // A frozen map records no floor change and opens no floor: the robot is placed on the floor
+      // reached by a relocalization there, as after a loss (ADR-0192). A ride the odometry did not
+      // see restarts it as below.
+      if (ev.needs_frontend_reset && last_pose && odom_fe) {
+        std::optional<double> arrival_z;
+        if (cfg.robot.platform == Platform::Ground && ended_frame)
+          arrival_z = ended_frame->start.z() + ev.delta_z;
+        restart_frontend(0.0, true, ev.reset_dz, arrival_z);
+        last_kf.reset();
+        last_kf_pose.reset();
+        ++session;
+        backend.start_session(session, 0.0);
+      }
+      if (odom_fe) odom_fe->request_keyframe();
+      await_place_on(ev.to);
       return ev;
     }
     // A ramp or stairs tracked continuously keeps its keyframes for the floor it arrives at. Not a
@@ -3964,6 +4187,9 @@ SlamSystem::FloorStatus SlamSystem::floor_status() const {
   if (!s.transitions.empty()) st.last_transition = s.transitions.back().type;
   st.height_known = st.floor < 0 || !s.height_unknown.count(st.floor);
   st.placed = st.floor < 0 || !s.unplaced.count(st.floor);
+  // On a frozen map a floor change ends with a relocalization on the floor reached: between
+  // floors the robot is not localized either (a cabin rises unseen by the odometry).
+  st.localized = !s.pending.active && !(s.frozen && s.mgr.state() == FloorState::InTransition);
   return st;
 }
 
@@ -3990,7 +4216,12 @@ std::optional<gtsam::Pose3> SlamSystem::floor_from_odom() const {
   // keyframe and lift points tens of metres away by metres.
   // After a revisit (ADR-0135), the keyframe the chain was re-anchored on, where the registration
   // put the odometry.
-  KeyframeId at = ids.back();
+  // On a frozen map the run's latest keyframe on it: the map's keyframes may be stamped later than
+  // the run's (another recording), and the floor's last in time would then be one of them.
+  const auto latest = s.last_kf_in_graph.find(f);
+  KeyframeId at = s.frozen && latest != s.last_kf_in_graph.end() && g.has(latest->second)
+                      ? latest->second
+                      : ids.back();
   gtsam::Pose3 O = s.backend.keyframe(at).T_odom_base;
   if (s.anchored() && s.last_kf && s.last_kf_pose && g.has(*s.last_kf)) {
     at = *s.last_kf;
@@ -4121,6 +4352,24 @@ void SlamSystem::new_session() {
 
 Result<void> SlamSystem::mark_floor_change(TransitionType type, FloorId target, bool below) {
   auto& s = *impl_;
+  if (target < 0 && s.frozen)
+    return Error{"the map is frozen (localization only): no floor is added to it"};
+  if (s.frozen && s.pending.active) {
+    // Not localized: the operator says the floor the robot is on, which its relocalization then
+    // keeps to (ADR-0192), as `output.start_floor` at the start.
+    if (!s.mapped_floor(target))
+      return Error{strprintf("floor %d is not a floor of the map", target)};
+    s.mgr.place_on_level(target);
+    s.level_known = true;
+    s.pending.from_floor = target;
+    s.pending.floor_given = true;
+    s.pending.kf_before.reset();
+    s.pending.alike.clear();
+    s.log->log(
+        LogLevel::Info,
+        strprintf("frozen map: floor %d given; the robot is placed by a place of it", target));
+    return {};
+  }
   // The target was not passed on: every mark opened a new floor above, a floor reached again
   // included, which then shared no loop with its first visit (audit MULTI-07).
   if (target >= 0 && static_cast<size_t>(target) >= s.mgr.num_floors())
@@ -4133,6 +4382,11 @@ Result<void> SlamSystem::mark_floor_change(TransitionType type, FloorId target, 
   return {};
 }
 
+bool SlamSystem::frozen() const { return impl_->frozen; }
+std::map<FloorId, gtsam::Pose3> SlamSystem::loaded_placement() const {
+  return impl_->loaded_placement;
+}
+std::optional<Timestamp> SlamSystem::first_localized() const { return impl_->localized_at; }
 const std::vector<KeyframeInfo>& SlamSystem::keyframes() const { return impl_->kfs; }
 const std::vector<AcceptedLoop>& SlamSystem::loops() const { return impl_->backend.loops(); }
 const std::vector<TransitionRecord>& SlamSystem::transitions() const { return impl_->transitions; }
@@ -4181,6 +4435,8 @@ SlamSystem::OnlinePlacement SlamSystem::online_placement() const {
   const size_t transitions = s.transitions.size(), loops = s.backend.loops().size(),
                floors = s.backend.floors().size();
   Impl::OnlinePlacementCache& c = s.online;
+  // A frozen map's floors stay where it placed them (ADR-0192).
+  if (s.frozen) return c.result;
   if (c.computed && c.transitions == transitions && c.loops == loops && c.floors == floors)
     return c.result;
   c.computed = true;
@@ -4229,7 +4485,8 @@ FloorMetadata SlamSystem::Impl::floor_metadata(FloorId f, const Pose4& root_orig
   return md;
 }
 
-Result<void> SlamSystem::load_map(const MapData& map, std::optional<FloorId> start_floor) {
+Result<void> SlamSystem::load_map(const MapData& map, std::optional<FloorId> start_floor,
+                                  bool frozen) {
   auto& s = *impl_;
   if (s.last_pose || !s.kfs.empty() || !s.backend.keyframe_ids().empty())
     return Error{"a map is loaded before the run's first sample"};
@@ -4317,6 +4574,7 @@ Result<void> SlamSystem::load_map(const MapData& map, std::optional<FloorId> sta
       in.push_back(std::move(kf));
     }
     if (auto r = s.backend.load_floor(md.id, T_map_floor, in, fd->edges); !r) return r;
+    if (md.placed) s.loaded_placement[md.id] = T_map_floor;
     const FloorGraph& g = s.backend.floor(md.id);
     for (KeyframeId id : g.keyframe_ids()) {
       const KeyframeInput& kf = s.backend.keyframe(id);
@@ -4359,6 +4617,9 @@ Result<void> SlamSystem::load_map(const MapData& map, std::optional<FloorId> sta
     if (!fd->metadata.height_known) s.height_unknown.insert(fd->metadata.id);
   s.next_kf = next;
   s.session = session;
+  s.frozen = frozen;
+  s.loaded_kf_end = next;
+  s.level_known = start_floor.has_value();
   // The run's first session waits for its relocalization on the map, as after a loss.
   s.pending = Impl::Pending{};
   s.pending.active = true;
@@ -4367,9 +4628,9 @@ Result<void> SlamSystem::load_map(const MapData& map, std::optional<FloorId> sta
   s.pending.floor_given = start_floor.has_value();
   if (start_floor) s.mgr.place_on_level(*start_floor);
   s.log->log(LogLevel::Info,
-             strprintf("map loaded: %zu floor(s), %zu keyframes; the run is placed on it by "
+             strprintf("map loaded%s: %zu floor(s), %zu keyframes; the run is placed on it by "
                        "relocalization%s",
-                       floors.size(), s.kfs.size(),
+                       frozen ? " (frozen: localization only)" : "", floors.size(), s.kfs.size(),
                        start_floor ? strprintf(" on floor %d", *start_floor).c_str() : ""));
   return {};
 }

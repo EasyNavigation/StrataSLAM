@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "strataslam/config/config_loader.hpp"
+#include "strataslam/evaluation/metrics.hpp"
 #include "strataslam/fusion/fusion.hpp"
 #include "strataslam/mapping/voxel_grid.hpp"
 #include "strataslam_sim/scenarios.hpp"
@@ -1338,4 +1339,161 @@ TEST(Scenario, APressureStepOrSpikeOnAFloorDrawsNoFloor) {
     EXPECT_TRUE(r.passed()) << (std::isinf(width) ? "step" : "spike") << ": "
                             << (r.failures.empty() ? "" : r.failures.front());
   }
+}
+
+namespace {
+
+/// A frozen map's run against the truth (ADR-0192): the map frame placed in the building by the
+/// map's keyframes (each floor's placed by its `placement`), then each pose the run published in
+/// `map` while localized against the true one, horizontally and vertically.
+struct LiveError {
+  double rms = 0, max = 0, max_vertical = 0;
+  size_t poses = 0;
+  double map_rms = 0;  ///< the map's own keyframes against the truth, horizontally
+};
+LiveError live_error(const strataslam::MapData& map, const ScenarioSpec& spec,
+                     const ScenarioResult& r, double from_s = 0) {
+  const Simulator sim(spec.building, spec.trajectory, spec.sim);
+  std::vector<Eigen::Vector3d> p, q;
+  for (const auto& f : map.floors) {
+    if (!f.metadata.placement) continue;
+    const Eigen::Vector4d& pl = *f.metadata.placement;
+    const Eigen::AngleAxisd R(pl(0), Eigen::Vector3d::UnitZ());
+    for (const auto& k : f.keyframes) {
+      p.push_back(R * k.t + pl.tail<3>());
+      q.push_back(sim.gt_pose(k.stamp_ns).translation());
+    }
+  }
+  const gtsam::Pose3 T = strataslam::eval::align_se3(p, q);
+  LiveError e;
+  for (size_t i = 0; i < p.size(); ++i)
+    e.map_rms += (T.transformFrom(p[i]) - q[i]).head<2>().squaredNorm();
+  e.map_rms = p.empty() ? 0 : std::sqrt(e.map_rms / p.size());
+  double sum = 0;
+  const auto from = spec.sim.start_stamp_ns + static_cast<int64_t>(from_s * 1e9);
+  for (const auto& [stamp, pose] : r.live_poses) {
+    if (stamp < from) continue;
+    const Eigen::Vector3d d =
+        T.transformFrom(pose.translation()) - sim.gt_pose(stamp).translation();
+    const double h = d.head<2>().norm();
+    sum += h * h;
+    e.max = std::max(e.max, h);
+    e.max_vertical = std::max(e.max_vertical, std::abs(d.z()));
+    ++e.poses;
+  }
+  e.rms = e.poses ? std::sqrt(sum / e.poses) : 0;
+  return e;
+}
+
+}  // namespace
+
+// ADR-0192: S02's ring mapped by a first run of one lap; a second run, 20 s later and elsewhere on
+// the ring, only localizes on the saved map. It is placed on it within seconds and published
+// within a decimetre of the truth all along, adding almost no keyframe: where the map has one
+// near, the chain is re-anchored on it. The map keeps its one floor.
+TEST(Scenario, ARunLocalizesOnAFrozenMap) {
+  ScenarioSpec spec = make_scenario("S02");
+  TrajectoryConfig tc;
+  tc.seed = spec.sim.seed;
+  TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
+  tb.walk({{29, 3}, {29, 19}, {3, 19}, {3, 3}});
+  const double lap = tb.build().duration();
+  tb.walk({{29, 3}, {29, 19}, {3, 19}, {3, 3}, {16, 3}});
+  spec.trajectory = std::make_shared<Trajectory>(tb.build());
+  ScenarioSpec first = spec;
+  first.stop_at_s = lap;
+  const ScenarioResult a = run_scenario(first);
+  ASSERT_TRUE(a.passed()) << a.failures.front();
+  ScenarioSpec second = spec;
+  second.load_map = saved(a.map, "frozen_s02");
+  second.localize_only = true;
+  second.start_at_s = lap + 20.0;
+  const ScenarioResult b = run_scenario(second);
+  ASSERT_TRUE(b.first_localized);
+  const double to_place = (*b.first_localized - spec.sim.start_stamp_ns) * 1e-9 - second.start_at_s;
+  const LiveError e = live_error(a.map, spec, b);
+  std::cout << "localized after " << to_place << " s; " << e.poses << " poses, error RMS " << e.rms
+            << " m, max " << e.max << " m (vertical " << e.max_vertical << " m); "
+            << b.keyframes_added << " keyframes added to the " << a.keyframes.size()
+            << " of the map" << std::endl;
+  EXPECT_LT(to_place, 10.0);
+  EXPECT_GT(e.poses, 500u);
+  EXPECT_LT(e.rms, 0.1);
+  EXPECT_LT(e.max, 0.3);
+  EXPECT_LT(e.max_vertical, 0.2);
+  EXPECT_LT(b.keyframes_added, a.keyframes.size() / 10);
+  EXPECT_EQ(b.map.floors.size(), 1u);
+}
+
+namespace {
+
+/// S11's three floors built alike mapped by a whole run, and a run on the frozen map from 15 s into
+/// floor 1 to the end (the elevator to floor 2 included): from `start_floor`, or from nowhere.
+std::tuple<ScenarioSpec, ScenarioResult, ScenarioResult, double> frozen_s11(
+    std::optional<strataslam::FloorId> start_floor, const std::string& name) {
+  const ScenarioSpec spec = make_scenario("S11");
+  const ScenarioResult a = run_scenario(spec);
+  EXPECT_TRUE(a.passed()) << (a.failures.empty() ? "" : a.failures.front());
+  const Simulator sim(spec.building, spec.trajectory, spec.sim);
+  double on_one = -1, on_two = -1;
+  for (double t = 0; t < spec.trajectory->duration(); t += 0.5) {
+    const int f = sim.true_floor(spec.sim.start_stamp_ns + static_cast<int64_t>(t * 1e9));
+    if (f == 1 && on_one < 0) on_one = t;
+    if (f == 2 && on_two < 0) on_two = t;
+  }
+  EXPECT_GT(on_one, 0.0);
+  EXPECT_GT(on_two, on_one);
+  ScenarioSpec second = spec;
+  second.load_map = saved(a.map, name);
+  second.localize_only = true;
+  second.start_floor = start_floor;
+  second.start_at_s = on_one + 15.0;
+  second.run_fusion = false;
+  return {second, a, run_scenario(second), on_two};
+}
+
+}  // namespace
+
+// ADR-0192: on S11's frozen map from floor 1, which the operator gives, the run is placed on floor
+// 1, then after the elevator on floor 2 by a place of floor 2: published on the right floor all
+// along and as near the truth as the map is, no floor or keyframe of note added.
+TEST(Scenario, AFrozenMapIsLocalizedOnAcrossARide) {
+  const auto [spec, a, b, on_two] = frozen_s11(1, "frozen_s11");
+  const LiveError e = live_error(a.map, spec, b);
+  const LiveError up = live_error(a.map, spec, b, on_two);
+  ASSERT_TRUE(b.first_localized);
+  std::cout << "localized after "
+            << (*b.first_localized - spec.sim.start_stamp_ns) * 1e-9 - spec.start_at_s << " s; "
+            << e.poses << " poses, RMS " << e.rms << " m, max " << e.max << " m, vertical "
+            << e.max_vertical << " m; on floor 2 " << up.poses << " poses, max " << up.max << " m; "
+            << b.keyframes_added << " keyframes added to " << a.keyframes.size() << "; floors "
+            << b.map.floors.size() << "; the map's own RMS " << e.map_rms << " m" << std::endl;
+  for (const auto& w : b.warnings) std::cout << "  warning: " << w << std::endl;
+  EXPECT_EQ(b.map.floors.size(), a.map.floors.size());
+  EXPECT_GT(up.poses, 100u);
+  // Against one alignment of the three floors, which the map itself fits to 0.17 m.
+  EXPECT_LT(e.rms, e.map_rms + 0.1);
+  EXPECT_LT(e.max_vertical, 0.3);
+  EXPECT_LT(b.keyframes_added, a.keyframes.size() / 10);
+}
+
+// ADR-0192: from nowhere on S11's floors built alike the place verifies on the three: the run is
+// not placed then, nor while they verify together, opens no floor and holds a few keyframes only.
+// It is placed once five keyframes verify at one placement, twice as many as at any other, and
+// right. Five in a row on one floor alone placed it a storey off: the hall verifies on one floor at
+// a time, now on one, now on another, and the wrong one once five times running.
+TEST(Scenario, AFrozenMapOfFloorsAlikeIsPlacedWhereMostKeyframesAgree) {
+  const auto [spec, a, b, on_two] = frozen_s11(std::nullopt, "frozen_s11_nowhere");
+  ASSERT_TRUE(b.first_localized);
+  const double after = (*b.first_localized - spec.sim.start_stamp_ns) * 1e-9 - spec.start_at_s;
+  const LiveError e = live_error(a.map, spec, b);
+  std::cout << "placed after " << after << " s; " << e.poses << " poses, RMS " << e.rms
+            << " m, vertical " << e.max_vertical << " m; " << b.keyframes_added
+            << " keyframes added; floors " << b.map.floors.size() << std::endl;
+  for (const auto& w : b.warnings) std::cout << "  warning: " << w << std::endl;
+  EXPECT_GT(after, 10.0);          // not at once: the start verifies on the three floors
+  EXPECT_LT(e.max_vertical, 0.3);  // on the right floor all along
+  EXPECT_LT(e.rms, e.map_rms + 0.1);
+  EXPECT_EQ(b.map.floors.size(), a.map.floors.size());
+  EXPECT_LT(b.keyframes_added, a.keyframes.size() / 10);
 }

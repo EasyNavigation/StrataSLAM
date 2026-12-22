@@ -13,3 +13,6 @@ bool height_known          # false: nothing measured the active floor's height a
 bool placed                # false: nothing places the active floor against the others (reached across a turn nothing
                            # measured, a run on a loaded map not relocalized, or from such a floor): no map -> floor_<k>
                            # (ADR-0168, ADR-0178)
+bool localized             # the robot's place on the map is known: false while a session waits for its relocalization
+                           # (after a loss; on a loaded map until it is placed on it; with output.localization_only
+                           # also between floors, until a place of the floor reached is found; ADR-0192)

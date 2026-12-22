@@ -458,7 +458,8 @@ class StrataslamNode : public rclcpp::Node {
     stop_ingest();
     if (autosave_timer_) autosave_timer_->cancel();
     if (autosave_writer_.joinable()) autosave_writer_.join();
-    if (!bag_path_.empty() || !slam_) return;
+    if (bag_path_.empty() && slam_ && cfg_.output.localization_only) say_localization();
+    if (!bag_path_.empty() || !slam_ || cfg_.output.localization_only) return;
     const size_t kfs = slam_->keyframes().size();
     if (kfs == 0 || kfs == keyframes_at_last_save_) return;
     if (discard_on_stop_) {
@@ -685,9 +686,10 @@ class StrataslamNode : public rclcpp::Node {
                                                      std::make_shared<RclcppLogger>(get_logger()));
     if (map_to_load_) {
       const auto loaded = slam_->load_map(
-          *map_to_load_, cfg_.output.start_floor >= 0
-                             ? std::optional<strataslam::FloorId>(cfg_.output.start_floor)
-                             : std::nullopt);
+          *map_to_load_,
+          cfg_.output.start_floor >= 0 ? std::optional<strataslam::FloorId>(cfg_.output.start_floor)
+                                       : std::nullopt,
+          cfg_.output.localization_only);
       map_to_load_.reset();  // the pipeline holds it now
       if (!loaded) {
         RCLCPP_FATAL(get_logger(), "output.load_map: %s", loaded.error().message.c_str());
@@ -696,6 +698,16 @@ class StrataslamNode : public rclcpp::Node {
             create_wall_timer(std::chrono::milliseconds(500), [] { rclcpp::shutdown(); });
         return false;
       }
+      // `map` is the loaded map's floor 0 whichever floor the run starts on, and nothing is
+      // published in it before the run is placed on the map (ADR-0192).
+      placement_.set_loaded(slam_->loaded_placement());
+      map_loaded_ = true;
+      loaded_keyframes_ = slam_->keyframes().size();
+      if (cfg_.output.localization_only)
+        RCLCPP_INFO(get_logger(),
+                    "localization only: the map is frozen and nothing will be saved; the robot is "
+                    "published in %s once a relocalization places it (floor_state.localized)",
+                    cfg_.robot.map_frame.c_str());
     }
     for (const auto& m : imu_backlog_)
       slam_->add_imu(m);  // data that arrived while the TF tree filled in
@@ -1533,6 +1545,11 @@ class StrataslamNode : public rclcpp::Node {
       RCLCPP_WARN(get_logger(), "no map saved: it was discarded");
       return;
     }
+    if (cfg_.output.localization_only) {
+      say_localization();
+      RCLCPP_INFO(get_logger(), "localization only: the map was not changed, nothing saved");
+      return;
+    }
     auto res = std::make_shared<std_srvs::srv::Trigger::Response>();
     on_save_map(res, /*end_of_run=*/true);
     if (!res->success) RCLCPP_ERROR(get_logger(), "no map saved: %s", res->message.c_str());
@@ -2163,7 +2180,10 @@ class StrataslamNode : public rclcpp::Node {
       o.pose.pose.orientation = t.rotation;
       odom_pub_->publish(o);
     }
-    if (const auto fo = finite_or_none(slam_->floor_from_odom(), "the floor's correction")) {
+    // On a loaded map the run's odometry is in the map's frame only once it is placed on it.
+    const bool on_map = !map_loaded_ || slam_->first_localized().has_value();
+    if (const auto fo = on_map ? finite_or_none(slam_->floor_from_odom(), "the floor's correction")
+                               : std::nullopt) {
       const int cur = std::max<int>(
           0, static_cast<int>(slam_->floor_status().floor < 0 ? last_floor_
                                                               : slam_->floor_status().floor));
@@ -2257,8 +2277,15 @@ class StrataslamNode : public rclcpp::Node {
       last_floor_ = st.floor;
       if (const auto anchor = slam_->floor_anchor_from_odom()) floor_from_odom_[st.floor] = *anchor;
     }
+    const bool localized = st.localized && on_map;
+    if (map_loaded_) {
+      if (!first_output_) first_output_ = stamp_ns_value;
+      ++outputs_;
+      outputs_localized_ += localized;
+    }
     if (st.floor != last_state_floor_ || st.pending != last_pending_ ||
-        st.num_floors != last_num_floors_ || state_counter_++ % 10 == 0) {
+        localized != last_localized_ || st.num_floors != last_num_floors_ ||
+        state_counter_++ % 10 == 0) {
       strataslam_msgs::msg::FloorState fs;
       fs.header.stamp = stamp;
       fs.header.frame_id = cfg_.robot.map_frame;
@@ -2273,6 +2300,7 @@ class StrataslamNode : public rclcpp::Node {
       fs.altitude = st.altitude;
       fs.height_known = st.height_known;
       fs.placed = st.placed;
+      fs.localized = localized;
       if (const auto h = slam_->baro_height()) {
         fs.has_baro = true;
         fs.baro_height = *h;
@@ -2280,6 +2308,7 @@ class StrataslamNode : public rclcpp::Node {
       state_pub_->publish(fs);
       last_state_floor_ = st.floor;
       last_pending_ = st.pending;
+      last_localized_ = localized;
       last_num_floors_ = st.num_floors;
     }
     const size_t kfs = slam_->keyframes().size();
@@ -2673,6 +2702,11 @@ class StrataslamNode : public rclcpp::Node {
   /// the map closed (`finalize`). Otherwise (~/save_map during the run) the map as it stands is
   /// saved and the run goes on untouched (ADR-0101): an open transition stays open.
   void on_save_map(std::shared_ptr<std_srvs::srv::Trigger::Response> res, bool end_of_run) {
+    if (cfg_.output.localization_only) {
+      res->success = false;
+      res->message = "localization only (output.localization_only): the map is frozen, not saved";
+      return;
+    }
     if (!slam_) {
       res->success = false;
       res->message = "the pipeline has not started yet";
@@ -2929,6 +2963,27 @@ class StrataslamNode : public rclcpp::Node {
   bool imu_seen_ = false;  ///< an IMU message arrived (its frame_id, maybe empty, is pending)
   int last_floor_ = 0, last_state_floor_ = -2;
   bool last_pending_ = false;
+  bool last_localized_ = true;
+  bool map_loaded_ = false;  ///< output.load_map: the run started on a saved map
+  size_t loaded_keyframes_ = 0, outputs_ = 0, outputs_localized_ = 0;
+  std::optional<Timestamp> first_output_;
+  /// A run on a loaded map, at its end: when it was placed on the map, how much of the run it was
+  /// localized, and what it added to the map's keyframes (ADR-0192).
+  void say_localization() const {
+    if (!map_loaded_ || !slam_ || outputs_ == 0) return;
+    const auto at = slam_->first_localized();
+    const size_t kfs = slam_->keyframes().size();
+    RCLCPP_INFO(
+        get_logger(),
+        "on the map loaded: %s; localized at %.1f %% of %zu outputs; %zu keyframe(s) of "
+        "the run beside the map's %zu, %zu scan(s) anchored on a keyframe instead",
+        at && first_output_ ? strataslam::strprintf("placed %.1f s after the run's first output",
+                                                    (*at - *first_output_) * 1e-9)
+                                  .c_str()
+                            : "never placed",
+        100.0 * outputs_localized_ / outputs_, outputs_, kfs - std::min(kfs, loaded_keyframes_),
+        loaded_keyframes_, slam_->revisit_keyframes_skipped());
+  }
   size_t last_num_floors_ = 0, last_kf_count_ = 0, state_counter_ = 0;
 
   std::unique_ptr<tf2_ros::Buffer> tf_buffer_;
