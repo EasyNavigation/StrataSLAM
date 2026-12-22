@@ -88,10 +88,13 @@ struct Ride {
   bool scans_lost = false;  ///< the IMU and the barometer come, the scans not (a node short of CPU)
   bool blind = false;       ///< the scans come and see nothing the odometry can track
   double imu_scale = 1.0;   ///< the accelerometer's scale error on the cabin's acceleration
+  gtsam::Rot3 R_base_imu;   ///< the IMU's mounting, given to the pipeline too
   std::function<void()> after_scan;  ///< called after every scan (a save during the run, say)
 
   /// `threads`: the pipeline's (0: automatic); 1 makes two runs of the same ride bit-identical.
-  explicit Ride(bool with_baro = true, double storey = kStorey, int threads = 0) : baro(with_baro) {
+  explicit Ride(bool with_baro = true, double storey = kStorey, int threads = 0,
+                const gtsam::Rot3& imu_mounting = {})
+      : baro(with_baro), R_base_imu(imu_mounting) {
     std::mt19937 rng(3);
     hall(halls, rng, 0.0, false);
     hall(halls, rng, storey, true);
@@ -104,8 +107,9 @@ struct Ride {
     cfg.fusion.odometry_from = OdometryFrom::Lidar;
     cfg.multifloor.floor_height_prior.reset();
     cfg.runtime.threads = threads;
-    slam = std::make_unique<SlamSystem>(cfg, Extrinsics(), SystemTuning(),
-                                        std::make_shared<NullLogger>());
+    Extrinsics ext;
+    ext.T_base_imu = gtsam::Pose3(R_base_imu, gtsam::Point3(0, 0, 0));
+    slam = std::make_unique<SlamSystem>(cfg, ext, SystemTuning(), std::make_shared<NullLogger>());
   }
   /// A scan (5 Hz) with the IMU (100 Hz) and the barometer since the last one.
   void scan() {
@@ -113,8 +117,8 @@ struct Ride {
     for (int k = 19; k >= 0; --k) {
       ImuSample m;
       m.stamp = stamp - k * 10'000'000LL;
-      m.accel = Vector3d(0, 0, kStandardGravity + imu_scale * az);
-      m.gyro = Vector3d(0, 0, std::remainder(yaw - last_yaw, 2 * M_PI) / 0.2);
+      m.accel = R_base_imu.unrotate(Vector3d(0, 0, kStandardGravity + imu_scale * az));
+      m.gyro = R_base_imu.unrotate(Vector3d(0, 0, std::remainder(yaw - last_yaw, 2 * M_PI) / 0.2));
       slam->add_imu(m);
     }
     last_yaw = yaw;
@@ -268,6 +272,24 @@ TEST(ElevatorRide, AGroundRobotsRideIsMeasuredInOneFrameAndItsFloorIsNotRaisedBy
       EXPECT_NEAR(1.0 / std::sqrt(e.information[15]), 1.0, 1e-6);
     }
   EXPECT_TRUE(bridged);
+  // Each floor's places are looked up in its own database: the halls are alike, and none of one's
+  // came up as a candidate on the other (audit TEST-05).
+  EXPECT_EQ(r.slam->cross_floor_candidates_seen(), 0u);
+}
+
+// The IMU mounted on its side and turned (audit TEST-06), so that its mounting and the inverse take
+// its readings to different axes: the ride, measured by it alone, is the same.
+TEST(ElevatorRide, ARideIsMeasuredByAnImuMountedOnItsSide) {
+  Ride r(/*with_baro=*/false, kStorey, /*threads=*/0,
+         gtsam::Rot3::Rz(M_PI / 2) * gtsam::Rot3::Rx(M_PI / 2));
+  r.stand(2);
+  r.elevator(kStorey);
+  const auto& tr = r.slam->transitions();
+  ASSERT_EQ(tr.size(), 1u);
+  EXPECT_EQ(tr[0].type, TransitionType::Elevator);
+  ASSERT_TRUE(tr[0].delta_z.has_value());
+  EXPECT_NEAR(*tr[0].delta_z, kStorey, 0.15);
+  EXPECT_EQ(r.slam->current_floor(), 1);
 }
 
 // The node short of CPU dropped the scans of a whole ride (re-audit C13: scans 5-20 s apart): the
