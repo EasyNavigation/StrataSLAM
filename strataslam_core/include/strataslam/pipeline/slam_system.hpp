@@ -79,6 +79,17 @@ struct SystemTuning {
   double revisit_min_age_s = 10.0;
   double revisit_max_correction = 0.2;  ///< m
   double revisit_max_correction_deg = 3.0;
+  /// On a frozen map (ADR-0192) a keyframe of the map this near is tried as above: a robot does
+  /// not drive the map's route to the decimetre, and off it each keyframe added is one more to
+  /// carry.
+  double frozen_anchor_distance = 2.0;  ///< m
+  double frozen_anchor_angle_deg = 45.0;
+  /// On a frozen map, keyframes whose places verify at one placement of the robot, twice as many
+  /// as at any other, that place it there: a single one could be an elevator hall's twin spot, and
+  /// nothing on a frozen map moves a wrong placement back. Once the place verified on several
+  /// floors together (floors built alike) and no floor is given, `frozen_alike_confirmations`.
+  int frozen_confirmations = 3;
+  int frozen_alike_confirmations = 5;
 };
 
 /// The geometric test a LiDAR loop's registration must pass to be accepted (ADR-0057): enough of
@@ -216,6 +227,9 @@ class SlamSystem {
     /// measured (ADR-0168), opened by a run on a loaded map that was not relocalized (ADR-0178),
     /// or reached from such a floor. `floor_anchor_from_odom()` gives none for it.
     bool placed = true;
+    /// The robot's place on the map is known: false while a session waits for its relocalization
+    /// (the run's first on a loaded map, after a loss, on a frozen map after a floor change).
+    bool localized = true;
   };
   FloorStatus floor_status() const;
   /// T_floor_odom of the active floor (the TF `floor_<k> -> odom`), if a floor graph exists: the
@@ -281,7 +295,22 @@ class SlamSystem {
   /// unlinked, until a loop links it. The map saved at the end has both. Supported for a map of
   /// the LiDAR's odometry, run with the LiDAR's odometry; the camera's places are not loaded. After
   /// an error the system may hold part of the map: it is not to be run (the node stops).
-  Result<void> load_map(const MapData& map, std::optional<FloorId> start_floor = std::nullopt);
+  ///
+  /// `frozen` (ADR-0192): the run only localizes on the map. No floor is opened: a session that
+  /// does not relocalize keeps trying (its keyframes but the first and the latest dropped), a
+  /// floor change ends in a session relocalized on the floor reached, and a change to a level the
+  /// map does not have is not localized until it comes back. A keyframe where one of the map
+  /// stands is not added, the chain re-anchored on it (ADR-0135 over the map's keyframes). The
+  /// floors stay where the map placed them. The node saves nothing of such a run.
+  Result<void> load_map(const MapData& map, std::optional<FloorId> start_floor = std::nullopt,
+                        bool frozen = false);
+  /// Since `load_map` with `frozen`: the run localizes on a map it does not change.
+  bool frozen() const;
+  /// Where a loaded map placed its floors (T_map_floor; those it did not place left out): the
+  /// published `map` is its floor 0's frame, whichever floor the run starts on.
+  std::map<FloorId, gtsam::Pose3> loaded_placement() const;
+  /// The stamp at which the robot was first placed on the map, if it was.
+  std::optional<Timestamp> first_localized() const;
   /// Keyframes still waiting for a floor: those of an open transition or of a session not
   /// relocalized yet. The cabin's keyframes of a ride that ended are on no floor and not counted:
   /// they stay out of the map for good.

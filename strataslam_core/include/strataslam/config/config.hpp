@@ -218,6 +218,9 @@ struct OutputConfig {
   /// With `load_map`, the floor the run starts on (the operator knows it): placed on that floor
   /// only, or kept on it until a loop links it. -1: any floor, by relocalization.
   int start_floor = -1;
+  /// With `load_map`, the run only localizes on it (ADR-0192): the map is frozen, nothing is saved,
+  /// no floor is opened, and the robot is published in `map` once a relocalization placed it.
+  bool localization_only = false;
 };
 
 struct RuntimeConfig {

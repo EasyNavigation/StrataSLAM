@@ -493,3 +493,82 @@ TEST(MapLoad, TheProfileNamesTheMapAndTheStartFloor) {
   EXPECT_EQ(d.config->output.load_map, "");
   EXPECT_EQ(d.config->output.start_floor, -1);
 }
+
+// ADR-0192: on a frozen map of two floors built alike all through the place verifies on both: the
+// run is not placed by a guess, opens no floor, holds a few keyframes only, and refuses a new
+// floor; once the operator gives its floor it is placed there.
+TEST(MapLoad, AFrozenMapIsNotAddedToAndTakesTheFloorGiven) {
+  auto here = corridor(-3.0);
+  const FloorData ground = mapped_floor(here);
+  const MapData map = two_floors(ground, ground);
+  size_t loaded = 0;
+  for (const auto& f : map.floors) loaded += f.keyframes.size();
+  auto said = std::make_shared<Messages>();
+  SlamSystem slam(lidar_config(), Extrinsics(), SystemTuning(), said);
+  ASSERT_TRUE(slam.load_map(map, std::nullopt, /*frozen=*/true));
+  EXPECT_TRUE(slam.frozen());
+  int k = 0;                                        // scans so far
+  const auto drive = [&](double from, double to) {  // m along the corridor, 1 m/s
+    const int n = static_cast<int>(std::abs(to - from) / 0.1);
+    for (int i = 0; i < n; ++i, ++k)
+      slam.add_lidar(
+          here.scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(from + (to - from) * i / n, 0, 0)),
+                    200'000'000'000LL + 100'000'000LL * k));
+  };
+  drive(0, 12);
+  EXPECT_FALSE(slam.floor_status().localized);
+  EXPECT_FALSE(slam.first_localized());
+  EXPECT_TRUE(said->said("frozen map: the place verifies on floors 0, 1"));
+  EXPECT_EQ(slam.floor_status().num_floors, 2u);
+  EXPECT_LE(slam.keyframes().size() - loaded, 10u);
+  EXPECT_FALSE(slam.mark_floor_change(TransitionType::Unknown, -1, false));
+  EXPECT_FALSE(slam.mark_floor_change(TransitionType::Unknown, 5, false));
+  ASSERT_TRUE(slam.mark_floor_change(TransitionType::Unknown, 1, false));
+  drive(12, 4);
+  EXPECT_TRUE(slam.floor_status().localized);
+  EXPECT_TRUE(slam.first_localized());
+  EXPECT_EQ(slam.floor_status().floor, 1);
+  EXPECT_EQ(slam.floor_status().num_floors, 2u);
+  // Its floors stay where the map placed them.
+  const auto placed = slam.loaded_placement();
+  ASSERT_EQ(placed.size(), 2u);
+  EXPECT_NEAR(placed.at(1).z(), 3.0, 1e-9);
+}
+
+// ADR-0192: on a frozen map one keyframe's place does not place the robot; keyframes whose places
+// verify at one placement do (`frozen_confirmations`). Out of a Summit's elevator a keyframe alone
+// had placed it 2-3 m off, every loop after was refused against that, and the pose ran 14 m off.
+TEST(MapLoad, AFrozenMapPlacesTheRobotWhereKeyframesAgree) {
+  auto here = corridor(-3.0);
+  MapData map;
+  map.floors.push_back(as_floor(mapped_floor(here), 0, 0, 0.0));
+  const auto run = [&](int confirmations) {
+    SystemTuning tuning;
+    tuning.frozen_confirmations = confirmations;
+    SlamSystem slam(lidar_config(), Extrinsics(), tuning, std::make_shared<Messages>());
+    EXPECT_TRUE(slam.load_map(map, std::nullopt, /*frozen=*/true));
+    for (int i = 0; i < 100; ++i)
+      slam.add_lidar(here.scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0.1 * i, 0, 0)),
+                               200'000'000'000LL + 100'000'000LL * i));
+    return slam.first_localized();
+  };
+  const auto one = run(1), three = run(3), never = run(1000);
+  ASSERT_TRUE(one);
+  ASSERT_TRUE(three);
+  EXPECT_GT(*three, *one);  // two keyframes more
+  EXPECT_FALSE(never);
+  EXPECT_EQ(SystemTuning().frozen_confirmations, 3);
+}
+
+TEST(MapLoad, TheProfileAsksForLocalizationOnly) {
+  const std::string base = "strataslam: {version: 1}\nsensors:\n  lidar: {enabled: true}\n";
+  const auto r =
+      load_profile_string(base + "output: {load_map: \"~/maps/first\", localization_only: true}\n");
+  ASSERT_TRUE(r.ok());
+  EXPECT_TRUE(r.config->output.localization_only);
+  EXPECT_FALSE(load_profile_string(base + "output: {localization_only: true}\n").ok());  // no map
+  EXPECT_FALSE(load_profile_string(base + "output: {load_map: x, localization_only: true, "
+                                          "autosave_period_s: 60}\n")
+                   .ok());
+  EXPECT_FALSE(load_profile_string(base).config->output.localization_only);
+}

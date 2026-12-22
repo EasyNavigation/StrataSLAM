@@ -14,6 +14,14 @@ FloorId Backend::floor_of(KeyframeId id) const {
   return it == registry_.end() ? kUnassignedFloor : it->second.floor;
 }
 
+bool Backend::forget_unassigned(KeyframeId id) {
+  const auto it = registry_.find(id);
+  if (it == registry_.end() || it->second.floor != kUnassignedFloor) return false;
+  registry_.erase(it);
+  order_.erase(std::remove(order_.begin(), order_.end(), id), order_.end());
+  return true;
+}
+
 std::vector<FloorId> Backend::floors() const {
   std::vector<FloorId> out;
   out.reserve(graphs_.size());

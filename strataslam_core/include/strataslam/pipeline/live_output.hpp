@@ -30,6 +30,10 @@ class LiveFloorPlacement {
   /// yet. A floor they lack keeps its own. Nothing changes before the first update() or when they
   /// lack the first floor the robot stood on, which stays `map`.
   void set_fused(const std::map<int, gtsam::Pose3>& map_from_floor);
+  /// Before the first update(): the floors of a loaded map where it placed them
+  /// (SlamSystem::loaded_placement), its floor 0 `map` whichever floor the robot first stands on.
+  /// Without it a run started on floor 1 of a loaded map published floor 1's frame as `map`.
+  void set_loaded(const std::map<int, gtsam::Pose3>& map_from_floor);
   /// T_map_floor of every floor placed so far.
   const std::map<int, gtsam::Pose3>& map_from_floor() const { return map_from_floor_; }
   /// T_map_odom on `floor` with its latest correction: nullopt until the floor is placed.

@@ -117,6 +117,10 @@ class Backend {
                         bool consistency_checked = false);
 
   bool has_keyframe(KeyframeId id) const { return registry_.count(id) > 0; }
+  /// Forgets a keyframe registered without a floor (in no graph): a run on a frozen map drops the
+  /// keyframes of a session that is not placed yet but the latest (ADR-0192). False, and nothing
+  /// changed, for one that is in a graph or not registered.
+  bool forget_unassigned(KeyframeId id);
   FloorId floor_of(KeyframeId id) const;
   std::vector<FloorId> floors() const;
   /// Read-only: every insertion goes through the backend, which applies the floor gate (audit

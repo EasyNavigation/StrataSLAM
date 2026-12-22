@@ -102,6 +102,8 @@ output:
   # load_map: ""  # a saved map's folder: the run continues it, placed on it by relocalization, and the
   #   map saved at the end has both (LiDAR odometry only)
   # start_floor: -1  # with load_map, the floor the run starts on; -1: any, by relocalization
+  # localization_only: false  # with load_map, only localize on it: the map is frozen and not saved,
+  #   the robot published in map once placed (floor_state.localized)
 
 runtime:
   seed: 42

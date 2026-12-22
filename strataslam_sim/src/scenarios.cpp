@@ -574,7 +574,8 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
   const auto warnings = std::make_shared<WarningsLogger>(logger);
   strataslam::SlamSystem slam(spec.slam, spec.sim.extrinsics, spec.tuning, warnings);
   if (spec.load_map) {
-    if (const auto loaded = slam.load_map(*spec.load_map, spec.start_floor); !loaded)
+    if (const auto loaded = slam.load_map(*spec.load_map, spec.start_floor, spec.localize_only);
+        !loaded)
       throw std::runtime_error("load_map: " + loaded.error().message);
   }
   // Seconds of the trajectory, as the sensors' stamps count them.
@@ -588,10 +589,15 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
   // The robot as the node publishes it after each frame (ADR-0137): the floor it is drawn on is the
   // robot's, or the last one it stood on while a transition is open.
   strataslam::LiveFloorPlacement placement;
+  placement.set_loaded(slam.loaded_placement());
   strataslam::OutputContinuity continuity;
   int output_floor = 0;
   size_t fused_version = 0;
+  std::vector<std::pair<int64_t, gtsam::Pose3>> live_poses;
   const auto output = [&](int64_t stamp) {
+    // On a loaded map nothing is published before the run is placed on it: its odometry is not in
+    // the map's frame until then (ADR-0192).
+    if (spec.load_map && !slam.first_localized()) return;
     const auto pose = slam.current_pose_odom();
     const auto st = slam.floor_status();
     if (const auto fo = slam.floor_from_odom()) {
@@ -603,6 +609,8 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
       }
       if (pose)
         continuity.add(stamp, cur, placement.map_from_odom(cur), *pose, slam.odometry_restarts());
+      if (const auto mo = placement.map_from_odom(cur); pose && mo && st.localized)
+        live_poses.emplace_back(stamp, *mo * *pose);
     }
     if (st.floor >= 0) output_floor = st.floor;
   };
@@ -640,6 +648,14 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
     }
   }
   ScenarioResult r;
+  r.live_poses = std::move(live_poses);
+  r.first_localized = slam.first_localized();
+  {
+    size_t loaded = 0;
+    if (spec.load_map)
+      for (const auto& f : spec.load_map->floors) loaded += f.keyframes.size();
+    r.keyframes_added = slam.keyframes().size() - std::min(loaded, slam.keyframes().size());
+  }
   r.saves = saves;
   r.output = continuity.stats();
   r.published_placement = placement.map_from_floor();

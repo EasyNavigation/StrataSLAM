@@ -29,6 +29,12 @@ void LiveFloorPlacement::set_fused(const std::map<int, gtsam::Pose3>& map_from_f
   for (const auto& [floor, T] : map_from_floor) map_from_floor_[floor] = to_root * T;
 }
 
+void LiveFloorPlacement::set_loaded(const std::map<int, gtsam::Pose3>& map_from_floor) {
+  if (!map_from_floor.count(0)) return;
+  map_from_floor_ = map_from_floor;
+  root_floor_ = 0;
+}
+
 std::optional<gtsam::Pose3> LiveFloorPlacement::map_from_odom(int floor) const {
   const auto m = map_from_floor_.find(floor);
   const auto c = corrected_floor_odom_.find(floor);

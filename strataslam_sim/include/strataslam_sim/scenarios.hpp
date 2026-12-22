@@ -32,6 +32,8 @@ struct ScenarioSpec {
   /// given: a map made by an earlier run, updated by this one.
   std::shared_ptr<const strataslam::MapData> load_map;
   std::optional<strataslam::FloorId> start_floor;
+  /// With `load_map`: the run only localizes on it, the map frozen (ADR-0192).
+  bool localize_only = false;
   /// s of the trajectory: the sensors before `start_at_s` and after `stop_at_s` (0: none after) are
   /// not fed. A run that maps part of a trajectory, and one that continues its map later on.
   double start_at_s = 0;
@@ -67,6 +69,12 @@ struct ScenarioResult {
   strataslam::OutputContinuity::Stats output;
   /// Where the node would publish each floor in `map` (T_map_floor) when the run ends (audit C-13).
   std::map<strataslam::FloorId, gtsam::Pose3> published_placement;
+  /// The robot as the node would publish it in `map` after each frame while it is localized
+  /// (T_map_base, with the frame's stamp), and when it was first placed on a loaded map.
+  std::vector<std::pair<int64_t, gtsam::Pose3>> live_poses;
+  std::optional<int64_t> first_localized;
+  /// Keyframes the run added (those of a loaded map not counted).
+  size_t keyframes_added = 0;
   std::vector<std::string> warnings;  ///< what the system warned of, in order
   std::vector<std::string> failures;  ///< acceptance criteria that were not met
   bool passed() const { return failures.empty(); }
