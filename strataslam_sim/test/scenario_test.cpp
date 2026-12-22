@@ -1358,7 +1358,8 @@ namespace {
 
 /// A frozen map's run against the truth (ADR-0192): the map frame placed in the building by the
 /// map's keyframes (each floor's placed by its `placement`), then each pose the run published in
-/// `map` while localized against the true one, horizontally and vertically.
+/// `map` while localized against the true one, horizontally, and vertically while on a floor: a
+/// cabin has risen some decimetres by the time its ride is seen, a scan more or less.
 struct LiveError {
   double rms = 0, max = 0, max_vertical = 0;
   size_t poses = 0;
@@ -1391,7 +1392,9 @@ LiveError live_error(const strataslam::MapData& map, const ScenarioSpec& spec,
     const double h = d.head<2>().norm();
     sum += h * h;
     e.max = std::max(e.max, h);
-    e.max_vertical = std::max(e.max_vertical, std::abs(d.z()));
+    const auto z = [&](int64_t t) { return sim.gt_pose(t).translation().z(); };
+    if (std::abs(z(stamp) - z(stamp - 100'000'000)) < 0.005)
+      e.max_vertical = std::max(e.max_vertical, std::abs(d.z()));
     ++e.poses;
   }
   e.rms = e.poses ? std::sqrt(sum / e.poses) : 0;
@@ -1486,7 +1489,7 @@ TEST(Scenario, AFrozenMapIsLocalizedOnAcrossARide) {
   EXPECT_GT(up.poses, 100u);
   // Against one alignment of the three floors, which the map itself fits to 0.17 m.
   EXPECT_LT(e.rms, e.map_rms + 0.1);
-  EXPECT_LT(e.max_vertical, 0.3);
+  EXPECT_LT(e.max_vertical, 0.2);
   EXPECT_LT(b.keyframes_added, a.keyframes.size() / 10);
 }
 

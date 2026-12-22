@@ -1588,7 +1588,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     return false;
   }
 
-  std::optional<double> take_vertical_accel() {
+  /// The mean vertical acceleration of the IMU's samples up to `stamp`, the frame's, since the
+  /// last frame that took them. The later ones wait for the next frame: live, the IMU comes in a
+  /// thread of its own and the frames may wait for the wheels, and taken by the first frame after
+  /// them the others had none and a ride read short or was lost (ADR-0198).
+  std::optional<double> take_vertical_accel(Timestamp stamp) {
     if (!cfg.sensors.imu.floor_changes)
       imu_since_update.clear();  // the IMU gives the attitude only
     // Before the gravity can be trusted for the attitude (31 s after a start that moved), its
@@ -1596,11 +1600,16 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // unmeasured and its two floors were one, in silence (VERIFY-01, ADR-0157).
     const auto trusted = gravity.up();
     const auto up = trusted ? trusted : gravity.up_provisional();
-    // A force at full scale among them: their mean is not the vertical acceleration (ADR-0187).
-    if (imu_since_update.empty() || !up) {
-      imu_since_update.clear();
-      return std::nullopt;
-    }
+    // An IMU whose clock runs seconds ahead of the frames' has no sample at the frame's stamp:
+    // taken as they come, as before.
+    constexpr Timestamp kClocksApart = 2'000'000'000;  // ns
+    auto end = std::upper_bound(imu_since_update.begin(), imu_since_update.end(), stamp,
+                                [](Timestamp t, const ImuSample& m) { return t < m.stamp; });
+    if (!imu_since_update.empty() && imu_since_update.back().stamp > stamp + kClocksApart)
+      end = imu_since_update.end();
+    const std::vector<ImuSample> taken(imu_since_update.begin(), end);
+    imu_since_update.erase(imu_since_update.begin(), end);
+    if (taken.empty() || !up) return std::nullopt;
     if (!trusted && !provisional_up_said) {
       provisional_up_said = true;
       log->log(LogLevel::Info,
@@ -1609,34 +1618,27 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     const Eigen::Matrix3d R_bi = ext.T_base_imu.rotation().matrix();
     std::vector<double> vertical;
-    vertical.reserve(imu_since_update.size());
-    for (const auto& m : imu_since_update)
-      vertical.push_back((R_bi * m.accel).dot(*up) - kStandardGravity);
+    vertical.reserve(taken.size());
+    for (const auto& m : taken) vertical.push_back((R_bi * m.accel).dot(*up) - kStandardGravity);
     double sum = 0;
     for (double a : vertical) sum += a;
-    // At the full scale, their median or none (ADR-0187).
-    const size_t saturated =
-        saturated_between(imu_since_update.front().stamp, imu_since_update.back().stamp);
-    const auto robust = vertical_of(vertical, sum, saturated);
-    if (!robust) {
-      imu_since_update.clear();
-      return std::nullopt;
-    }
+    // With a force at full scale among them, none (ADR-0187).
+    const auto robust =
+        vertical_of(vertical, sum, saturated_between(taken.front().stamp, taken.back().stamp));
+    if (!robust) return std::nullopt;
     const double az = *robust;
     if (trusted && vertical.size() > 1)  // a provisional vertical takes in horizontal motion
-      watch_vertical_noise(vertical,
-                           (imu_since_update.back().stamp - imu_since_update.front().stamp) * 1e-9 /
-                               static_cast<double>(vertical.size() - 1));
+      watch_vertical_noise(vertical, (taken.back().stamp - taken.front().stamp) * 1e-9 /
+                                         static_cast<double>(vertical.size() - 1));
     if (debug_channel("IMU") && std::abs(az) > 0.5) {
-      const auto& m0 = imu_since_update.front();
+      const auto& m0 = taken.front();
       const Eigen::Vector3d f = R_bi * m0.accel;
       log->log(LogLevel::Debug,
                strprintf("imu az=%.2f n=%zu first a=(%.2f %.2f %.2f) base=(%.2f %.2f %.2f) "
                          "up=(%.2f %.2f %.2f)",
-                         az, imu_since_update.size(), m0.accel.x(), m0.accel.y(), m0.accel.z(),
-                         f.x(), f.y(), f.z(), up->x(), up->y(), up->z()));
+                         az, taken.size(), m0.accel.x(), m0.accel.y(), m0.accel.z(), f.x(), f.y(),
+                         f.z(), up->x(), up->y(), up->z()));
     }
-    imu_since_update.clear();
     return az;
   }
 
@@ -3775,7 +3777,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       last_floor_sample.reset();
       return;
     }
-    fs.imu_vertical_accel = take_vertical_accel();
+    fs.imu_vertical_accel = take_vertical_accel(stamp);
     // The floor the last scan saw under a hand-held rig (detect_lift): it tells the device's height
     // from the floor's.
     if (r.valid && !r.confined && !lift_hist.empty() &&

@@ -70,6 +70,8 @@
 
 ### Fixed
 
+- Live, an elevator ride could read short or be lost with the machine busy: the IMU's samples went to the first frame
+  processed after they came. Each frame now takes the samples up to its own stamp, and waits for them (ADR-0198).
 - On a loaded map `map` is the map's floor 0: a run that started on another floor published that floor as `map`, and
   the node published in `map` before the run was placed on it (ADR-0192).
 - The simulator delivers a LiDAR scan at the end of its sweep, stamped at its start, as a driver does, and the bags it
