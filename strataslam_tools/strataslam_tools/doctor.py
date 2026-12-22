@@ -152,6 +152,14 @@ class TfGraph:
 
 # ---------------------------------------------------------------- the checks
 
+def extra_lidars(prof: dict[str, Any]) -> list[str]:
+    """The topics of `sensors.lidar.extra_topics`, more 3D LiDARs merged into the primary's sweeps (ADR-0195)."""
+    lidar = prof["sensors"].get("lidar") or {}
+    if not enabled(prof, "lidar") or str(lidar.get("type", "3d")) == "2d":
+        return []
+    return [str(t) for t in lidar.get("extra_topics") or []]
+
+
 def check_topics(prof: dict[str, Any], data: DoctorData) -> Check:
     s = prof["sensors"]
     wanted: list[str] = []
@@ -159,6 +167,7 @@ def check_topics(prof: dict[str, Any], data: DoctorData) -> Check:
         wanted += [s["camera"].get(k, "") for k in ("rgb_topic", "depth_topic", "info_topic")]
     if enabled(prof, "lidar"):
         wanted.append(s["lidar"].get("topic", "/points"))
+        wanted += extra_lidars(prof)
     if enabled(prof, "imu"):
         wanted.append(s["imu"].get("topic", "/imu"))
     if enabled(prof, "barometer"):
@@ -287,6 +296,7 @@ def frames_of(prof: dict[str, Any], data: DoctorData) -> dict[str, str]:
         ("camera", prof["sensors"].get("camera", {}).get("depth_topic", "")),
         ("lidar", prof["sensors"].get("lidar", {}).get("topic", "")),
         ("imu", prof["sensors"].get("imu", {}).get("topic", "")),
+        *((f"lidar {t}", t) for t in extra_lidars(prof)),
     ):
         t = data.topic(topic) if topic else None
         if t and t.samples:
@@ -571,6 +581,8 @@ def topics_for_profile(prof: dict[str, Any]) -> dict[str, str]:
     if enabled(prof, "lidar"):
         planar = str(s["lidar"].get("type", "3d")) == "2d"  # a planar scanner (ADR-0066)
         out[s["lidar"].get("topic", "/points")] = "sensor_msgs/msg/LaserScan" if planar else "sensor_msgs/msg/PointCloud2"
+        for t in extra_lidars(prof):
+            out[t] = "sensor_msgs/msg/PointCloud2"
     if enabled(prof, "imu"):
         out[s["imu"].get("topic", "/imu")] = "sensor_msgs/msg/Imu"
     if enabled(prof, "barometer"):

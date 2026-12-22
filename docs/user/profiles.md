@@ -21,7 +21,8 @@ robot:   {platform: handheld, base_frame: base_link, odom_frame: odom, map_frame
 sensors:
   camera: {enabled: true, time_offset: 0.0, rgb_topic: /camera/color/image_raw, depth_topic: /camera/aligned_depth_to_color/image_raw,
            info_topic: /camera/color/camera_info, depth_min: 0.3, depth_max: 6.0, features: orb, max_features: 1000}
-  lidar:  {enabled: false, time_offset: 0.0, topic: /points, type: 3d, min_range: 0.5, max_range: 50.0, deskew: auto, max_tilt_deg: auto}
+  lidar:  {enabled: false, time_offset: 0.0, topic: /points, type: 3d, min_range: 0.5, max_range: 50.0, deskew: auto, max_tilt_deg: auto,
+           extra_topics: []}
   imu:    {enabled: true, time_offset: 0.0, topic: /camera/imu, floor_changes: true, gravity_priors: auto, gyro_deskew: auto,
            noise: {accel_noise_density: 2.0e-3, gyro_noise_density: 1.7e-4, accel_random_walk: 3.0e-3, gyro_random_walk: 2.0e-5}}
   barometer: {enabled: false, time_offset: 0.0, topic: /pressure, reference_topic: "", temperature_k: 288.15, settle_time_s: 2.0, max_vertical_speed: 5.0, jump_margin_m: 0.6, step_confirm_s: 0.5}
@@ -58,6 +59,14 @@ Rules (validated before anything starts, all errors reported at once as `config 
   floor change can only come from the barometer (an elevator), since the scan never measures a height. Loop
   closures: with a camera, `auto` lets the camera propose them and the scans verify and refine them; without one,
   `lidar` finds them from the scans alone (a forward scanner of 190 deg recognises a place seen facing the same way).
+- `lidar.extra_topics` (a list, empty by default): more 3D LiDARs (sensor_msgs/PointCloud2), each placed by the TF of
+  its clouds' `frame_id` on the primary's (`lidar.topic`). Their sweeps join the primary's: each point keeps its own
+  time, a sweep is cut at the end of the primary's and the rest goes with the next, and a primary's sweep waits until
+  every extra speaking has reached its end (at most until the primary's next sweep). The range limits apply to each
+  LiDAR from its own origin, and they share the primary's `time_offset`. If the primary falls silent (three of its
+  periods, at least 0.3 s), the extras lead: each sweep of the first one speaking is a scan, until the primary is back;
+  the node says both in the log. The primary must speak once for the pipeline to start, since the others are placed on
+  its frame. 3D LiDARs only (ADR-0195).
 - `external_odometry` needs a `topic` (nav_msgs/Odometry) or a `frame` (the TF `frame -> base_frame`, what the
   wheel odometry of most ROS robots publishes), not both; `odometry_from: camera|lidar` needs that sensor. The TF may
   move a frame above the base (`odom -> base_footprint`, with `base_footprint -> base_link` fixed in the URDF and

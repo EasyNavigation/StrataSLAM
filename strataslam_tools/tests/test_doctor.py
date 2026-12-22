@@ -306,6 +306,26 @@ def test_a_planar_scanner_is_listened_to_as_a_laser_scan(prof) -> None:  # type:
     assert doctor.topics_for_profile(prof)["/scan"] == "sensor_msgs/msg/LaserScan"
 
 
+def test_extra_lidars_are_listened_to_and_their_mountings_checked() -> None:
+    # ADR-0195: each of sensors.lidar.extra_topics is a PointCloud2 the node needs, placed by its TF.
+    prof = load_profile(PROFILES / "aerial_lidar_camera_imu.yaml")
+    prof["sensors"]["lidar"]["extra_topics"] = ["/points_b"]
+    assert doctor.topics_for_profile(prof)["/points_b"] == "sensor_msgs/msg/PointCloud2"
+    data = good_data(prof)
+    lid_t = [i / 10 + 1000.0 for i in range(40)]
+    data.topics[prof["sensors"]["lidar"]["topic"]] = topic(lid_t, [ns(header=hdr("lidar", t)) for t in lid_t[:3]])
+    checks = doctor.run_checks(prof, data)
+    assert status(checks, "topics") == doctor.FAIL  # /points_b is not there
+    data.topics["/points_b"] = topic(lid_t, [ns(header=hdr("lidar_b", t)) for t in lid_t[:3]])
+    c = next(c for c in doctor.run_checks(prof, data) if c.name == "tf_chain")
+    assert c.status == doctor.FAIL and "lidar_b (lidar /points_b) is missing" in c.detail
+    data.tf_static.append(tf("base_link", "lidar_b"))
+    checks = doctor.run_checks(prof, data)
+    assert status(checks, "topics") == doctor.OK and status(checks, "tf_chain") == doctor.OK
+    prof["sensors"]["lidar"]["type"] = "2d"  # a planar scanner has none
+    assert "/points_b" not in doctor.topics_for_profile(prof)
+
+
 def test_external_odometry_topic_is_listened_to_and_its_tf_frame_checked(prof, tmp_path) -> None:  # type: ignore[no-untyped-def]
     prof = dict(prof)
     prof["sensors"] = dict(prof["sensors"], external_odometry={"topic": "/wheel_odom"})
