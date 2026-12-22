@@ -55,6 +55,8 @@ artifacts loads it today.
 | GoogleTest | GTest, gtest | 1.14 | BSD-3-Clause | C++ tests | apt | active |
 | pytest | pytest, python3-pytest | 7.4 (tested 7.4.4) | MIT | Python tests | pip / apt | active |
 | ruff | ruff | 0.17.3 (pinned) | MIT | Python lint (CI) | pip | active |
+| MkDocs | mkdocs | 1.6.1 (pinned) | BSD-2-Clause | Documentation site (CI) | pip | active |
+| Material for MkDocs | mkdocs-material | 9.8.3 (pinned) | MIT | Documentation site (CI); its style sheets and scripts are in the published pages | pip | active |
 | mypy | mypy | 1.9.0 (pinned) | MIT | Python type checks (CI) | pip | active |
 | numpy | numpy, python3-numpy | >= 1.26, < 2 with ROS 2 Jazzy (tested 1.26.4) | BSD-3-Clause | Python evaluation | pip / apt | active |
 | PyYAML | pyyaml, python3-yaml | 6.0 (tested 6.0.1) | MIT | Profiles and map metadata in the CLI and the doctor | pip / apt | active |
