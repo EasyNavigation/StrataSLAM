@@ -26,6 +26,7 @@ sensors:
            noise: {accel_noise_density: 2.0e-3, gyro_noise_density: 1.7e-4, accel_random_walk: 3.0e-3, gyro_random_walk: 2.0e-5}}
   barometer: {enabled: false, time_offset: 0.0, topic: /pressure, reference_topic: "", temperature_k: 288.15, settle_time_s: 2.0, max_vertical_speed: 5.0, jump_margin_m: 0.6, step_confirm_s: 0.5}
   external_odometry: {enabled: false, time_offset: 0.0, topic: /odom}   # or frame: odom (TF odom -> base_frame)
+  gnss:   {enabled: false, time_offset: 0.0, topic: /gps/fix}
 fusion:     {odometry_from: auto, loop_closure_from: auto, colorize_cloud: true, colorize_views: 8, colorize_image_scale: 1.0, colorize_memory_mb: 1024, vocabulary: ""}
 multifloor: {mode: floors, floor_height_prior: 3.0, split_on_tracking_loss: true, tracking_loss_timeout: 2.0, min_vertical_change: 1.5}
 output:     {map_dir: "~/strataslam_maps/{date}_{time}", voxel_size: 0.05, keyframe_translation: 0.25, keyframe_rotation_deg: 10.0, publish_tf: true, fuse_on_save: false, autosave_period_s: 0,
@@ -88,6 +89,14 @@ Rules (validated before anything starts, all errors reported at once as `config 
   when it is degraded, since wheels slip); `false` none. It is not an odometry source (`odometry_from: external` is
   an error). With a LiDAR it helps where the scan holds little (an elevator cabin, a long corridor) and on fast
   turns in place.
+- `gnss` is a GNSS receiver (sensor_msgs/NavSatFix). Its fixes do not move the map: when the map is saved they place
+  it on the Earth, `georef.yaml` (the map frame's origin in latitude, longitude and height, its heading, their
+  covariance and the UTM zone) and each floor's `gps.csv` (every fix, where the antenna was on the floor, its residual
+  and whether it was used; [data format](../data_format.md), ADR-0191). The fix's `header.frame_id` is the antenna's
+  frame: its place on the robot is read from TF against `base_frame` (the base itself when TF has no such frame).
+  Fixes that disagree with the others by more than 2 m (multipath, a fix taken indoors) are not used; with under 10
+  that agree, or a heading they do not fix to 5 degrees (the robot standing still), `georef.yaml` says
+  `georeferenced: false` and why.
 - The IMU is used however it is mounted: its rotation and sign convention are learned from the motion when the TF or
   the driver are wrong (ADR-0044). It bounds the camera tracking's roll and pitch by gravity. `imu.floor_changes:
   false` keeps it to that (no elevator detection by vertical acceleration). On a ground robot that rides elevators,

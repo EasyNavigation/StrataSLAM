@@ -27,6 +27,13 @@
   than `odom_veto_m` plus `odom_veto_ratio` of their distance for 5 s on end: people walking with the robot, which the
   scans register against, or the wheels slipping. Counted in `SlamSystem::odometry_disagreements()` (re-audit B-5,
   ADR-0190).
+- GNSS georeferencing (`sensors.gnss`, sensor_msgs/NavSatFix): the saved map is placed on the Earth by its fixes,
+  without moving it. `georef.yaml` gives the map frame's origin on WGS84, its heading, their covariance and the UTM
+  zone; each floor's `gps.csv` every fix on its trajectory with the antenna's place (from TF), its residual and
+  whether it was used. Fixes more than 2 m off the others are not used; with under 10 that agree, or a heading they
+  do not fix, `georeferenced: false` says why. `strataslam fuse` writes `fused/georef.yaml` with the floors as fused,
+  a continued map places its saved fixes again, `strataslam doctor` checks the receiver's rate, and
+  `strataslam_tools.mapio` reads both files (ADR-0191).
 
 ### Changed
 

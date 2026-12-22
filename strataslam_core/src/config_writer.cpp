@@ -189,6 +189,10 @@ std::string profile_to_yaml(const Config& c) {
     << "    topic: " << str(s.external_odometry.topic) << "\n"
     << "    frame: " << str(s.external_odometry.frame) << "\n"
     << "    prior: " << tri(static_cast<int>(s.external_odometry.prior)) << "\n";
+  o << "  gnss:\n"
+    << "    enabled: " << boolean(s.gnss.enabled) << "\n"
+    << "    time_offset: " << num(s.gnss.time_offset) << "\n"
+    << "    topic: " << str(s.gnss.topic) << "\n";
 
   const auto& f = c.fusion;
   o << "fusion:\n"

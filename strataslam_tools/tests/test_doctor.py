@@ -323,6 +323,22 @@ def test_external_odometry_topic_is_listened_to_and_its_tf_frame_checked(prof, t
     assert status(doctor.run_checks(prof, data), "topics") == doctor.OK
 
 
+@pytest.mark.parametrize("hz,expected", [(1, doctor.OK), (0.5, doctor.WARN), (0.1, doctor.FAIL)])
+def test_a_gnss_receiver_is_listened_to_and_its_rate_checked(prof, hz, expected) -> None:  # type: ignore[no-untyped-def]
+    prof = dict(prof)
+    prof["sensors"] = dict(prof["sensors"], gnss={"enabled": True})
+    assert doctor.topics_for_profile(prof)["/gps/fix"] == "sensor_msgs/msg/NavSatFix"
+    data = good_data(prof)
+    assert status(doctor.run_checks(prof, data), "topics") == doctor.FAIL  # no fix on /gps/fix
+    t = [i / hz + 1000.0 for i in range(10)]
+    data.topics["/gps/fix"] = topic(t, [])
+    checks = doctor.run_checks(prof, data)
+    assert status(checks, "topics") == doctor.OK
+    assert status(checks, "gnss_rate") == expected
+    prof["sensors"] = dict(prof["sensors"], gnss={"enabled": False})
+    assert "/gps/fix" not in doctor.topics_for_profile(prof)
+
+
 def test_no_imu_section_means_no_imu(tmp_path) -> None:  # type: ignore[no-untyped-def]
     # As the core: no `imu` section = no IMU; an empty one is an IMU with its defaults (audit A8-05, ADR-0053).
     from strataslam_tools.profile import enabled

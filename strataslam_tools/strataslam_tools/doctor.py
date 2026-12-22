@@ -167,6 +167,8 @@ def check_topics(prof: dict[str, Any], data: DoctorData) -> Check:
     ext = s.get("external_odometry") or {}
     if enabled(prof, "external_odometry") and ext.get("topic"):
         wanted.append(ext["topic"])
+    if enabled(prof, "gnss"):
+        wanted.append(s["gnss"].get("topic", "/gps/fix"))
     missing = [t for t in wanted if t and data.topic(t) is None]
     if enabled(prof, "external_odometry") and ext.get("frame"):
         # `frame:` = the wheel odometry is the TF odom frame -> base frame, published on /tf.
@@ -453,6 +455,8 @@ def run_checks(prof: dict[str, Any], data: DoctorData, map_dir: str | None = Non
     if enabled(prof, "barometer"):
         checks.append(_freq_check("barometer_rate", prof["sensors"]["barometer"].get("topic", "/pressure"), data, 5, 1))
         checks.append(check_barometer(prof, data))
+    if enabled(prof, "gnss"):  # a receiver gives a fix a second, at least one in five seconds
+        checks.append(_freq_check("gnss_rate", prof["sensors"]["gnss"].get("topic", "/gps/fix"), data, 1, 0.2))
     checks.append(check_tf_chain(prof, data))
     if enabled(prof, "camera") and enabled(prof, "lidar"):
         checks += [check_lidar_camera_sync(prof, data), check_lidar_camera_extrinsic(prof, data)]
@@ -576,6 +580,8 @@ def topics_for_profile(prof: dict[str, Any]) -> dict[str, str]:
     ext = s.get("external_odometry") or {}
     if enabled(prof, "external_odometry") and ext.get("topic"):
         out[ext["topic"]] = "nav_msgs/msg/Odometry"
+    if enabled(prof, "gnss"):
+        out[s["gnss"].get("topic", "/gps/fix")] = "sensor_msgs/msg/NavSatFix"
     return out
 
 

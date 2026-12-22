@@ -378,6 +378,16 @@ void parse_external_odometry(Section s, ExternalOdometryConfig& e, Diagnostics* 
   s.finish();
 }
 
+void parse_gnss(Section s, GnssConfig& g, Diagnostics* d) {
+  g.enabled = true;
+  s.get("enabled", g.enabled);
+  s.get("topic", g.topic);
+  if (g.enabled && g.topic.empty()) d->error(s.path(), "needs a topic (sensor_msgs/NavSatFix)");
+  s.get("time_offset", g.time_offset);
+  check_time_offset(d, s.child_path("time_offset"), g.time_offset);
+  s.finish();
+}
+
 void parse_sensors(Section ms, Config& cfg, Diagnostics* d) {
   if (ms.has_sub("camera")) parse_camera(ms.sub("camera"), cfg.sensors.camera, d);
   if (ms.has_sub("lidar")) parse_lidar(ms.sub("lidar"), cfg.sensors.lidar, d);
@@ -386,6 +396,7 @@ void parse_sensors(Section ms, Config& cfg, Diagnostics* d) {
   if (ms.has_sub("external_odometry")) {
     parse_external_odometry(ms.sub("external_odometry"), cfg.sensors.external_odometry, d);
   }
+  if (ms.has_sub("gnss")) parse_gnss(ms.sub("gnss"), cfg.sensors.gnss, d);
   ms.finish();
 }
 
@@ -577,7 +588,7 @@ std::vector<std::string> profile_keys() {
       "{strataslam: {version: 1}, robot: {}, sensors: {camera: {enabled: false}, lidar: {enabled: "
       "false}, "
       "imu: {enabled: false, noise: {}}, barometer: {enabled: false}, external_odometry: {enabled: "
-      "false}}, "
+      "false}, gnss: {enabled: false}}, "
       "fusion: {}, multifloor: {}, output: {}, runtime: {}}");
   std::set<std::string> keys;
   Diagnostics d;

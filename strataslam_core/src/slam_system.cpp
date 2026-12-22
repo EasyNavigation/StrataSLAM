@@ -17,6 +17,7 @@
 #include "strataslam/common/version.hpp"
 #include "strataslam/floors/transition_frame.hpp"
 #include "strataslam/fusion/fusion.hpp"
+#include "strataslam/geo/georeference.hpp"
 #include "strataslam/geometry/gravity.hpp"
 #include "strataslam/mapping/colorize.hpp"
 #include "strataslam/mapping/voxel_grid.hpp"
@@ -65,6 +66,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::deque<OdomMeasurement>
       ext_odom;            // the robot's own odometry (wheels), the last seconds of it
   OdomJumpGate odom_gate;  // its jumps (ADR-0185)
+  std::vector<GnssFix>
+      gnss;  // every GNSS fix, the loaded map's too: placed at each save (ADR-0191)
   std::optional<double> baro_h;
   std::deque<ImuSample> imu_buf;        // recent IMU samples (last ~3 s), corrected (sign, scale)
   std::unique_ptr<ImuMount> imu_mount;  // learns how the IMU is really mounted
@@ -3649,6 +3652,18 @@ void SlamSystem::add_baro_reference(const BaroSample& b) {
   s.baro_filter->set_base_station(b.pressure_pa);
 }
 
+void SlamSystem::add_gnss(const GnssFix& given) {
+  auto& s = *impl_;
+  std::optional<GnssFix> moved;
+  const GnssFix& f = on_common_clock(given, s.cfg.sensors.gnss.time_offset, moved);
+  if (!s.cfg.sensors.gnss.enabled) return;
+  if (!std::isfinite(f.latitude_deg) || !std::isfinite(f.longitude_deg) ||
+      !std::isfinite(f.altitude_m) || !f.covariance.allFinite() || !f.antenna.allFinite())
+    return s.refuse(s.rejected.gnss_invalid,
+                    "gnss: fix, covariance or antenna place not finite, dropped");
+  s.gnss.push_back(f);
+}
+
 void SlamSystem::add_odom(const OdomMeasurement& given) {
   auto& s = *impl_;
   std::optional<OdomMeasurement> moved;
@@ -4333,6 +4348,9 @@ Result<void> SlamSystem::load_map(const MapData& map, std::optional<FloorId> sta
             {r.stamp_ns, md.id, r.anchor, g.pose(r.anchor).between(pose(r.t, r.q))});
   }
   s.transitions = map.transitions;
+  // Its GNSS fixes, placed again with the run's at each save (ADR-0191).
+  for (const FloorData* fd : floors)
+    for (const GnssRecord& r : fd->gnss) s.gnss.push_back(r.fix);
   // A floor the saved run did not place stays so: its placement is where the odometry left it.
   for (const FloorData* fd : floors)
     if (!fd->metadata.placed) s.unplaced.insert(fd->metadata.id);
@@ -4508,6 +4526,8 @@ MapData SlamSystem::Impl::build_map(const std::string& profile_yaml, bool batch)
     }
     m.floors.push_back(std::move(fd));
   }
+  // The map on the Earth, from the GNSS fixes on its trajectory (ADR-0191).
+  georeference_map(m, s.gnss);
   return m;
 }
 

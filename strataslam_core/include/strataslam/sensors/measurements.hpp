@@ -30,6 +30,26 @@ struct OdomMeasurement {
 };
 
 /// Pinhole intrinsics, optical frame (x right, y down, z forward).
+/// A GNSS receiver's fix (sensor_msgs/NavSatFix): WGS84 latitude and longitude (deg), height
+/// above the ellipsoid (m), the fix's kind, the receiver's covariance of the position in east,
+/// north and up (m^2; `covariance_known` false when it gave none), and where its antenna sits in
+/// the base frame (m: the fix is the antenna's).
+struct GnssFix {
+  enum class Status : int8_t { NoFix = -1, Fix = 0, Sbas = 1, Gbas = 2 };  ///< as NavSatStatus
+  Timestamp stamp = 0;
+  double latitude_deg = 0.0, longitude_deg = 0.0, altitude_m = 0.0;
+  Status status = Status::NoFix;
+  Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();
+  bool covariance_known = false;
+  Eigen::Vector3d antenna = Eigen::Vector3d::Zero();
+
+  bool operator==(const GnssFix& o) const {
+    return stamp == o.stamp && latitude_deg == o.latitude_deg && longitude_deg == o.longitude_deg &&
+           altitude_m == o.altitude_m && status == o.status && covariance == o.covariance &&
+           covariance_known == o.covariance_known && antenna == o.antenna;
+  }
+};
+
 struct CameraIntrinsics {
   double fx = 0, fy = 0, cx = 0, cy = 0;
   int width = 0, height = 0;

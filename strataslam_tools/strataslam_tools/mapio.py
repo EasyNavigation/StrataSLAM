@@ -78,6 +78,17 @@ def _floor_problems(d: Path, listed: Any) -> list[str]:
             problems.append(f"{d / 'revisits.csv'}: keyframe {a} is not in keyframes.csv")
     for a in rv[np.abs(np.linalg.norm(rv[:, 5:9], axis=1) - 1.0) > 1e-6, 1].astype(np.int64):
         problems.append(f"{d / 'revisits.csv'}: a revisit of keyframe {a} has no unit quaternion")
+    try:
+        gnss = read_gnss(d)
+    except ValueError as e:
+        return problems + [f"{d / 'gps.csv'}: {e}"]
+    if gnss is not None:
+        cols = [c for c in GNSS_COLUMNS if not c.startswith("residual")]
+        if not all(np.isfinite(gnss[c]).all() for c in cols):
+            problems.append(f"{d / 'gps.csv'}: a number that is not finite")
+        for k in np.unique(gnss["keyframe"].astype(np.int64)):
+            if k not in known:
+                problems.append(f"{d / 'gps.csv'}: keyframe {k} is not in keyframes.csv")
     return problems
 
 
@@ -121,6 +132,52 @@ def read_revisits(floor_dir: str | Path) -> Array:
         return np.zeros((0, 9))
     rows = np.loadtxt(path, delimiter=",", skiprows=1, ndmin=2)
     return np.asarray(rows, dtype=np.float64).reshape(-1, 9)
+
+
+GNSS_COLUMNS = (
+    "stamp_ns", "latitude_deg", "longitude_deg", "altitude_m", "status", "cov_ee", "cov_en", "cov_eu", "cov_nn",
+    "cov_nu", "cov_uu", "covariance_known", "antenna_x", "antenna_y", "antenna_z", "keyframe", "x", "y", "z",
+    "residual_horizontal_m", "residual_vertical_m", "used",
+)
+
+
+def read_gnss(floor_dir: str | Path) -> dict[str, Array] | None:
+    """The floor's GNSS fixes (`gps.csv`, ADR-0191), column by column (GNSS_COLUMNS): the fix as received, the
+    keyframe nearest in time, the antenna's place in the floor frame (x, y, z), its residuals (NaN when the map is
+    not georeferenced) and whether the georeference used it. None without `gps.csv`."""
+    path = Path(floor_dir).expanduser() / "gps.csv"
+    if not path.exists():
+        return None
+    lines = path.read_text().splitlines()
+    if not lines or tuple(lines[0].split(",")) != GNSS_COLUMNS:
+        raise ValueError("unexpected header")
+    rows = [ln.split(",") for ln in lines[1:] if ln.strip()]
+    if any(len(r) != len(GNSS_COLUMNS) for r in rows):
+        raise ValueError(f"expected {len(GNSS_COLUMNS)} columns")
+    table = np.array([[float(v) if v else np.nan for v in r] for r in rows], dtype=np.float64).reshape(-1, len(GNSS_COLUMNS))
+    return {c: table[:, i] for i, c in enumerate(GNSS_COLUMNS)}
+
+
+def read_georef(map_dir: str | Path) -> dict[str, Any] | None:
+    """Where the map is on the Earth (`georef.yaml`, ADR-0191): `georeferenced`, and then `origin` (latitude_deg,
+    longitude_deg, altitude_m on WGS84), `heading_deg` (the map's x axis, counterclockwise from east), `covariance`
+    (16 numbers, of heading rad, east, north, up m), `sigma`, `utm`, `fixes`, `span_m`, `residuals`; else `reason`.
+    None when the run had no GNSS fix."""
+    path = Path(map_dir).expanduser() / "georef.yaml"
+    if not path.exists():
+        return None
+    g = yaml.safe_load(path.read_text())
+    if not isinstance(g, dict) or "georeferenced" not in g:
+        raise MapFormatError(f"{path}: expected a map with georeferenced")
+    return g
+
+
+def map_to_enu(georef: dict[str, Any], points: Array) -> Array:
+    """Map points (N x 3) to east, north, up (m) of the plane tangent at the map's origin."""
+    h = np.radians(float(georef["heading_deg"]))
+    c, s = np.cos(h), np.sin(h)
+    p = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    return np.column_stack([c * p[:, 0] - s * p[:, 1], s * p[:, 0] + c * p[:, 1], p[:, 2]])
 
 
 def read_trajectory(floor_dir: str | Path) -> Array:

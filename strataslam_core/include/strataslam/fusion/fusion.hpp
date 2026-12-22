@@ -133,7 +133,8 @@ std::optional<LevelCandidate> same_level_candidate(FloorId a, const PointCloud& 
                                                    const FusionOptions& options = FusionOptions(),
                                                    std::string* why = nullptr);
 
-/// Writes `<dir>/floor_transforms.yaml`, `fusion_report.yaml` and `global_cloud.pcd`.
+/// Writes `<dir>/floor_transforms.yaml`, `fusion_report.yaml` and `global_cloud.pcd`, and with GNSS
+/// fixes `georef.yaml`: the map on the Earth with the floors as fused (ADR-0191).
 Result<void> write_fusion_outputs(const std::string& dir, const MapData& map,
                                   const FusionResult& result);
 

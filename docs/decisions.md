@@ -5074,3 +5074,62 @@ from the map's by their motion over several scans.
 **Tests.** `LidarDegeneracy.AGroupWalkingWithTheRobotIsSaidByTheWheels` (8 people with exact wheels: said),
 `LidarDegeneracy.WheelsTheLidarLeavesForAMomentAreNotSaid` (an empty corridor with wheels 10 % long, or exact wheels
 stuck for 2 s: not).
+
+## ADR-0191 · A map is placed on the Earth by its GNSS fixes, which do not move it
+
+MOLA places its maps on the Earth from a GNSS receiver; StrataSLAM had no way to, and a map shared with other tools
+(a fleet manager, a planner on aerial imagery) needs it. The Summit XL's bags carry `/gps/fix` (sensor_msgs/NavSatFix,
+1 Hz) where it drives out of the building and back. Its receiver claimed 22 m for fixes that the map put within 1-2 m,
+and those fixes' errors last: one fix's residual is 0.92-0.97 of the one a second before.
+
+**Decision.** `sensors.gnss` (`enabled`, `topic`, `time_offset`; off by default) takes the receiver's fixes. They do
+not enter the graph: a floor's shape stays the odometry's and the loops', and indoors, where most of a multi-floor map
+is, there are none. When the map is saved:
+- Each fix is placed on the trajectory of the floor the robot was on, interpolated between its two keyframes or
+  revisits of one session around the fix's stamp (at most 10 s apart, or within 0.5 s of one at the ends), its
+  antenna's place on the robot from TF (base <- the fix's `frame_id`, looked up once). A fix in a longer gap, before
+  the first keyframe or without a position (status -1, not finite) is not placed.
+- The map frame's heading about gravity and its origin's east, north and up are fitted to the fixes of the floors
+  placed in it: RANSAC on pairs at least 10 m apart (one seed: a run gives one answer), then weighted least squares
+  on those within 2 m horizontally and within 4 m of the median height, in the plane tangent at the origin. The
+  receiver's covariance only weighs fixes against each other; the covariance of the result is the residuals', widened
+  by m over m (1 - rho) / (1 + rho) (at least 3), rho the residuals' correlation from one fix to the next: AR(1)
+  errors counted as independent said a sixth of the heading errors seen over 60 simulated runs.
+- `georef.yaml` (origin on WGS84, heading, the 4x4 covariance and its sigmas, the UTM zone, easting, northing and
+  heading on its grid, fixes received / on the trajectory / used and by kind, the used ones' span, residuals and their
+  correlation) and each floor's `gps.csv` (every fix on its trajectory, the antenna in the floor frame, its residual,
+  whether it was used) are written with the map. Under 10 fixes that agree, a span under 10 m, or a heading sigma over
+  5 deg, `georeferenced: false` and `reason` say why.
+- `strataslam fuse` places it again with the floors as it fused them (`fused/georef.yaml`); a run continuing a map
+  places the saved fixes with its own; `strataslam doctor` checks the receiver's rate (1 Hz and more), and
+  `strataslam_tools.mapio` reads both files.
+
+The geodesy is WGS84 throughout: ECEF, ENU and UTM by the 3rd-order Krüger series (within 2 mm of pyproj), without
+the Norway and Svalbard zone exceptions.
+
+Summit XL, its four bags out of the building (the receiver's fixes, the map with the LiDAR and the IMU):
+
+| bag | fixes received / placed / used | span | heading (sigma) | UTM heading | residual median / RMS / max | vertical RMS | rho |
+|---|---|---|---|---|---|---|---|
+| gps_inout_1 | 464 / 452 / 210 | 75 m | 91.75 (0.56) deg | 91.22 deg | 0.30 / 0.71 / 1.81 m | 1.40 m | 0.97 |
+| gps_inout_2 | 478 / 473 / 207 | 72 m | 1.33 (0.41) deg | 0.80 deg | 0.28 / 0.60 / 1.86 m | 1.24 m | 0.95 |
+| bridge_1 | 220 / 189 / 140 | 103 m | 18.75 (0.42) deg | 18.21 deg | 0.79 / 0.97 / 1.97 m | 1.17 m | 0.96 |
+| canyon | 252 / 245 / 108 | 70 m | 6.79 (0.87) deg | 6.26 deg | 1.09 / 1.16 / 2.00 m | 1.09 m | 0.92 |
+
+The UTM easting, northing and grid heading are pyproj's to the millimetre and the hundredth of a degree. An independent
+fit of the same maps' fixes (Python, its own outlier rule) put the grid heading 0.1-0.4 deg away,
+within one sigma; without the widening the sigmas were 0.06-0.18 deg, a fifth to an eighth of these.
+
+**Consequences.** The fixes do not correct the map's drift outdoors (a GNSS factor in the graph is left open), and a
+floor is not georeferenced on its own: one not placed in the map frame keeps its fixes in `gps.csv` but is not used.
+The heading is about gravity only, the floors being level. The tangent plane is within a centimetre of the ellipsoid a
+kilometre from the origin; a map larger than a few kilometres should be read through `gps.csv` or the UTM grid.
+
+**Tests.** `Geodesy.EarthCentredAndUtmCoordinatesAreProjs`, `Geodesy.EastNorthUpIsTheTangentPlane`,
+`Georeference.AMapIsPlacedOnTheEarthByItsFixes` (three floors, one not placed, one fix in six 5-20 m off: none of
+those used, the heading within 0.3 deg), `Georeference.TheSigmaSaidAllowsForErrorsThatLast` (the heading's RMS error
+over its sigma 0.5-2 with errors that last and that do not),
+`Georeference.FixesThatCannotPlaceTheMapSayWhy`, `Georeference.GeorefAndGpsFilesReadBackAsWritten`,
+`Georeference.ARunWithAReceiverIsSavedOnTheEarth`, `Georeference.TheFusionPlacesTheMapOnTheEarthWithItsFloors`,
+`Rules.AGnssReceiverNeedsATopic`, `test_gnss.py` (a simulated run with a receiver 0.8 m above the base: the heading
+within 1.5 deg), `test_a_gnss_receiver_is_listened_to_and_its_rate_checked`, `test_the_gnss_files_are_read_and_checked`.

@@ -11,10 +11,11 @@ not finite, a quaternion that is not unit, a cloud, payload or edge of a keyfram
 
 ```
 <map_dir>/
-├── manifest.yaml        strataslam_version (easyslam_version in maps from 0.2.x), format_version, profile, calibration, transitions, floors[{id,dir,keyframes}]
+├── manifest.yaml        strataslam_version (easyslam_version in maps from 0.2.x), format_version, profile, calibration, transitions, georef, floors[{id,dir,keyframes}]
 ├── profile.yaml         verbatim copy of the profile used for capture
 ├── calibration.yaml     the calibration the run used (optional, ADR-0102): extrinsics (xyz, rpy_deg) and what was learned of the IMU
 ├── transitions.yaml     list of transition records
+├── georef.yaml          where the map is on the Earth, from its GNSS fixes (optional: a run with sensors.gnss, ADR-0191)
 ├── global_cloud.pcd     every floor cloud placed by its `placement`: the building as the live view showed it (ADR-0064)
 ├── output_jumps.csv     stamp_ns,from_floor,to_floor,horizontal_m,vertical_m,yaw_deg (optional, written by the node,
 │                        ADR-0137): each jump of 0.05 m or 1 deg and more of the robot it published in `map`
@@ -27,6 +28,7 @@ not finite, a quaternion that is not unit, a cloud, payload or edge of a keyfram
 │   │                    and no keyframe was added, placed by the keyframe `anchor`; with keyframes.csv the whole
 │   │                    trajectory)
 │   ├── edges.csv        type,from,to,measurement,info_dim,information
+│   ├── gps.csv          the GNSS fixes taken on the floor (optional, ADR-0191; columns below)
 │   ├── clouds/<id>.pcd  per-keyframe cloud (binary PCD v0.7: x y z [rgb], float32), in the frame `cloud_frame` names
 │   ├── depth_clouds/<id>.pcd  a planar scanner's keyframe with a camera: the depth image's cloud, x y z [rgb], in
 │   │                    the keyframe's base frame (ADR-0068)
@@ -39,10 +41,11 @@ not finite, a quaternion that is not unit, a cloud, payload or edge of a keyfram
 └── fused/               written by `strataslam fuse`, or by the node at save time with output.fuse_on_save (optional)
     ├── floor_transforms.yaml   T_map_floor of every floor (Pose4: yaw, x, y, z) and its covariance
     ├── fusion_report.yaml      constraints used/rejected, warnings, same-level candidates
+    ├── georef.yaml             the map on the Earth with the floors as fused (with gps.csv files)
     └── global_cloud.pcd        all floor clouds in the map frame (binary PCD; ADR-0039)
 ```
 
-`visual/`, `lidar/`, `clouds/`, `depth_clouds/`, `revisits.csv` and `floor_cloud.pcd` are optional: a reader must accept a floor
+`visual/`, `lidar/`, `clouds/`, `depth_clouds/`, `revisits.csv`, `gps.csv` and `floor_cloud.pcd` are optional: a reader must accept a floor
 without them (a camera + LiDAR map whose loops are closed by the camera has no `lidar/`, a LiDAR-only map no
 `visual/`).
 
@@ -76,6 +79,54 @@ measured: opened a storey up by a guess after a change nothing measured, or reac
 `not_places: [ids]` (written only when there are some) lists the floor's keyframes that are no place: taken in an
 elevator's cabin or mid-climb, never candidates of a loop or a relocalization, and a run continuing the map keeps
 them so (ADR-0179).
+
+## GNSS: `georef.yaml` and `gps.csv` (ADR-0191)
+
+A run with a GNSS receiver (`sensors.gnss`) places the map on the Earth when it saves it. The fixes do not move the
+map: its shape is the odometry's and the loops'. Each fix is placed on the trajectory of the floor the robot was on
+(its keyframes and revisits, interpolated at the fix's stamp, at most 10 s apart; a fix in a longer gap, or before
+the first keyframe, is left out), its antenna's place on the robot from TF. The map frame's heading and origin are
+fitted to the fixes of the placed floors: RANSAC on pairs of fixes at least 10 m apart, then weighted least squares
+on those within 2 m horizontally and 4 m vertically of it. The receiver's covariance weighs the fixes against each
+other; the residuals give the covariance of the result, widened by how alike one fix's residual is to the one before
+(a receiver's errors last minutes: m fixes whose residuals correlate by rho count as m (1 - rho) / (1 + rho), at
+least 3).
+
+`georef.yaml`:
+
+```yaml
+georeferenced: true          # false: the fixes did not place the map, and `reason` says why; only `fixes` follows
+origin: {latitude_deg: 40.284047, longitude_deg: -3.821489, altitude_m: 713.19}   # the map frame's origin, WGS84
+heading_deg: 30.05           # the map's x axis, counterclockwise from east, in the plane tangent at the origin
+covariance: [16 numbers]     # row-major 4x4 of (heading rad, east m, north m, up m) of the origin
+sigma: {heading_deg: 0.14, east_m: 0.02, north_m: 0.03, up_m: 0.01}   # their square roots, for reading
+utm: {zone: 30, hemisphere: north, epsg: 32630, easting: 430168.93, northing: 4459608.13, heading_deg: 29.52}
+fixes: {received: 20, on_trajectory: 20, used: 20, used_fix: 20, used_sbas: 0, used_gbas: 0}
+span_m: 18.7                 # the largest distance between two used fixes on the map
+residuals: {horizontal_median_m: 0.06, horizontal_rms_m: 0.08, horizontal_max_m: 0.25, vertical_rms_m: 0.05,
+            horizontal_correlation: 0.02, vertical_correlation: 0.0}   # lag one, 0-1
+```
+
+A point (x, y, z) of the map frame is at east, north, up = (x cos h - y sin h, x sin h + y cos h, z) of the origin,
+h the heading: the tangent plane at the origin, within a centimetre over a kilometre. `utm.heading_deg` is the
+same axis on the UTM grid of the origin's zone (the heading plus the grid convergence there). It is not
+georeferenced with under 10 fixes that agree, or when they fix the heading to more than 5 degrees (the fixes all
+within 10 m of each other).
+
+`gps.csv`, one row per fix on the floor's trajectory, in time order:
+
+| column | |
+| --- | --- |
+| `stamp_ns`, `latitude_deg`, `longitude_deg`, `altitude_m` | the fix as received (sensor_msgs/NavSatFix, WGS84) |
+| `status` | -1 no fix, 0 fix, 1 SBAS, 2 GBAS (RTK): NavSatStatus |
+| `cov_ee`, `cov_en`, `cov_eu`, `cov_nn`, `cov_nu`, `cov_uu`, `covariance_known` | the receiver's covariance (m²), and 0 when it gave none |
+| `antenna_x`, `antenna_y`, `antenna_z` | the antenna in the base frame (m, from TF) |
+| `keyframe` | the keyframe of the floor nearest in time |
+| `x`, `y`, `z` | the antenna in the floor frame at the fix's stamp |
+| `residual_horizontal_m`, `residual_vertical_m` | the fix against the georeference (empty when not georeferenced or the floor not placed) |
+| `used` | 1 when the georeference used it |
+
+A run that continues the map (`output.load_map`) places the saved fixes again with its own at each save.
 
 ## Binary containers (`visual/*.bin`, `lidar/*.bin`)
 
