@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "strataslam/sensors/barometer.hpp"
 
 namespace strataslam {
 
@@ -358,6 +359,21 @@ void FloorManager::shift_altitude(double dz) {
   climbing_long_ = false;
   climbing_ = false;
   have_last_pos_ = false;
+}
+
+void FloorManager::imu_rescaled(double scale) {
+  if (scale > 0) {
+    const auto rescaled = [&](double az) {
+      return scale * (az + az_bias_ + kStandardGravity) - kStandardGravity;
+    };
+    for (auto& [t, az] : az_hist_) az = rescaled(az);
+    acc_.ride_ref = rescaled(acc_.ride_ref);  // what a ride under way is measured from
+    last_ride_ref_ = rescaled(last_ride_ref_);
+  } else {
+    az_hist_.clear();
+    az_over_since_ = 0;
+  }
+  az_bias_ = 0;
 }
 
 FloorEvent FloorManager::device_lifted(double dz, Timestamp since) {

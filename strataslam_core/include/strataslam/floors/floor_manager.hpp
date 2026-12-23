@@ -188,6 +188,11 @@ class FloorManager {
   /// lift itself opened (since `since`) ends on its floor; in one open before, the lift is taken
   /// out of its height. Returns that ending (from == to), if any.
   FloorEvent device_lifted(double dz, Timestamp since);
+  /// The IMU's readings are `scale` times what they were from now on (its mounting was learned),
+  /// the scale with which it reads gravity at rest: the rest measured before does not hold any
+  /// more, and the seconds held are taken to the new scale. `scale` <= 0: those do not hold either
+  /// (the accelerometer's sign was wrong).
+  void imu_rescaled(double scale);
   /// Creates a new level a storey above the current floor (used after an unobservable change),
   /// its height known to a storey (ADR-0167).
   FloorId open_new_floor();

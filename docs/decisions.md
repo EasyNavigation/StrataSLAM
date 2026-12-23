@@ -5781,3 +5781,24 @@ as before.
 time has no loops to an earlier session, and a session lost across the ride is relocalized as before.
 
 **Tests.** `ElevatorRide.TheFirstLoopAfterARideAgreesWithItOrWithOthers` (the ride right, and 1.6 m wrong).
+
+## ADR-0211 · Once the IMU's scale is learned, it reads gravity at rest
+
+The floor manager takes the vertical acceleration from what the IMU reads at rest, which it learns slowly and only while
+the reading is small. Learning the mounting (ADR-0058) also gives the accelerometer's scale, applied from that moment
+on, and the rest learned with the scale before was kept. On a Summit XL whose accelerometer reads 1.3 % of gravity short
+that is a step of 0.13 m/s^2, over the 0.1 that says a cabin stands. When the mounting was learned a few seconds before
+an elevator ride, the ride opened its transition, nothing after it was ever calm, and the two floors were mapped as one.
+Whether a run did depended on which second of driving completed the learning.
+
+**Decision.** The scale learned is the one with which the accelerometer reads gravity at rest: from then on the rest is
+zero, and learned from there. The seconds of acceleration held, which a ride under way is measured from, are taken to
+the new scale; if the accelerometer's sign was wrong they are forgotten.
+
+Not the rest learned before, carried to the new scale: an accelerometer 1.9 % short is over that 0.1 from the start, its
+rest was never learned, and carrying it made the same step where there was none.
+
+**Consequences.** An accelerometer over 1 % off whose scale is never learned still reads over the calm at rest until the
+slow mean reaches it.
+
+**Tests.** `FloorManager.ARideRightAfterTheImusScaleIsLearnedEnds`.
