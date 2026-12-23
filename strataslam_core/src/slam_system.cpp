@@ -374,6 +374,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     TransitionType type = TransitionType::Unknown;
     FloorId from = 0, to = 0;
     double dz = 0;
+    double gap_sigma = 0;  ///< m, what the IMU's gaps leave its height unknown by (ADR-0208)
     bool continuous = false;
     bool dz_from_sensor =
         false;  ///< the odometry did not see the height change: use `dz` in the relative pose
@@ -2238,8 +2239,18 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     } else if (!turn_unknown && !unplaced.count(t.from)) {
       unplaced.erase(t.to);  // reached again from a placed floor, across a measured turn
     }
-    // Its height measured from a floor whose own height nothing measured (ADR-0174).
-    if (height_unknown.count(t.from) && open_tr.new_floor) {
+    if (open_tr.gap_sigma > 0)
+      t.covariance(3, 3) = std::max(t.covariance(3, 3), open_tr.gap_sigma * open_tr.gap_sigma);
+    // Its height measured from a floor whose own height nothing measured (ADR-0174), or by a ride
+    // whose push or brake fell in the IMU's gaps (ADR-0208).
+    if (open_tr.gap_sigma > kKnownHeightSigmaM) {
+      if (open_tr.new_floor) height_unknown.insert(t.to);
+      log->log(LogLevel::Warn,
+               strprintf("the ride from floor %d to floor %d (%.2f m) was measured by an IMU with "
+                         "gaps where the cabin pushed or braked: its height may be off by %.1f m%s",
+                         t.from, t.to, open_tr.dz, 3.0 * open_tr.gap_sigma,
+                         open_tr.new_floor ? ", and the floor's is not known" : ""));
+    } else if (height_unknown.count(t.from) && open_tr.new_floor) {
       height_unknown.insert(t.to);
       log->log(LogLevel::Warn,
                strprintf("floor %d reached from floor %d, whose height is a guess: its height "
@@ -3729,6 +3740,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     open_tr.from = ev.from;
     open_tr.to = ev.to;
     open_tr.dz = ev.delta_z;
+    open_tr.gap_sigma = ev.gap_sigma;
     open_tr.continuous = ev.continuous_tracking;
     open_tr.dz_from_sensor = ev.needs_frontend_reset;
     open_tr.frame = ended_frame;

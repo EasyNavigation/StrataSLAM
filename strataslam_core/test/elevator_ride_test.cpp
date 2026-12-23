@@ -7,15 +7,18 @@
 
 #include <cmath>
 #include <functional>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <optional>
 #include <random>
+#include <utility>
 #include <vector>
 
 #include "strataslam/common/logging.hpp"
 #include "strataslam/config/config.hpp"
 #include "strataslam/floors/transition_frame.hpp"
+#include "strataslam/fusion/fusion.hpp"
 #include "strataslam/io/map_io.hpp"
 #include "strataslam/pipeline/slam_system.hpp"
 #include "strataslam/sensors/barometer.hpp"
@@ -87,8 +90,11 @@ struct Ride {
   bool baro = true;
   bool scans_lost = false;  ///< the IMU and the barometer come, the scans not (a node short of CPU)
   bool blind = false;       ///< the scans come and see nothing the odometry can track
-  double imu_scale = 1.0;   ///< the accelerometer's scale error on the cabin's acceleration
-  gtsam::Rot3 R_base_imu;   ///< the IMU's mounting, given to the pipeline too
+  /// The IMU sends nothing between these times of a ride (s from the cabin's start).
+  std::optional<std::pair<double, double>> imu_gap;
+  bool imu_silent = false;
+  double imu_scale = 1.0;  ///< the accelerometer's scale error on the cabin's acceleration
+  gtsam::Rot3 R_base_imu;  ///< the IMU's mounting, given to the pipeline too
   /// > 0: the IMU's samples of this many scans come before the scans (a live node whose threads
   /// take turns, or that keeps the frames for the wheels).
   size_t imu_ahead = 0;
@@ -123,7 +129,7 @@ struct Ride {
       m.stamp = stamp - k * 10'000'000LL;
       m.accel = R_base_imu.unrotate(Vector3d(0, 0, kStandardGravity + imu_scale * az));
       m.gyro = R_base_imu.unrotate(Vector3d(0, 0, std::remainder(yaw - last_yaw, 2 * M_PI) / 0.2));
-      slam->add_imu(m);
+      if (!imu_silent) slam->add_imu(m);
     }
     last_yaw = yaw;
     jump += drift;
@@ -191,8 +197,10 @@ struct Ride {
       vz += az * 0.2;
       s += vz * 0.2;
       floor_z = z0 + s;
+      imu_silent = imu_gap && e >= imu_gap->first - 1e-9 && e < imu_gap->second - 1e-9;
       scan();
     }
+    imu_silent = false;
     az = vz = 0;
     floor_z = z0 + dz;
     for (int k = 0; rise && k < 5; ++k) {
@@ -325,6 +333,43 @@ TEST(ElevatorRide, ARideBetweenScansFarApartIsMeasured) {
   ASSERT_TRUE(tr[0].delta_z.has_value());
   EXPECT_NEAR(*tr[0].delta_z, kStorey, 0.15);
   EXPECT_EQ(r.slam->current_floor(), 1);
+}
+
+// The IMU silent for part of a ride's push or brake (a driver's stall): the ride is measured short
+// (2.1 m for 3.9), and its floor was drawn at that height as if measured. Its transition says how
+// far it may be off and the floor that its height is not known, in the map and in the fusion, which
+// must not take that ride for a measure. Silent while the cabin cruises, it misses nothing
+// (ADR-0208).
+TEST(ElevatorRide, ARideMeasuredThroughAGapOfTheImuLeavesItsFloorsHeightUnknown) {
+  struct Case {
+    const char* name;
+    std::optional<std::pair<double, double>> gap;
+    bool known;
+  };
+  for (const Case& c :
+       {Case{"whole", {}, true}, Case{"in the cruise", {{2.0, 2.6}}, true},
+        Case{"as it starts", {{0.0, 0.6}}, false}, Case{"in the brake", {{4.0, 4.6}}, false}}) {
+    SCOPED_TRACE(c.name);
+    Ride r(/*with_baro=*/false);
+    r.stand(2);
+    r.imu_gap = c.gap;
+    r.elevator(kStorey);
+    const auto& tr = r.slam->transitions();
+    ASSERT_EQ(tr.size(), 1u);
+    EXPECT_EQ(tr[0].type, TransitionType::Elevator);
+    ASSERT_TRUE(tr[0].delta_z.has_value());
+    std::cout << c.name << ": " << *tr[0].delta_z << " +- " << std::sqrt(tr[0].covariance(3, 3))
+              << " m\n";
+    EXPECT_LT(std::abs(*tr[0].delta_z - kStorey), 3.0 * std::sqrt(tr[0].covariance(3, 3)));
+    const MapData map = r.slam->snapshot();
+    ASSERT_EQ(map.floors.size(), 2u);
+    EXPECT_EQ(map.floors[1].metadata.height_known, c.known);
+    FusionOptions opt;
+    opt.auto_stacking = false;
+    const auto fused = fuse(map, opt);
+    ASSERT_TRUE(fused.ok()) << fused.error().message;
+    EXPECT_EQ(fused.value().height_unknown.count(1), c.known ? 0u : 1u);
+  }
 }
 
 // Live, the IMU comes in a thread of its own and the frames may wait for the wheels: a second of
