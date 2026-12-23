@@ -57,7 +57,7 @@ with the transition constraints, the barometer, structural anchors and a weak fl
 
 -   **Live views**
 
-    Its own Rerun viewer, or RViz2, Foxglove and PlotJuggler with the layouts that come with it:
+    Its own Rerun viewer, or RViz2 and PlotJuggler with the layouts that come with it:
     [mapping](user/mapping.md).
 
 </div>
