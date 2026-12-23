@@ -7,6 +7,7 @@
 #include <cmath>
 #include <deque>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "strataslam/common/types.hpp"
@@ -41,6 +42,13 @@ class ImuMount {
     /// The gyroscope's bias (IMU frame, rad/s), estimated with the rotation: a bias integrated over
     /// turns mostly one way reads as a tilt of the mounting (audit FUS-02: 0.01 rad/s, 20 deg).
     Eigen::Vector3d gyro_bias = Eigen::Vector3d::Zero();
+    /// The same over the intervals the base barely turned in, their median, once there are
+    /// kMinQuiet of them: a bias is in all of them, an error of the turns' own (CARLA's gyroscope
+    /// reads a turn up to a quarter off, some of it once the turn is over) in few or none.
+    std::optional<Eigen::Vector3d> gyro_bias_quiet;
+    /// rad/s: the gyroscope's bias left once `taken_off` (base frame) is subtracted, by the turns
+    /// and, where there are any, by the quiet intervals: the smaller of the two (ADR-0205).
+    double bias_left(const Eigen::Vector3d& taken_off) const;
     /// What the gyroscope leaves unexplained of the odometry's turns, as a part of them (0: all
     /// explained), with this mounting (before the heading) and with the TF's: the TF is wrong only
     /// if it leaves clearly more (`tf_fits()`).
@@ -58,6 +66,9 @@ class ImuMount {
     /// The TF's heading explains the accelerations about as well as the one they ask for.
     bool heading_tf_fits() const;
   };
+
+  static constexpr double kQuietTurn = 0.05;  ///< rad/s: an interval turning slower is quiet
+  static constexpr size_t kMinQuiet = 5;      ///< of them, for their median to say the bias
 
   /// `R_base_imu_tf`: the mounting the TF gives (the prior for what the motion does not show).
   explicit ImuMount(const gtsam::Rot3& R_base_imu_tf, double min_turn_deg = 180.0);
@@ -131,6 +142,8 @@ class ImuMount {
   // rotvec_imu * dt, dt^2 and |rotvec_imu|^2.
   Eigen::Vector3d S_ = Eigen::Vector3d::Zero(), Q_ = Eigen::Vector3d::Zero();
   double D_ = 0, imu_energy_ = 0;
+  // The last quiet intervals (kQuietTurn): the base's rate and the gyroscope's.
+  std::deque<std::pair<Eigen::Vector3d, Eigen::Vector3d>> quiet_;
   double turned_ = 0;  // sum of |rotvec_base|
   Eigen::Vector3d up_sum_ = Eigen::Vector3d::Zero();
   // The heading: sums of (mean specific force, IMU) * accel_base^T and up_base * accel_base^T, and

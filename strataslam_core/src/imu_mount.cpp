@@ -111,6 +111,11 @@ void ImuMount::pair(const Turn& turn) {
   imu_energy_ += rotvec_imu.squaredNorm();
   turned_ += turn.rotvec_base.norm();
   up_sum_ += turn.up_base;
+  if (turn.rotvec_base.norm() < kQuietTurn * dt) {
+    constexpr size_t kKeepQuiet = 600;
+    quiet_.emplace_back(turn.rotvec_base / dt, rotvec_imu / dt);
+    if (quiet_.size() > kKeepQuiet) quiet_.pop_front();
+  }
 }
 
 void ImuMount::pair_motion(const Turn& m) {
@@ -152,6 +157,13 @@ bool ImuMount::Estimate::heading_tf_fits() const {
   return heading_residual_tf <= kRatio * heading_residual + kFloor;
 }
 
+double ImuMount::Estimate::bias_left(const Eigen::Vector3d& taken_off) const {
+  const auto left = [&](const Eigen::Vector3d& bias) {
+    return (R_base_imu.matrix() * bias - taken_off).norm();
+  };
+  return gyro_bias_quiet ? std::min(left(gyro_bias), left(*gyro_bias_quiet)) : left(gyro_bias);
+}
+
 std::optional<ImuMount::Estimate> ImuMount::estimate() const {
   if (turned_ < min_turn_rad_ || n_accel_ == 0 || D_ <= 0) return std::nullopt;
   // Every turn's gyro integral is R^T rotvec_base + b dt, with b the gyroscope's bias: the
@@ -177,6 +189,18 @@ std::optional<ImuMount::Estimate> ImuMount::estimate() const {
   Estimate e;
   e.R_base_imu = gtsam::Rot3(R);
   e.gyro_bias = (Q_ - R.transpose() * S_) / D_;
+  if (quiet_.size() >= kMinQuiet) {
+    Eigen::Vector3d median;
+    std::vector<double> left(quiet_.size());
+    for (int axis = 0; axis < 3; ++axis) {
+      for (size_t i = 0; i < quiet_.size(); ++i)
+        left[i] = quiet_[i].second(axis) - R.col(axis).dot(quiet_[i].first);
+      const auto mid = left.begin() + static_cast<std::ptrdiff_t>(left.size() / 2);
+      std::nth_element(left.begin(), mid, left.end());
+      median(axis) = *mid;
+    }
+    e.gyro_bias_quiet = median;
+  }
   // The residual sum of squares, sum |rotvec_imu - R^T rotvec_base - b dt|^2 with the best b, is
   // imu_energy_c + energy_c - 2 tr(R^T Bc): as a part of the turns, for this R and the TF's.
   const auto residual = [&](const Eigen::Matrix3d& Rm) {

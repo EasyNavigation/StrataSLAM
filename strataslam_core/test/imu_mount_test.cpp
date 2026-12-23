@@ -113,6 +113,48 @@ TEST(ImuMount, AGyroBiasOnTurnsOneWayIsNotTakenForATilt) {
   }
 }
 
+// A gyroscope that reads the turns wrong, a quarter over in one and right between them (CARLA's,
+// against its own ground truth), read as a bias of 0.014 rad/s, and a sound start was said to tilt
+// the map. A bias is there between the turns too: these show none, and a real one shows (ADR-0205).
+TEST(ImuMount, AnErrorOfTheTurnsAloneIsNotAGyroscopesBias) {
+  const auto drive = [](double turn_scale, const Vector3d& bias, bool stops) {
+    ImuMount mount{gtsam::Rot3()};
+    for (int i = 0; i <= 4000; ++i) {
+      const Timestamp stamp = 1'000'000'000LL + i * 10'000'000LL;
+      const int second = (i / 100) % 10;  // 5 s of turning, 5 s straight
+      const double w = second < 5 ? 0.3 : stops ? 0.0 : 0.1;
+      ImuSample s;
+      s.stamp = stamp;
+      // Part of the error comes once the turn is over, as CARLA's does.
+      const double late = second == 5 ? 0.3 * (turn_scale - 1.0) : 0.0;
+      s.gyro = Vector3d(0, 0, turn_scale * w + late) + bias;
+      s.accel = Vector3d(0, 0, kStandardGravity);
+      mount.add_imu(s);
+      if (i > 0 && i % 100 == 0)
+        mount.add_base_rotation(stamp - 1'000'000'000LL, stamp,
+                                Vector3d(0, 0,
+                                         (i / 100 - 1) % 10 < 5 ? 0.3
+                                         : stops                ? 0.0
+                                                                : 0.1),
+                                Vector3d::UnitZ());
+    }
+    const auto e = mount.estimate();
+    EXPECT_TRUE(e.has_value());
+    return e.value_or(ImuMount::Estimate{});
+  };
+  const auto turns_off = drive(1.25, Vector3d::Zero(), /*stops=*/true);
+  EXPECT_GT(turns_off.gyro_bias.norm(), 0.01);  // what the turns alone say
+  EXPECT_LT(turns_off.bias_left(Vector3d::Zero()), 0.001);
+  const Vector3d bias(0, 0, 0.02);
+  const auto biased = drive(1.0, bias, /*stops=*/true);
+  EXPECT_NEAR(biased.bias_left(Vector3d::Zero()), 0.02, 0.001);
+  EXPECT_LT(biased.bias_left(bias), 0.001);  // taken off already
+  // Never straight: only the turns can say it, and they do.
+  const auto turning = drive(1.0, bias, /*stops=*/false);
+  EXPECT_FALSE(turning.gyro_bias_quiet.has_value());
+  EXPECT_NEAR(turning.bias_left(Vector3d::Zero()), 0.02, 0.001);
+}
+
 // What the turns cannot resolve does not make the TF wrong: a right TF fits, with noise and turns
 // both ways; one off by 15 deg about a horizontal axis, which the turns show, does not.
 TEST(ImuMount, TheTfIsWrongOnlyIfItLeavesClearlyMoreOfTheTurnsUnexplained) {

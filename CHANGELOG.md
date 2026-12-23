@@ -78,6 +78,8 @@
 
 ### Fixed
 
+- A gyroscope that reads the turns wrong but is right between them is no longer said to have a bias that tilts the map:
+  a bias has to show in both (ADR-0205).
 - After a tracking loss in one of two rooms built alike, the first loop closure could put the rest of the run in the other
   one. A session that no relocalization placed is placed by its loops only where they agree (ADR-0204).
 - Lost while driving a route again, a session was looked for no farther than 2 m from there, as if it had been

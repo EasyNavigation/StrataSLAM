@@ -1380,9 +1380,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // The gyroscope's bias the turns show, against the one the integration takes off (set only by a
     // start at rest): what is left turns up as a tilt of the map, and a mounting "confirmed" by
     // the turns says nothing of it (audit CIERRE-12: 0.02 rad/s left, a false floor at +1.96 m
-    // under "mounting confirmed"; 0.01 rad/s passed). Said once; nothing it does changes.
+    // under "mounting confirmed"; 0.01 rad/s passed). Said once; nothing it does changes. A bias is
+    // there between the turns too: one the turns alone show is their own error (ADR-0205).
     constexpr double kBiasLeft = 0.005;  // rad/s; the turns resolve it to about 0.002
-    const double bias_left = (e->R_base_imu.matrix() * e->gyro_bias - gravity.gyro_bias()).norm();
+    const double bias_left = e->bias_left(gravity.gyro_bias());
     const bool bias_unsubtracted = bias_left > kBiasLeft;
     gravity.set_turns_bias(e->R_base_imu.matrix() * e->gyro_bias);
     if (bias_unsubtracted && !gyro_bias_said) {
