@@ -5,6 +5,7 @@
 // as the doors opened): the floor reached must not inherit it.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <iostream>
@@ -93,6 +94,7 @@ struct Ride {
   /// The IMU sends nothing between these times of a ride (s from the cabin's start).
   std::optional<std::pair<double, double>> imu_gap;
   bool imu_silent = false;
+  double arrived_s = 3;    ///< s the doors stay closed once the cabin has stopped
   double imu_scale = 1.0;  ///< the accelerometer's scale error on the cabin's acceleration
   gtsam::Rot3 R_base_imu;  ///< the IMU's mounting, given to the pipeline too
   /// > 0: the IMU's samples of this many scans come before the scans (a live node whose threads
@@ -207,7 +209,7 @@ struct Ride {
       jump += kCabinJump / 5;
       scan();
     }
-    stand(3);
+    stand(arrived_s);
     doors_closed = false;
   }
   /// The IMU alone feels a ride that is not one (up at 1 m/s^2 to 1 m/s and straight back down,
@@ -369,6 +371,41 @@ TEST(ElevatorRide, ARideMeasuredThroughAGapOfTheImuLeavesItsFloorsHeightUnknown)
     const auto fused = fuse(map, opt);
     ASSERT_TRUE(fused.ok()) << fused.error().message;
     EXPECT_EQ(fused.value().height_unknown.count(1), c.known ? 0u : 1u);
+  }
+}
+
+// The ride over, the robot is still in the cabin, its doors opening: a cabin looks the same on
+// every floor and its scan fits many places. A Summit XL back on a floor closed its first loop from
+// there, 2.9 m and 28 deg off, and the pose jumped 2.7 m and back. Until the scans come out, the
+// keyframes are no place and look for no loop (ADR-0209); then they are and do.
+TEST(ElevatorRide, TheCabinAfterARideIsNoPlace) {
+  Ride r;
+  r.arrived_s = 8;
+  r.stand(2);
+  r.elevator(kStorey);
+  r.lap();
+  r.elevator(-kStorey);
+  r.lap();
+  const MapData map = r.slam->snapshot();
+  ASSERT_EQ(map.floors.size(), 2u);
+  std::map<KeyframeId, Timestamp> stamps;
+  for (const auto& k : r.slam->keyframes()) stamps[k.id] = k.stamp;
+  for (const auto& f : map.floors) {
+    SCOPED_TRACE(f.metadata.id);
+    const auto& none = f.metadata.not_places;
+    EXPECT_FALSE(none.empty());
+    EXPECT_LT(none.size(), f.keyframes.size() / 2);
+    for (const KeyframeId id : none)
+      EXPECT_LT(r.truth.at(stamps.at(id)).x(), 1.0) << "a keyframe of the hall is no place: " << id;
+    size_t loops = 0;
+    for (const auto& e : f.edges) {
+      if (e.type != "loop") continue;
+      ++loops;
+      for (const KeyframeId id : none) EXPECT_TRUE(e.from != id && e.to != id) << id;
+    }
+    if (f.metadata.id == 0) {
+      EXPECT_GT(loops, 0u);
+    }
   }
 }
 

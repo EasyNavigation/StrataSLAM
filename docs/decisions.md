@@ -5746,3 +5746,20 @@ the ride is not seen at all, and its two floors are one; ADR-0169's warning spea
 ten seconds. A barometer, or a backup IMU (ADR-0196), measures it.
 
 **Tests.** `ElevatorRide.ARideMeasuredThroughAGapOfTheImuLeavesItsFloorsHeightUnknown`.
+
+## ADR-0209 · After a ride, the cabin is no place until the scans come out of it
+
+ADR-0107 keeps the keyframes a ride was ridden with out of the floor's places. The ride over, the robot is still in the
+cabin: its doors open, it backs out, and the first keyframes of the floor reached were places and looked for loops. A
+Summit XL's E1, back on floor 0 with its pose 0.1 m from where the cabin had been before the ride, closed its first
+loop from there, 2.9 m and 28 deg off; it passed the gate, the bridge to the floor being loose (1 m, 0.2 rad), and the
+output jumped 2.7 m, and back 3 s later with the next loop.
+
+**Decision.** From the end of a ride the odometry did not see until the first scan out of a confined space (ADR-0060:
+95 % of its points within 3 m, until it sees twice that), the keyframes join their floor's graph, but are no place of
+it (`not_places`, ADR-0179) and look for no loop. Only after a ride: a small room is a place like any other.
+
+**Consequences.** The first loop after a ride waits for the robot to be out in the hall, a few seconds. A rig without
+a LiDAR has no confined scans and is as before.
+
+**Tests.** `ElevatorRide.TheCabinAfterARideIsNoPlace`.
