@@ -13,6 +13,22 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    # A pull request that only changes documentation skips the long jobs (scripts/docs_only.py): a skipped check counts
+    # as passed. If this job fails, they run. A push to main always runs everything.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.diff.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2  # a pull request is checked out merged: its first parent is the base
+      - id: diff
+        if: github.event_name == 'pull_request'
+        shell: bash  # with pipefail: a git that fails fails the job
+        run: git diff --name-only --no-renames HEAD^1 HEAD | python3 scripts/docs_only.py | tee -a "$GITHUB_OUTPUT"
+
   format-cpp:
     # Every C++ file as .clang-format says (ADR-0055); clang-format 18, pinned: another version formats differently.
     runs-on: ubuntu-24.04
@@ -24,6 +40,8 @@ jobs:
 
   lint-cpp:
     # clang-tidy with the checks of .clang-tidy (zero warnings) on the core.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:

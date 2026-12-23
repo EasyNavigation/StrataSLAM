@@ -75,6 +75,9 @@ draft.
 The full commands, with the build steps, are in the [README](README.md#build-and-test). The slow checks (`coverage`,
 `lint-cpp`, `sanitizers`) can take over an hour on the CI.
 
+A pull request that only changes documentation (`docs/` but its JSON files, `mkdocs.yml`, `site_hooks/`, the README, this
+page and the changelog) skips the builds and the C++ checks, so it is done in minutes.
+
 When a check fails, open it from the pull request and read the last lines of its log: they name the file, the test or
 the rule. Fix it and push again to the same branch. The checks run again on their own.
 

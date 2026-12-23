@@ -16,11 +16,29 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    # A pull request that only changes documentation skips the long jobs (scripts/docs_only.py): a skipped check counts
+    # as passed. If this job fails, they run. A push to main always runs everything.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.diff.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2  # a pull request is checked out merged: its first parent is the base
+      - id: diff
+        if: github.event_name == 'pull_request'
+        shell: bash  # with pipefail: a git that fails fails the job
+        run: git diff --name-only --no-renames HEAD^1 HEAD | python3 scripts/docs_only.py | tee -a "$GITHUB_OUTPUT"
+
   # Each job has a time limit about three times what it takes, so a hung download or test fails it within the hour
   # instead of after GitHub's six.
   build-test:
     # Core + simulator, installed exactly as docs/user/install.md says: unit tests and the integration scenarios
     # S01..S17 (seed 42).
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120  # 46 min on 2026-12-15 12:40; a slow runner cut it at 60 with three tests left, all passing
     steps:
@@ -55,6 +73,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     needs: build-test
+    if: ${{ !cancelled() && needs.build-test.result == 'success' }}  # also when `changes` failed
     steps:
       - uses: actions/checkout@v5
       - run: scripts/install_deps.sh runtime
@@ -83,6 +102,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     needs: build-test
+    if: ${{ !cancelled() && needs.build-test.result == 'success' }}  # also when `changes` failed
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
@@ -114,6 +134,8 @@ jobs:
 
   coverage:
     # >= 85 % in geometry, backend/factors, floors and config; >= 65 % overall (spec 12.9).
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 300  # at -O0 the test step passed 2 h 10 min with the 0.7.0 tests; at -O1 (ADR-0144) a fraction
     steps:
@@ -138,6 +160,8 @@ jobs:
 
   sanitizers:
     # On every push too (audit AUD-018: only pull requests ran it, so a direct push skipped it).
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120  # 39-59 min on 2026-12-21 (PRs #12, #13); cut at 60 with the MapLoad runs of PR #14
     steps:

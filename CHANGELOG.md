@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The CI skips the builds, the tests and the C++ checks of a pull request that only changes documentation.
+
 ## [1.0.0] - 2026-12-24
 
 ### Added

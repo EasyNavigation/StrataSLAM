@@ -18,8 +18,27 @@ on:
         default: ""
 
 jobs:
+  changes:
+    # A pull request that only changes documentation skips the long jobs (scripts/docs_only.py): a skipped check counts
+    # as passed. If this job fails, they run. A push to main always runs everything.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.diff.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2  # a pull request is checked out merged: its first parent is the base
+      - id: diff
+        if: github.event_name == 'pull_request'
+        shell: bash  # with pipefail: a git that fails fails the job
+        run: git diff --name-only --no-renames HEAD^1 HEAD | python3 scripts/docs_only.py | tee -a "$GITHUB_OUTPUT"
+
   build-test:
     name: ${{ inputs.distro }}
+    needs: changes
+    # Its steps are skipped, not the job: the required check is `ros / <distro>`, and it has to be reported.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150  # 60-87 min on 2026-12-22 (PRs #18-#21); a slow runner cut PR #22 at 90, 82 on another
     container: ros:${{ inputs.distro }}
@@ -27,12 +46,16 @@ jobs:
       MAKEFLAGS: -j2  # one package at a time, two compile jobs each (memory, as in core.yml)
     steps:
       - uses: actions/checkout@v5
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
         with:
           path: src/StrataSLAM
       - run: src/StrataSLAM/scripts/install_deps.sh ros
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
       - shell: bash
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: source /opt/ros/${{ inputs.distro }}/setup.bash && colcon build --executor sequential --cmake-args -DCMAKE_BUILD_TYPE=Release && test "$(find install -mindepth 1 -maxdepth 1 -type d -name 'strataslam*' | wc -l)" -eq 5
       - shell: bash
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: |
           source /opt/ros/${{ inputs.distro }}/setup.bash && source install/setup.bash
           strataslam --help > /dev/null
