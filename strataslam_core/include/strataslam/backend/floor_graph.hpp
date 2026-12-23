@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -125,6 +126,9 @@ class FloorGraph {
   /// The poses optimize_batch would leave, the graph left as it is: for a map saved during the run
   /// (ADR-0101). Where the solver fails, the incremental estimate (as optimize_batch keeps it).
   std::map<KeyframeId, gtsam::Pose3> batch_poses() const;
+  /// ISAM2's whole estimate, computed again: what `pose` gives, kept by what each update changed
+  /// (ADR-0200). A measurement, for the tests.
+  std::map<KeyframeId, gtsam::Pose3> solver_poses() const;
 
   std::vector<EdgeRecord> edge_records() const { return edges_; }
 
@@ -151,6 +155,9 @@ class FloorGraph {
   std::unique_ptr<gtsam::ISAM2> isam_;
   gtsam::NonlinearFactorGraph graph_;  // all factors (for batch optimization / marginals)
   gtsam::Values estimate_;
+  /// ISAM2's correction of each pose when `estimate_` took it: a pose whose correction and
+  /// linearization point are the same is the same. Empty: `estimate_` is not ISAM2's.
+  std::unordered_map<gtsam::Key, gtsam::Vector6> delta_;
   std::map<KeyframeId, Node> nodes_;
   std::vector<KeyframeId> order_;
   std::vector<EdgeRecord> edges_;

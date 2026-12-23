@@ -7,6 +7,7 @@
 #include <gtsam/slam/PriorFactor.h>
 
 #include <cmath>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -449,6 +450,53 @@ TEST(Backend, ARobustKernelHoldsBackAGrossLoopError) {
   const double moved = shift_from_a_loop(e);
   EXPECT_GT(moved, 0.0);
   EXPECT_LT(moved, 0.1 * e) << "least squares would move it " << 0.79 * e;
+}
+
+// Re-audit PERF-03 (ADR-0200): each update takes the poses it changed, not the whole floor. They
+// are ISAM2's to the last bit: along a chain, after loops that move and linearize again most of it,
+// after an update refused and undone, and after a batch optimization.
+TEST(FloorGraphBatch, ThePosesKeptAreTheSolversWhateverEachUpdateChanged) {
+  FloorGraph g{0, gtsam::Pose3(), BackendConfig()};
+  const auto truth = square_truth(12);
+  std::mt19937 rng(11);
+  std::normal_distribution<double> n(0, 0.03);
+  const auto same = [&] {
+    const auto solver = g.solver_poses();
+    ASSERT_EQ(solver.size(), g.size());
+    for (const auto& [id, p] : solver) ASSERT_TRUE(g.pose(id).equals(p, 0.0)) << id;
+  };
+  gtsam::Pose3 odom = truth[0];
+  for (size_t i = 0; i < truth.size(); ++i) {
+    const auto id = static_cast<KeyframeId>(i);
+    SCOPED_TRACE(id);
+    const gtsam::Pose3 rel =
+        i ? truth[i - 1].between(truth[i]) *
+                gtsam::Pose3(gtsam::Rot3::Yaw(n(rng)), Vector3d(n(rng), n(rng), 0))
+          : gtsam::Pose3();
+    if (i) odom = odom * rel;
+    const std::optional<KeyframeId> from = i ? std::optional<KeyframeId>(id - 1) : std::nullopt;
+    ASSERT_TRUE(g.add_keyframe(id, static_cast<Timestamp>(i) * 100'000'000, 0, odom, from, rel, 1.0,
+                               std::nullopt)
+                    .ok());
+    ASSERT_NO_FATAL_FAILURE(same());
+    if (i % 3 == 0) {
+      ASSERT_TRUE(g.add_gravity(id, truth[i].rotation().unrotate(Vector3d(0, 0, 1)), 0.01).ok());
+      ASSERT_NO_FATAL_FAILURE(same());
+    }
+    if (i % 13 == 12) {
+      ASSERT_TRUE(g.add_loop(id / 3, id, truth[i / 3].between(truth[i]), false).ok());
+      ASSERT_NO_FATAL_FAILURE(same());
+    }
+    if (i == 30) {
+      const double nan = std::numeric_limits<double>::quiet_NaN();
+      ASSERT_FALSE(g.add_loop(3, id, gtsam::Pose3(gtsam::Rot3(), Vector3d(nan, 0, 0)), false).ok());
+      ASSERT_EQ(g.size(), i + 1);
+    }
+    if (i == 40) {
+      ASSERT_TRUE(g.optimize_batch().ok());
+      ASSERT_NO_FATAL_FAILURE(same());
+    }
+  }
 }
 
 // A map saved during the run optimizes its floors on a copy (ADR-0101): batch_poses gives the poses

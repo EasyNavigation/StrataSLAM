@@ -73,6 +73,8 @@
 
 ### Fixed
 
+- A keyframe's graph update takes the poses it changed, not the whole floor: 1.2 ms for 6.2 at 20000 keyframes on one
+  floor, the same map (ADR-0200).
 - Live, an elevator ride could read short or be lost with the machine busy: the IMU's samples went to the first frame
   processed after they came. Each frame now takes the samples up to its own stamp, and waits for them (ADR-0198).
 - On a loaded map `map` is the map's floor 0: a run that started on another floor published that floor as `map`, and
