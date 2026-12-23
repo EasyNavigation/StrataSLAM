@@ -1,13 +1,14 @@
-# Drone with a RealSense D435i (RGB-D + IMU) and a 3D LiDAR. A template: every option of a profile is here, active
-# when this example uses it, commented with its default otherwise. Reference: docs/user/profiles.md.
+# Drone with a RealSense D435i (RGB-D + IMU) and a 3D LiDAR, set for flying inside a building; without a camera, or
+# outdoors, start from aerial_lidar_imu.yaml. A template: every option of a profile is here, active when this example
+# uses it, commented with its default otherwise. Reference: docs/user/profiles.md.
 strataslam:
   version: 1
 
 robot:
   platform: aerial  # handheld | ground | aerial (an aerial platform needs an IMU)
-  # base_frame: base_link
-  # odom_frame: odom
-  # map_frame: map
+  base_frame: base_link
+  odom_frame: odom
+  map_frame: map
 
 sensors:
   # A sensor section that is present is enabled unless it says `enabled: false`; an absent one is off.
@@ -30,7 +31,7 @@ sensors:
     # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     topic: /points  # sensor_msgs/PointCloud2
     # type: 3d  # 3d | 2d (a planar scanner, sensor_msgs/LaserScan: ground robots)
-    # min_range: 0.5  # m
+    # min_range: 0.5  # m; beyond the drone's own arms and propellers, or they are mapped wherever it flies
     # max_range: 50.0  # m
     # deskew: auto  # auto | true | false (auto: when the points carry their time)
     # max_tilt_deg: auto  # auto | deg in (0, 90]: how far the LiDAR's roll and pitch may stray from the IMU's gravity (auto: 1, 4 aerial; ADR-0189)
@@ -87,7 +88,8 @@ fusion:
 
 multifloor:
   mode: floors  # floors: a map per level | single: one map, heights kept | planar: one flat map (ground robots)
-  floor_height_prior: 3.5  # m between floors, or null if unknown
+  #   Flying outdoors: single, one 3D map whatever the height flown
+  floor_height_prior: null  # m between floors if you know it (3.0, say); null: not known, no height prior between them
   # split_on_tracking_loss: true
   # tracking_loss_timeout: 2.0  # s
   # min_vertical_change: 1.5  # m

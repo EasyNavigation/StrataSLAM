@@ -80,7 +80,8 @@ maps a simulated two-storey building from a rosbag the simulator writes.
 
 Everything is configured by one YAML profile. Copy the template of your kind of robot and set its topics and frames
 ([profiles](docs/user/profiles.md)): `ground_camera`, `ground_lidar`, `ground_lidar_camera_imu`,
-`ground_lidar_camera_imu_baro` (every sensor, elevators), `handheld_camera_imu` or `aerial_lidar_camera_imu`.
+`ground_lidar_camera_imu_baro` (every sensor, elevators), `handheld_camera_imu`,
+`aerial_lidar_camera_imu` or `aerial_lidar_imu` (a drone outdoors).
 
 ```bash
 P=$(ros2 pkg prefix strataslam_ros)/share/strataslam_ros/profiles

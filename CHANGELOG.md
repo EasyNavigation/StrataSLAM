@@ -6,6 +6,7 @@
 
 ### Added
 
+- A profile template for a drone outdoors, `aerial_lidar_imu.yaml`: a 3D LiDAR and an IMU, no camera, one 3D map.
 - The documentation as a site, https://easynavigation.github.io/StrataSLAM/, with tutorials on a public recording (map a
   building, come back to it, navigate with the map) and questions and answers.
 - `output.traversability` in the profile, with your robot's limits: each map is saved with what its floors' ground is
@@ -76,6 +77,10 @@
 
 ### Changed
 
+- The template `ground_lidar_camera_imu.yaml` measures elevator rides with the IMU (`floor_changes: true`), as the one
+  with a barometer did.
+- The hand-held and drone templates no longer state a storey height (`floor_height_prior` 3.0 and 3.5 m), which was
+  wrong in most buildings: set yours if you know it.
 - A live run is autosaved every 5 minutes: `output.autosave_period_s` is 300 by default, it was 0 (never). 0 turns it
   off; bags and `localization_only` runs have none (ADR-0217).
 - `/diagnostics` has a status for each extra LiDAR (`extra lidar <topic>`), and warns of an IMU whose place its backup

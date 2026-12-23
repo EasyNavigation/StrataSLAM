@@ -1,8 +1,8 @@
 # Ground robot with a planar laser scanner (2D LiDAR, odometry: x, y and heading), an RGB-D camera (loop closures,
 # verified and refined by the scans, the 3D of the map, its depth placed by the scan's poses, and its colours; an
 # Intel RealSense D435i here) and the robot's IMU (gravity). One level: a planar scan sees no height (ADR-0066,
-# ADR-0068). A template: every option of a profile is here,
-# active when this example uses it, commented with its default otherwise. Reference: docs/user/profiles.md.
+# ADR-0068). A template: every option of a profile is here, active when this example uses it, commented with its
+# default otherwise. Reference: docs/user/profiles.md.
 strataslam:
   version: 1
 
@@ -34,7 +34,7 @@ sensors:
     topic: /scan  # sensor_msgs/LaserScan with type 2d (sensor_msgs/PointCloud2 with 3d)
     type: 2d  # 3d | 2d (a planar scanner mounted level: registered in its plane, ground robots only)
     min_range: 0.1  # m
-    max_range: 10.0  # m
+    max_range: 10.0  # m; your scanner's
     deskew: auto  # auto | true | false (auto: when the scan gives the time between its rays)
     # max_tilt_deg: auto  # auto | deg in (0, 90]: how far the LiDAR's roll and pitch may stray from the IMU's gravity (auto: 1, 4 aerial; ADR-0189)
     # keyframe_voxel: auto  # auto | m in [0.02, 1]: the cell each keyframe's cloud is kept at, the density of the map (auto: 0.3, 0.05 with a 2d scanner; ADR-0203)
@@ -44,11 +44,10 @@ sensors:
     # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     topic: /imu  # sensor_msgs/Imu, the robot's; its mounting comes from the TF or is learned from the motion
     # backup_topic: ""  # another IMU (sensor_msgs/Imu), placed by its TF: it stands in, as this one would have read it, while this one is silent, frozen or saturated (ADR-0196)
-    floor_changes: false  # gravity only: a ground robot's base vibrates, and its vertical acceleration does not
+    floor_changes: false  # gravity only: this map is one level. true: the IMU also measures elevator rides (ADR-0070)
     # accel_bias: auto  # the accelerometer's offset: auto (measured against the floors a LiDAR sees and applied, ADR-0074) | false | [x, y, z] m/s^2 in the IMU frame (ADR-0072)
     # gravity_priors: auto  # auto | true | false: the IMU's gravity holds the keyframes' roll and pitch (auto: not on an aerial platform, whose accelerometer offset is seldom measured against the floors; ADR-0189)
     # gyro_deskew: auto  # auto | true | false: the gyroscope turns each point of a LiDAR sweep back to its start (auto: on an aerial platform; ADR-0188)
-    #   detect elevators reliably yet (ADR-0032)
     noise:  # nominal values (also the defaults); measure your IMU with `strataslam imu-noise`
       accel_noise_density: 2.0e-3  # m/s^2/sqrt(Hz)
       gyro_noise_density: 1.7e-4  # rad/s/sqrt(Hz)
@@ -65,7 +64,8 @@ sensors:
     # jump_margin_m: 0.6  # m of noise between two samples allowed on top of that speed
     # step_confirm_s: 0.5  # s a jump must hold to be taken as a pressure step
   external_odometry:
-    enabled: false
+    enabled: false  # true, with its topic or frame below, if the robot has wheel odometry: it helps in long bare
+    #   corridors and in elevators
     # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
     # Give a topic or a frame, not both. With a LiDAR it is used with prior: true (ADR-0071): it predicts each scan,
     # carries the pose through a loss (an elevator cabin) and vetoes the slide of a degraded registration.
@@ -93,7 +93,7 @@ fusion:
 
 multifloor:
   mode: planar  # floors: a map per level | single: one map, heights kept | planar: one flat map (ground robots)
-  floor_height_prior: null  # the spacing of the floors is not known: no height prior between them
+  floor_height_prior: null  # m between floors if you know it (3.0, say); null: not known, no height prior between them
   # split_on_tracking_loss: true
   # tracking_loss_timeout: 2.0  # s
   # min_vertical_change: 1.5  # m

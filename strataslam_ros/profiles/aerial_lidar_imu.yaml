@@ -1,0 +1,121 @@
+# Drone with a 3D LiDAR and an IMU, no camera: the LiDAR gives the odometry and the loop closures, the IMU its roll and
+# pitch and the turns within a sweep. Set for flying outdoors, as on the NTU VIRAL flights; to fly between the floors of a
+# building, see `multifloor`. A template: every option of a profile is here, active when this example uses it, commented
+# with its default otherwise. Reference: docs/user/profiles.md.
+strataslam:
+  version: 1
+
+robot:
+  platform: aerial  # handheld | ground | aerial (an aerial platform needs an IMU)
+  base_frame: base_link
+  odom_frame: odom
+  map_frame: map
+
+sensors:
+  # A sensor section that is present is enabled unless it says `enabled: false`; an absent one is off.
+  camera:
+    enabled: false
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
+    # rgb_topic: /camera/color/image_raw  # the three topics are required with a camera (aerial_lidar_camera_imu.yaml)
+    # depth_topic: /camera/aligned_depth_to_color/image_raw  # depth registered to the colour image
+    # info_topic: /camera/color/camera_info
+    # depth_min: 0.3  # m
+    # depth_max: 6.0  # m
+    # features: orb  # orb (xfeat is not built in this version)
+    # max_features: 1000
+  lidar:
+    enabled: true
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
+    topic: /points  # sensor_msgs/PointCloud2
+    type: 3d  # 3d | 2d (a planar scanner, sensor_msgs/LaserScan: ground robots)
+    min_range: 1.0  # m; beyond the drone's own arms and propellers, or they are mapped wherever it flies
+    max_range: 60.0  # m
+    deskew: auto  # auto | true | false (auto: when the points carry their time)
+    # max_tilt_deg: auto  # auto | deg in (0, 90]: how far the LiDAR's roll and pitch may stray from the IMU's gravity (auto: 1, 4 aerial; ADR-0189)
+    # keyframe_voxel: auto  # auto | m in [0.02, 1]: the cell each keyframe's cloud is kept at, the density of the map (auto: 0.3, 0.05 with a 2d scanner; ADR-0203)
+    # extra_topics: []  # more 3D LiDARs (PointCloud2), each placed by its TF: merged into this one's sweeps, leading while it is silent (ADR-0195)
+  imu:
+    enabled: true
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
+    topic: /imu  # sensor_msgs/Imu; its mounting comes from the TF
+    # backup_topic: ""  # another IMU (sensor_msgs/Imu), placed by its TF: it stands in, as this one would have read it, while this one is silent, frozen or saturated (ADR-0196)
+    floor_changes: false  # true: the IMU also detects elevators (a drone carried in one)
+    # accel_bias: auto  # the accelerometer's offset: auto (measured against the floors a LiDAR sees and applied, ADR-0074) | false | [x, y, z] m/s^2 in the IMU frame (ADR-0072)
+    # gravity_priors: auto  # auto | true | false: the IMU's gravity holds the keyframes' roll and pitch (auto: not on an aerial platform, whose accelerometer offset is seldom measured against the floors; ADR-0189)
+    # gyro_deskew: auto  # auto | true | false: the gyroscope turns each point of a LiDAR sweep back to its start (auto: on an aerial platform; ADR-0188)
+    noise:  # nominal values (also the defaults); measure your IMU with `strataslam imu-noise`
+      accel_noise_density: 2.0e-3  # m/s^2/sqrt(Hz)
+      gyro_noise_density: 1.7e-4  # rad/s/sqrt(Hz)
+      accel_random_walk: 3.0e-3  # m/s^3/sqrt(Hz)
+      gyro_random_walk: 2.0e-5  # rad/s^2/sqrt(Hz)
+  barometer:
+    enabled: false
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
+    # topic: /pressure  # sensor_msgs/FluidPressure
+    # reference_topic: /pressure_base  # a fixed base station: differential altitude, weather cancelled
+    # temperature_k: 288.15
+    # settle_time_s: 2.0  # low-pass filter settling time
+    # max_vertical_speed: 5.0  # m/s; a faster height change is a spike or a pressure step (0: no gate)
+    # jump_margin_m: 0.6  # m of noise between two samples allowed on top of that speed
+    # step_confirm_s: 0.5  # s a jump must hold to be taken as a pressure step
+  external_odometry:
+    enabled: false
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
+    # Give a topic or a frame, not both. With a LiDAR it is used with prior: true (ADR-0071): it predicts each scan,
+    # carries the pose through a loss (an elevator cabin) and vetoes the slide of a degraded registration.
+    # topic: /odom  # nav_msgs/Odometry
+    # frame: odom  # or the TF frame -> robot.base_frame
+    # prior: true  # auto (the camera tracking's prior only) | true | false
+  gnss:
+    enabled: false
+    # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
+    # topic: /gps/fix  # sensor_msgs/NavSatFix: places the map on the Earth when saved (georef.yaml, ADR-0191)
+
+fusion:
+  # odometry_from: auto  # auto | camera | lidar (auto: the LiDAR if enabled, else the camera)
+  # loop_closure_from: auto  # auto | camera | lidar | both
+  colorize_cloud: false  # no camera to colour the cloud
+  # colorize_views: 8  # at save, a LiDAR point its keyframe's image missed is coloured from up to this many images
+  #   around (0: its own image only); time at save, never the trajectory
+  # colorize_image_scale: 1.0  # scale of the keyframes' images kept for that: 0.5 takes a quarter of the memory
+  # colorize_memory_mb: 1024  # memory for those images: over it, an image a newer one repeats goes first,
+  #   then the oldest
+  # vocabulary: default  # camera loop closures: `default` is the one shipped (TUM RGB-D offices); your own:
+  #   `strataslam vocab train`, then its path (relative to this file)
+
+multifloor:
+  mode: single  # floors: a map per level | single: one map, heights kept | planar: one flat map (ground robots)
+  #   Outdoors, single: one 3D map whatever the height flown. To fly between the floors of a building, floors
+  floor_height_prior: null  # m between floors if you know it (3.0, say); null: not known, no height prior between them
+  # split_on_tracking_loss: true
+  # tracking_loss_timeout: 2.0  # s
+  # min_vertical_change: 1.5  # m
+
+output:
+  # map_dir: ~/strataslam_maps/{date}_{time}
+  voxel_size: 0.1  # m; outdoor maps are large (0.05 by default)
+  keyframe_translation: 0.5  # m; 0.25 by default, for indoors
+  # keyframe_rotation_deg: 10.0
+  # publish_tf: true  # map -> floor_<k> -> odom (REP-105); false when another node owns map -> odom (a
+  #   localizer such as AMCL): then only floor_<k> -> strataslam_odom
+  # fuse_on_save: false  # true: when the map is saved its floors are also fused into one building
+  #   (<map>/fused/, as `strataslam fuse <map>`), which the live view shows in a tab of its own
+  # grid: true  # when the map is saved, each floor's occupancy grid beside it (floor_<k>/occupancy.pgm
+  #   + .yaml, nav2's map_server)
+  # traversability:  # beside the saved map, each floor's ground and this robot's costmap for nav2
+  #   enabled: false  # true: as `strataslam traversability <map>`, at each save
+  #   max_step: 0.08  # m, the highest step it climbs
+  #   max_slope_deg: 15  # the steepest slope
+  #   max_roughness: 0.05  # m, the roughest ground
+  #   height: 0.5  # m, the clearance it needs
+  # autosave_period_s: 300  # live runs: the map as it stands is also saved every so many seconds (10 or
+  #   more), so that a crash loses at most that much of the run; 0: never
+  # load_map: ""  # a saved map's folder: the run continues it, placed on it by relocalization, and the
+  #   map saved at the end has both (LiDAR odometry only)
+  # start_floor: -1  # with load_map, the floor the run starts on; -1: any, by relocalization
+  # localization_only: false  # with load_map, only localize on it: the map is frozen and not saved,
+  #   the robot published in map once placed (floor_state.localized)
+
+runtime:
+  # seed: 42
+  # threads: 0  # 0: automatic; 1: bit-exact runs
