@@ -281,15 +281,23 @@ void parse_lidar(Section s, LidarConfig& l, Diagnostics* d) {
   s.get_enum(
       "deskew", l.deskew,
       {{"auto", DeskewMode::Auto}, {"true", DeskewMode::True}, {"false", DeskewMode::False}});
-  if (s.present("max_tilt_deg")) {
-    const auto v = s.scalar("max_tilt_deg");
+  const auto auto_or = [&](const char* key, std::optional<double>& value, const auto& valid,
+                           const char* wanted) {
+    if (!s.present(key)) return;
+    const auto v = s.scalar(key);
     char* end = nullptr;
-    const double deg = v ? std::strtod(v->c_str(), &end) : 0.0;
-    if (v && end != v->c_str() && *end == '\0' && deg > 0.0 && deg <= 90.0)
-      l.max_tilt_deg = deg;
+    const double x = v ? std::strtod(v->c_str(), &end) : 0.0;
+    if (v && end != v->c_str() && *end == '\0' && valid(x))
+      value = x;
     else if (!v || *v != "auto")
-      d->error(s.child_path("max_tilt_deg"), "auto or degrees, more than 0 and at most 90");
-  }
+      d->error(s.child_path(key), wanted);
+  };
+  auto_or(
+      "max_tilt_deg", l.max_tilt_deg, [](double x) { return x > 0.0 && x <= 90.0; },
+      "auto or degrees, more than 0 and at most 90");
+  auto_or(
+      "keyframe_voxel", l.keyframe_voxel, [](double x) { return x >= 0.02 && x <= 1.0; },
+      "auto or m, from 0.02 to 1");
   if (l.enabled) {
     if (l.topic.empty()) d->error(s.child_path("topic"), "required");
     if (l.min_range < 0.0) d->error(s.child_path("min_range"), "must not be negative");
@@ -692,6 +700,8 @@ ResolvedModes resolve_modes(const Config& c) {
   m.gravity_priors = s.imu.gravity_priors == GravityPriors::True ||
                      (s.imu.gravity_priors == GravityPriors::Auto && !aerial);
   m.lidar_max_tilt_deg = s.lidar.max_tilt_deg.value_or(aerial ? 4.0 : 1.0);
+  m.lidar_keyframe_voxel =
+      s.lidar.keyframe_voxel.value_or(s.lidar.type == LidarType::Planar ? 0.05 : 0.3);
   m.gyro_deskew = s.imu.enabled && (s.imu.gyro_deskew == DeskewMode::True ||
                                     (s.imu.gyro_deskew == DeskewMode::Auto && aerial));
   return m;

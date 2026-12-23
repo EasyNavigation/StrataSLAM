@@ -8,6 +8,7 @@
 #include <map>
 #include <optional>
 #include <random>
+#include <set>
 
 #include "strataslam/frontend/lidar_frontend.hpp"
 #include "strataslam/mapping/voxel_grid.hpp"
@@ -336,6 +337,44 @@ TEST(ScanContext, PayloadRoundTrip) {
   const ScanContext b = ScanContextDatabase::from_payload(p);
   EXPECT_EQ(a.matrix, b.matrix);
   EXPECT_EQ(a.ring_key, b.ring_key);
+}
+
+// The clouds a map keeps are at the profile's cell (`sensors.lidar.keyframe_voxel`, ADR-0203), and
+// the run on them is tracked the same.
+TEST(LidarFrontend, TheKeyframesKeepTheirCloudsAtTheProfilesCell) {
+  std::map<double, size_t> points;
+  for (const double cell : {0.1, 0.3, 0.6}) {
+    Config cfg;
+    cfg.sensors.lidar.enabled = true;
+    if (cell != 0.3) cfg.sensors.lidar.keyframe_voxel = cell;  // 0.3: `auto`
+    SlamSystem slam(cfg, Extrinsics());
+    LidarScan scan;
+    for (int k = 0; k <= 10; ++k) {
+      const gtsam::Pose3 T(gtsam::Rot3(), gtsam::Point3(0.1 * k, 0, 1.0));
+      scan.stamp = 1'000'000'000LL + k * 100'000'000LL;
+      scan.points.clear();
+      for (const auto& p : room())
+        scan.points.push_back(T.transformTo(p.cast<double>().eval()).cast<float>());
+      slam.add_lidar(scan);
+    }
+    const MapData map = slam.finalize();
+    ASSERT_EQ(map.floors.size(), 1u) << cell;
+    ASSERT_GE(map.floors[0].keyframes.size(), 3u) << cell;
+    EXPECT_NEAR(map.floors[0].keyframes.back().t.x() - map.floors[0].keyframes.front().t.x(), 1.0,
+                0.3)
+        << cell;
+    for (const auto& [id, cloud] : map.floors[0].clouds) {
+      // One point a cell: no more than the cells its points are in.
+      std::set<std::array<long, 3>> cells;
+      for (const auto& p : cloud.points)
+        cells.insert({std::lround(std::floor(p.x() / cell)), std::lround(std::floor(p.y() / cell)),
+                      std::lround(std::floor(p.z() / cell))});
+      EXPECT_GE(cells.size(), cloud.points.size() * 9 / 10) << cell;
+      points[cell] = std::max(points[cell], cloud.points.size());
+    }
+  }
+  EXPECT_GT(points[0.1], 3 * points[0.3]);
+  EXPECT_GT(points[0.3], 2 * points[0.6]);
 }
 
 // ---------------- LiDAR attitude bounded by the IMU's gravity (ADR-0058) ----------------

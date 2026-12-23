@@ -55,6 +55,9 @@ struct LidarConfig {
   /// (`auto`): 1, 4 on an aerial platform, whose IMU's gravity is not held to the floors
   /// (ADR-0189).
   std::optional<double> max_tilt_deg;
+  /// m, the cell each keyframe's cloud is kept at: the density of the LiDAR's map, and most of its
+  /// memory (ADR-0203); unset (`auto`): 0.3, 0.05 with a planar scanner.
+  std::optional<double> keyframe_voxel;
   /// More 3D LiDARs (sensor_msgs/PointCloud2), each placed by its TF: their sweeps join the
   /// primary's, and lead while the primary is silent (ADR-0195).
   std::vector<std::string> extra_topics;
@@ -261,6 +264,7 @@ struct ResolvedModes {
   bool gravity_priors;          ///< the IMU's gravity holds the keyframes' roll and pitch
   double lidar_max_tilt_deg;    ///< the LiDAR's roll and pitch bound around the IMU's gravity
   bool gyro_deskew;             ///< the gyroscope deskews the LiDAR's sweeps (ADR-0188)
+  double lidar_keyframe_voxel;  ///< m, the cell of a LiDAR keyframe's cloud (ADR-0203)
 };
 
 /// Resolve `auto` modes for a validated config.
