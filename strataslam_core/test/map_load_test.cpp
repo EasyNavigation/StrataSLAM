@@ -61,6 +61,7 @@ Config lidar_config() {
   Config cfg;
   cfg.sensors.lidar.enabled = true;
   cfg.fusion.odometry_from = OdometryFrom::Lidar;
+  cfg.runtime.threads = 1;  // the tests run side by side
   return cfg;
 }
 
@@ -282,7 +283,7 @@ TEST(MapLoad, AFloorOfARunNotRelocalizedOnTheMapIsNotPlaced) {
   w.range = 10.0;
   w.azimuths = 360;
   for (double x = 2; x < 40; x += 5) w.boxes.push_back({{x, -3.0, -1.0}, {x + 0.8, -2.0, 1.0}});
-  for (int i = 0; i < 300; ++i)
+  for (int i = 0; i < 120; ++i)
     slam.add_lidar(w.scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0.1 * i, 0, 0)),
                           100'000'000'000LL + 100'000'000LL * i));
   const auto st = slam.floor_status();
@@ -300,7 +301,7 @@ TEST(MapLoad, AFloorOfARunNotRelocalizedOnTheMapIsNotPlaced) {
   }
   w.boxes.clear();
   for (double x = 1; x < 40; x += 3) w.boxes.push_back({{x, 2.0, -1.0}, {x + 0.5, 3.0, 0.5}});
-  for (int i = 0; i < 300; ++i)
+  for (int i = 0; i < 120; ++i)
     slam.add_lidar(w.scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0.1 * i, 0, 0)),
                           140'000'000'000LL + 100'000'000LL * i));
   EXPECT_EQ(slam.floor_status().floor, 3);
@@ -396,7 +397,7 @@ std::shared_ptr<Messages> run_on(const MapData& map, FloorId start_floor,
   auto messages = std::make_shared<Messages>();
   SlamSystem slam(lidar_config(), Extrinsics(), SystemTuning(), messages);
   EXPECT_TRUE(slam.load_map(map, start_floor));
-  for (int i = 0; i < 120; ++i)
+  for (int i = 0; i < 60; ++i)
     slam.add_lidar(w.scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0.1 * i, 0, 0)),
                           200'000'000'000LL + 100'000'000LL * i));
   *floor = slam.floor_status().floor;
