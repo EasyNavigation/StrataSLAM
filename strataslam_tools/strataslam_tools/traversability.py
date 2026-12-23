@@ -5,7 +5,9 @@ The layers of a floor, in cells of `resolution` m of the floor's frame, from its
 its occupancy grid (`occupancy.pgm`, ADR-0193):
 
 - `ground_height` (m): the ground's height in the cell, the low points near where the robot's base puts the ground
-  (the keyframes' heights and how far below the base the ground was under them); NaN where no ground was seen.
+  (the keyframes' heights and how far below the base the ground was under them), as the keyframes that passed nearest
+  saw it and at the mean height of the passes over it (they disagree by some cm, up to 0.2 m); NaN where no ground
+  was seen.
 - `step` (m): the largest difference of the ground's height to a neighbouring cell (a kerb, a stair's edge).
 - `slope` (deg) and `roughness` (m): the plane fitted to the ground around the cell (`window` m), its tilt and the
   spread of the ground about it.
@@ -50,6 +52,8 @@ UNITS = {"ground_height": "m", "step": "m", "slope": "deg", "roughness": "m", "c
 GROUND_QUANTILE = 0.2  # of a cell's points near where the ground should be
 UNKNOWN, FREE, LETHAL = 205, 254, 0  # nav2's trinary values, as the occupancy grid
 WALL = 0.1  # m: what starts this little above `ground_window` stands on the ground, whatever the robot's height
+AGREE = 0.6  # m: the keyframes this near in plan (and within the ground's window in height) stood on the same ground
+NEAREST = 2.0  # times the shortest range (and 1 m) at which a cell's ground was seen: from farther, it does not count
 STOOD_ON = 0.3  # m: the cells this near the route are ground, whatever was seen there (the robot stood on them)
 
 
@@ -94,17 +98,51 @@ def base_above_ground(points: Array, keyframes: Array, radius: float = 0.5) -> f
     return float(np.median(below)) if below else 0.0
 
 
+def passes_agree(keyframes: Array, window: float) -> Array:
+    """What to add to each keyframe's height so that the passes over a place agree on it: up to the mean of the
+    keyframes within `AGREE` m in plan and `window` in height (a level above is not a pass)."""
+    from scipy.spatial import cKDTree
+
+    z = keyframes[:, 5]
+    out = np.zeros(len(z))
+    for i, near in enumerate(cKDTree(keyframes[:, 3:5]).query_ball_point(keyframes[:, 3:5], AGREE)):
+        dz = z[near] - z[i]
+        out[i] = dz[np.abs(dz) <= window].mean()
+    return out
+
+
+def _seen_from_near(flat: NDArray[np.int64], rng: Array, rows: int, cols: int) -> NDArray[np.bool_]:
+    """Which points were seen from no farther than `NEAREST` times the shortest range (and 1 m) of their cell and its
+    neighbours: a tilt off by 1 deg is 2 cm of the ground's height 1 m away and 17 cm 10 m away."""
+    from scipy import ndimage
+
+    shortest = np.full(rows * cols, np.inf)
+    np.minimum.at(shortest, flat, rng)
+    shortest = ndimage.minimum_filter(shortest.reshape(rows, cols), size=3, mode="nearest").ravel()
+    out: NDArray[np.bool_] = rng <= NEAREST * shortest[flat] + 1.0
+    return out
+
+
 def floor_layers(floor_dir: Path, resolution: float = 0.1, window: float = 0.5, ground_window: float = 0.3,
                  occupancy: Occupancy | None = None) -> Layers:
     """The layers of a floor (see the module's doc). `ground_window`: how far above or below where the keyframes put
     the ground a cell's lowest points are still its ground (a ramp's, a threshold's); lower is a drop, higher is
     something on the ground. `occupancy`: the floor's occupancy grid (pixels, YAML), for `no_ground` and `transient`."""
     from scipy import ndimage
+    from scipy.spatial import cKDTree
 
     f = mapio.read_pcd_fields(floor_dir / "floor_cloud.pcd")
     pts = np.c_[f["x"], f["y"], f["z"]].astype(np.float64)
     kf = mapio.read_keyframes(floor_dir)
     route = mapio.read_trajectory(floor_dir)[:, 1:4]
+    # Each keyframe, what it saw and the route by it, at the mean height of the passes over its place.
+    agree = passes_agree(kf, ground_window)
+    route[:, 2] += agree[cKDTree(kf[:, 3:6]).query(route)[1]]
+    if "keyframe" in f:
+        rows_of = {int(i): k for k, i in enumerate(kf[:, 0])}
+        ids, inverse = np.unique(f["keyframe"], return_inverse=True)
+        pts[:, 2] += np.array([agree[rows_of[int(i)]] if int(i) in rows_of else 0.0 for i in ids])[inverse]
+    kf[:, 5] += agree
     offset = base_above_ground(pts, kf)
     lo = np.minimum(pts[:, :2].min(axis=0), route[:, :2].min(axis=0)) - window
     hi = np.maximum(pts[:, :2].max(axis=0), route[:, :2].max(axis=0)) + window
@@ -122,9 +160,13 @@ def floor_layers(floor_dir: Path, resolution: float = 0.1, window: float = 0.5, 
     near = (ni * cols + nj).ravel()
     expected = zsum[near] / zn[near] - offset
     dist = dist_cells.ravel() * resolution
-    # The ground: the lowest points of a cell within the window around where it should be (two at least: one is noise).
+    # The ground: the lowest points of a cell within the window around where it should be (three at least: one is noise),
+    # but for those seen from far where it was seen from near too.
     z = pts[:, 2]
     in_window = np.abs(z - expected[flat]) <= ground_window
+    if "range" in f:
+        w = np.flatnonzero(in_window)
+        in_window[w] = _seen_from_near(flat[w], np.asarray(f["range"], dtype=np.float64)[w], rows, cols)
     order = np.lexsort((z, flat))
     ground = np.full(rows * cols, np.nan)
     gf, gz = flat[order][in_window[order]], z[order][in_window[order]]

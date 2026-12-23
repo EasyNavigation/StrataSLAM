@@ -49,6 +49,9 @@ transition constraints, the barometer, structural anchors and a weak floor-heigh
   <img src="docs/media/overview.png" width="100%" alt="It needs a 3D LiDAR, an RGB-D camera or a 2D laser scanner, and a YAML profile; an IMU, a barometer, wheel odometry and GNSS are optional. It gives a 3D map of each floor, the whole building, a 2D grid of each floor, every floor change, the robot's live pose and floor, and a map to come back with">
 </p>
 
+Give your robot's limits in the profile and each map also comes with a costmap of where it can go on each floor, kerbs,
+slopes and openings included: [traversability](docs/user/traversability.md).
+
 ## Quick start
 
 ```bash
@@ -121,6 +124,7 @@ layout comes with it: [other viewers](docs/user/mapping.md#other-viewers-rviz2-f
 strataslam fuse   ~/strataslam_maps/<run>        # the floors into one building (--anchors anchors.yaml if needed)
 strataslam export ~/strataslam_maps/<run>        # one PCD per floor; --format ply for PLY
 strataslam export ~/strataslam_maps/<run> --format grid   # an occupancy grid per floor for nav2 (PGM + YAML)
+strataslam traversability ~/strataslam_maps/<run>         # where your robot can go: steps, slopes, openings, a costmap
 ```
 
 The documentation, with tutorials on a public recording and answers to common questions, is at

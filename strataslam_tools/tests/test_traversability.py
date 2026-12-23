@@ -266,6 +266,60 @@ def test_a_low_block_under_the_grids_band_is_an_obstacle(tmp_path: Path) -> None
     assert (out[middle(layers)] == tv.LETHAL).mean() > 0.5
 
 
+def corridor_map(root: Path, apart: float, far_off: float = 0.0) -> Path:
+    """A corridor 10 x 3 m with a kerb 0.12 m high along it at y = 0.7, driven to x = 6 and back, the way back with every
+    height `apart` lower: each keyframe sees some of the ground within 1.8 m of it. With `far_off`, the first one also
+    sees the whole ground, that much too low for each metre of range."""
+    d = floor_map(root) / "floor_000"
+    kx = np.r_[np.arange(0.0, 6.01, 0.25), np.arange(6.0, -0.01, -0.25)]
+    kz = np.where(np.arange(len(kx)) < len(kx) // 2, BASE, BASE - apart)
+    (d / "keyframes.csv").write_text("id,stamp_ns,session,x,y,z,qx,qy,qz,qw\n" + "".join(
+        f"{i},{(i + 1) * 10**9},0,{x},0,{z},0,0,0,1\n" for i, (x, z) in enumerate(zip(kx, kz))))
+    g = np.mgrid[-1.0:9.0:0.04, -1.5:1.5:0.04].reshape(2, -1).T + 0.02
+    pts, kfs, rng = [], [], []
+    random = np.random.default_rng(7)
+    for i, (x, z) in enumerate(zip(kx, kz)):
+        r = np.sqrt(np.sum((g - [x, 0.0]) ** 2, axis=1) + (BASE + SENSOR) ** 2)
+        for seen, off in [((r < 2.0) & (random.random(len(g)) < 0.04), 0.0)] + ([(r >= 2.0, far_off)] if i == 0 and far_off else []):
+            pts.append(np.c_[g[seen], (z - BASE) + 0.12 * (g[seen, 1] > 0.7) - off * r[seen]])
+            kfs.append(np.full(int(seen.sum()), i))
+            rng.append(r[seen])
+    write_cloud(d / "floor_cloud.pcd", np.vstack(pts), np.concatenate(kfs), np.concatenate(rng))
+    return d
+
+
+def test_passes_that_disagree_in_height_are_no_rough_ground(tmp_path: Path) -> None:
+    """The map's passes over a corridor may be 0.15 m apart in height: its ground is as flat as it was, not rough nor
+    stepped, and the kerb along it is still one (8 % of a Summit XL's own route came out lethal)."""
+    layers = tv.floor_layers(corridor_map(tmp_path, apart=0.15))
+    v = layers.values
+    route = (v["driven"] < 0.3) & ~np.isnan(v["ground_height"])
+    assert route.sum() > 200
+    assert not (tv.costmap(layers, tv.RobotLimits())[route] == tv.LETHAL).any()
+    assert np.nanmax(v["roughness"][route]) < 0.02
+    assert v["ground_height"][cell(layers, 3.0, 0.1)] == pytest.approx(-0.075, abs=0.02)  # the passes' mean
+    assert np.nanmax(near(v["step"], layers, 3.0, 0.7)) == pytest.approx(0.12, abs=0.02)
+
+
+def test_a_pass_is_not_the_level_above() -> None:
+    kf = np.zeros((4, 10))
+    kf[:, 5] = [0.0, 0.1, 3.0, 0.0]
+    kf[3, 3] = 5.0  # elsewhere
+    assert tv.passes_agree(kf, 0.3) == pytest.approx([0.05, -0.05, 0.0, 0.0])
+
+
+def test_the_ground_is_as_seen_from_near(tmp_path: Path) -> None:
+    """A keyframe tilted by 1.5 deg puts the ground 0.026 m lower for each metre away. Where others saw it from near
+    it does not count; where only it did, it is the ground there."""
+    layers = tv.floor_layers(corridor_map(tmp_path, apart=0.0, far_off=0.026))
+    v = layers.values
+    # From 3 m on: nearer than that, both are near.
+    x = layers.origin[0] + (np.arange(v["driven"].shape[1]) + 0.5) * layers.resolution
+    route = (v["driven"] < 0.3) & ~np.isnan(v["ground_height"]) & (x > 3.0)
+    assert np.nanmax(np.abs(v["ground_height"][route])) < 0.01 and np.nanmax(v["roughness"][route]) < 0.01
+    assert v["ground_height"][cell(layers, 8.7, 0.0)] == pytest.approx(-0.026 * 8.7, abs=0.03)
+
+
 def test_a_wall_is_a_wall_to_the_lowest_robot(layers: tv.Layers) -> None:
     """The clearance starts `ground_window` (0.3 m) above the ground: a robot lower than that had no walls (audit
     MAPA-05). A table over it is none."""

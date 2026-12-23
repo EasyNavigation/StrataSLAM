@@ -152,7 +152,8 @@ and nothing starts.
   building as the live view showed it at the end: each floor where the odometry left it, with its drift.
   `strataslam fuse` refines it into `fused/global_cloud.pcd`; with `output.fuse_on_save: true` in the profile the node
   does that itself when it saves the map (the map's own files stay as the odometry left them), says what the fusion
-  could not use, and the live view shows the fused building (ADR-0087).
+  could not use, and the live view shows the fused building (ADR-0087). Each floor's occupancy grid is saved with the
+  map (`output.grid`) and, with `output.traversability`, [what its ground is like and your robot's costmap](traversability.md).
 - **Autosave.** A live run keeps its map in memory until it stops: a crash, an out-of-memory kill or a power cut
   would lose all of it. So the map as it stands is also saved every 5 minutes (`output.autosave_period_s: 300`, as
   `~/save_map` does: what is still undecided, a floor change under way, is not in it), and such a stop loses at most
