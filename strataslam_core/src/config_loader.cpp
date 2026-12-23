@@ -491,6 +491,20 @@ void parse_multifloor(Section s, MultifloorConfig& m, Diagnostics* d) {
   s.finish();
 }
 
+void parse_traversability(Section s, TraversabilityOutput& t, Diagnostics* d) {
+  s.get("enabled", t.enabled);
+  s.get("max_step", t.max_step);
+  s.get("max_slope_deg", t.max_slope_deg);
+  s.get("max_roughness", t.max_roughness);
+  s.get("height", t.height);
+  check_positive(d, s.child_path("max_step"), t.max_step);
+  if (!(t.max_slope_deg > 0.0 && t.max_slope_deg < 90.0))
+    d->error(s.child_path("max_slope_deg"), "must be in (0, 90)");
+  check_positive(d, s.child_path("max_roughness"), t.max_roughness);
+  check_positive(d, s.child_path("height"), t.height);
+  s.finish();
+}
+
 void parse_output(Section s, OutputConfig& o, Diagnostics* d) {
   s.get("map_dir", o.map_dir);
   s.get("voxel_size", o.voxel_size);
@@ -499,6 +513,7 @@ void parse_output(Section s, OutputConfig& o, Diagnostics* d) {
   s.get("publish_tf", o.publish_tf);
   s.get("fuse_on_save", o.fuse_on_save);
   s.get("grid", o.grid);
+  parse_traversability(s.sub("traversability"), o.traversability, d);
   s.get("autosave_period_s", o.autosave_period_s);
   s.get("load_map", o.load_map);
   s.get("start_floor", o.start_floor);
@@ -615,6 +630,11 @@ void cross_validate(const Config& c, Diagnostics* d) {
   // Asked for and not used (audit NODO-16).
   if (c.output.localization_only && c.output.fuse_on_save)
     d->warn("output.fuse_on_save", "not used with localization_only: nothing is saved");
+  if (c.output.localization_only && c.output.traversability.enabled)
+    d->warn("output.traversability", "not used with localization_only: nothing is saved");
+  if (c.output.traversability.enabled && !c.output.grid)
+    d->warn("output.traversability",
+            "without output.grid it does not know the cells the rays crossed: fewer are free");
   if (s.imu.gyro_deskew == DeskewMode::True &&
       !(s.imu.enabled && s.lidar.enabled && s.lidar.deskew != DeskewMode::False))
     d->warn("sensors.imu.gyro_deskew",

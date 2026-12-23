@@ -96,6 +96,9 @@ if(BUILD_TESTING)
   # The queue of the saves (header only).
   ament_add_gtest(test_save_queue test/test_save_queue.cpp)
   target_compile_options(test_save_queue PRIVATE ${STRATASLAM_WARNINGS})
+  # A command run beside the node (header only).
+  ament_add_gtest(test_run_command test/test_run_command.cpp)
+  target_compile_options(test_run_command PRIVATE ${STRATASLAM_WARNINGS})
   ament_add_pytest_test(test_profiles test/test_profiles.py TIMEOUT 120)
   ament_add_pytest_test(test_launch_validation test/test_launch_validation.py TIMEOUT 120)
   ament_add_pytest_test(test_viewer test/test_viewer.py TIMEOUT 120)

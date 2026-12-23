@@ -204,6 +204,17 @@ struct MultifloorConfig {
   double min_vertical_change = 1.5;    // m
 };
 
+/// `output.traversability` (ADR-0219): when the map is saved, `strataslam traversability` is run on
+/// it with this robot's limits, those of its command line.
+struct TraversabilityOutput {
+  bool enabled = false;
+  double max_step = 0.08;       // m, the highest step the robot climbs
+  double max_slope_deg = 15.0;  // the steepest slope it climbs
+  double max_roughness =
+      0.05;             // m, the roughest ground it crosses (spread about the ground's plane)
+  double height = 0.5;  // m, the clearance it needs
+};
+
 struct OutputConfig {
   std::string map_dir = "~/strataslam_maps/{date}_{time}";
   double voxel_size = 0.05;            // m
@@ -221,6 +232,9 @@ struct OutputConfig {
   /// occupancy grid is written beside it, `floor_<k>/occupancy.pgm` and `.yaml` for nav2's
   /// map_server, as `strataslam export --format grid` with its defaults (ADR-0193).
   bool grid = true;
+  /// After the grids, each floor's traversability layers and the robot's costmap for nav2, in
+  /// `<map>/traversability/` (ADR-0194, ADR-0219).
+  TraversabilityOutput traversability;
   /// Live runs: every this many seconds the map as it stands is also saved, so that a crash loses
   /// at most that much of the run (audit ROB-08, ADR-0122). One folder per run, `map_dir` named
   /// when the first one is written; the map saved when the node stops goes there too. 0: never.

@@ -105,6 +105,12 @@ output:
   #   (<map>/fused/, as `strataslam fuse <map>`), which the live view shows in a tab of its own
   # grid: true  # when the map is saved, each floor's occupancy grid beside it (floor_<k>/occupancy.pgm
   #   + .yaml, nav2's map_server)
+  # traversability:  # beside the saved map, each floor's ground and this robot's costmap for nav2
+  #   enabled: false  # true: as `strataslam traversability <map>`, at each save
+  #   max_step: 0.08  # m, the highest step it climbs
+  #   max_slope_deg: 15  # the steepest slope
+  #   max_roughness: 0.05  # m, the roughest ground
+  #   height: 0.5  # m, the clearance it needs
   # autosave_period_s: 300  # live runs: the map as it stands is also saved every so many seconds (10 or
   #   more), so that a crash loses at most that much of the run; 0: never
   # load_map: ""  # a saved map's folder: the run continues it, placed on it by relocalization, and the

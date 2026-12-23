@@ -468,8 +468,15 @@ TEST(Rules, WhatIsNotUsedIsSaid) {
   EXPECT_TRUE(warned(r, "sensors.imu.gravity_priors"));
   r = load_profile_string(head +
                           "sensors:\n  lidar: {enabled: true}\noutput: {load_map: m, "
-                          "localization_only: true, fuse_on_save: true}\n");
+                          "localization_only: true, fuse_on_save: true, "
+                          "traversability: {enabled: true}}\n");
   EXPECT_TRUE(warned(r, "output.fuse_on_save"));
+  EXPECT_TRUE(warned(r, "output.traversability"));
+  // The openings and the free cells are read in the grids.
+  r = load_profile_string(with("output: {traversability: {enabled: true}}\n"));
+  EXPECT_FALSE(warned(r, "output.traversability"));
+  r = load_profile_string(with("output: {grid: false, traversability: {enabled: true}}\n"));
+  EXPECT_TRUE(warned(r, "output.traversability"));
   r = load_profile_string(head + "sensors: {camera: {enabled: true}}\noutput: {load_map: m}\n");
   EXPECT_TRUE(has_error(r,
                         "config error: output.load_map: needs the LiDAR's odometry "
@@ -489,6 +496,17 @@ TEST(Rules, NumericRanges) {
         << v;
   }
   EXPECT_EQ(load_profile_string(with("")).config->output.autosave_period_s, 300.0);  // ADR-0217
+  EXPECT_FALSE(load_profile_string(with("")).config->output.traversability.enabled);
+  for (const char* v : {"max_step: 0", "max_roughness: -0.1", "height: .nan"}) {
+    const std::string option = std::string(v).substr(0, std::string(v).find(':'));
+    r = load_profile_string(with(std::string("output: {traversability: {") + v + "}}\n"));
+    EXPECT_TRUE(
+        has_error(r, "config error: output.traversability." + option + ": must be positive"))
+        << v;
+  }
+  r = load_profile_string(with("output: {traversability: {max_slope_deg: 90}}\n"));
+  EXPECT_TRUE(
+      has_error(r, "config error: output.traversability.max_slope_deg: must be in (0, 90)"));
   for (const char* v : {"0", "10", "300"})
     EXPECT_TRUE(
         load_profile_string(with(std::string("output: {autosave_period_s: ") + v + "}\n")).ok())
@@ -935,7 +953,8 @@ Config unusual_config() {
   c.multifloor.split_on_tracking_loss = false;
   c.multifloor.tracking_loss_timeout = 0.5;
   c.multifloor.min_vertical_change = 1.2;
-  c.output = {"/maps/x", 0.1, 0.5, 15.0, false, true, false, 120.0, "/maps/old", 2};
+  c.output = {"/maps/x", 0.1,         0.5, 15.0, false, true, false, {true, 0.12, 22.5, 0.03, 1.4},
+              120.0,     "/maps/old", 2};
   c.runtime = {18446744073709551615ULL, 1};
   return c;
 }
@@ -985,6 +1004,11 @@ TEST(ProfileWriter, ReadsBackAsTheSameConfiguration) {
   EXPECT_EQ(b.multifloor.floor_height_prior, 3.92);
   EXPECT_EQ(b.output.publish_tf, false);
   EXPECT_TRUE(b.output.fuse_on_save);
+  EXPECT_TRUE(b.output.traversability.enabled);
+  EXPECT_EQ(b.output.traversability.max_step, 0.12);
+  EXPECT_EQ(b.output.traversability.max_slope_deg, 22.5);
+  EXPECT_EQ(b.output.traversability.max_roughness, 0.03);
+  EXPECT_EQ(b.output.traversability.height, 1.4);
   EXPECT_EQ(b.output.autosave_period_s, 120.0);
   EXPECT_EQ(b.runtime.seed, 18446744073709551615ULL);
 }
