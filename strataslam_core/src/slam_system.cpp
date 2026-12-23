@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <deque>
@@ -12,6 +13,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "strataslam/backend/odometry_uncertainty.hpp"
@@ -51,6 +53,28 @@ bool lidar_loop_accepted(const TrackingQuality& quality, double mean_error,
 
 // Its members are grouped by what they serve, not by size: there is one per run, so the padding
 // that order leaves (some 70 bytes) costs nothing.
+namespace {
+/// Adds the time it lives to a stage's.
+class StageTimer {
+ public:
+  explicit StageTimer(StageTime& stage) : stage_(stage) {}
+  ~StageTimer() {
+    const double t =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - start_).count();
+    ++stage_.count;
+    stage_.total_s += t;
+    stage_.max_s = std::max(stage_.max_s, t);
+    stage_.last_s = t;
+  }
+  StageTimer(const StageTimer&) = delete;
+  StageTimer& operator=(const StageTimer&) = delete;
+
+ private:
+  StageTime& stage_;
+  std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
+};
+}  // namespace
+
 struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   Config cfg;
   Extrinsics ext;
@@ -192,6 +216,46 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   KeyframeId next_kf = 0;
   SessionId session = 0;
   int since_loop = 1000;
+  bool shedding = false;      ///< the caller is behind: searches only as they fit (ADR-0199)
+  size_t loops_shed = 0;      ///< keyframes whose loop search was left out for it
+  mutable StageTimes stages;  ///< since the last take_stage_times
+
+  using Clock = std::chrono::steady_clock;
+  static double seconds(Clock::duration d) { return std::chrono::duration<double>(d).count(); }
+  /// Overloaded, a search (of loops, of a revisit) may hold the poses `overload_search_s`, and the
+  /// searches take `overload_search_share` of the time. Its length is foreseen from the tracking's,
+  /// which every frame measures, and how many times longer the last ones took: on a machine at its
+  /// limit, trying one to know would be the delay to avoid.
+  double tracking_s = 0.0;     ///< a frame's tracking, lately
+  double search_ratio = 10.0;  ///< a search's time over it, lately
+  Clock::time_point search_start, next_search;
+  bool search_fits() const {
+    return !shedding ||
+           (Clock::now() >= next_search && search_ratio * tracking_s <= tuning.overload_search_s);
+  }
+  /// Between a search's candidates.
+  bool search_goes_on() const {
+    return !shedding || seconds(Clock::now() - search_start) <= tuning.overload_search_s;
+  }
+  /// What a search takes, for the next ones.
+  struct SearchCost {
+    explicit SearchCost(Impl& s) : impl(s) { impl.search_start = Clock::now(); }
+    ~SearchCost() {
+      const auto now = Clock::now();
+      const auto took = now - impl.search_start;
+      impl.next_search = now + std::chrono::duration_cast<Clock::duration>(
+                                   took * (1.0 / impl.tuning.overload_search_share - 1.0));
+      if (impl.tracking_s > 0.0)
+        impl.search_ratio += 0.2 * (seconds(took) / impl.tracking_s - impl.search_ratio);
+    }
+    SearchCost(const SearchCost&) = delete;
+    SearchCost& operator=(const SearchCost&) = delete;
+    Impl& impl;
+  };
+  void note_tracking() {
+    const double t = stages.tracking.last_s;
+    tracking_s = tracking_s > 0.0 ? tracking_s + 0.1 * (t - tracking_s) : t;
+  }
   std::optional<KeyframeId> last_kf;  // last keyframe of the current session
   std::optional<KeyframeId>
       bridge_from;  // keyframe of the target floor to link the next keyframe to
@@ -1724,6 +1788,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                          Timestamp stamp) {
     if (!(tuning.revisit_distance > 0.0) || !last_kf || !last_kf_pose || restart_stamp == stamp)
       return false;
+    if (!frozen && !search_fits()) return false;
     const FloorId f = current_floor();
     if (f < 0 || open_tr.active || pending.active || !transit_kfs.empty() ||
         mgr.state() != FloorState::OnFloor || !unobserved_odom.isZero(0.0) || r.confined ||
@@ -1754,6 +1819,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
     }
     if (!best) return false;
+    const SearchCost cost(*this);
     KeyframeInput cur;
     // An id no keyframe takes: verify_lidar's reference residual is cached by id.
     cur.id = std::numeric_limits<KeyframeId>::max() - 1;
@@ -1930,12 +1996,15 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                                         open_tr.to == in.floor && open_tr.from != open_tr.to;
       finish_open_transition(in);
       if (arrived_continuously) place_transit_keyframes(in);
-      if (since_loop >= tuning.loop_cooldown_keyframes) {
+      if (since_loop >= tuning.loop_cooldown_keyframes && !search_fits()) {
+        ++loops_shed;
+      } else if (since_loop >= tuning.loop_cooldown_keyframes) {
         // `both`: the LiDAR first, then the camera if no LiDAR loop was accepted (until this fix
         // `both` behaved as `lidar`: the camera was never tried).
         const bool lidar_loops = modes.loop_closure != LoopSource::Camera && lidar_fe;
         const bool camera_loops = modes.loop_closure == LoopSource::Camera ||
                                   modes.loop_closure == LoopSource::Both || !lidar_fe;
+        const SearchCost cost(*this);
         if (lidar_loops) try_lidar_loop(in);
         if (camera_loops && vis && since_loop >= tuning.loop_cooldown_keyframes)
           try_visual_loop(in, *vis);
@@ -2337,6 +2406,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                strprintf("visual loop kf %lu: %zu BoW candidates, best score %.3f",
                          static_cast<unsigned long>(cur.id), cands.size(), cands.front().score));
     for (const auto& c : cands) {
+      if (!search_goes_on()) break;
       if (!backend.has_keyframe(c.id)) continue;
       if (backend.floor_of(c.id) != cur.floor) {
         ++cross_floor_seen;
@@ -2380,6 +2450,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       const gtsam::Pose3* init_rel_base = nullptr,
       const std::function<bool(const gtsam::Pose3&)>& admits = {},
       const gtsam::Pose3* cur_pose = nullptr) const {
+    const StageTimer timer(stages.verification);
     const gtsam::Pose3 T_lc = ext.T_base_lidar;
     std::vector<Eigen::Vector3f> submap;
     gtsam::Pose3 init_graph;
@@ -2511,6 +2582,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       log->log(LogLevel::Debug, strprintf("loop kf %lu: %zu scan-context candidates",
                                           static_cast<unsigned long>(cur.id), cands.size()));
     for (const auto& c : cands) {
+      if (!search_goes_on()) break;
       if (!backend.has_keyframe(c.id)) continue;
       if (backend.floor_of(c.id) != cur.floor) {
         ++cross_floor_seen;
@@ -3962,6 +4034,7 @@ void SlamSystem::add_rgbd(const RgbdFrame& given) {
   std::optional<RgbdFrame> moved;
   const RgbdFrame& f = on_common_clock(given, s.cfg.sensors.camera.time_offset, moved);
   if (!s.visual_fe) return;
+  const StageTimer timer(s.stages.frame);
   if (!Impl::advances(s.prev_rgbd, f.stamp))
     return s.refuse(s.rejected.rgbd_stamp, "camera: frame not after the previous one, dropped");
   // An image shorter than its size made the depth lookups read past it (ADR-0100).
@@ -3997,7 +4070,11 @@ void SlamSystem::add_rgbd(const RgbdFrame& given) {
     sf.up_base = s.plane_up();  // also bounds the tracking's own tilt
   else if (s.imu_trusted && s.imu_fresh(f.stamp))
     s.attitude_up(sf);
-  FrontendResult r = s.visual_fe->process(sf);
+  FrontendResult r = [&] {
+    const StageTimer tracking(s.stages.tracking);
+    return s.visual_fe->process(sf);
+  }();
+  s.note_tracking();
   s.check_frontend(r);
   s.to_plane(r);
   if (debug_channel("TRACK"))
@@ -4033,8 +4110,13 @@ void SlamSystem::add_rgbd(const RgbdFrame& given) {
   }
 }
 
+void SlamSystem::set_load_shedding(bool on) { impl_->shedding = on; }
+size_t SlamSystem::loop_searches_shed() const { return impl_->loops_shed; }
+StageTimes SlamSystem::take_stage_times() { return std::exchange(impl_->stages, {}); }
+
 void SlamSystem::add_lidar(const LidarScan& given) {
   auto& s = *impl_;
+  const StageTimer timer(s.stages.frame);
   std::optional<LidarScan> moved;
   const LidarScan& in_scan = on_common_clock(given, s.cfg.sensors.lidar.time_offset, moved);
   if (!s.lidar_fe || s.modes.odometry != OdometrySource::Lidar) return;
@@ -4105,7 +4187,11 @@ void SlamSystem::add_lidar(const LidarScan& given) {
       f.sweep_turn_step = 0.01;
     }
   }
-  FrontendResult r = s.lidar_fe->process(f);
+  FrontendResult r = [&] {
+    const StageTimer tracking(s.stages.tracking);
+    return s.lidar_fe->process(f);
+  }();
+  s.note_tracking();
   s.check_frontend(r);
   if (r.confined) s.last_confined = scan.stamp;
   if (r.valid && !r.confined) {

@@ -5468,3 +5468,45 @@ spread is of that size).
 
 **Tests.** `ElevatorRide.ARideIsMeasuredTheSameWithTheImuAheadOfTheScans` (with the IMU a second ahead the ride was lost),
 `test_diagnostics.py::test_a_scan_waits_for_the_imu_to_cover_it`.
+
+## ADR-0199 · Overloaded, the node keeps its pose on time and says so
+
+Live, up to 100 scans waited to be processed and the oldest was dropped beyond them. On a machine too slow for its
+sensors that queue stays full: the SLAM works on what came ten seconds ago for as long as the overload lasts. With the
+node held to 8 % of a core on a Summit XL's recording, its pose came 10 s late (16 s at worst), 64 % of the scans were
+lost with gaps of 3 s, and only a line in the log said so (re-audit PERF-01).
+
+**Decision.**
+
+- *An overload* starts when a frame (scan or image) arrives and the oldest one waiting has waited 0.5 s. A shorter pause
+  (a loop closure, a save) loses nothing, as before. It is over when, in 5 s, no more than one frame in twenty had to be
+  dropped. When it comes back within a minute, the next one lasts twice as long, up to a minute: what it sheds does not
+  fit, and is tried less and less.
+- *Meanwhile the frames waiting are thinned,* every other one at each arrival, down to the newest of each sensor. Dropped
+  in a row they would leave the tracking a gap as long as the wait. The IMU, the barometer and the wheels are never
+  dropped.
+- *And the SLAM sheds what the pose can wait for* (`SlamSystem::set_load_shedding`): the loop search, with its search for
+  a rival, and the registration of revisits (a keyframe is added instead) are done only while one is foreseen to hold the
+  poses for less than 0.25 s, and for a quarter of the time at most. A search's length is foreseen from the time the
+  tracking takes now and how many times longer the last searches took. The tracking, the floor changes, a relocalization
+  and the anchors on a frozen map go on. A loop missed is found by the next keyframes.
+- */diagnostics* has it: the `slam` status warns while it lasts, with the keyframes that had no loop search, the pose's
+  delay since its frame came, and the time per frame, tracking and verifying (mean and maximum of the last second).
+
+Offline (`bag:=`) nothing is dropped nor shed, whatever the machine.
+
+A Summit XL's E1 (2026-11-30), the pose's delay as a listener sees it:
+
+| run | delay, median | p99 | scans dropped | loops |
+|---|---|---|---|---|
+| 8 % of a core, 300 s, before | 10.1 s | 14.8 s | 64 % | 10 |
+| 8 % of a core, 300 s | 0.28 s | 0.69 s | 51 % | 1 |
+| played at 16 times its speed | 0.01 s | 0.29 s | 52 % | 64 |
+
+At 8 % of a core one scan's tracking alone takes 0.2 s, up to 0.4 s: that machine is too slow for this LiDAR, and the
+delay is what one scan waiting and one being tracked take. The first version searched no loop at all while overloaded:
+none in the whole recording at 16 times its speed, where there is time for some.
+
+**Tests.** `test_load_policy.cpp` (a simulated queue: no drop on a machine with time, the delay bounded on one without, the
+end of an overload, one that comes back), `FloorRevisit.AnOverloadedCallerShedsTheLoopSearch`,
+`test_diagnostics.py::test_an_overloaded_node_keeps_its_pose_on_time_and_says_so` (a node stopped 95 of every 100 ms).
