@@ -178,8 +178,8 @@ signed off (DCO) and every CI check green.
 
 [docs/results.md](docs/results.md): the sixteen synthetic scenarios on 20 seeds (pass rate, mean, deviation and worst
 case of every criterion, each failure with its seed), a camera-noise study, TUM RGB-D fr1/fr2 and a KITTI drive. [docs/scenarios.md](docs/scenarios.md) has the full report of every scenario on the CI seed. Both are
-written by `scripts/make_results.sh` (ADR-0035). [docs/benchmarks.md](docs/benchmarks.md) keeps the history of the
-real-data and performance figures, one row per measurement, taken from the same script's output.
+written by `scripts/make_results.sh` (ADR-0035). [docs/benchmarks.md](docs/benchmarks.md) has the real-data and
+performance figures of the current version, taken from the same script's output.
 
 The evaluation on public multi-floor datasets and on our own recordings, with the scripts that reproduce it, is in
 [StrataSLAM_experiments](https://github.com/jmguerreroh/StrataSLAM_experiments).
