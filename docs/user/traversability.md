@@ -24,8 +24,8 @@ output:
 
 It is made when the run ends and at each `~/save_map`, after the map and its occupancy grids (a building of three floors
 100 m long takes 4 s and 1 GB of memory), in a process of its own: should it fail, the node says so and the map is saved
-all the same. It is off by default, because the limits have to be your robot's. The autosaves do not have it
-(ADR-0219).
+all the same. After Ctrl+C, wait for the launch to end by itself: the grids and this are the last things it writes. It is
+off by default, because the limits have to be your robot's. The autosaves do not have it (ADR-0219).
 
 ## Of a map you already have, or for another robot
 
