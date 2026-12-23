@@ -5601,3 +5601,34 @@ A Summit XL's E1 at two cells, one thread:
 With `auto` the map is the same byte for byte as before.
 
 **Tests.** `Rules.TheLidarKeyframesCellIsAutoOrGiven`, `LidarFrontend.TheKeyframesKeepTheirCloudsAtTheProfilesCell`.
+
+## ADR-0204 · A session no relocalization placed is placed by its loops only where they agree
+
+ADR-0177 leaves a session whose place verifies at two places of its floor where it was lost, linked to its last keyframe
+by a weak factor (its sigma is what the body could have gone while blind). Driving on from there showed what came next:
+in the two rooms built alike, 22 m apart, the first loop closure after it, two keyframes later, put the session in the
+other room, and every right loop was refused against that until the end of the run. The link is weak enough to allow
+either room, and the place recognition leaves out the 20 latest places, the room the session was lost in among them:
+only its twin was offered.
+
+**Decision.** A session kept on its floor without a place found for it is unplaced until a loop with the sessions before
+it places it.
+
+- Its loops are searched among every place of the floor, the latest before the loss as well. So is a relocalization on
+  the floor kept, which had only the last keyframe before the loss.
+- Every loop of a keyframe that verifies and that the graph allows is a vote for where it puts the session, instead of
+  the first one being taken. At one place, it places the session as before. Once two places fit (or a relocalization
+  found so), the session is placed where three keyframes voted, twice as many as at any other place, as on a frozen map
+  (ADR-0192).
+- A session placed on one that is not placed itself is not placed either, and the keyframes of a session whose scans
+  fit two places are no loop's candidates for the others: they do not say which place it is.
+
+**Consequences.** In the re-audit's rooms, the session is placed where it is once it leaves the room (0.4 m off after
+16 m, 22 m before), and until then it stays where it was lost. A keyframe of an unplaced session verifies every
+candidate, up to ten registrations.
+
+In the Summit's six runs with elevator rides every session is placed when it starts, and none of this comes in: it is
+checked in simulation only.
+
+**Tests.** `LoopAmbiguity.ASessionLostInOneOfTwoRoomsBuiltAlikeIsPlacedInNeither` (the run goes on out of the room),
+`ScanContext.DatabaseFindsRevisitAndSkipsRecentEntries` (the places before a restart).

@@ -328,6 +328,10 @@ TEST(ScanContext, DatabaseFindsRevisitAndSkipsRecentEntries) {
   ScanContextDatabase small(cfg);
   for (int i = 0; i < 4; ++i) small.add(i, make_scan_context(pts3, cfg));
   EXPECT_TRUE(small.query(q).empty());
+  // Unless they were taken before a blind restart (ADR-0204), here before keyframe 2.
+  const auto before = small.query(q, 2);
+  ASSERT_EQ(before.size(), 2u);
+  EXPECT_LT(std::max(before[0].id, before[1].id), 2u);
 }
 
 TEST(ScanContext, PayloadRoundTrip) {

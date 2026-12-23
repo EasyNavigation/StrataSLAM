@@ -399,6 +399,14 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     /// the level within its tolerance (level_arrival).
     bool on_level = false;
   } open_tr;
+  /// Where the keyframes' verified places put a session: a floor and the session's placement, with
+  /// the keyframes that voted for it.
+  struct Hypothesis {
+    FloorId floor = -1;
+    gtsam::Pose3 T_odom_session;
+    int votes = 0;
+    int last_try = 0;
+  };
   // A session whose floor is not known yet (after a tracking loss): placed by relocalization, or
   // on a new floor when relocalization keeps failing.
   struct Pending {
@@ -433,26 +441,34 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     /// On a frozen map: floors its place verified on together (floors built alike). One of them
     /// alone later says only that the others' candidates were not found that time (audit PIPE-04).
     std::set<FloorId> alike;
-    /// On a frozen map: where the keyframes' verified places put the session (a floor and the
-    /// session's placement), with the keyframes that voted for each (ADR-0192).
-    struct Hypothesis {
-      FloorId floor = -1;
-      gtsam::Pose3 T_odom_session;
-      int votes = 0;
-      int last_try = 0;
-    };
+    /// On a frozen map: where the keyframes' verified places put the session (ADR-0192).
     std::vector<Hypothesis> hypotheses;
     int tries = 0;  ///< keyframes tried
     /// On a frozen map: said once that the session keeps trying, and that floors are alike.
     bool searching_said = false;
     bool alike_said = false;
+    /// Its place verified at two places of one floor (ADR-0177).
+    bool ambiguous = false;
   } pending;
-  /// A place a keyframe verified at, on a frozen map: a vote for where it puts the session.
+  /// A place a keyframe verified at: a vote for where it puts the session.
   struct Vote {
     FloorId floor;
     KeyframeId cand;
     gtsam::Pose3 rel;
   };
+  /// A session kept on its floor where the odometry restarted, no place found for it: a weak link
+  /// ties it to the sessions before, and its first loop with them places it (ADR-0204).
+  struct Unplaced {
+    bool ambiguous = false;  ///< its scans fit two places of the floor
+    std::vector<Hypothesis> hypotheses;
+    int tries = 0;  ///< keyframes whose place verified
+    KeyframeId first_kf = 0;
+  };
+  std::map<SessionId, Unplaced> unplaced_sessions;
+  bool ambiguous_session(SessionId id) const {
+    const auto it = unplaced_sessions.find(id);
+    return it != unplaced_sessions.end() && it->second.ambiguous;
+  }
 
   // ---------------- a frozen map (ADR-0192) ----------------
   /// The run localizes on a loaded map it does not change.
@@ -2363,9 +2379,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       log->log(LogLevel::Debug,
                strprintf("visual loop kf %lu: %zu BoW candidates, best score %.3f",
                          static_cast<unsigned long>(cur.id), cands.size(), cands.front().score));
+    std::vector<Vote> votes;  // for the place of a session not placed yet (ADR-0204)
     for (const auto& c : cands) {
       if (!search_goes_on()) break;
-      if (!backend.has_keyframe(c.id)) continue;
+      if (!backend.has_keyframe(c.id) || of_unknown_place(cur, c.id)) continue;
       if (backend.floor_of(c.id) != cur.floor) {
         ++cross_floor_seen;
         continue;  // belt and braces: the database is the floor's own
@@ -2389,12 +2406,18 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         rel = refined;
         checked = true;
       }
+      if (votes_for_place(cur, c.id)) {
+        if (checked || backend.loop_consistent(c.id, cur.id, *rel))
+          votes.push_back({cur.floor, c.id, *rel});
+        continue;
+      }
       if (backend.add_loop(c.id, cur.id, *rel, checked)) {
         since_loop = 0;
         log->log(LogLevel::Info, "visual loop closure accepted");
         break;
       }
     }
+    add_placing_loop(cur, votes);
   }
 
   /// GICP verification of a LiDAR candidate against a submap around it. `admits`: whether the
@@ -2534,14 +2557,19 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   void try_lidar_loop(const KeyframeInput& cur) {
     if (cur.cloud.empty()) return;
     const ScanContext sc = make_scan_context(cur.cloud, tuning.scan_context);
-    const auto cands = sc_for(cur.floor).query(sc);
+    // The last places before a blind restart as well, for a session that has no place yet: without
+    // them only the room built like the one it was lost in was found (ADR-0204).
+    const auto unplaced_from = unplaced_sessions.find(cur.session);
+    const auto cands = sc_for(cur.floor).query(
+        sc, unplaced_from != unplaced_sessions.end() ? unplaced_from->second.first_kf : 0);
     const FloorGraph& fg = backend.floor(cur.floor);
     if (debug_channel("LOOPS") && !cands.empty())
       log->log(LogLevel::Debug, strprintf("loop kf %lu: %zu scan-context candidates",
                                           static_cast<unsigned long>(cur.id), cands.size()));
+    std::vector<Vote> votes;  // for the place of a session not placed yet (ADR-0204)
     for (const auto& c : cands) {
       if (!search_goes_on()) break;
-      if (!backend.has_keyframe(c.id)) continue;
+      if (!backend.has_keyframe(c.id) || of_unknown_place(cur, c.id)) continue;
       if (backend.floor_of(c.id) != cur.floor) {
         ++cross_floor_seen;
         continue;
@@ -2558,6 +2586,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                              static_cast<unsigned long>(cur.id), static_cast<unsigned long>(c.id)));
         continue;
       }
+      if (votes_for_place(cur, c.id)) {
+        votes.push_back({cur.floor, c.id, *rel});
+        continue;
+      }
       const bool accepted = backend.add_loop(c.id, cur.id, *rel, /*consistency_checked=*/true).ok();
       if (debug_channel("LOOPS"))
         log->log(LogLevel::Debug,
@@ -2569,6 +2601,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         break;
       }
     }
+    add_placing_loop(cur, votes);
   }
 
   // ---------------- sessions with an unknown floor ----------------
@@ -2876,7 +2909,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                !pending.verified_elsewhere.count(f);
       };
       for (auto& [floor_key, db] : sc_db)
-        for (const auto& c : db.query(sc))
+        for (const auto& c :
+             db.query(sc, same_floor ? std::numeric_limits<KeyframeId>::max() : KeyframeId{0}))
           if (admissible(c.id)) {
             const auto reaches = [&](const gtsam::Pose3& rel) { return reachable(c.id, rel); };
             if (const auto rel = verify_lidar(cur, c.id, c.match.yaw, nullptr, nullptr, reaches))
@@ -2927,6 +2961,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       ++ambiguous_relocalizations;
       log->log(LogLevel::Warn, "relocalization ambiguous: the place verifies at two places " +
                                    torn_at + " (rooms built alike?): the session is not placed");
+      pending.ambiguous = true;
       give_up_pending();
       return;
     }
@@ -2957,6 +2992,107 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       give_up_pending();
   }
 
+  /// One vote a keyframe for each placement, whichever keyframe of the map gave it: the first
+  /// verified (the keyframe before the loss, then the place recognition's best). The placement each
+  /// index of `hs` was voted for with.
+  std::map<size_t, const Vote*> count_votes(std::vector<Hypothesis>& hs, int now,
+                                            const KeyframeInput& cur,
+                                            const std::vector<Vote>& votes) const {
+    std::map<size_t, const Vote*> voted;  // hypothesis -> this keyframe's vote
+    for (const auto& v : votes) {
+      const gtsam::Pose3 T =
+          backend.pose_odom(v.cand) * v.rel * backend.keyframe(cur.id).T_odom_base.inverse();
+      size_t i = 0;
+      for (; i < hs.size(); ++i) {
+        if (hs[i].floor != v.floor) continue;
+        const gtsam::Pose3 d = hs[i].T_odom_session.between(T);
+        if (d.translation().norm() <= tuning.loop_rival.min_offset &&
+            gtsam::Rot3::Logmap(d.rotation()).norm() * 180.0 / M_PI <=
+                tuning.loop_rival.min_turn_deg)
+          break;
+      }
+      if (i == hs.size()) hs.push_back({v.floor, T, 0, now});
+      if (voted.emplace(i, &v).second) {
+        ++hs[i].votes;
+        hs[i].last_try = now;
+        hs[i].T_odom_session = T;  // the latest: it follows the odometry's drift
+      }
+    }
+    return voted;
+  }
+  /// The most voted placement (hs not empty), and the votes of the next.
+  static std::pair<size_t, int> most_voted(const std::vector<Hypothesis>& hs) {
+    size_t best = 0;
+    for (size_t i = 1; i < hs.size(); ++i)
+      if (hs[i].votes > hs[best].votes) best = i;
+    int second = 0;
+    for (size_t i = 0; i < hs.size(); ++i)
+      if (i != best) second = std::max(second, hs[i].votes);
+    return {best, second};
+  }
+  /// A placement no keyframe voted for lately is forgotten.
+  void forget_unvoted(std::vector<Hypothesis>& hs, int now) const {
+    const int keep = 2 * std::max(1, tuning.pending_keyframes_for_new_floor);
+    hs.erase(std::remove_if(hs.begin(), hs.end(),
+                            [&](const Hypothesis& h) { return now - h.last_try > keep; }),
+             hs.end());
+  }
+
+  /// The loop that places a session no relocalization placed (ADR-0204), from every loop of this
+  /// keyframe with the sessions before that the graph allows. The link to them is weak: it allows
+  /// a room built alike 20 m away as well, and the first loop that verified placed the session.
+  /// Loops that put it at one place do; once two places fit, the one where `frozen_confirmations`
+  /// keyframes verify, twice as many as at any other.
+  std::optional<Vote> placing_loop(const KeyframeInput& cur, const std::vector<Vote>& votes) {
+    Unplaced& u = unplaced_sessions.at(cur.session);
+    const int now = ++u.tries;
+    const auto voted = count_votes(u.hypotheses, now, cur, votes);
+    if (!u.ambiguous && voted.size() > 1) {
+      u.ambiguous = true;
+      log->log(LogLevel::Warn,
+               "loop closure ambiguous: a session not relocalized fits two places of its floor "
+               "(rooms built alike?): it is placed where more of its keyframes verify");
+    }
+    std::optional<Vote> placed;
+    if (!voted.empty()) {
+      const auto [best, second] = most_voted(u.hypotheses);
+      const auto it = voted.find(best);
+      if (it != voted.end() &&
+          (!u.ambiguous || (u.hypotheses[best].votes >= tuning.frozen_confirmations &&
+                            u.hypotheses[best].votes >= 2 * second)))
+        placed = *it->second;
+    }
+    forget_unvoted(u.hypotheses, now);
+    return placed;
+  }
+  /// A loop between two sessions is a vote for the place of `cur`'s, not placed yet; its own
+  /// keyframes place nothing.
+  bool votes_for_place(const KeyframeInput& cur, KeyframeId cand) const {
+    return unplaced_sessions.count(cur.session) > 0 &&
+           backend.keyframe(cand).session != cur.session;
+  }
+  /// The place of a session whose scans fit two is not known: another session's keyframe that
+  /// looks like one of its own does not say which.
+  bool of_unknown_place(const KeyframeInput& cur, KeyframeId cand) const {
+    const SessionId other = backend.keyframe(cand).session;
+    return other != cur.session && ambiguous_session(other) &&
+           !unplaced_sessions.count(cur.session);
+  }
+  void add_placing_loop(const KeyframeInput& cur, const std::vector<Vote>& votes) {
+    if (votes.empty()) return;
+    const auto v = placing_loop(cur, votes);
+    if (!v || !backend.add_loop(v->cand, cur.id, v->rel, /*consistency_checked=*/true)) return;
+    since_loop = 0;
+    log->log(LogLevel::Info, "loop closure accepted: it places a session not relocalized");
+    // Tied to a session that is not placed itself, it is placed with it only.
+    const auto other = unplaced_sessions.find(backend.keyframe(v->cand).session);
+    if (other == unplaced_sessions.end())
+      unplaced_sessions.erase(cur.session);
+    else
+      unplaced_sessions[cur.session] =
+          Unplaced{other->second.ambiguous, {}, 0, unplaced_sessions.at(cur.session).first_kf};
+  }
+
   /// A frozen map's relocalization (ADR-0192): each keyframe's verified places are votes for where
   /// they put the session, a floor and a placement (within `loop_rival` of each other). The session
   /// is placed where `frozen_confirmations` keyframes voted, twice as many as for any other
@@ -2983,35 +3119,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                       floor_list(floors).c_str(), tuning.frozen_alike_confirmations));
       }
     }
-    // One vote a keyframe for each placement, whichever of the map's keyframes gave it: the first
-    // verified (the keyframe before the loss, then the place recognition's best).
-    std::map<size_t, const Vote*> voted;  // hypothesis -> this keyframe's vote
-    for (const auto& v : votes) {
-      const gtsam::Pose3 T =
-          backend.pose_odom(v.cand) * v.rel * backend.keyframe(cur.id).T_odom_base.inverse();
-      size_t i = 0;
-      for (; i < hs.size(); ++i) {
-        if (hs[i].floor != v.floor) continue;
-        const gtsam::Pose3 d = hs[i].T_odom_session.between(T);
-        if (d.translation().norm() <= tuning.loop_rival.min_offset &&
-            gtsam::Rot3::Logmap(d.rotation()).norm() * 180.0 / M_PI <=
-                tuning.loop_rival.min_turn_deg)
-          break;
-      }
-      if (i == hs.size()) hs.push_back({v.floor, T, 0, now});
-      if (voted.emplace(i, &v).second) {
-        ++hs[i].votes;
-        hs[i].last_try = now;
-        hs[i].T_odom_session = T;  // the latest: it follows the odometry's drift
-      }
-    }
+    const auto voted = count_votes(hs, now, cur, votes);
     if (!hs.empty()) {
-      size_t best = 0;
-      for (size_t i = 1; i < hs.size(); ++i)
-        if (hs[i].votes > hs[best].votes) best = i;
-      int second = 0;
-      for (size_t i = 0; i < hs.size(); ++i)
-        if (i != best) second = std::max(second, hs[i].votes);
+      const auto [best, second] = most_voted(hs);
       const bool alike = !pending.floor_given && !pending.alike.empty();
       const int needed = alike ? tuning.frozen_alike_confirmations : tuning.frozen_confirmations;
       if (debug_channel("LOOPS"))
@@ -3040,11 +3150,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         return;
       }
     }
-    // A placement no keyframe voted for lately is forgotten.
-    const int keep = 2 * std::max(1, tuning.pending_keyframes_for_new_floor);
-    hs.erase(std::remove_if(hs.begin(), hs.end(),
-                            [&](const Pending::Hypothesis& h) { return now - h.last_try > keep; }),
-             hs.end());
+    forget_unvoted(hs, now);
     if (static_cast<int>(pending.kfs.size()) >= tuning.pending_keyframes_for_new_floor)
       give_up_pending();
   }
@@ -3074,8 +3180,16 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       const bool cues = pending.height_cues && height_cues_live();
       const double blind = pending.blind_s;  // commit_pending clears the session
       mgr.set_floor(f);
-      commit_pending(f, last_kf_on_floor.count(f) ? std::optional<KeyframeId>(last_kf_on_floor[f])
-                                                  : std::nullopt);
+      const std::optional<KeyframeId> before =
+          last_kf_on_floor.count(f) ? std::optional<KeyframeId>(last_kf_on_floor[f]) : std::nullopt;
+      if (before) {
+        const bool ambiguous =
+            pending.ambiguous || ambiguous_session(backend.keyframe(*before).session);
+        for (KeyframeId id : pending.kfs)
+          unplaced_sessions[backend.keyframe(id).session] =
+              Unplaced{ambiguous, {}, 0, pending.kfs.front()};
+      }
+      commit_pending(f, before);
       log->log(LogLevel::Info,
                !cfg.multifloor.enabled
                    ? "relocalization failed: session kept on the only level (multifloor disabled)"
@@ -3164,8 +3278,16 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     level_known = true;
     const gtsam::Pose3 T_odom_session =
         backend.pose_odom(cand) * rel * backend.keyframe(cur).T_odom_base.inverse();
-    for (KeyframeId id : pending.kfs)
+    // Placed on a session that is not placed itself, it is with it only (ADR-0204).
+    const auto on = unplaced_sessions.find(backend.keyframe(cand).session);
+    const std::optional<Unplaced> unplaced_there =
+        on != unplaced_sessions.end()
+            ? std::optional<Unplaced>(Unplaced{on->second.ambiguous, {}, 0, pending.kfs.front()})
+            : std::nullopt;
+    for (KeyframeId id : pending.kfs) {
       backend.correct_session(backend.keyframe(id).session, T_odom_session);
+      if (unplaced_there) unplaced_sessions[backend.keyframe(id).session] = *unplaced_there;
+    }
     // On a loaded map the run's height starts at no level: it is the level's it is placed on.
     if (pending.on_loaded_map)
       mgr.place_on_level(target);
