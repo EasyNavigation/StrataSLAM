@@ -527,6 +527,34 @@ TEST(FloorRevisit, ALossWhileAnchoredStartsFromWhereTheRobotWas) {
   EXPECT_GT(added.stamp, s.stamp - 1'000'000'000LL);
 }
 
+// Lost while driving a route again, whose keyframes are not added (ADR-0135), and found 3 m on: it
+// went blind at the speed it was driving at, though its last keyframes do not say it (the one
+// before the last is the first pass's), and is placed where it is. It took it for standing, and
+// refused the place as out of reach.
+TEST(FloorRevisit, ASessionLostOnARouteDrivenAgainWentOnAtItsSpeed) {
+  Walk w;
+  w.stand(2);
+  w.walk_to(-7);
+  w.turn_round();
+  w.walk_to(-0.5);
+  w.turn_round();
+  w.walk_to(-7);
+  w.turn_round();
+  w.walk_to(-4);
+  ASSERT_GT(w.slam->revisit_keyframes_skipped(), 0u);
+  w.x = 3 * kFar;  // the LiDAR sees nothing: lost
+  w.stand(3);
+  w.x = -1;
+  w.stand(3);
+  EXPECT_TRUE(w.messages->said("relocalized: session placed on its floor"));
+  EXPECT_EQ(w.slam->floor_status().num_floors, 1u);
+  const auto path = w.slam->floor_path(0);  // from x = -0.5 to -1
+  ASSERT_FALSE(path.empty());
+  EXPECT_NEAR(
+      (path.back().second.translation() - path.front().second.translation()).head<2>().norm(), 0.5,
+      0.5);
+}
+
 // A hand-held sensor picked up from the floor (0.3 m to 1.3 m above it in 0.7 s) opens a
 // transition by its height; the LiDAR sees the same floor under it before and after, so it is
 // told for what it is and the transition ends on floor 0 at once, not when the walk calms down
