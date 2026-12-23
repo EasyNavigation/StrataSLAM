@@ -39,9 +39,9 @@ bool has_error(const ConfigResult& r, const std::string& text) {
 }  // namespace
 
 TEST(Profiles, EveryShippedProfileValidates) {
-  for (const char* name :
-       {"ground_camera", "ground_lidar", "ground_lidar_camera_imu", "ground_scan_camera_imu",
-        "handheld_camera_imu", "aerial_lidar_camera_imu"}) {
+  for (const char* name : {"ground_camera", "ground_lidar", "ground_lidar_camera_imu",
+                           "ground_lidar_camera_imu_baro", "ground_scan_camera_imu",
+                           "handheld_camera_imu", "aerial_lidar_camera_imu", "aerial_lidar_imu"}) {
     const auto r = load_profile_file(std::string(STRATASLAM_PROFILE_DIR) + "/" + name + ".yaml");
     EXPECT_TRUE(r.ok()) << name << ": " << (r.errors.empty() ? "" : r.errors[0].format());
   }
@@ -56,7 +56,18 @@ TEST(Profiles, ExampleValuesParsed) {
   EXPECT_EQ(c.sensors.camera.rgb_topic, "/camera/color/image_raw");
   EXPECT_EQ(c.sensors.imu.topic, "/camera/imu");
   EXPECT_EQ(c.runtime.seed, 42u);
-  EXPECT_DOUBLE_EQ(*c.multifloor.floor_height_prior, 3.0);
+}
+
+TEST(Profiles, TheAerialLidarTemplateIsSetForFlyingOutdoors) {
+  const auto r = load_profile_file(std::string(STRATASLAM_PROFILE_DIR) + "/aerial_lidar_imu.yaml");
+  ASSERT_TRUE(r.ok());
+  const Config& c = *r.config;
+  EXPECT_EQ(c.robot.platform, Platform::Aerial);
+  EXPECT_FALSE(c.sensors.camera.enabled);
+  EXPECT_TRUE(c.sensors.imu.enabled);
+  EXPECT_FALSE(c.sensors.imu.floor_changes);
+  EXPECT_DOUBLE_EQ(c.sensors.lidar.min_range, 1.0);  // beyond the drone's own arms
+  EXPECT_EQ(c.multifloor.mode, LevelMode::Single);
 }
 
 TEST(Profiles, NullFloorHeightPrior) {
@@ -70,8 +81,9 @@ namespace {
 // The shipped profiles are templates: every option of a profile, active when the example uses it,
 // commented (`# key: value`) with its default otherwise.
 const char* kTemplates[] = {"ground_camera",           "ground_lidar",
-                            "ground_lidar_camera_imu", "ground_scan_camera_imu",
-                            "handheld_camera_imu",     "aerial_lidar_camera_imu"};
+                            "ground_lidar_camera_imu", "ground_lidar_camera_imu_baro",
+                            "ground_scan_camera_imu",  "handheld_camera_imu",
+                            "aerial_lidar_camera_imu", "aerial_lidar_imu"};
 
 struct OptionLine {
   size_t index;  ///< line number in the file

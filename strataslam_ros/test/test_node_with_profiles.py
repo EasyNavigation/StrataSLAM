@@ -58,7 +58,8 @@ def ros_context():  # type: ignore[no-untyped-def]
 
 
 @pytest.mark.parametrize("name", ["ground_camera", "ground_lidar", "ground_lidar_camera_imu",
-                                  "ground_lidar_camera_imu_baro", "handheld_camera_imu", "aerial_lidar_camera_imu"])
+                                  "ground_lidar_camera_imu_baro", "handheld_camera_imu", "aerial_lidar_camera_imu",
+                                  "aerial_lidar_imu"])
 def test_node_publishes_odometry_and_saves_a_valid_map(name: str, tmp_path: Path) -> None:
     bag_dir = tmp_path / "sim"
     export_bag(bag_dir, PROFILES / f"{name}.yaml", seconds=25.0)

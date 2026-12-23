@@ -96,7 +96,7 @@ fusion:
 
 multifloor:
   mode: floors  # floors: a map per level | single: one map, heights kept | planar: one flat map (ground robots)
-  floor_height_prior: null  # the spacing of the floors is not known: no height prior between them
+  floor_height_prior: null  # m between floors if you know it (3.0, say); null: not known, no height prior between them
   # split_on_tracking_loss: true
   # tracking_loss_timeout: 2.0  # s
   # min_vertical_change: 1.5  # m
