@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <deque>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -1117,6 +1118,46 @@ TEST(LidarFrontend, TheWheelsVetoADegradedRegistrationNotAGoodOne) {
   ASSERT_TRUE(g.valid);
   EXPECT_EQ(g.quality.state, TrackingState::Good);
   EXPECT_NEAR(g.T_odom_base.translation().y(), 0.0, 0.02) << "good: the LiDAR's";
+}
+
+namespace {
+
+/// Where the frontend puts a robot after `n` scans of `world(i)` seen from `pose(i)`, with wheels
+/// that never move and a gyroscope that sees the turns.
+gtsam::Pose3 with_still_wheels(int n, const std::function<std::vector<Vector3f>(int)>& world,
+                               const std::function<gtsam::Pose3(int)>& pose) {
+  LidarFrontendConfig cfg;
+  cfg.ground_contact = true;
+  LidarFrontend fe{cfg};
+  LidarScan scan;
+  SensorFrame f;
+  f.lidar = &scan;
+  FrontendResult r;
+  for (int i = 0; i < n; ++i) {
+    scan.points = transform_points(world(i), pose(i).inverse().matrix());
+    scan.stamp = f.stamp = 1'000'000'000LL + static_cast<Timestamp>(i) * 100'000'000LL;
+    const OdomMeasurement o{f.stamp, gtsam::Pose3()};
+    f.odom = &o;
+    if (i > 0) f.gyro_delta = pose(i - 1).rotation().between(pose(i).rotation());
+    r = fe.process(f);
+    EXPECT_TRUE(r.valid) << i;
+  }
+  return r.T_odom_base;
+}
+
+}  // namespace
+
+// ADR-0206: wheels stuck at a reading while the robot drives, or is turned, do not hold it where
+// they say: the scans see it move, and the pose is theirs.
+TEST(LidarFrontend, WheelsStuckDoNotHoldARobotThatMoves) {
+  const auto w = room();
+  const auto still_world = [&](int) { return w; };
+  const auto drives = [](int i) {
+    return gtsam::Pose3(gtsam::Rot3(), Vector3d(0.03 * std::max(0, i - 10), 0, 0));
+  };
+  EXPECT_NEAR(with_still_wheels(50, still_world, drives).x(), drives(49).x(), 0.1);
+  const auto turns = [](int i) { return yaw_deg(2.0 * std::max(0, i - 10)); };
+  EXPECT_NEAR(with_still_wheels(30, still_world, turns).rotation().yaw() * 180 / M_PI, 38.0, 1.0);
 }
 
 // ---------------- LiDAR loop acceptance (ADR-0057) ----------------

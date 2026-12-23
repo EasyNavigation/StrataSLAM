@@ -322,6 +322,27 @@ std::optional<Observability> translation_against(const Cloud& map, const Tree& t
   return o;
 }
 
+constexpr double kOnSurface = 0.1;  // m, a scan's point this near a surface of the map lies on it
+
+/// How many of the scan's points lie on the map's surfaces at a pose: near the plane of the nearest
+/// map point, itself within `reach` (ADR-0206).
+int points_on_map(const Cloud& map, const Tree& tree, const Cloud& scan,
+                  const Eigen::Isometry3d& T_map_scan, double reach) {
+  int n = 0;
+  for (size_t i = 0; i < scan.size(); ++i) {
+    const Eigen::Vector3d p = scan.point(i).head<3>();
+    if (!p.allFinite()) continue;
+    Eigen::Vector4d q;
+    q << T_map_scan * p, 1.0;
+    size_t k = 0;
+    double d2 = 0;
+    if (tree.nearest_neighbor_search(q, &k, &d2) != 1 || d2 > reach * reach) continue;
+    const Eigen::Vector3d nm = map.normal(k).head<3>();
+    if (nm.allFinite() && std::abs(nm.dot((q - map.point(k)).head<3>())) < kOnSurface) ++n;
+  }
+  return n;
+}
+
 }  // namespace
 
 struct LidarFrontend::Impl {
@@ -370,6 +391,12 @@ struct LidarFrontend::Impl {
   bool confined = false;        // the last scan saw a confined space (kept across restarts)
   Timestamp left_confined = 0;  // when the scans last came out of a confined space
   std::optional<OdomMeasurement> last_ext;  // the robot's odometry at the previous scan
+  std::optional<Timestamp> still_since;     // the wheels and the gyroscope still since (ADR-0206)
+  // The scans saw it move all the same: where they put it since, and since when it is there.
+  std::optional<std::pair<Timestamp, gtsam::Pose3>> still_refused;
+  double kept_off =
+      0;  // m, how far the scans have moved off the wheels' pose by steps a body takes
+  std::optional<Timestamp> still_seen;  // when the map took its last keyframe while held so
   // The IMU's vertical (ADR-0132): the accelerometer's integral and double integral along up (from
   // an arbitrary start), its mean along up out of confined spaces (its offset: over minutes a
   // body's vertical acceleration averages out), the stamp they were carried to (0: not carried),
@@ -438,6 +465,7 @@ struct LidarFrontend::Impl {
       const gtsam::Pose3 rel = last_keyframe_pose.between(T_ol);
       Keyframe kf{T_ol, keyframe_cloud(*restart_pts)};
       keyframes.clear();
+      still_seen.reset();
       keyframes.push_back(kf);
       rebuild_map(T_ol);
       if (rel.translation().norm() > cfg.keyframe_translation ||
@@ -489,6 +517,7 @@ void LidarFrontend::request_keyframe() { impl_->force_kf = true; }
 void LidarFrontend::reset(const gtsam::Pose3& T_init) {
   auto& s = *impl_;
   s.keyframes.clear();
+  s.still_seen.reset();
   s.map_cloud.reset();
   s.map_tree.reset();
   s.initialized = false;
@@ -853,6 +882,21 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     ext_dt = (frame.odom->stamp - s.last_ext->stamp) * 1e-9;
   }
   s.last_ext = frame.odom ? std::optional<OdomMeasurement>(*frame.odom) : std::nullopt;
+  // A ground robot standing still by its wheels and its gyroscope, for `still_for_s` (ADR-0206).
+  bool still = false;
+  if (s.cfg.ground_contact && s.cfg.still_for_s >= 0.0 && ext_delta && ext_dt > 1e-3) {
+    const auto turn = [](const gtsam::Rot3& R) { return gtsam::Rot3::Logmap(R).norm(); };
+    still = ext_delta->translation().norm() <= s.cfg.still_speed * ext_dt &&
+            turn(ext_delta->rotation()) <= s.cfg.still_turn * ext_dt &&
+            (!frame.gyro_delta || turn(*frame.gyro_delta) <= s.cfg.still_gyro_turn * ext_dt);
+  }
+  if (!still) {
+    s.still_since.reset();
+    s.still_refused.reset();
+  } else if (!s.still_since) {
+    s.still_since = frame.stamp;
+  }
+  still = still && (frame.stamp - *s.still_since) * 1e-9 >= s.cfg.still_for_s;
 
   // Range filter (+ deskew to the scan-start frame: by the robot's odometry when there is one,
   // else at constant velocity; its turn by the gyroscope when it covers the sweep, ADR-0188).
@@ -1155,6 +1199,49 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
       T_ol = gtsam::Pose3(T_ol.rotation(),
                           Eigen::Vector3d(pred_lidar.translation() + d * (bound / d.norm())));
   }
+  bool held = false, refresh = false;
+  // By its wheels, a ground robot standing still stays where it is, and one in a confined space (an
+  // elevator's cabin or its door) moves as they say: what the scan sees there moves, or slides past
+  // it unseen, the doors above all. Elsewhere they only refuse a jump (ADR-0206).
+  const bool by_wheels =
+      still || (s.cfg.ground_contact && s.cfg.still_for_s >= 0.0 && ext_delta && ext_dt > 1e-3);
+  const bool wheels_lead = still || res.confined;
+  if (by_wheels) {
+    const gtsam::Pose3 reg = T_ol * T_lidar_base;
+    const gtsam::Pose3 kept =
+        (still ? s.T_odom_base
+               : gtsam::Pose3(reg.rotation(),
+                              s.T_odom_base.transformFrom(ext_delta->translation()))) *
+        s.T_base_lidar;
+    const auto on_map = [&](const gtsam::Pose3& T) {
+      return points_on_map(*s.map_cloud, *s.map_tree, *sp.first, to_iso(T), s.cfg.scan_voxel);
+    };
+    const double off = kept.range(T_ol);
+    // Off by more than a body can move in a scan, the scan fell on something alike: that is no
+    // motion the wheels missed, however far (one scan put a Summit XL crawling at a door 1.0 m
+    // aside, on as many points).
+    const double step = s.cfg.max_acceleration > 0
+                            ? s.cfg.max_acceleration * since_pose * since_pose
+                            : s.cfg.still_max_m;
+    const bool jump = off > s.kept_off + step;
+    if (!jump) s.kept_off = off;
+    const bool compare = wheels_lead || jump;
+    const double by_kept = compare ? on_map(kept) : 0, by_scan = compare ? on_map(T_ol) : 0;
+    // Counts of points: a difference under twice their square root is chance, a cabin seen with a
+    // hundred of them above all.
+    const double chance = 2.0 * std::sqrt(by_scan);
+    const double fewer = std::max((1.0 - s.cfg.still_min_fit) * by_scan, chance);
+    // Refused (wheels stuck at a reading, a push), only a pose clearly better is kept until the
+    // scans have it standing again; but no jump is a motion then either.
+    const bool sure = by_kept > by_scan + chance;
+    const bool near = off <= s.cfg.still_max_m && !(still && s.still_refused);
+    held = compare && (near || jump ? by_kept >= by_scan - fewer : sure);
+    if (still && !held && !s.still_refused) s.still_refused.emplace(frame.stamp, s.T_odom_base);
+    // Surely still, not the start of a motion the wheels miss, whose pose the map must not take.
+    refresh = still && held && !s.still_refused && (off < 0.02 || by_kept > 1.02 * by_scan);
+    if (held) T_ol = kept;
+  }
+  if (!held) s.kept_off = 0;
   if (frame.up_base)
     T_ol = level_lidar(T_ol, s.T_base_lidar, *frame.up_base, s.cfg.max_tilt_error_deg,
                        frame.up_tilt_only);
@@ -1220,6 +1307,17 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
                             Eigen::Vector3d(new_base.x(), new_base.y(), s.T_odom_base.z()));
     T_ol = new_base * s.T_base_lidar;
   }
+  if (s.still_refused) {
+    constexpr double kStands = 0.05;  // m in kStandsS seconds: the scans have it standing
+    constexpr double kStandsS = 1.0;
+    auto& [since, where] = *s.still_refused;
+    if (where.range(new_base) > kStands) {
+      where = new_base;
+      since = frame.stamp;
+    } else if ((frame.stamp - since) * 1e-9 >= kStandsS) {
+      s.still_refused.reset();
+    }
+  }
   s.imu_stamp = frame.vertical_accel ? frame.stamp : 0;
   res.delta = s.T_odom_base.between(new_base);
   s.recent.push_back({frame.stamp, new_base});
@@ -1254,6 +1352,19 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     s.last_kf_cloud = kf.cloud;
     s.last_kf_intensity = s.kf_intensity;
     res.is_keyframe = true;
+    s.still_seen.reset();
+  } else if (!still || !held) {
+    s.still_seen.reset();
+  } else if (refresh &&
+             (!s.still_seen || (frame.stamp - *s.still_seen) * 1e-9 >= s.cfg.still_refresh_s)) {
+    // The local map takes what is seen now from the pose held, in place of what it took a moment
+    // ago: against a map with the doors closed, the first scan in motion slid as far as those of
+    // the opening would have.
+    if (s.still_seen) s.keyframes.pop_back();
+    s.keyframes.push_back({T_ol, s.keyframe_cloud(pts)});
+    while (static_cast<int>(s.keyframes.size()) > s.cfg.map_max_keyframes) s.keyframes.pop_front();
+    s.rebuild_map(T_ol);
+    s.still_seen = frame.stamp;
   }
   return res;
 }
