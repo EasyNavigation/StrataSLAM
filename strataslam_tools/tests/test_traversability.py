@@ -152,6 +152,8 @@ def test_the_costmap_follows_the_robots_limits(layers: tv.Layers) -> None:
     assert default[cell(layers, 2.75, -1.5)] == tv.FREE  # under the table: 0.7 m > 0.5
     assert default[cell(layers, 6.2, 2.2)] == tv.FREE
     assert default[cell(layers, -0.9, -2.9)] == tv.UNKNOWN  # never seen
+    # As nav2's map_server reads what is written: what was not seen is not free (audit MAPA-02).
+    assert (255 - tv.UNKNOWN) / 255 > tv.FREE_THRESH > (255 - tv.FREE) / 255
     climber = tv.costmap(layers, tv.RobotLimits(max_step=0.2, max_slope=25.0, height=1.0, avoid_no_ground=False))
     assert (near(climber, layers, 1.5, -1.0) == tv.FREE).all()
     assert climber[cell(layers, 4.3, -1.6)] == tv.FREE
@@ -176,6 +178,102 @@ def test_the_occupancy_grid_gives_the_free_cells_and_what_moved(tmp_path: Path) 
     assert moved[cell(layers, 5.95, -0.45)] == pytest.approx(0.75, abs=0.01)
     assert moved[cell(layers, 5.45, -0.05)] == 0
     assert tv.read_occupancy(tmp_path) is None
+
+
+def hall_map(root: Path, base: float, forward: float = 0.0, block: float = 0.0, opening: bool = False,
+             heading: float = 0.0) -> Path:
+    """A 12 x 8 m hall driven along y = 0 (13 keyframes from x = 0 to 6, the base `base` m above the ground and turned
+    by `heading`), seen by a LiDAR 0.4 m above the base and `forward` m ahead of it: walls, a solid block `block` m
+    high over (2.5-3.5, 1-2) or an opening there, 3 m deep. With its occupancy grid."""
+    import shutil
+
+    from strataslam_tools import grid
+
+    d = root / "floor_000"
+    shutil.rmtree(root, ignore_errors=True)
+    (d / "clouds").mkdir(parents=True)
+    kx = np.arange(0.0, 6.01, 0.5)
+    c, s = np.cos(heading), np.sin(heading)
+    turn = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+    origin = np.array([forward, 0.0, 0.4])
+    (root / "manifest.yaml").write_text(
+        "strataslam_version: 1.0.0\nformat_version: 1\nprofile: profile.yaml\ntransitions: transitions.yaml\n"
+        f"floors:\n  - {{id: 0, dir: floor_000, keyframes: {len(kx)}}}\n")
+    (root / "profile.yaml").write_text("strataslam: {version: 1}\n")
+    (root / "transitions.yaml").write_text("transitions: []\n")
+    (d / "metadata.yaml").write_text(f"floor_id: 0\ncloud_frame: base\ncloud_origin: [{forward}, 0, 0.4]\n")
+    (d / "keyframes.csv").write_text("id,stamp_ns,session,x,y,z,qx,qy,qz,qw\n" + "".join(
+        f"{i},{(i + 1) * 10**9},0,{x},0,{base},0,0,{np.sin(heading / 2)},{np.cos(heading / 2)}\n"
+        for i, x in enumerate(kx)))
+    (d / "edges.csv").write_text("type,from,to,measurement,info_dim,information\n")
+    a, e = np.meshgrid(np.radians(np.arange(0, 360, 0.8)), np.radians(np.arange(-45, 30, 1.0)))
+    rays = np.stack([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)], -1).reshape(-1, 3) + 1e-9
+    clouds = []
+    for i, x in enumerate(kx):
+        at = np.array([x, 0.0, base])
+        p = at + turn @ origin
+
+        def box(lo: tuple[float, ...], hi: tuple[float, ...], p: np.ndarray = p) -> tuple[np.ndarray, np.ndarray]:
+            t0, t1 = (np.array(lo) - p) / rays, (np.array(hi) - p) / rays
+            return np.minimum(t0, t1).max(axis=1), np.maximum(t0, t1).min(axis=1)
+
+        t = box((-3.0, -4.0, 0.0), (9.0, 4.0, 3.0))[1]
+        if block:
+            near_, far_ = box((2.5, 1.0, 0.0), (3.5, 2.0, block))
+            t = np.where((near_ <= far_) & (near_ > 0), np.minimum(t, near_), t)
+        if opening:
+            hit = p + rays * t[:, None]
+            through = (hit[:, 2] < 1e-6) & inside(hit[:, :2], ((2.5, 3.5), (1.0, 2.0)))
+            t = np.where(through, (-3.0 - p[2]) / np.minimum(rays[:, 2], -1e-9), t)
+        pts = p + rays * t[:, None]
+        mapio.write_pcd(d / "clouds" / f"{i}.pcd", (pts - at) @ turn)
+        clouds.append((pts, np.full(len(pts), i), t))
+    pts, kfs, rng = (np.concatenate(v) for v in zip(*clouds, strict=True))
+    _, first = np.unique(np.floor(pts / 0.05).astype(int), axis=0, return_index=True)
+    write_cloud(d / "floor_cloud.pcd", pts[first], kfs[first], rng[first])
+    grid.write_grid(grid.build_grid(grid.floor_rays(d), grid.MIN_HEIGHT, grid.MAX_HEIGHT), d / "occupancy.pgm")
+    return d
+
+
+def middle(layers: tv.Layers) -> tuple[slice, slice]:
+    """The cells well inside (2.5-3.5, 1-2)."""
+    (i0, j0), (i1, j1) = cell(layers, 2.65, 1.15), cell(layers, 3.35, 1.85)
+    return slice(i0, i1 + 1), slice(j0, j1 + 1)
+
+
+@pytest.mark.parametrize(("forward", "heading"), [(0.0, 0.0), (0.6, 0.0), (-0.4, 1.0)])
+def test_an_opening_is_where_it_is_with_the_lidar_ahead_of_the_base(tmp_path: Path, forward: float,
+                                                                    heading: float) -> None:
+    """The rays start at the sensor, not above the base (audit MAPA-03: with the LiDAR 0.4 m ahead a quarter of an
+    opening came out free, and as many cells beside it were taken for one)."""
+    d = hall_map(tmp_path / "m", 0.1, forward, opening=True, heading=heading)
+    layers = tv.floor_layers(d, occupancy=tv.read_occupancy(d))
+    out = tv.costmap(layers, tv.RobotLimits())
+    assert not (out[middle(layers)] == tv.FREE).any()
+    i, j = np.nonzero(layers.values["no_ground"])
+    xy = np.c_[layers.origin[0] + (j + 0.5) * 0.1, layers.origin[1] + (i + 0.5) * 0.1]
+    assert len(xy) > 40
+    assert inside(xy, ((2.35, 3.65), (0.85, 2.15))).all()
+
+
+def test_a_low_block_under_the_grids_band_is_an_obstacle(tmp_path: Path) -> None:
+    """The occupancy grid starts 0.05 m above the base: with the base 0.5 m up the rays pass over a block 0.4 m high
+    and its cells are free there, which says nothing of the block (audit MAPA-04: it came out free)."""
+    d = hall_map(tmp_path / "m", 0.5, block=0.4)
+    layers = tv.floor_layers(d, occupancy=tv.read_occupancy(d))
+    out = tv.costmap(layers, tv.RobotLimits())
+    assert not (out[middle(layers)] == tv.FREE).any()
+    assert (out[middle(layers)] == tv.LETHAL).mean() > 0.5
+
+
+def test_a_wall_is_a_wall_to_the_lowest_robot(layers: tv.Layers) -> None:
+    """The clearance starts `ground_window` (0.3 m) above the ground: a robot lower than that had no walls (audit
+    MAPA-05). A table over it is none."""
+    at = cell(layers, 5.5, 0.5)
+    layers.values["clearance"][at] = 0.33  # a wall whose foot was not seen
+    out = tv.costmap(layers, tv.RobotLimits(height=0.2))
+    assert out[at] == tv.LETHAL
+    assert out[cell(layers, 2.75, -1.5)] == tv.FREE  # under the table, 0.7 m
 
 
 def test_tiff_layers_round_trip(tmp_path: Path, layers: tv.Layers) -> None:
@@ -237,6 +335,13 @@ def test_the_command_writes_layers_costmap_and_transitions(tmp_path: Path, capsy
     assert cli.main(["traversability", str(m), "--reuse", "--max-step", "0.2", "--max-slope", "25"]) == 0
     assert (out / "step.tif").stat().st_mtime_ns == stamp
     assert (out / "costmap.pgm").read_bytes() != first
+    # Other cells: measured again, and said as they are (audit MAPA-14: said 0.05 m, written 0.1).
+    assert cli.main(["traversability", str(m), "--reuse", "--resolution", "0.05"]) == 0
+    assert "cells of 0.05 m" in capsys.readouterr().out
+    assert yaml.safe_load((out / "costmap.yaml").read_text())["resolution"] == 0.05
+    assert (out / "step.tif").stat().st_mtime_ns != stamp
+    assert cli.main(["traversability", str(m), "--reuse"]) == 0
+    assert "cells of 0.05 m" in capsys.readouterr().out
     assert cli.main(["traversability", str(m), "--floors", "3"]) == 1  # no such floor
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import struct
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,23 @@ def read_manifest(map_dir: str | Path) -> dict[str, Any]:
     return m
 
 
+def cut_short(path: Path) -> bool:
+    """Whether a `.pcd` or a payload (`.bin`) has fewer bytes than its header says, or no such header. The header alone
+    is read: a map has thousands of them."""
+    size = path.stat().st_size
+    with open(path, "rb") as f:
+        head = f.read(4096)
+    try:
+        if path.suffix == ".bin":  # magic, version, kind and the payload's size, then the payload
+            return head[:4] != b"ESLM" or 20 + struct.unpack_from("<Q", head, 12)[0] != size
+        end = head.index(b"DATA binary\n") + len(b"DATA binary\n")
+        h = {ln.split()[0]: ln.split()[1:] for ln in head[:end].decode().splitlines() if ln and not ln.startswith("#")}
+        counts = h.get("COUNT", ["1"] * len(h["SIZE"]))
+        return size - end < int(h["POINTS"][0]) * sum(int(a) * int(b) for a, b in zip(h["SIZE"], counts))
+    except (ValueError, KeyError, IndexError, struct.error):
+        return True
+
+
 def _floor_problems(d: Path, listed: Any) -> list[str]:
     """A floor's files against each other, as the C++ reader checks them (ADR-0121): the keyframe count the
     manifest lists, every keyframe once, finite, with a unit quaternion, and no cloud, payload or edge of a
@@ -56,6 +74,10 @@ def _floor_problems(d: Path, listed: Any) -> list[str]:
         for p in sorted((d / sub).glob(f"*{ext}")):
             if not p.stem.isdigit() or int(p.stem) not in known:
                 problems.append(f"{p}: keyframe {p.stem} is not in keyframes.csv")
+            elif cut_short(p):
+                problems.append(f"{p}: truncated or not a {ext} file")
+    if (d / "floor_cloud.pcd").exists() and cut_short(d / "floor_cloud.pcd"):
+        problems.append(f"{d / 'floor_cloud.pcd'}: truncated or not a .pcd file")
     try:
         edges = read_edges(d)
     except ValueError as e:
@@ -66,6 +88,8 @@ def _floor_problems(d: Path, listed: Any) -> list[str]:
                 problems.append(f"{d / 'edges.csv'}: keyframe {end} is not in keyframes.csv")
         if not np.isfinite(edge["measurement"] + edge["information"]).all():
             problems.append(f"{d / 'edges.csv'}: a number that is not finite")
+        if len(edge["information"]) != edge["info_dim"] * (edge["info_dim"] + 1) // 2:
+            problems.append(f"{d / 'edges.csv'}: information size does not match info_dim")
     try:
         unreliable = read_unreliable(d)
     except ValueError as e:

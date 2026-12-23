@@ -29,7 +29,11 @@ Array = NDArray[np.float64]
 
 UNKNOWN = 205  # map_server's trinary value for unknown
 OCCUPIED_THRESH = 0.65
-FREE_THRESH = 0.25
+FREE = 0.25  # a cell hit less often than this is free
+# As written for the reader, which takes the unknown pixel as (255 - 205) / 255 = 0.19608 occupied: a threshold under
+# that, as ROS 1's map_server, and no free cell's pixel at or below the unknown one's.
+FREE_THRESH = 0.196
+MIN_HEIGHT, MAX_HEIGHT = 0.05, 2.0  # m above the base: the band of the grids written with a map
 SLAB = 0.10  # m: the layers of the height band
 
 
@@ -69,7 +73,9 @@ class Grid:
     def image(self) -> NDArray[np.uint8]:
         """The PGM's pixels (top row first): 0 occupied ... 254 free, 205 unknown."""
         p = self.occupancy()
-        img = np.where(np.isnan(p), UNKNOWN, np.round((1.0 - np.nan_to_num(p)) * 254.0)).astype(np.uint8)
+        seen = np.round((1.0 - np.nan_to_num(p)) * 254.0)
+        seen = np.where(np.nan_to_num(p) < FREE, np.maximum(seen, UNKNOWN + 1), seen)
+        img = np.where(np.isnan(p), UNKNOWN, seen).astype(np.uint8)
         return img[::-1]
 
 

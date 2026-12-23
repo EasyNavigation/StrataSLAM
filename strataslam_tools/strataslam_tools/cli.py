@@ -137,7 +137,7 @@ def export_grids(args: argparse.Namespace, root: Path, out: Path) -> int:
         y = grid.write_grid(g, out / f"{Path(f['dir']).name}.pgm")
         occ = g.occupancy()
         print(f"{y}: {g.shape[1]} x {g.shape[0]} cells of {args.resolution} m, "
-              f"{int(np.sum(occ >= grid.OCCUPIED_THRESH))} occupied, {int(np.sum(occ <= grid.FREE_THRESH))} free")
+              f"{int(np.sum(occ >= grid.OCCUPIED_THRESH))} occupied, {int(np.sum(occ < grid.FREE))} free")
         count += 1
     return 0 if count else 1
 
@@ -153,8 +153,8 @@ def cmd_traversability(args: argparse.Namespace) -> int:
     robot = tv.RobotLimits(args.max_step, args.max_slope, args.max_roughness, args.height, not args.allow_no_ground)
     floors = [int(f) for f in args.floors.split(",")] if args.floors else None
     done = tv.build(Path(args.map_dir), robot, args.resolution, floors, args.reuse)
-    for fid, out, img in done:
-        print(f"floor {fid}: {out} ({img.shape[1]} x {img.shape[0]} cells of {args.resolution} m, "
+    for fid, out, img, resolution in done:
+        print(f"floor {fid}: {out} ({img.shape[1]} x {img.shape[0]} cells of {resolution} m, "
               f"{int(np.sum(img == tv.FREE))} free, {int(np.sum(img == tv.LETHAL))} lethal)")
     return 0 if done else 1
 
@@ -295,7 +295,7 @@ def build_parser() -> argparse.ArgumentParser:
     t = sub.add_parser("traversability",
                        help="traversability layers of each floor and a robot's costmap (nav2 PGM + YAML)")
     t.add_argument("map_dir")
-    t.add_argument("--resolution", type=float, default=0.1, help="cell size in m (default 0.1)")
+    t.add_argument("--resolution", type=float, help="cell size in m (default 0.1, or the reused layers')")
     t.add_argument("--max-step", type=float, default=0.08, help="highest step the robot climbs, m (default 0.08)")
     t.add_argument("--max-slope", type=float, default=15.0, help="steepest slope it climbs, deg (default 15)")
     t.add_argument("--max-roughness", type=float, default=0.05,
@@ -305,7 +305,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="do not make the openings seen down into lethal (a robot that flies)")
     t.add_argument("--floors", help='only these floors, e.g. "0,2"')
     t.add_argument("--reuse", action="store_true",
-                   help="the layers written before, if any: only the costmap of these limits is made")
+                   help="the layers written before, if any of that resolution: only the costmap of these limits is made")
     t.set_defaults(func=cmd_traversability)
 
     v = sub.add_parser("eval", help="evaluate a map against ground truth")
