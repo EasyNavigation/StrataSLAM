@@ -70,6 +70,7 @@ nav:
       - Map a real building: tutorials/real-building.md
       - Come back to it: tutorials/localize.md
       - Navigate with the map: tutorials/navigate.md
+  - FAQ: faq.md
   - Results:
       - Results: results.md
       - Scenarios: scenarios.md
