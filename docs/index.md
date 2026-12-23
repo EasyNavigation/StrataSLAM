@@ -92,7 +92,7 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=$HOME/my_robot.yaml vie
 strataslam fuse ~/strataslam_maps/<run>                 # the floors into one building
 ```
 
-![The Rerun viewer during a run: the 3D map, the top view, the level line, the IMU and the log](media/rerun_live.jpg)
+![The Rerun viewer during a run, on the second floor of a building: the 3D map, the top view, the level line, the IMU and the log](media/rerun_live.jpg)
 
 ## Citing
 

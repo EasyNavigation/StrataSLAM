@@ -152,9 +152,10 @@ def test_the_robot_mark_points_where_it_faces_and_scales_as_one_shape(tmp_path: 
     q = outline_2d()
     np.testing.assert_allclose(np.ptp(q[:, 0]), reach, atol=1e-6)  # 0.55 + 0.45 of its length, tip to back
     view.floor_cloud(5.0, 0, np.array([[0.0, 0.0, 0.0], [100.0, 40.0, 0.0]]))
-    corners = np.array(last("topdown/frame").positions.as_arrow_array().to_pylist())
-    np.testing.assert_allclose(corners.min(axis=0), (-reach, -40.0 - reach), atol=1e-3)
-    np.testing.assert_allclose(corners.max(axis=0), (100.0 + reach, reach), atol=1e-3)
+    # Its corners as lines, not points: Rerun leaves as much room again round two points, and the map looked far off.
+    corners = np.array(last("topdown/frame").strips.as_arrow_array().to_pylist())
+    np.testing.assert_allclose(corners.min(axis=(0, 1)), (-reach, -40.0 - reach), atol=1e-3)
+    np.testing.assert_allclose(corners.max(axis=(0, 1)), (100.0 + reach, reach), atol=1e-3)
     assert not [p for p, _ in sent if p.endswith("/heading")]  # no arrow any more
 
 
