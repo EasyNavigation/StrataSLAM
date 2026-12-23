@@ -312,6 +312,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::deque<std::pair<Timestamp, gtsam::Rot3>> heading_obs;
   double held_drift = 0.0;      // rad/s: heading_drift() when the odometry's frame last changed
   Timestamp last_confined = 0;  // of the last scan that saw a confined space
+  /// From the end of a ride until the scans come out of the cabin and its door: the keyframes are
+  /// no place and look for no loop, a cabin being alike on every floor (ADR-0209).
+  bool leaving_cabin = false;
   // The IMU's gravity against the floors the LiDAR sees (check_accel_bias): per sample, the
   // horizontal components of their difference in the base frame, and the base's heading.
   struct TiltSample {
@@ -2018,6 +2021,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                                         open_tr.to == in.floor && open_tr.from != open_tr.to;
       finish_open_transition(in);
       if (arrived_continuously) place_transit_keyframes(in);
+      if (leaving_cabin) return true;
       if (since_loop >= tuning.loop_cooldown_keyframes && !search_fits()) {
         ++loops_shed;
       } else if (since_loop >= tuning.loop_cooldown_keyframes) {
@@ -3743,6 +3747,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     open_tr.gap_sigma = ev.gap_sigma;
     open_tr.continuous = ev.continuous_tracking;
     open_tr.dz_from_sensor = ev.needs_frontend_reset;
+    leaving_cabin =
+        ev.needs_frontend_reset && last_confined != 0 && last_confined == last_pose_stamp;
     open_tr.frame = ended_frame;
     open_tr.ended_at = event_stamp;
     if (lost_before.since != 0 && lost_before.until > lost_before.since) {
@@ -4381,6 +4387,7 @@ void SlamSystem::add_lidar(const LidarScan& given) {
   s.note_tracking();
   s.check_frontend(r);
   if (r.confined) s.last_confined = scan.stamp;
+  if (r.valid && !r.confined) s.leaving_cabin = false;
   if (r.valid && !r.confined) {
     s.observe_heading(scan.stamp, r.T_odom_base.rotation());
     s.check_accel_bias(scan, r);
