@@ -408,7 +408,8 @@ the IMU's acceleration and angular velocity; the log; and the camera's two image
 background is white and it draws lines one pixel wide: there the path is the band of `path_band`. Its clouds are
 opaque: from above, the top view's paths are drawn above the building. PlotJuggler 4.2 shows a curve's full path in
 the legend (`strataslam/imu/linear_acceleration/x`): a layout cannot rename it. The layout is written by
-`strataslam_ros/scripts/make_pj4_layout.py`. **Foxglove** reads the same types; no layout for it is shipped.
+`strataslam_ros/scripts/make_pj4_layout.py`. **Foxglove** reads
+the same standard types, but it has not been tried with this package and no layout for it is shipped.
 
 With a namespace (`namespace:=robot1`) the topics are `/robot1/strataslam/...`: the shipped configurations name
 `/strataslam/...` and need the prefix.
