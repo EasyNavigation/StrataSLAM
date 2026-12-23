@@ -684,13 +684,14 @@ class LiveView:
 
     def _log_topdown_frame(self) -> None:
         """The top view's invisible frame: what it draws of the map and the robot mark's reach round it (see
-        ROBOT_MARK_M)."""
+        ROBOT_MARK_M). Its two corners as lines of no length: Rerun frames lines as they are, where round two points
+        it left as much room again, and these draw nothing (a transparent box still showed its outline)."""
         box = self._topdown_box()
         if box is None:
             return
         m = self._topdown_mark_m()
-        corners = np.stack([box[0] - m, box[1] + m])
-        self.rr.log("topdown/frame", self.rr.Points2D(corners, colors=[(0, 0, 0, 0)], radii=self._radius(0.5)),
+        lo, hi = box[0] - m, box[1] + m
+        self.rr.log("topdown/frame", self.rr.LineStrips2D([[lo, lo], [hi, hi]], colors=[(0, 0, 0, 0)], radii=0.0),
                     static=True)
 
     def _recolour_heights(self) -> bool:

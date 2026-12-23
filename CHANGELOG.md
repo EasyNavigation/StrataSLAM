@@ -92,6 +92,7 @@
 
 ### Fixed
 
+- The live viewer's top view drew the map at half the size of its panel, as if seen from afar: the map fills it now.
 - After Ctrl+C the launch file ended the node a minute later whether it had finished or not: on a large building the
   occupancy grids were left half written, without a word. It waits ten minutes.
 - A ground robot whose LiDAR odometry leaned by a degree or two as it drove off, before its IMU's heading was learned,
