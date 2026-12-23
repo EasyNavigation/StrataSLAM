@@ -192,7 +192,7 @@ struct Walk {
   /// `baro`: the profile declares an IMU that measures floor changes, a barometer, sending while
   /// `imu_sends`, `baro_sends`.
   explicit Walk(bool same_room = true, bool imu = false, bool baro = false,
-                Platform platform = Platform::Handheld)
+                Platform platform = Platform::Handheld, const SystemTuning& tuning = {})
       : world(building(same_room)) {
     Config cfg;
     cfg.robot.platform = platform;
@@ -203,7 +203,7 @@ struct Walk {
     baro_sends = baro;
     cfg.fusion.odometry_from = OdometryFrom::Lidar;
     cfg.multifloor.floor_height_prior.reset();  // as in a real building: storeys differ
-    slam = std::make_unique<SlamSystem>(cfg, Extrinsics(), SystemTuning(), messages);
+    slam = std::make_unique<SlamSystem>(cfg, Extrinsics(), tuning, messages);
     // A hall at kFar, 14 x 7 m, its pillars where no room of the route has them.
     std::mt19937 rng(13);
     face(world, rng, {kFar - 14, -3.5, 0}, {14, 0, 0}, {0, 7, 0}, kDensity);
@@ -371,6 +371,62 @@ TEST(FloorRevisit, TheFloorsArePlacedOnlineByTheirTransitions) {
   EXPECT_NE(back.version, two.version) << "the way back is fused too";
   ASSERT_TRUE(back.map_from_floor.count(1));
   EXPECT_NEAR(back.map_from_floor.at(1).z(), 3.0, 0.3);
+}
+
+// Re-audit PERF-01 (ADR-0199): a caller that cannot keep up sheds the loops and the revisits that
+// do not fit, and has them all back once it can. The tracking goes on, and what each stage takes is
+// told.
+TEST(FloorRevisit, AnOverloadedCallerShedsTheLoopSearch) {
+  const auto laps = [](Walk& w, int n) {
+    for (int k = 0; k < n; ++k) {
+      w.walk_to(-7);
+      w.turn_round();
+      w.walk_to(-0.5);
+      w.turn_round();
+    }
+  };
+  {
+    SCOPED_TRACE("no search fits");
+    SystemTuning tuning;
+    tuning.overload_search_s = 0.0;
+    Walk w(true, false, false, Platform::Handheld, tuning);
+    w.noise = 0.03;
+    w.stand(2);
+    w.slam->set_load_shedding(true);
+    laps(w, 2);
+    EXPECT_TRUE(w.slam->loops().empty());
+    EXPECT_EQ(w.slam->revisit_keyframes_skipped(), 0u);
+    EXPECT_GT(w.slam->loop_searches_shed(), 0u);
+    EXPECT_EQ(w.slam->tracking_quality().state, TrackingState::Good);
+    const StageTimes shed = w.slam->take_stage_times();
+    EXPECT_GT(shed.frame.count, 100u);
+    EXPECT_EQ(shed.tracking.count, shed.frame.count);
+    EXPECT_EQ(shed.verification.count, 0u);
+    EXPECT_GE(shed.frame.total_s, shed.tracking.total_s);
+    EXPECT_GE(shed.frame.max_s, shed.frame.mean_s());
+
+    w.slam->set_load_shedding(false);
+    const size_t searches = w.slam->loop_searches_shed();
+    laps(w, 1);
+    EXPECT_FALSE(w.slam->loops().empty());
+    EXPECT_EQ(w.slam->loop_searches_shed(), searches);
+    EXPECT_GT(w.slam->take_stage_times().verification.count, 0u);
+  }
+  {
+    SCOPED_TRACE("each fits, not all of them");
+    SystemTuning tuning;
+    tuning.overload_search_s = 60.0;
+    tuning.overload_search_share = 0.1;
+    Walk w(true, false, false, Platform::Handheld, tuning);
+    w.noise = 0.03;
+    w.stand(2);
+    w.slam->set_load_shedding(true);
+    laps(w, 2);
+    const StageTimes some = w.slam->take_stage_times();
+    EXPECT_GT(some.verification.count, 0u);
+    EXPECT_GT(w.slam->loop_searches_shed(), 0u);
+    EXPECT_LT(some.verification.total_s, 0.3 * some.frame.total_s);
+  }
 }
 
 TEST(FloorRevisit, TheFloorToOdometryTransformCarriesTheCorrectionOfTheGraph) {

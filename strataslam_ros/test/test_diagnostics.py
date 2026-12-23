@@ -6,7 +6,9 @@ freezes (its samples refused: a warning) and then stops (an error), and its baro
 """
 
 import os
+import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -258,3 +260,93 @@ def test_a_scan_waits_for_the_imu_to_cover_it(ros_domain, tmp_path: Path) -> Non
         except subprocess.TimeoutExpired:
             proc.kill()
         node.destroy_node()
+
+
+def test_an_overloaded_node_keeps_its_pose_on_time_and_says_so(ros_domain, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    """Scans at 50 Hz to a node that has the CPU a twentieth of the time, then all of it (re-audit PERF-01, ADR-0199).
+    Before, a hundred scans waited: every pose came seconds late for as long as it lasted, and only the log said so."""
+    profile = tmp_path / "profile.yaml"
+    profile.write_text(PROFILE.format(map_dir=tmp_path / "map").replace("barometer:\n    enabled: true",
+                                                                        "barometer:\n    enabled: false"))
+    log_path = tmp_path / "node.log"
+    with open(log_path, "w") as log:
+        exe = Path(get_package_prefix("strataslam_ros")) / "lib" / "strataslam_ros" / "strataslam_node_exe"
+        proc = subprocess.Popen([str(exe), "--ros-args", "-p", f"profile:={profile}"],
+                                stdout=log, stderr=subprocess.STDOUT, env=dict(os.environ, RCUTILS_COLORIZED_OUTPUT="0"))
+    node = Node("strataslam_overload_probe")
+    sent: dict[int, float] = {}
+    late: list[tuple[float, float]] = []  # when it was sent, how late its pose came
+    slam: list[tuple[float, str, dict[str, str]]] = []
+
+    def on_odom(m: Odometry) -> None:
+        t = sent.get(m.header.stamp.sec * 10**9 + m.header.stamp.nanosec)
+        if t is not None:
+            late.append((t, time.monotonic() - t))
+
+    def on_diagnostics(m: DiagnosticArray) -> None:
+        slam.extend((time.monotonic(), s.message, {v.key: v.value for v in s.values})
+                    for s in m.status if s.name.endswith(": slam"))
+
+    node.create_subscription(Odometry, "/strataslam/odometry", on_odom, 100)
+    node.create_subscription(DiagnosticArray, "/diagnostics", on_diagnostics, 100)
+    points = node.create_publisher(PointCloud2, "/points", qos_profile_sensor_data)
+    imus = node.create_publisher(Imu, "/imu", qos_profile_sensor_data)
+    slow = threading.Event()
+    over = threading.Event()
+
+    def throttle() -> None:
+        while not over.is_set():
+            if slow.is_set():
+                proc.send_signal(signal.SIGSTOP)
+                time.sleep(0.095)
+                proc.send_signal(signal.SIGCONT)
+            time.sleep(0.005)
+
+    throttler = threading.Thread(target=throttle, daemon=True)
+    scans = [scan(START) for _ in range(8)]
+    try:
+        end = time.monotonic() + 30.0
+        while (points.get_subscription_count() == 0 or imus.get_subscription_count() == 0) and time.monotonic() < end:
+            rclpy.spin_once(node, timeout_sec=0.1)
+        throttler.start()
+        start = time.monotonic()
+        for k in range(2800):  # 28 s at 100 Hz: 3 s well, 10 s slow, 15 s well
+            (slow.set if 300 <= k < 1300 else slow.clear)()
+            ns = 1_000_000_000_000 + k * 10_000_000
+            stamp = node.get_clock().now().to_msg()
+            stamp.sec, stamp.nanosec = ns // 10**9, ns % 10**9
+            a = RNG.normal(0, 0.02, 3)
+            m = Imu()
+            m.header.frame_id, m.header.stamp = "base_link", stamp
+            m.linear_acceleration.x, m.linear_acceleration.y, m.linear_acceleration.z = a[0], a[1], 9.81 + a[2]
+            m.angular_velocity.x = float(RNG.normal(0, 1e-3))
+            m.orientation_covariance[0] = -1.0
+            imus.publish(m)
+            if k % 2 == 0:
+                sent[ns] = time.monotonic()
+                points.publish(cloud(stamp, scans[k // 2 % len(scans)]))
+            while time.monotonic() < start + 0.01 * (k + 1):
+                rclpy.spin_once(node, timeout_sec=0.001)
+        assert proc.poll() is None, f"node died (rc {proc.returncode}); log:\n{log_path.read_text()[-3000:]}"
+    finally:
+        over.set()
+        if throttler.is_alive():
+            throttler.join()
+        proc.send_signal(signal.SIGCONT)
+        proc.send_signal(signal.SIGINT)
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        node.destroy_node()
+    text = log_path.read_text()
+    during = [d for t, d in late if start + 5.0 <= t < start + 12.5]
+    assert len(during) > 10, (len(during), len(late), text[-3000:])
+    assert float(np.median(during)) < 0.6 and max(during) < 1.5, sorted(during)
+    said = [s for s in slam if start + 5.0 <= s[0] < start + 13.0]
+    assert said and all("overloaded" in s[1] and s[2]["overloaded"] == "yes" for s in said), said
+    assert float(said[-1][2]["pose delay since the frame came (ms: mean, max in the last second)"].split(",")[0]) > 0.0
+    assert slam[-1][2]["overloaded"] == "no" and "overloaded" not in slam[-1][1], slam[-1]
+    after = [d for t, d in late if t >= start + 24.0]
+    assert after and float(np.median(after)) < 0.1, sorted(after)
+    assert "overloaded: the scans or images come faster" in text and "keeps up again" in text, text[-3000:]

@@ -64,6 +64,11 @@ struct SystemTuning {
   double loop_max_error_ratio = 4.0;
   /// Minimum keyframes between accepted loops.
   int loop_cooldown_keyframes = 8;
+  /// Overloaded (`set_load_shedding`), the loops and the revisits are searched only while a search
+  /// is foreseen to hold the poses for less than this (s; 0: none is searched), and for this share
+  /// of the time at most (ADR-0199).
+  double overload_search_s = 0.25;
+  double overload_search_share = 0.25;
   /// Neighbours merged on each side of the candidate.
   int loop_submap_radius = 2;
   /// A LiDAR loop or relocalization whose registration has a rival, another pose where the scan
@@ -144,6 +149,18 @@ struct InputRejections {
 };
 
 /// The online SLAM pipeline: sensor callbacks in, floors/keyframes/loops out. ROS-free.
+/// The wall time one stage of the processing took, over several frames (ADR-0199).
+struct StageTime {
+  uint64_t count = 0;
+  double total_s = 0.0, max_s = 0.0, last_s = 0.0;
+  double mean_s() const { return count > 0 ? total_s / static_cast<double>(count) : 0.0; }
+};
+struct StageTimes {
+  StageTime frame;         ///< a scan or image, whole (the two below included)
+  StageTime tracking;      ///< its registration: the odometry
+  StageTime verification;  ///< a loop's, a revisit's or a relocalization's candidate by the LiDAR
+};
+
 class SlamSystem {
  public:
   SlamSystem(const Config& config, const Extrinsics& extrinsics, const SystemTuning& tuning = {},
@@ -203,6 +220,16 @@ class SlamSystem {
   /// per-floor databases make this impossible by construction; the counter exists so a test can
   /// check that the first gating layer never has to be rescued by the later ones.
   size_t cross_floor_candidates_seen() const;
+
+  /// The caller cannot keep up with the frames: until told otherwise, the loops and the revisits,
+  /// most of a keyframe's time, are searched only as `SystemTuning::overload_search_s` and
+  /// `overload_search_share` allow (a keyframe is added instead of a revisit). The tracking, the
+  /// floors, a relocalization and a frozen map's anchors go on (ADR-0199).
+  void set_load_shedding(bool on);
+  /// Keyframes added without a loop search because of it.
+  size_t loop_searches_shed() const;
+  /// What each stage took since the last call.
+  StageTimes take_stage_times();
 
   /// LiDAR loops and relocalizations refused because another pose fitted as well (ADR-0104).
   size_t ambiguous_loops_refused() const;

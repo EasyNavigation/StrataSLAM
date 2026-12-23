@@ -4,6 +4,9 @@
 
 ### Added
 
+- Overloaded, the node keeps its pose on time: once a scan has waited half a second the older ones are thinned and loops
+  are searched only as they fit, where up to 100 scans waited and the pose came 10 s late. `/diagnostics` says so, and
+  has the pose's delay and what each stage takes (ADR-0199).
 - `/strataslam/odometry` carries its pose covariance (what the odometry has drifted since it started, more where the
   scans do not observe the motion and while it is lost) and the base's velocity with its own. `/diagnostics` has each
   sensor's state (an error when it stops or never speaks, a warning when the SLAM refuses its samples, with the

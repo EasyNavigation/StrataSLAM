@@ -62,6 +62,7 @@
 #include <utility>
 #include <visualization_msgs/msg/marker_array.hpp>
 
+#include "load_policy.hpp"
 #include "standard_views.hpp"
 #include "strataslam/common/logging.hpp"
 #include "strataslam/config/config_loader.hpp"
@@ -799,8 +800,9 @@ class StrataslamNode : public rclcpp::Node {
                                                "gnss"};
     return names[static_cast<size_t>(k)];
   }
-  /// The most of one input waiting to be processed: the oldest is dropped beyond it. Scans and
-  /// frames weigh megabytes; the rest, a few hundred bytes.
+  /// The most of one input waiting to be processed, for the memory: the oldest is dropped beyond
+  /// it. Scans and frames weigh megabytes; the rest, a few hundred bytes. The frames are thinned
+  /// long before, by the time they have waited (LoadPolicy, ADR-0199).
   static size_t max_queued(Input k) {
     return k == Input::Lidar || k == Input::LidarExtra ? 100 : k == Input::Camera ? 60 : 100000;
   }
@@ -884,17 +886,53 @@ class StrataslamNode : public rclcpp::Node {
     }
     if (stamp > 0 && (stamp > s.last_stamp || s.last_stamp - stamp > 10'000'000'000))
       s.last_stamp = stamp;  // a jump back of more than 10 s: the source started again
+    if (is_frame(k)) {
+      thin_frames(k, arrival);
+      frame_arrivals_.emplace_back(stamp, arrival);
+      if (frame_arrivals_.size() > 300) frame_arrivals_.pop_front();
+    }
     if (s.queued >= max_queued(k)) {
       const auto oldest = std::find_if(ingest_queue_.begin(), ingest_queue_.end(),
-                                       [k](const auto& e) { return e.first == k; });
+                                       [k](const auto& e) { return e.input == k; });
       if (oldest != ingest_queue_.end()) {
         ingest_queue_.erase(oldest);
         --s.queued;
         ++s.dropped;
       }
     }
-    ingest_queue_.emplace_back(k, std::move(process));
+    ingest_queue_.push_back({k, arrival, std::move(process)});
     ++s.queued;
+  }
+
+  static bool is_frame(Input k) {
+    return k == Input::Lidar || k == Input::LidarExtra || k == Input::Camera;
+  }
+
+  /// A frame of `k` came: with the processing behind for too long, those of its kind that wait are
+  /// thinned, down to the newest of each sensor (ADR-0199). Under ingest_mutex_.
+  void thin_frames(Input k, std::chrono::steady_clock::time_point arrival) {
+    const auto seconds = [](std::chrono::steady_clock::duration d) {
+      return std::chrono::duration<double>(d).count();
+    };
+    const auto oldest = std::find_if(ingest_queue_.begin(), ingest_queue_.end(),
+                                     [](const Waiting& e) { return is_frame(e.input); });
+    const double wait = oldest == ingest_queue_.end() ? 0.0 : seconds(arrival - oldest->arrival);
+    if (!load_.frame(seconds(arrival.time_since_epoch()), wait)) return;
+    InputStats& s = ingest_stats_[static_cast<size_t>(k)];
+    const size_t waiting = s.queued,
+                 kept = k == Input::LidarExtra ? cfg_.sensors.lidar.extra_topics.size() : 1;
+    size_t index = 0;
+    const auto gone = [&](const Waiting& e) {
+      return e.input == k && strataslam_ros::LoadPolicy::drops(index++, waiting, kept);
+    };
+    // Not std::remove_if: it does not promise the order it asks in.
+    for (auto it = ingest_queue_.begin(); it != ingest_queue_.end();)
+      it = gone(*it) ? ingest_queue_.erase(it) : std::next(it);
+    size_t left = 0;
+    for (const Waiting& e : ingest_queue_) left += e.input == k ? 1 : 0;
+    load_.dropped(waiting - left);
+    s.dropped += waiting - left;
+    s.queued = left;
   }
 
   /// In the executor: processes what came, in its order, for at most 50 ms at a time (the services
@@ -903,15 +941,45 @@ class StrataslamNode : public rclcpp::Node {
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
     while (std::chrono::steady_clock::now() < until) {
       std::function<void()> process;
+      bool overloaded = false;
       {
         std::lock_guard<std::mutex> lock(ingest_mutex_);
         if (ingest_queue_.empty()) return;
-        --ingest_stats_[static_cast<size_t>(ingest_queue_.front().first)].queued;
-        process = std::move(ingest_queue_.front().second);
+        --ingest_stats_[static_cast<size_t>(ingest_queue_.front().input)].queued;
+        process = std::move(ingest_queue_.front().process);
         ingest_queue_.pop_front();
+        overloaded = load_.overloaded();
       }
+      if (overloaded != shedding_) {
+        shedding_ = overloaded;
+        if (overloaded)
+          RCLCPP_WARN(get_logger(),
+                      "overloaded: the scans or images come faster than they are processed; the "
+                      "older ones waiting are dropped and no loops are searched until it keeps up");
+        else
+          RCLCPP_INFO(get_logger(), "the processing keeps up again: loops are searched");
+      }
+      if (slam_) slam_->set_load_shedding(shedding_);
       process();
     }
+  }
+
+  /// A frame's pose goes out: how long after the frame came (ADR-0199). By the message's stamp when
+  /// one was processed for it; a merged sweep's (several LiDARs), by the nearest.
+  void note_pose_delay(Timestamp stamp) {
+    if (!ingest_executor_) return;
+    const Timestamp of = merger_ || processing_frame_ == 0 ? stamp : processing_frame_;
+    std::lock_guard<std::mutex> lock(ingest_mutex_);
+    const auto nearest = std::min_element(frame_arrivals_.begin(), frame_arrivals_.end(),
+                                          [&](const auto& a, const auto& b) {
+                                            return std::abs(a.first - of) < std::abs(b.first - of);
+                                          });
+    if (nearest == frame_arrivals_.end()) return;
+    const double s =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - nearest->second).count();
+    pose_delay_.max_s = std::max(pose_delay_.max_s, s);
+    pose_delay_.total_s += s;
+    ++pose_delay_.count;
   }
 
   /// What the core refused of an input so far (InputRejections). Points that were not finite, taken
@@ -1099,6 +1167,7 @@ class StrataslamNode : public rclcpp::Node {
     if (!floor.height_known) warn("the floor's height was not measured");
     if (!floor.placed) warn("the floor is not placed against the others");
     if (kf_refused > 0) warn("keyframes refused by the graph");
+    if (shedding_) warn("overloaded: frames dropped and no loops searched");
     if (q.state == TrackingState::Lost) {
       st.level = Status::ERROR;
       st.message = "tracking lost" + (warnings.empty() ? "" : "; " + warnings);
@@ -1130,6 +1199,21 @@ class StrataslamNode : public rclcpp::Node {
     add_value(st, "keyframes refused by the graph", std::to_string(refused.keyframes));
     add_value(st, "loops", std::to_string(slam_->loops().size()));
     add_value(st, "ambiguous loops refused", std::to_string(slam_->ambiguous_loops_refused()));
+    add_value(st, "overloaded", yes(shedding_));
+    add_value(st, "keyframes without a loop search (overloaded)",
+              std::to_string(slam_->loop_searches_shed()));
+    const auto stage = [&](const char* name, const strataslam::StageTime& t) {
+      add_value(st, std::string(name) + " (ms: mean, max in the last second)",
+                strataslam::strprintf("%.1f, %.1f", 1e3 * t.mean_s(), 1e3 * t.max_s));
+    };
+    {
+      std::lock_guard<std::mutex> lock(ingest_mutex_);
+      stage("pose delay since the frame came", std::exchange(pose_delay_, {}));
+    }
+    const auto stages = slam_->take_stage_times();
+    stage("time per frame", stages.frame);
+    stage("time tracking", stages.tracking);
+    stage("time verifying loops and revisits", stages.verification);
     add_value(st, "odometry restarts", std::to_string(slam_->odometry_restarts()));
     add_value(st, "disagreements with the wheels", std::to_string(slam_->odometry_disagreements()));
     return st;
@@ -1468,6 +1552,7 @@ class StrataslamNode : public rclcpp::Node {
       if (prior) warn_if_no_ext_odometry(stamp);
       const auto process = std::move(frame_queue_.front().second);
       frame_queue_.pop_front();
+      processing_frame_ = stamp;
       process();
     }
   }
@@ -1495,10 +1580,12 @@ class StrataslamNode : public rclcpp::Node {
                      [this, m] { guard("lidar", [&] { dispatch_cloud_now(m); }); });
   }
   void dispatch_cloud_now(const sm::PointCloud2::ConstSharedPtr& m) {
+    processing_frame_ = stamp_ns(m->header.stamp);
     if (!lidar_waits()) return on_lidar(*m);
     queue_frame(stamp_ns(m->header.stamp), [this, m] { guard("lidar", [&] { on_lidar(*m); }); });
   }
   void dispatch_scan(sm::LaserScan::ConstSharedPtr m) {
+    processing_frame_ = stamp_ns(m->header.stamp);
     if (!lidar_waits()) return on_laser_scan(*m);
     queue_frame(stamp_ns(m->header.stamp),
                 [this, m] { guard("lidar", [&] { on_laser_scan(*m); }); });
@@ -2707,6 +2794,7 @@ class StrataslamNode : public rclcpp::Node {
       const double sv = v ? kVelocitySigma * worse : 1e3, sw = v ? kRateSigma * worse : 1e3;
       for (size_t k = 0; k < 6; ++k) o.twist.covariance[7 * k] = k < 3 ? sv * sv : sw * sw;
       odom_pub_->publish(o);
+      note_pose_delay(stamp_ns_value);
     }
     // On a loaded map the run's odometry is in the map's frame only once it is placed on it.
     const bool on_map = !map_loaded_ || slam_->first_localized().has_value();
@@ -3570,8 +3658,20 @@ class StrataslamNode : public rclcpp::Node {
   rclcpp::executors::SingleThreadedExecutor::SharedPtr small_executor_;
   std::thread small_thread_;
   std::mutex ingest_mutex_;
-  std::deque<std::pair<Input, std::function<void()>>> ingest_queue_;  ///< guarded by ingest_mutex_
-  std::array<InputStats, kInputs> ingest_stats_{};                    ///< guarded by ingest_mutex_
+  /// A message waiting to be processed.
+  struct Waiting {
+    Input input;
+    std::chrono::steady_clock::time_point arrival;
+    std::function<void()> process;
+  };
+  std::deque<Waiting> ingest_queue_;                ///< guarded by ingest_mutex_
+  std::array<InputStats, kInputs> ingest_stats_{};  ///< guarded by ingest_mutex_
+  strataslam_ros::LoadPolicy load_;                 ///< guarded by ingest_mutex_
+  bool shedding_ = false;                           ///< what the SLAM was last told of it
+  /// Stamp and arrival of the last frames, for the pose's delay; guarded by ingest_mutex_.
+  std::deque<std::pair<Timestamp, std::chrono::steady_clock::time_point>> frame_arrivals_;
+  strataslam::StageTime pose_delay_;  ///< since the last /diagnostics; guarded by ingest_mutex_
+  Timestamp processing_frame_ = 0;    ///< stamp of the frame's message being processed
   struct Frames {
     size_t good = 0, degraded = 0, lost = 0;
   };

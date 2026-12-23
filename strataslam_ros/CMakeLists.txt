@@ -90,6 +90,9 @@ if(BUILD_TESTING)
   # A LiDAR scan held until the IMU covers its sweep (header only).
   ament_add_gtest(test_sweep_hold test/test_sweep_hold.cpp)
   target_compile_options(test_sweep_hold PRIVATE ${STRATASLAM_WARNINGS})
+  # What is dropped when the frames come faster than they are processed (header only).
+  ament_add_gtest(test_load_policy test/test_load_policy.cpp)
+  target_compile_options(test_load_policy PRIVATE ${STRATASLAM_WARNINGS})
   ament_add_pytest_test(test_profiles test/test_profiles.py TIMEOUT 120)
   ament_add_pytest_test(test_launch_validation test/test_launch_validation.py TIMEOUT 120)
   ament_add_pytest_test(test_viewer test/test_viewer.py TIMEOUT 120)

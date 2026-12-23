@@ -66,14 +66,18 @@ and nothing starts.
   carries the time of the data it was made from, also offline.
 - **What reaches the node.** Live, the node takes every message in a thread of its own (the IMU, the barometer and
   the wheel odometry in another, so that they never wait behind a cloud or an image) and processes them in the
-  order they came, so that a keyframe, a loop closure or a save that takes a second loses nothing. `/diagnostics`
+  order they came, so that a keyframe or a loop closure that takes half a second loses nothing. `/diagnostics`
   (`diagnostic_msgs/DiagnosticArray`, once a second, for `rqt_runtime_monitor` or a diagnostic aggregator) has, per
-  sensor, the messages received, those the node dropped (the processing a whole queue behind: 100 scans, 60 camera
-  frames) and those that never reached it (gaps in the sensor's stamps: the driver or the transport lost them, or
+  sensor, the messages received, those the node dropped (overloaded, below) and those that never reached it (gaps in the sensor's stamps: the driver or the transport lost them, or
   the node's own process was too short of CPU to read them in time). A
   loss is also said in the log, and the counts are in the summary of every save (ADR-0123). The node subscribes to a
   sensor reliably when every publisher of the topic is reliable (as `ros2 bag record` does), best effort otherwise;
   many scans missed with a best-effort publisher point at the network, not at the SLAM.
+- **When the machine is too slow.** Once a scan or an image has waited half a second, the node drops the older ones
+  waiting, evenly, and searches loops only while there is time for it, so that the pose stays on time: until it keeps up
+  again, the `slam` status of `/diagnostics` warns that it is overloaded. The same status has the pose's delay since its
+  frame came and what the tracking and the loop checks take. The map of a run overloaded for long has fewer keyframes
+  and loops; processing the recorded bag (`bag:=`) drops nothing (ADR-0199).
 - **What state it is in.** In the same `/diagnostics`, a sensor is an error when it has been silent for 2 s or never
   spoke, and a warning when the SLAM refused samples of it (frozen, saturated, stamps that go back; the reasons and
   counts are in its values). The `slam` status is an error when the tracking is lost, and a warning when it is degraded
