@@ -14,7 +14,11 @@ namespace {
 
 constexpr double kSlab = 0.10;  // m: the layers of the height band
 constexpr uint8_t kUnknown = 205;
-constexpr double kOccupiedThresh = 0.65, kFreeThresh = 0.25;
+constexpr double kFree = 0.25;  // a cell hit less often than this is free
+// As written for the reader, which takes the unknown pixel as (255 - 205) / 255 = 0.19608
+// occupied: a threshold under that, as ROS 1's map_server (audit MAPA-02: with 0.25, nav2 planned
+// through what was never seen).
+constexpr double kOccupiedThresh = 0.65, kFreeThresh = 0.196;
 
 /// One keyframe's rays in the floor frame, heights above that keyframe's base.
 struct Rays {
@@ -146,14 +150,31 @@ std::vector<uint8_t> OccupancyGrid::image() const {
   for (int r = 0; r < rows; ++r)
     for (int c = 0; c < cols; ++c) {
       const double v = p[static_cast<size_t>(r) * cols + c];
-      // Rounded half to even, as numpy's round.
-      img[static_cast<size_t>(rows - 1 - r) * cols + c] =
-          std::isnan(v) ? kUnknown : static_cast<uint8_t>(std::nearbyint((1.0 - v) * 254.0));
+      uint8_t& pixel = img[static_cast<size_t>(rows - 1 - r) * cols + c];
+      pixel = kUnknown;
+      if (std::isnan(v)) continue;
+      // Rounded half to even, as numpy's round; a free cell's never at or below the unknown one's.
+      pixel = static_cast<uint8_t>(std::nearbyint((1.0 - v) * 254.0));
+      if (v < kFree) pixel = std::max<uint8_t>(pixel, kUnknown + 1);
     }
   return img;
 }
 
-Result<OccupancyGrid> floor_grid(const FloorData& floor, const GridOptions& o) {
+namespace {
+
+int layers_of(const GridOptions& o) {
+  return std::max(1, static_cast<int>(std::ceil((o.max_height - o.min_height) / kSlab)));
+}
+/// The memory of the counts of a grid of `extent` m.
+double counts_bytes(const Eigen::Vector2d& extent, const GridOptions& o) {
+  return (std::ceil(extent.x() / o.resolution) + 1.0) *
+         (std::ceil(extent.y() / o.resolution) + 1.0) * layers_of(o) * 2.0 * sizeof(uint16_t);
+}
+
+}  // namespace
+
+Result<OccupancyGrid> floor_grid(const FloorData& floor, const GridOptions& options) {
+  GridOptions o = options;
   if (floor.metadata.cloud_frame != "base")
     return Error{"floor " + std::to_string(floor.metadata.id) +
                  ": its keyframe clouds are in the sensor's frame (a map written before "
@@ -185,19 +206,19 @@ Result<OccupancyGrid> floor_grid(const FloorData& floor, const GridOptions& o) {
   lo.array() -= o.margin;
   hi.array() += o.margin;
   OccupancyGrid g;
+  while (o.coarsen && counts_bytes(hi - lo, o) > o.max_bytes) o.resolution *= 2.0;
   g.resolution = o.resolution;
   g.origin_x = lo.x();
   g.origin_y = lo.y();
   g.cols = static_cast<int>(std::ceil((hi.x() - lo.x()) / o.resolution)) + 1;
   g.rows = static_cast<int>(std::ceil((hi.y() - lo.y()) / o.resolution)) + 1;
-  g.layers = std::max(1, static_cast<int>(std::ceil((o.max_height - o.min_height) / kSlab)));
+  g.layers = layers_of(o);
   const uint64_t n = static_cast<uint64_t>(g.rows) * static_cast<uint64_t>(g.cols);
   const uint64_t total = n * static_cast<uint64_t>(g.layers);
-  constexpr uint64_t kMaxBytes = 4ull << 30;
-  if (total * 2 * sizeof(uint16_t) > kMaxBytes)
+  if (counts_bytes(hi - lo, o) > static_cast<double>(o.max_bytes))
     return Error{"grid: " + std::to_string(g.cols) + " x " + std::to_string(g.rows) + " cells in " +
-                 std::to_string(g.layers) +
-                 " layers take more than 4 GB: a coarser resolution is needed"};
+                 std::to_string(g.layers) + " layers take more than " +
+                 std::to_string(o.max_bytes >> 20) + " MB: a coarser resolution is needed"};
   g.hits.assign(total, 0);
   g.passes.assign(total, 0);
 
@@ -254,6 +275,7 @@ Result<void> write_grid(const OccupancyGrid& grid, const std::string& pgm) {
   if (!out) return Error{pgm + ": cannot open for writing"};
   out << "P5\n# StrataSLAM occupancy grid\n" << grid.cols << " " << grid.rows << "\n255\n";
   out.write(reinterpret_cast<const char*>(img.data()), static_cast<std::streamsize>(img.size()));
+  out.close();
   if (!out) return Error{pgm + ": write failed"};
   const size_t slash = pgm.find_last_of('/');
   const std::string name = slash == std::string::npos ? pgm : pgm.substr(slash + 1);
@@ -268,27 +290,22 @@ Result<void> write_grid(const OccupancyGrid& grid, const std::string& pgm) {
     << "\norigin:\n- " << shortest(grid.origin_x) << "\n- " << shortest(grid.origin_y)
     << "\n- 0.0\nnegate: 0\noccupied_thresh: " << shortest(kOccupiedThresh)
     << "\nfree_thresh: " << shortest(kFreeThresh) << "\n";
+  y.close();
   if (!y) return Error{yaml + ": write failed"};
   return {};
 }
 
-std::vector<std::string> write_floor_grids(const std::string& map_dir, const MapData& map,
-                                           const GridOptions& options) {
-  std::vector<std::string> out;
-  for (const FloorData& f : map.floors) {
-    const std::string pgm = map_dir + "/" + floor_directory(f.metadata.id) + "/occupancy.pgm";
-    const auto g = floor_grid(f, options);
-    if (!g) {
-      out.push_back("floor " + std::to_string(f.metadata.id) + ": no grid: " + g.error().message);
-      continue;
-    }
-    const auto w = write_grid(g.value(), pgm);
-    out.push_back(w ? pgm + ": " + std::to_string(g.value().cols) + " x " +
-                          std::to_string(g.value().rows) + " cells of " +
-                          shortest(g.value().resolution) + " m"
-                    : "floor " + std::to_string(f.metadata.id) + ": no grid: " + w.error().message);
-  }
-  return out;
+std::string write_floor_grid(const std::string& map_dir, const FloorData& f,
+                             const GridOptions& options) {
+  const std::string pgm = map_dir + "/" + floor_directory(f.metadata.id) + "/occupancy.pgm";
+  const auto none = [&](const std::string& why) {
+    return "floor " + std::to_string(f.metadata.id) + ": no grid: " + why;
+  };
+  const auto g = floor_grid(f, options);
+  if (!g) return none(g.error().message);
+  if (const auto w = write_grid(g.value(), pgm); !w) return none(w.error().message);
+  return pgm + ": " + std::to_string(g.value().cols) + " x " + std::to_string(g.value().rows) +
+         " cells of " + shortest(g.value().resolution) + " m";
 }
 
 }  // namespace strataslam

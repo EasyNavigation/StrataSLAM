@@ -7,7 +7,11 @@ again replaces the one there whole (its floors, clouds and `fused/` folder go wi
 run killed while it writes leaves the map saved before. A directory that is not empty and holds no map is not
 written into. Readers (`read_map`, `strataslam_tools.mapio.validate_map`) refuse a map whose files disagree: a
 floor whose `keyframes.csv` has another count than the manifest lists, a keyframe listed twice, a number that is
-not finite, a quaternion that is not unit, a cloud, payload or edge of a keyframe the floor does not have.
+not finite, a quaternion that is not unit, a cloud, payload or edge of a keyframe the floor does not have, a cloud or
+payload cut short. A map saved through a link is written where the link points. Where the map's folder is a file
+system of its own (a container's volume, a mounted disk) it cannot be replaced at once: the new map is written in a
+hidden directory inside it and moved in entry by entry, its manifest last, and what a killed run leaves halfway does
+not read as a map; the next save puts the map before back first (ADR-0214).
 
 ```
 <map_dir>/

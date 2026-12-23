@@ -11,9 +11,10 @@ PROFILES = SHARE / "profiles"
 EXPORTER = Path(get_package_prefix("strataslam_ros")) / "lib" / "strataslam_ros" / "strataslam_sim_export_bag"
 
 
-def export_bag(out: Path, profile: Path | None = None, corrupt: str = "", seconds: float = 20.0, scenario: str = "S01") -> Path:
+def export_bag(out: Path, profile: Path | None = None, corrupt: str = "", seconds: float = 20.0, scenario: str = "S01",
+               start: float = 0.0) -> Path:
     """Runs the simulator and writes a rosbag2 (plus vocab.bin and the ground truth, trajectory.tum) under `out`."""
-    cmd = [str(EXPORTER), scenario, str(out), "--seconds", str(seconds)]
+    cmd = [str(EXPORTER), scenario, str(out), "--start", str(start), "--seconds", str(seconds)]
     if profile is not None:
         cmd += ["--profile", str(profile)]
     if corrupt:

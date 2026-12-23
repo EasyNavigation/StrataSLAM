@@ -1,6 +1,7 @@
 #include "strataslam/io/map_io.hpp"
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <yaml-cpp/yaml.h>
 
@@ -97,6 +98,7 @@ void write_text(const fs::path& p, const std::string& text) {
   std::ofstream out(p, std::ios::binary);
   if (!out) throw IoError(p.string() + ": cannot open for writing");
   out << text;
+  out.close();  // what the buffer holds is written here: a full disk shows now or never
   if (!out) throw IoError(p.string() + ": write failed");
 }
 
@@ -767,6 +769,11 @@ FloorData read_floor(const fs::path& dir, const std::string& name, std::optional
 
 }  // namespace
 
+namespace detail {
+std::function<void()> write_map_before_swap;
+bool write_map_mounted = false;
+}  // namespace detail
+
 namespace {
 
 /// Flushes to the disk a directory's entries, or with `whole_fs` everything written to its file
@@ -785,8 +792,53 @@ void sync_path(const fs::path& p, bool whole_fs = false) {
 bool of_the_map(const std::string& name) {
   return name == "profile.yaml" || name == "calibration.yaml" || name == "transitions.yaml" ||
          name == "georef.yaml" || name == "manifest.yaml" || name == "global_cloud.pcd" ||
-         name == "fused" || name == "export" || name == "traversability" ||
-         name.rfind("floor_", 0) == 0;
+         name == "output_jumps.csv" || name == "fused" || name == "export" ||
+         name == "traversability" || name.rfind("floor_", 0) == 0;
+}
+
+/// Whether `dir` is where a file system is mounted (a container's volume, a disk of its own), which
+/// cannot be renamed or exchanged for another folder.
+bool is_mount_point(const fs::path& dir) {
+  if (detail::write_map_mounted) return true;
+  struct statx s {};
+  return ::statx(AT_FDCWD, dir.c_str(), 0, 0, &s) == 0 &&
+         (s.stx_attributes_mask & STATX_ATTR_MOUNT_ROOT) != 0 &&
+         (s.stx_attributes & STATX_ATTR_MOUNT_ROOT) != 0;
+}
+
+/// What a map's replacement moved to `old`, in its place again.
+void put_back(const fs::path& old, const fs::path& root) {
+  std::vector<fs::path> names;
+  for (const auto& e : fs::directory_iterator(old)) names.push_back(e.path().filename());
+  std::error_code ec;
+  for (const auto& n : names) {
+    fs::remove_all(root / n, ec);
+    fs::rename(old / n, root / n, ec);
+  }
+  fs::remove(old, ec);  // empty, unless something could not be moved
+}
+
+/// The map in `tmp` takes the place of the one in `root` entry by entry: the replaced one is moved
+/// to `old`, its manifest first, and the new one's manifest comes last: what a killed run leaves in
+/// `root` does not read as a map, and the next write puts the map in `old` back.
+void move_into(const fs::path& tmp, const fs::path& root, const fs::path& old) {
+  const auto move = [](const fs::path& from, const fs::path& to, bool manifest_first) {
+    std::vector<fs::path> names;
+    for (const auto& e : fs::directory_iterator(from))
+      if (of_the_map(e.path().filename().string())) names.push_back(e.path().filename());
+    std::stable_partition(names.begin(), names.end(), [&](const fs::path& n) {
+      return (n == "manifest.yaml") == manifest_first;
+    });
+    for (const auto& n : names) fs::rename(from / n, to / n);
+  };
+  fs::create_directories(old);
+  try {
+    move(root, old, true);
+    move(tmp, root, false);
+  } catch (const std::exception&) {
+    put_back(old, root);
+    throw;
+  }
 }
 
 /// The map's files, written into `root` (a new, empty directory).
@@ -826,10 +878,6 @@ std::atomic<unsigned> g_writes{0};
 
 std::string georef_to_yaml(const Georeference& g) { return georef_yaml(g); }
 
-namespace detail {
-std::function<void()> write_map_before_swap;
-}  // namespace detail
-
 /// The map is written whole into a hidden directory beside `dir`, flushed, and only then put in
 /// its place: a run killed while it writes leaves the map saved before, never a mix of the two or
 /// half a map (audit ARQ-01: written in place, a map saved over another kept the other's floors,
@@ -849,40 +897,68 @@ Result<void> write_map(const std::string& dir, const MapData& map) {
   fs::path root = fs::path(dir).lexically_normal();
   if (root.filename().empty()) root = root.parent_path();  // "map/"
   if (root.empty()) return Error{"no map directory given"};
-  const fs::path parent = root.has_parent_path() ? root.parent_path() : fs::path(".");
+  // Through a link, the folder it names is the map's: the link stays.
+  std::error_code link;
+  if (fs::is_symlink(root, link)) {
+    const fs::path target = fs::canonical(root, link);
+    if (!link) root = target;
+  }
+  const bool mounted = is_mount_point(root);
+  // Beside the map, or inside it where the map's folder is a file system of its own.
+  const fs::path beside =
+      mounted ? root : (root.has_parent_path() ? root.parent_path() : fs::path("."));
   const std::string hidden = "." + root.filename().string() + ".writing-";
-  const fs::path tmp =
-      parent / (hidden + std::to_string(::getpid()) + "-" + std::to_string(g_writes.fetch_add(1)));
+  const std::string number =
+      std::to_string(::getpid()) + "-" + std::to_string(g_writes.fetch_add(1));
+  const fs::path tmp = beside / (hidden + number);
+  const auto ours = [&](const fs::path& p) { return p.filename().string().rfind(hidden, 0) == 0; };
+  const std::string aside = "." + root.filename().string() + ".old-";
   try {
     const bool exists = fs::exists(root);
-    if (exists &&
-        (!fs::is_directory(root) || (!fs::exists(root / "manifest.yaml") && !fs::is_empty(root))))
-      return Error{root.string() + " holds something that is not a map: not overwritten"};
-    fs::create_directories(parent);
+    if (mounted && exists && !fs::exists(root / "manifest.yaml")) {
+      std::vector<fs::path> olds;  // left by a run killed while it replaced the map
+      for (const auto& e : fs::directory_iterator(root))
+        if (e.path().filename().string().rfind(aside, 0) == 0) olds.push_back(e.path());
+      for (const auto& old : olds) put_back(old, root);
+    }
+    bool empty = true;  // but for what a file system or a killed run left there
+    if (exists) {
+      if (!fs::is_directory(root))
+        empty = false;
+      else
+        for (const auto& e : fs::directory_iterator(root))
+          empty = empty && (e.path().filename() == "lost+found" || ours(e.path()));
+      if (!empty && !fs::exists(root / "manifest.yaml"))
+        return Error{root.string() + " holds something that is not a map: not overwritten"};
+    }
+    fs::create_directories(beside);
     // Left by a run killed while it wrote.
-    for (const auto& e : fs::directory_iterator(parent))
-      if (e.path().filename().string().rfind(hidden, 0) == 0) fs::remove_all(e.path());
+    for (const auto& e : fs::directory_iterator(beside))
+      if (ours(e.path())) fs::remove_all(e.path());
     fs::create_directories(tmp);
     write_map_files(tmp, map);
-    if (exists)
+    if (exists && !mounted)
       for (const auto& e : fs::directory_iterator(root))
         if (!of_the_map(e.path().filename().string()))
           fs::copy(e.path(), tmp / e.path().filename(), fs::copy_options::recursive);
     sync_path(tmp, /*whole_fs=*/true);
     if (detail::write_map_before_swap) detail::write_map_before_swap();
-    if (!exists || fs::is_empty(root)) {
+    if (mounted) {
+      const fs::path old = beside / (aside + number);
+      move_into(tmp, root, old);
+      fs::remove_all(old);
+    } else if (!exists || fs::is_empty(root)) {
       fs::rename(tmp, root);
     } else if (::renameat2(AT_FDCWD, tmp.c_str(), AT_FDCWD, root.c_str(), RENAME_EXCHANGE) != 0) {
       // A file system without the exchange: the old map aside, the new one in its place.
-      const fs::path old =
-          parent / ("." + root.filename().string() + ".old-" + std::to_string(::getpid()));
+      const fs::path old = beside / (aside + std::to_string(::getpid()));
       fs::remove_all(old);
       fs::rename(root, old);
       fs::rename(tmp, root);
       fs::remove_all(old);
     }
     fs::remove_all(tmp);  // after the exchange, the map replaced
-    sync_path(parent);
+    sync_path(beside);
     return {};
   } catch (const std::exception& e) {
     std::error_code ec;

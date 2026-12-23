@@ -35,39 +35,54 @@ class SaveQueue {
     if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
     wake_.notify_all();
   }
+  /// `task` once no pushed one waits, in the order given: what can wait for the saves (a map's
+  /// grids), so that a save does not wait for it. It must not throw.
+  void push_after(std::function<void()> task) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    after_.push_back(std::move(task));
+    ++pending_;
+    if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
+    wake_.notify_all();
+  }
   /// Whether a task waits or runs.
   bool busy() const {
     const std::lock_guard<std::mutex> lock(mutex_);
     return pending_ > 0;
   }
-  /// Until none does.
+  /// Until every pushed one is done and none runs. Those that come after wait from here on, until
+  /// the queue ends: the caller may write what they write.
   void wait() {
     std::unique_lock<std::mutex> lock(mutex_);
-    idle_.wait(lock, [this] { return pending_ == 0; });
+    hold_ = true;
+    idle_.wait(lock, [this] { return tasks_.empty() && !running_; });
   }
 
  private:
   void run() {
     std::unique_lock<std::mutex> lock(mutex_);
     while (true) {
-      wake_.wait(lock, [this] { return stop_ || !tasks_.empty(); });
-      if (tasks_.empty()) return;
+      wake_.wait(lock, [this] { return stop_ || !tasks_.empty() || (!hold_ && !after_.empty()); });
+      if (tasks_.empty() && after_.empty()) return;
       {
-        const std::function<void()> task = std::move(tasks_.front());
-        tasks_.pop_front();
+        auto& from = tasks_.empty() ? after_ : tasks_;
+        const std::function<void()> task = std::move(from.front());
+        from.pop_front();
+        running_ = true;
         lock.unlock();
         task();
       }  // and what it held is freed here, not by the thread that waits
       lock.lock();
-      if (--pending_ == 0) idle_.notify_all();
+      running_ = false;
+      --pending_;
+      idle_.notify_all();
     }
   }
 
   mutable std::mutex mutex_;
   std::condition_variable wake_, idle_;
-  std::deque<std::function<void()>> tasks_;
+  std::deque<std::function<void()>> tasks_, after_;
   size_t pending_ = 0;
-  bool stop_ = false;
+  bool stop_ = false, hold_ = false, running_ = false;
   std::thread thread_;
 };
 

@@ -192,6 +192,7 @@ Result<void> BowVocabulary::save(const std::string& path) const {
   }
   out.write(reinterpret_cast<const char*>(idf_.data()),
             static_cast<std::streamsize>(idf_.size() * 4));
+  out.close();
   if (!out) return Error{path + ": write failed"};
   return {};
 }

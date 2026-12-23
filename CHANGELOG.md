@@ -80,6 +80,11 @@
 
 ### Fixed
 
+- A map saved with the disk full could take the place of the one before, cut short, and say it had gone well. Every file
+  is now checked, and the map before stays. A `map_dir` that is a link or a mount point (a container's volume) is saved
+  into (ADR-0214).
+- `~/save_map` during a floor change, then Ctrl+C: the floor reached last was not saved. An autosave over a map of
+  `~/save_map` took its grids away (ADR-0214).
 - One corrupt stamp, a clock set back or a second sensor on another clock could silence the primary LiDAR or both IMUs
   for the rest of the run; two healthy IMUs a few hundredths of a second apart changed hands once a second (ADR-0212).
 - A ride through a gap of the IMU could end on the wrong one of several floors built alike, and on a frozen map lose

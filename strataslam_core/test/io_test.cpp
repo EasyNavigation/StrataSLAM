@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
+#include <sys/resource.h>
 
 #include <cmath>
+#include <csignal>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -196,6 +198,105 @@ TEST(MapIo, AMapWhoseWritingFailsLeavesTheOneBefore) {
   fs::create_directories(dir.path() / ".map.writing-1-0" / "floor_000");
   ASSERT_TRUE(write_map(map_dir.string(), make_map(8)).ok());
   EXPECT_EQ(leftovers(dir.path()), 0);
+}
+
+// A disk that fills up as the last bytes of a file are written, which come when it is closed: the
+// error is said and the map saved before stays (audit MAPA-01: it said ok, put the unreadable map
+// in its place and deleted the good one). Here the limit is the size of a file.
+TEST(MapIo, AFileCutShortAtItsEndIsAnErrorAndTheMapBeforeStays) {
+  TempDir dir;
+  const fs::path map_dir = dir.path() / "map";
+  const MapData before = make_map(7);
+  ASSERT_TRUE(write_map(map_dir.string(), before).ok());
+  MapData after = make_map(8);
+  after.profile_yaml += "# " + std::string(3000, 'x') + "\n";
+  rlimit old{};
+  ASSERT_EQ(::getrlimit(RLIMIT_FSIZE, &old), 0);
+  const auto handler = std::signal(SIGXFSZ, SIG_IGN);
+  rlimit small = old;
+  small.rlim_cur = 2000;  // under a stream's buffer: nothing is written before the close
+  ASSERT_EQ(::setrlimit(RLIMIT_FSIZE, &small), 0);
+  const auto w = write_map(map_dir.string(), after);
+  PointCloud cloud;
+  cloud.points.assign(200, Eigen::Vector3f::Zero());
+  const bool pcd = write_pcd((dir.path() / "c.pcd").string(), cloud).ok();
+  const bool ply = write_ply((dir.path() / "c.ply").string(), cloud).ok();
+  VisualPayload v;
+  v.descriptor_cols = 32;
+  v.keypoints.resize(100);
+  v.descriptors.resize(100 * 32);
+  const bool bin = write_visual_payload((dir.path() / "v.bin").string(), v).ok();
+  ::setrlimit(RLIMIT_FSIZE, &old);
+  std::signal(SIGXFSZ, handler);
+  EXPECT_FALSE(w.ok());
+  EXPECT_FALSE(pcd);
+  EXPECT_FALSE(ply);
+  EXPECT_FALSE(bin);
+  const auto r = read_map(map_dir.string());
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_TRUE(r.value() == before);
+}
+
+// A map's folder that is a link is written through it: the folder it names has the new map, not
+// the old one with the link replaced (audit MAPA-12).
+TEST(MapIo, AMapIsSavedThroughALink) {
+  TempDir dir;
+  ASSERT_TRUE(write_map((dir.path() / "big" / "map").string(), make_map(7)).ok());
+  fs::create_directory_symlink(dir.path() / "big" / "map", dir.path() / "link");
+  const MapData after = make_map(8);
+  const auto w = write_map((dir.path() / "link").string(), after);
+  ASSERT_TRUE(w.ok()) << w.error().message;
+  EXPECT_TRUE(fs::is_symlink(dir.path() / "link"));
+  const auto r = read_map((dir.path() / "big" / "map").string());
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_TRUE(r.value() == after);
+}
+
+// A folder that is a file system of its own (a container's volume) cannot be renamed: the map is
+// written inside it and moved in entry by entry (audit MAPA-08: the save failed and the map
+// written was deleted). A fresh file system's lost+found is no other content; a run killed
+// halfway leaves the map before, which the next write puts back first.
+TEST(MapIo, AMapIsSavedWhereAFileSystemIsMounted) {
+  struct Mounted {
+    Mounted() { detail::write_map_mounted = true; }
+    ~Mounted() { detail::write_map_mounted = false; }
+  } mounted;
+  TempDir dir;
+  const fs::path map_dir = dir.path() / "map";
+  fs::create_directories(map_dir / "lost+found");
+  const auto saved_is = [&](const MapData& m) {
+    const auto r = read_map(map_dir.string());
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_TRUE(r.value() == m);
+    EXPECT_EQ(leftovers(map_dir), 0);
+  };
+  const MapData first = make_map(7);
+  auto w = write_map(map_dir.string(), first);
+  ASSERT_TRUE(w.ok()) << w.error().message;
+  saved_is(first);
+  EXPECT_TRUE(fs::exists(map_dir / "lost+found"));
+  std::ofstream(map_dir / "anchors.yaml") << "anchors: []\n";
+  MapData second = make_map(8);
+  second.floors.pop_back();
+  second.transitions.clear();
+  w = write_map(map_dir.string(), second);
+  ASSERT_TRUE(w.ok()) << w.error().message;
+  saved_is(second);
+  EXPECT_FALSE(fs::exists(map_dir / "floor_001"));
+  EXPECT_TRUE(fs::exists(map_dir / "anchors.yaml"));
+  // A failure before the swap, and a run killed in the middle of it.
+  detail::write_map_before_swap = [] { throw std::runtime_error("killed"); };
+  EXPECT_FALSE(write_map(map_dir.string(), first).ok());
+  saved_is(second);
+  const fs::path old = map_dir / ".map.old-1-0";
+  fs::create_directories(old);
+  fs::rename(map_dir / "manifest.yaml", old / "manifest.yaml");
+  fs::rename(map_dir / "floor_000", old / "floor_000");
+  fs::create_directories(map_dir / "floor_000" / "clouds");  // the new map's, half in
+  EXPECT_FALSE(read_map(map_dir.string()).ok());
+  EXPECT_FALSE(write_map(map_dir.string(), first).ok());
+  detail::write_map_before_swap = nullptr;
+  saved_is(second);
 }
 
 // A directory that holds something else is not a map to replace.
