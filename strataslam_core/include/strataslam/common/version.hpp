@@ -2,6 +2,6 @@
 
 namespace strataslam {
 
-constexpr const char* kVersion = "0.10.0";
+constexpr const char* kVersion = "1.0.0";
 
 }  // namespace strataslam

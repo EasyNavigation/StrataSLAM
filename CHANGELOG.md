@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-24
+
 ### Added
 
 - The documentation as a site, https://easynavigation.github.io/StrataSLAM/, with tutorials on a public recording (map a
