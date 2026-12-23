@@ -5726,3 +5726,23 @@ the IMU's horizontal force onto the wheels' acceleration (four of the runs):
 
 **Tests.** `ImuMount.AnImuTurnedHalfAroundIsLearnedUnderALean` (either lean and both, turned over by a ride halfway;
 and the TF kept when it is right).
+
+## ADR-0208 · A ride measured through a gap of the IMU leaves its floor's height unknown
+
+ADR-0169 left undone what a ride measured by an IMU with gaps is worth: a warning about the IMU, and the floor drawn at
+the height read, as if measured. A driver's stall of 0.6 s in the brake reads 2.1 m for a ride of 3.9 m.
+
+**Decision.** A gap over 0.3 s in the samples a ride is integrated from hides up to its length of a cabin's
+acceleration (1 m/s^2) if the cabin pushed or braked on either side of it, or if it is a second or longer, which a whole
+push fits in. The speed missed is carried to the end, half of it taken back by the zero-velocity update: the height may
+be off by up to speed x ride's time / 2, taken as three sigma in the transition's covariance. Over 0.5 m of sigma
+(three sigma, 1.5 m: no telling a floor from the next) a new floor it reaches is one of unknown height (ADR-0174), a
+warning says so, and the fusion does not take that ride for a measure of it. A gap while the cabin cruises hides
+nothing and changes nothing.
+
+**Consequences.** Gaps of 0.4 to 1 s placed over a ride of 3.9 m: every ride read wrong (1.9 to 3.5 m) is marked, and
+its error is within the three sigma it declares. The level is assigned as before. Not done: with the push cut half-way
+the ride is not seen at all, and its two floors are one; ADR-0169's warning speaks only of an IMU that misses 10 % of
+ten seconds. A barometer, or a backup IMU (ADR-0196), measures it.
+
+**Tests.** `ElevatorRide.ARideMeasuredThroughAGapOfTheImuLeavesItsFloorsHeightUnknown`.

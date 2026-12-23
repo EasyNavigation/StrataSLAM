@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+
 namespace strataslam {
 
 namespace {
@@ -186,6 +187,30 @@ double FloorManager::imu_delta_z(Timestamp onset, Timestamp end) const {
     dz += 0.5 * (vi + vp) * (a[i].first - a[i - 1].first);
   }
   return dz;
+}
+
+/// How far imu_delta_z may be off for the gaps in the IMU's samples. A cabin accelerates at up to
+/// about 1 m/s^2, so a gap in its push or its brake hides up to its length of that; the speed
+/// missed is carried for the rest of the ride, half of it taken back by the zero-velocity update:
+/// up to speed x time / 2, as three sigma. A gap in a cruise, at rest on both sides and too short
+/// for a whole push, hides nothing.
+double FloorManager::ride_gap_sigma(Timestamp onset, Timestamp end) const {
+  constexpr Timestamp kGap = 300'000'000;          // ns: over the bridge's step (ADR-0169)
+  constexpr Timestamp kWholePush = 1'000'000'000;  // ns
+  constexpr Timestamp kSide = 500'000'000;         // ns, what is looked at on each side
+  constexpr double kPulse = 0.2;                   // m/s^2, as a ride's pulses
+  constexpr double kCabinAccel = 1.0;              // m/s^2
+  double missed = 0;                               // m/s
+  for (size_t i = 1; i < az_hist_.size(); ++i) {
+    const Timestamp a = az_hist_[i - 1].first, b = az_hist_[i].first;
+    if (b <= onset || a >= end || b - a <= kGap) continue;
+    const auto pushes = [&](Timestamp from, Timestamp to) {
+      return std::abs(az_mean_between(from, to) - acc_.ride_ref) > kPulse;
+    };
+    if (b - a >= kWholePush || pushes(a - kSide, a) || pushes(b, b + kSide))
+      missed += kCabinAccel * (b - a) * 1e-9;
+  }
+  return missed * (end - onset) * 1e-9 / 2.0 / 3.0;
 }
 
 /// Vertical speed gained from `onset` to `end`: the acceleration integrated once.
@@ -464,6 +489,7 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
     if (elevator_imu) {
       last_ride_end_ = acc_.imu_end ? acc_.imu_end : s.stamp;
       last_ride_ref_ = acc_.ride_ref;
+      ev.gap_sigma = ride_gap_sigma(acc_.imu_onset, last_ride_end_);
     }
     // Odometry did not follow: shift the altitude so that it continues from the measured height.
     altitude_offset_ += dz - dz_odom;

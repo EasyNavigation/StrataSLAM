@@ -19,6 +19,7 @@
 #include <sstream>
 
 #include "strataslam/common/logging.hpp"
+#include "strataslam/floors/transition.hpp"
 #include "strataslam/fusion/factors4.hpp"
 #include "strataslam/fusion/registration4.hpp"
 #include "strataslam/geo/georeference.hpp"
@@ -923,7 +924,7 @@ Result<FusionResult> fuse(const MapData& map, const FusionOptions& opt) {
       case Constraint::Kind::Match:
         return k.cov(3, 3) < 1e3;  // an elevator's height is its BaroHeight
       case Constraint::Kind::BaroHeight:
-        return true;
+        return k.sigma <= kKnownHeightSigmaM;  // not a ride with the IMU's gaps (ADR-0208)
       case Constraint::Kind::Anchor:
         return k.use_z;
       case Constraint::Kind::FloorHeightPrior:

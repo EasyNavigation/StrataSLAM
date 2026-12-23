@@ -109,6 +109,9 @@ struct FloorEvent {
   /// includes `reset_dz`; the frontend should only restart (empty map), without shifting its z.
   bool needs_frontend_reset = false;
   double reset_dz = 0;
+  /// A ride the IMU measured with gaps in its samples where the cabin pushes or brakes: how far its
+  /// height may be off for the speed changes they hide (one sigma, m; ADR-0208).
+  double gap_sigma = 0;
   /// TransitionStarted: the height change was seen by the barometer/IMU but not by the odometry, so
   /// the frontend should restart now to avoid matching the old floor's (possibly identical) map.
   bool vertical_unobserved = false;
@@ -367,6 +370,7 @@ class FloorManager {
   double imu_delta_z(Timestamp onset, Timestamp end) const;
   double az_mean(Timestamp now, double window_s) const;
   double az_mean_between(Timestamp from, Timestamp to) const;
+  double ride_gap_sigma(Timestamp onset, Timestamp end) const;
   Timestamp push_onset(Timestamp over_since) const;
   double az_spread(Timestamp from, Timestamp to) const;
   std::optional<Timestamp> push_before(Timestamp onset, double v_brake) const;

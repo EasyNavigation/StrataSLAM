@@ -16,6 +16,9 @@ const char* to_string(TransitionType type);
 /// Returns false if `name` is not a known transition type.
 bool parse_transition_type(const std::string& name, TransitionType* out);
 
+/// m: a height known no better than this tells no floor from the next (three sigma, 1.5 m).
+inline constexpr double kKnownHeightSigmaM = 0.5;
+
 struct TransitionRecord {
   TransitionType type = TransitionType::Unknown;
   FloorId from = 0;
