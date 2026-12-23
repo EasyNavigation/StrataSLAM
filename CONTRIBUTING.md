@@ -55,6 +55,9 @@ The `DCO` check of the pull request fails while a commit has no sign-off, and it
 Every pull request runs the checks below. All of them are required. Run them before you push: the quick ones take
 seconds, and `scripts/check_before_push.sh` runs them together.
 
+A branch without a pull request is not checked. To see the checks before your work is ready, open the pull request as a
+draft.
+
 | Check | What it requires | Run it locally |
 | --- | --- | --- |
 | `DCO` | every commit has a `Signed-off-by` line | `git log main..HEAD` shows the line in each message |
