@@ -5763,3 +5763,21 @@ it (`not_places`, ADR-0179) and look for no loop. Only after a ride: a small roo
 a LiDAR has no confined scans and is as before.
 
 **Tests.** `ElevatorRide.TheCabinAfterARideIsNoPlace`.
+
+## ADR-0210 · Back on a floor by elevator, the first loop agrees with the ride or waits for others
+
+A ride followed all along says where the robot is on the floor it returns to: within 0.4 m on the Summit's runs, but
+for one whose odometry had slid at a door. Its link to the floor's graph is as loose as any session's (1 m, 0.2 rad), so
+the first loop places the robot alone, and that one is seen from the elevator's door, where halls look alike from many
+sides. In E2 the two first loops were false (2.5 m and 25 deg, 1.8 m and 11 deg off): the output jumped 2.5 m, and back
+by 2.6 and 3.0 m a minute later, when enough right ones outweighed them.
+
+**Decision.** The ride is the first vote for the session's place, with the votes of ADR-0204. The first loop that puts
+the robot within 1 m and 15 deg of where the ride did is taken at once. One that puts it elsewhere waits, and the log
+says how far: three keyframes have to agree on a place, twice as many as for the ride's. From then on loops are taken
+as before.
+
+**Consequences.** Where the ride is wrong the correction comes a few keyframes later. A floor reached for the first
+time has no loops to an earlier session, and a session lost across the ride is relocalized as before.
+
+**Tests.** `ElevatorRide.TheFirstLoopAfterARideAgreesWithItOrWithOthers` (the ride right, and 1.6 m wrong).

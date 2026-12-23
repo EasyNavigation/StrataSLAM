@@ -467,6 +467,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     std::vector<Hypothesis> hypotheses;
     int tries = 0;  ///< keyframes whose place verified
     KeyframeId first_kf = 0;
+    /// Back on a floor by a ride followed all along: the ride placed it, and is the first
+    /// hypothesis's first vote (ADR-0210).
+    bool by_ride = false;
+    bool contested = false;  ///< said that its loops put it elsewhere
   };
   std::map<SessionId, Unplaced> unplaced_sessions;
   bool ambiguous_session(SessionId id) const {
@@ -2017,10 +2021,20 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (in.floor >= 0) {
       last_kf_on_floor[in.floor] = in.id;
       last_kf_in_graph[in.floor] = in.id;
+      const bool back_by_ride = open_tr.active && open_tr.to == in.floor && !open_tr.new_floor &&
+                                open_tr.dz_from_sensor && open_tr.continuous &&
+                                !open_tr.tracking_gap && link.has_value();
       const bool arrived_continuously = open_tr.active && open_tr.continuous &&
                                         open_tr.to == in.floor && open_tr.from != open_tr.to;
       finish_open_transition(in);
       if (arrived_continuously) place_transit_keyframes(in);
+      if (back_by_ride && !unplaced.count(in.floor) && !unplaced_sessions.count(in.session)) {
+        Unplaced u;
+        u.hypotheses = {{in.floor, backend.pose_odom(in.id) * in.T_odom_base.inverse(), 1, 0}};
+        u.first_kf = in.id;
+        u.by_ride = true;
+        unplaced_sessions.emplace(in.session, std::move(u));
+      }
       if (leaving_cabin) return true;
       if (since_loop >= tuning.loop_cooldown_keyframes && !search_fits()) {
         ++loops_shed;
@@ -3064,6 +3078,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     Unplaced& u = unplaced_sessions.at(cur.session);
     const int now = ++u.tries;
     const auto voted = count_votes(u.hypotheses, now, cur, votes);
+    if (u.by_ride) return loop_after_ride(u, now, voted);
     if (!u.ambiguous && voted.size() > 1) {
       u.ambiguous = true;
       log->log(LogLevel::Warn,
@@ -3078,6 +3093,35 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
           (!u.ambiguous || (u.hypotheses[best].votes >= tuning.frozen_confirmations &&
                             u.hypotheses[best].votes >= 2 * second)))
         placed = *it->second;
+    }
+    forget_unvoted(u.hypotheses, now);
+    return placed;
+  }
+  /// The first loop of a session back on a floor by a ride followed all along (ADR-0210): one that
+  /// puts it where the ride did is taken; elsewhere, `frozen_confirmations` keyframes must put it
+  /// there, twice as many as where the ride did.
+  std::optional<Vote> loop_after_ride(Unplaced& u, int now,
+                                      const std::map<size_t, const Vote*>& voted) {
+    u.hypotheses.front().last_try = now;  // the ride's is not forgotten
+    std::optional<Vote> placed;
+    if (const auto ride = voted.find(0); ride != voted.end()) {
+      placed = *ride->second;
+    } else if (!voted.empty()) {
+      const auto [best, second] = most_voted(u.hypotheses);
+      const int votes = u.hypotheses[best].votes;
+      const auto it = voted.find(best);
+      if (it != voted.end() && votes >= tuning.frozen_confirmations && votes >= 2 * second) {
+        placed = *it->second;
+      } else if (!u.contested) {
+        u.contested = true;
+        const gtsam::Pose3 d = u.hypotheses.front().T_odom_session.between(
+            u.hypotheses[voted.begin()->first].T_odom_session);
+        log->log(LogLevel::Info,
+                 strprintf("the first loop after the ride puts the robot elsewhere than the ride "
+                           "(%.1f m, %.0f deg): it waits for others to agree",
+                           d.translation().norm(),
+                           gtsam::Rot3::Logmap(d.rotation()).norm() * 180.0 / M_PI));
+      }
     }
     forget_unvoted(u.hypotheses, now);
     return placed;
@@ -3100,7 +3144,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const auto v = placing_loop(cur, votes);
     if (!v || !backend.add_loop(v->cand, cur.id, v->rel, /*consistency_checked=*/true)) return;
     since_loop = 0;
-    log->log(LogLevel::Info, "loop closure accepted: it places a session not relocalized");
+    log->log(LogLevel::Info, unplaced_sessions.at(cur.session).by_ride
+                                 ? "loop closure accepted"
+                                 : "loop closure accepted: it places a session not relocalized");
     // Tied to a session that is not placed itself, it is placed with it only.
     const auto other = unplaced_sessions.find(backend.keyframe(v->cand).session);
     if (other == unplaced_sessions.end())

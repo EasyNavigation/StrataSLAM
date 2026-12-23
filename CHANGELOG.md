@@ -79,7 +79,8 @@
 ### Fixed
 
 - Back on a floor by elevator, the first loop could be closed from inside the cabin, which looks alike everywhere: the
-  pose jumped 2.7 m and back. Loops now wait until the robot is out of it (ADR-0209).
+  pose jumped 2.7 m and back. Loops now wait until the robot is out of it (ADR-0209), and the first one has to agree
+  with where the ride left the robot, or with two others (ADR-0210).
 - A ride the IMU measured through a gap of its samples, 2.1 m read for 3.9 with 0.6 s lost in the brake, drew its floor
   at that height as if measured. The floor is now one of unknown height, and the ride's uncertainty says how far it may
   be off (ADR-0208).
