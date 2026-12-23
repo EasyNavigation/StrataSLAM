@@ -91,8 +91,8 @@ struct FloorSample {
   /// elevator cabin: it tracks the cabin, which climbs with the body). Its altitude is then held.
   bool vertical_observed = true;
   /// m/m: a slope the odometry may show from its attitude alone, beyond what the frontend's tilt
-  /// bound allows (the IMU's provisional vertical after a start that moved, ADR-0164). Added to the
-  /// slopes that make a climb.
+  /// bound allows (the IMU's provisional vertical after a start that moved, ADR-0164; a lean of its
+  /// frame the IMU does not see, ADR-0218). Added to the slopes that make a climb.
   double attitude_slope_error = 0.0;
   /// A step between two frames far apart, at the IMU's pace (frames dropped, re-audit C13): its
   /// odometry is the last frame's, held, not measured, and says nothing of whether the base stands.

@@ -5955,3 +5955,23 @@ save the node takes about twice its memory. The time to write goes on the disk e
 
 **Tests.** `Rules.WhatIsNotUsedIsSaid`, `config_test.cpp` (the default), `MapLoad.TheProfileAsksForLocalizationOnly`,
 `test_autosave.py`.
+
+## ADR-0218 · What the IMU does not see of the odometry's tilt is no slope
+
+Until a ground robot has turned and sped up enough for its IMU's heading to be learned, the IMU bounds only the size of
+the LiDAR odometry's tilt, not its direction. A Summit XL (E4) starting where its LiDAR saw little, 190 points of the
+downsampled scan for over 1000 in the corridor beyond, reached that corridor with the odometry's frame leaned about 1.5
+deg, and drove it, flat and 100 m long, down at 0.03 m per metre: over the 0.025 that keeps a climb open. Without the
+barometer the run drew a ramp and a floor 2.9 m below, four floors for three. The frame had leaned before too, about 0.8
+deg, under the bound by chance: how much depends on what the first scans lie on.
+
+**Decision.** From the start of each odometry frame, the base's tilt by the odometry is compared with its tilt by the
+IMU (`FrameLean`): what the IMU does not see is the frame's lean, up to 2 deg, and the floor manager adds its slope to
+those that make a climb (`FloorSample::attitude_slope_error`, ADR-0164). On a ramp both tilt, and nothing is added. Only
+the size of each tilt is compared, so neither the IMU's heading on the base nor its own fixed tilt matters. Once the
+heading is learned the direction is bounded too, and nothing is added.
+
+**Consequences.** The Summit XL's runs without the barometer: E4 has its three floors again, with 178 loops for 133;
+E1, E2 and E3 keep theirs, and RR its four real ramps (keyframes tilted by up to 4 to 10 deg on each).
+
+**Tests.** `FrameLean.IsWhatTheIMUDoesNotSeeOfTheOdometrysTilt`.

@@ -884,6 +884,34 @@ TEST(TiltOffset, LearnsTheIMUsOwnOffsetAndNotASlope) {
   EXPECT_EQ(beyond.offset().norm(), 0.0);
 }
 
+// The odometry's frame leans 1.6 deg in the first metres, the IMU (half around on the base, itself
+// tilted by 1 deg) sees no tilt: that slope is the frame's. On a ramp both tilt, and none is.
+TEST(FrameLean, IsWhatTheIMUDoesNotSeeOfTheOdometrysTilt) {
+  const Eigen::Matrix3d mount = (gtsam::Rot3::Yaw(M_PI) * gtsam::Rot3::Roll(0.0175)).matrix();
+  const Vector3d z = Vector3d::UnitZ();
+  const double lean = 1.6 * M_PI / 180.0, ramp = 4.8 * M_PI / 180.0;
+  FrameLean leaned, climbing, tilted;
+  double by_lean = 0, by_ramp = 0, by_much = 0, most = 0;
+  for (int i = 0; i < 200; ++i) {
+    const Timestamp t = 1'000'000'000 + i * 100'000'000LL;
+    const double on = i < 20 ? 0.0 : 1.0, yaw = 0.02 * i;  // turning as it goes
+    // Fixed in the world, the lean turns in the base with the heading.
+    const Vector3d up_lean =
+        (gtsam::Rot3::Pitch(on * lean) * gtsam::Rot3::Yaw(yaw)).matrix().transpose() * z;
+    const Vector3d up_ramp = gtsam::Rot3::Pitch(-on * ramp).matrix().transpose() * z;
+    by_lean = leaned.add(t, mount * z, up_lean);
+    by_ramp = climbing.add(t, mount * up_ramp, up_ramp);
+    most = std::max(most, by_ramp);
+    by_much = tilted.add(t, mount * z,
+                         gtsam::Rot3::Pitch(0.2).matrix().transpose() * z * on + z * (1 - on));
+  }
+  EXPECT_NEAR(by_lean, std::tan(lean), 1e-3);
+  EXPECT_LT(most, 1e-6);
+  EXPECT_NEAR(by_much, std::tan(FrameLean::kMaxDeg * M_PI / 180.0), 1e-9);  // bounded
+  leaned.restart();  // levelled anew: what it leans from now on
+  EXPECT_EQ(leaned.add(30'000'000'000, mount * z, z), 0.0);
+}
+
 namespace {
 
 /// A hand-held sensor turning about the vertical while it tilts back and forth by up to 40 deg,
