@@ -15,6 +15,4 @@ the maintainer's:
       from the CI).
 - [ ] [known_failures.json](known_failures.json) is empty: no release ships a known severe failure (ADR-0153). Prune
       it first: the nightly's gate prints the listed runs that are no longer severe or were not run.
-- [ ] Decide the open items marked `TODO(decision)`: the D435i preset's nominal IMU noise (ADR-0006). (The project
-      license is Apache-2.0 and the licences of the dependencies are decided: ADR-0051; the code style is applied
-      and checked: ADR-0055.)
+- [ ] No open item is marked `TODO(decision)` (`git grep "TODO(decision)"`).

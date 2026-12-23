@@ -46,10 +46,11 @@ and per-recording numbers and scores stay with the evaluation, outside this repo
   `info_dim*(info_dim+1)/2` entries. The measurement dimension may differ from `info_dim`
   (e.g. 7 values for a Pose3 between factor with a 6×6 information matrix).
 
-## ADR-0006 · Provisional IMU noise values
+## ADR-0006 · The D435i's IMU noise is the manufacturer's
 
-- **Decision:** the D435i preset uses nominal BMI055 noise densities (`TODO(decision)`). They must
-  be replaced with a calibrated Allan-variance result before H6 acceptance tests are tuned.
+- **Decision:** the D435i's profiles use the nominal noise densities of its IMU (Bosch BMI055), and
+  keep them: each unit differs, and `strataslam imu-noise` measures the user's own. (Until 1.0.0
+  they were provisional, to be replaced with one calibrated unit's.)
 
 ## ADR-0007 · GTSAM packaging and Eigen/ASan ABI
 
