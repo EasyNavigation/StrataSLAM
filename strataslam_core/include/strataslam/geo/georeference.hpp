@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Eigen/Core>
+#include <set>
+#include <utility>
 #include <vector>
 
 #include "strataslam/io/map_io.hpp"
@@ -19,6 +21,11 @@ struct GeoreferenceTuning {
   /// claimed 22 m where its fixes were within 1-2 m of the map.
   double inlier_horizontal_m = 2.0;
   double inlier_vertical_m = 4.0;
+  /// The horizontal bound grows, and the vertical one with it, up to `max_inlier_m` while the
+  /// errors of the fixes within it reach past it: a bound of 2 m on a receiver 5 m off keeps the
+  /// few fixes that happen to agree, and says a sigma several times under its error (audit
+  /// MAPA-06).
+  double max_inlier_m = 40.0;
   /// m: two fixes this far apart on the map at least propose a fit.
   double min_pair_m = 10.0;
   int ransac_iterations = 2000;
@@ -43,11 +50,29 @@ Georeference fit_georeference(const std::vector<PlacedFix>& placed, size_t recei
                               std::vector<Eigen::Vector2d>* residuals, std::vector<bool>* used,
                               const GeoreferenceTuning& tuning = {});
 
+/// What a map loaded brings of the runs before this one. Its fixes keep the keyframe each was
+/// placed by, and a fix of this run is placed on this run's poses alone: by its stamp only, two
+/// runs whose clocks overlap (a simulated time from 0, a robot without a clock of its own, the
+/// same bag again) swapped their fixes (audit MAPA-07).
+struct EarlierRuns {
+  struct Fix {
+    GnssFix fix;
+    KeyframeId keyframe = 0;
+    Eigen::Vector3d antenna_in_keyframe = Eigen::Vector3d::Zero();
+  };
+  std::vector<Fix> fixes;
+  std::set<SessionId> sessions;
+  std::set<std::pair<Timestamp, KeyframeId>> revisits;  ///< (stamp, anchor)
+
+  /// The fixes and the poses of `floor`, as saved.
+  void add(const FloorData& floor);
+};
+
 /// Places each of `fixes` on `map`'s trajectory (a fix off it, before the first pose, in a gap or
 /// a fix without a position, is left out; one on a floor not placed is kept but not used), fills
 /// each floor's `gnss` and the map's `georef` (none without fixes). A floor's `gnss` already there
-/// is replaced: pass every fix of the map, those of earlier sessions too.
+/// is replaced: pass every fix of the map, those of earlier runs in `earlier`.
 void georeference_map(MapData& map, const std::vector<GnssFix>& fixes,
-                      const GeoreferenceTuning& tuning = {});
+                      const GeoreferenceTuning& tuning = {}, const EarlierRuns& earlier = {});
 
 }  // namespace strataslam

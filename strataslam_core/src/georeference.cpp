@@ -153,10 +153,11 @@ Georeference fit_georeference(const std::vector<PlacedFix>& placed, size_t recei
   }
   Geodetic ref = geodetic_of(placed[cand.front()].fix);
   to_enu(ref);
+  double gate = tu.inlier_horizontal_m;
   const auto horizontal_inliers = [&](const Fit2& f) {
     std::vector<size_t> in;
     for (size_t i : cand)
-      if ((f.apply(a[i]) - b[i]).norm() < tu.inlier_horizontal_m) in.push_back(i);
+      if ((f.apply(a[i]) - b[i]).norm() < gate) in.push_back(i);
     return in;
   };
   // RANSAC on pairs far enough apart, deterministic (one seed): the most fixes agreeing, counted
@@ -166,56 +167,82 @@ Georeference fit_georeference(const std::vector<PlacedFix>& placed, size_t recei
   for (size_t x = 0; x < cand.size(); x += stride) scored.push_back(cand[x]);
   std::mt19937 rng(1);
   std::uniform_int_distribution<size_t> pick(0, cand.size() - 1);
-  Fit2 best;
-  size_t best_count = 0;
-  double best_sum = std::numeric_limits<double>::infinity();
-  int tried = 0;
-  const std::vector<double> ones(n, 1.0);
-  for (int k = 0; k < 20 * tu.ransac_iterations && tried < tu.ransac_iterations; ++k) {
-    const size_t i = cand[pick(rng)], j = cand[pick(rng)];
-    if (i == j || (a[i] - a[j]).norm() < tu.min_pair_m) continue;
-    ++tried;
-    const Fit2 f = fit2(a, b, ones, {i, j});
-    size_t count = 0;
-    double sum = 0.0;
-    for (size_t c : scored) {
-      const double r = (f.apply(a[c]) - b[c]).norm();
-      if (r < tu.inlier_horizontal_m) {
-        ++count;
-        sum += r;
+  Fit2 fit;
+  std::vector<size_t> agree;
+  const auto consensus = [&]() {
+    Fit2 best;
+    size_t best_count = 0;
+    double best_sum = std::numeric_limits<double>::infinity();
+    int tried = 0;
+    const std::vector<double> ones(n, 1.0);
+    for (int k = 0; k < 20 * tu.ransac_iterations && tried < tu.ransac_iterations; ++k) {
+      const size_t i = cand[pick(rng)], j = cand[pick(rng)];
+      if (i == j || (a[i] - a[j]).norm() < tu.min_pair_m) continue;
+      ++tried;
+      const Fit2 f = fit2(a, b, ones, {i, j});
+      size_t count = 0;
+      double sum = 0.0;
+      for (size_t c : scored) {
+        const double r = (f.apply(a[c]) - b[c]).norm();
+        if (r < gate) {
+          ++count;
+          sum += r;
+        }
+      }
+      if (count > best_count || (count == best_count && sum < best_sum)) {
+        best = f;
+        best_count = count;
+        best_sum = sum;
       }
     }
-    if (count > best_count || (count == best_count && sum < best_sum)) {
-      best = f;
-      best_count = count;
-      best_sum = sum;
+    // Least squares on the agreeing ones, then the height: those within the vertical bound of the
+    // median of the horizontally agreeing ones.
+    fit = best;
+    std::vector<size_t> in = horizontal_inliers(fit);
+    for (int k = 0; k < 3 && in.size() >= 2; ++k) {
+      fit = fit2(a, b, wh, in);
+      in = horizontal_inliers(fit);
     }
-  }
-  // Least squares on the agreeing ones, then the height: those within `inlier_vertical_m` of the
-  // median of the horizontally agreeing ones.
-  Fit2 fit = best;
-  std::vector<size_t> in = horizontal_inliers(fit);
-  for (int k = 0; k < 3 && in.size() >= 2; ++k) {
-    fit = fit2(a, b, wh, in);
-    in = horizontal_inliers(fit);
-  }
-  std::vector<size_t> agree;
-  for (int k = 0; k < 2 && in.size() >= 2; ++k) {
-    std::vector<double> ups;
-    ups.reserve(in.size());
-    for (size_t i : in) ups.push_back(up[i]);
-    const double med = median(ups);
     agree.clear();
-    for (size_t i : in)
-      if (std::abs(up[i] - med) < tu.inlier_vertical_m) agree.push_back(i);
-    if (agree.size() < 2) break;
-    fit = fit2(a, b, wh, agree);
-    in = horizontal_inliers(fit);
+    const double gate_v = tu.inlier_vertical_m * gate / tu.inlier_horizontal_m;
+    for (int k = 0; k < 2 && in.size() >= 2; ++k) {
+      std::vector<double> ups;
+      ups.reserve(in.size());
+      for (size_t i : in) ups.push_back(up[i]);
+      const double med = median(ups);
+      agree.clear();
+      for (size_t i : in)
+        if (std::abs(up[i] - med) < gate_v) agree.push_back(i);
+      if (agree.size() < 2) break;
+      fit = fit2(a, b, wh, agree);
+      in = horizontal_inliers(fit);
+    }
+  };
+  // Whether the errors of the agreeing fixes reach past the bound. Of an error of sigma s an axis,
+  // the mean squared residual within a bound of 2.5 s is 0.275 of the bound's square, and goes to
+  // a half as the bound cuts deeper; and just past a bound that cuts there are as many fixes
+  // again. With fixes off for another reason (canyons, walls), spread far beyond, neither holds.
+  const auto cut_short = [&]() {
+    if (agree.size() < tu.min_fixes) return true;
+    double sum = 0.0;
+    for (size_t i : agree) sum += (fit.apply(a[i]) - b[i]).squaredNorm();
+    size_t within = 0, wider = 0;
+    for (size_t i : cand) {
+      const double r = (fit.apply(a[i]) - b[i]).norm();
+      within += r < gate;
+      wider += r < 1.4 * gate;
+    }
+    return sum > 0.275 * gate * gate * static_cast<double>(agree.size()) || 2 * wider > 3 * within;
+  };
+  consensus();
+  while (cut_short() && gate * 1.4 <= tu.max_inlier_m) {
+    gate *= 1.4;
+    consensus();
   }
   if (agree.size() < tu.min_fixes) {
     g.reason = strprintf(
         "only %zu of the %zu fixes on the trajectory agree on one placement (within %.1f m)",
-        agree.size(), cand.size(), tu.inlier_horizontal_m);
+        agree.size(), cand.size(), gate);
     return g;
   }
   const auto height = [&]() {
@@ -316,10 +343,10 @@ Georeference fit_georeference(const std::vector<PlacedFix>& placed, size_t recei
   // The origin in its UTM zone, and the heading on the grid: the x axis's direction, 100 m along
   // it.
   g.utm = to_utm(g.origin);
-  const Utm along = to_utm(
-      enu_to_geodetic(
-          g.origin, Eigen::Vector3d(100.0 * std::cos(fit.theta), 100.0 * std::sin(fit.theta), 0.0)),
-      g.utm.zone);
+  Utm along = to_utm(enu_to_geodetic(g.origin, Eigen::Vector3d(100.0 * std::cos(fit.theta),
+                                                               100.0 * std::sin(fit.theta), 0.0)),
+                     g.utm.zone);
+  if (along.north != g.utm.north) along.northing += g.utm.north ? -1e7 : 1e7;  // the false northing
   g.utm_heading_deg =
       std::atan2(along.northing - g.utm.northing, along.easting - g.utm.easting) / kDeg;
   if (heading_sigma > tu.max_heading_sigma_deg) {
@@ -335,12 +362,26 @@ Georeference fit_georeference(const std::vector<PlacedFix>& placed, size_t recei
   return g;
 }
 
-void georeference_map(MapData& map, const std::vector<GnssFix>& fixes,
-                      const GeoreferenceTuning& tu) {
+void EarlierRuns::add(const FloorData& floor) {
+  std::map<KeyframeId, const KeyframeRecord*> by_id;
+  for (const KeyframeRecord& k : floor.keyframes) {
+    by_id[k.id] = &k;
+    sessions.insert(k.session);
+  }
+  for (const RevisitRecord& r : floor.revisits) revisits.emplace(r.stamp_ns, r.anchor);
+  for (const GnssRecord& g : floor.gnss)
+    if (const auto k = by_id.find(g.keyframe); k != by_id.end())
+      fixes.push_back(
+          {g.fix, g.keyframe,
+           k->second->q.normalized().conjugate() * (g.antenna_in_floor - k->second->t)});
+}
+
+void georeference_map(MapData& map, const std::vector<GnssFix>& fixes, const GeoreferenceTuning& tu,
+                      const EarlierRuns& earlier) {
   for (FloorData& f : map.floors) f.gnss.clear();
   map.georef.reset();
-  if (fixes.empty()) return;
-  // The trajectory: every keyframe and revisit, in time, with its floor and session.
+  if (fixes.empty() && earlier.fixes.empty()) return;
+  // The trajectory of this run: every keyframe and revisit, in time, with its floor and session.
   struct Sample {
     Timestamp t;
     size_t floor;
@@ -350,16 +391,19 @@ void georeference_map(MapData& map, const std::vector<GnssFix>& fixes,
     Eigen::Quaterniond q;
   };
   std::vector<Sample> traj;
+  std::map<KeyframeId, std::pair<size_t, const KeyframeRecord*>> keyframes;
   for (size_t fi = 0; fi < map.floors.size(); ++fi) {
     const FloorData& fd = map.floors[fi];
     std::map<KeyframeId, SessionId> session_of;
     for (const KeyframeRecord& k : fd.keyframes) {
       session_of[k.id] = k.session;
+      keyframes[k.id] = {fi, &k};
+      if (earlier.sessions.count(k.session)) continue;
       traj.push_back({k.stamp_ns, fi, k.session, k.id, k.t, k.q.normalized()});
     }
     for (const RevisitRecord& r : fd.revisits) {
       const auto s = session_of.find(r.anchor);
-      if (s != session_of.end())
+      if (s != session_of.end() && !earlier.revisits.count({r.stamp_ns, r.anchor}))
         traj.push_back({r.stamp_ns, fi, s->second, r.anchor, r.t, r.q.normalized()});
     }
   }
@@ -367,6 +411,27 @@ void georeference_map(MapData& map, const std::vector<GnssFix>& fixes,
   const auto ns = [](double s) { return static_cast<Timestamp>(s * 1e9); };
   std::vector<PlacedFix> placed;
   std::vector<std::pair<size_t, size_t>> where;  // (floor, index in its gnss) of each placed fix
+  const auto place = [&](const GnssRecord& rec, size_t floor) {
+    FloorData& fd = map.floors[floor];
+    fd.gnss.push_back(rec);
+    const auto& pl = fd.metadata.placement;
+    if (!fd.metadata.placed || !pl) return;  // a floor not placed in the map frame
+    const Eigen::Vector3d p_map =
+        Eigen::AngleAxisd((*pl)(0), Eigen::Vector3d::UnitZ()) * rec.antenna_in_floor +
+        pl->tail<3>();
+    placed.push_back({rec.fix, p_map});
+    where.emplace_back(floor, fd.gnss.size() - 1);
+  };
+  for (const EarlierRuns::Fix& e : earlier.fixes) {
+    const auto k = keyframes.find(e.keyframe);
+    if (k == keyframes.end()) continue;  // forgotten since
+    GnssRecord rec;
+    rec.fix = e.fix;
+    rec.keyframe = e.keyframe;
+    rec.antenna_in_floor =
+        k->second.second->t + k->second.second->q.normalized() * e.antenna_in_keyframe;
+    place(rec, k->second.first);
+  }
   for (const GnssFix& fix : fixes) {
     const auto hi = std::upper_bound(traj.begin(), traj.end(), fix.stamp,
                                      [](Timestamp t, const Sample& s) { return t < s.t; });
@@ -395,19 +460,11 @@ void georeference_map(MapData& map, const std::vector<GnssFix>& fixes,
       rec.keyframe = near->keyframe;
       floor = near->floor;
     }
-    FloorData& fd = map.floors[floor];
-    fd.gnss.push_back(rec);
-    const auto& pl = fd.metadata.placement;
-    if (!fd.metadata.placed || !pl) continue;  // a floor not placed in the map frame
-    const Eigen::Vector3d p_map =
-        Eigen::AngleAxisd((*pl)(0), Eigen::Vector3d::UnitZ()) * rec.antenna_in_floor +
-        pl->tail<3>();
-    placed.push_back({fix, p_map});
-    where.emplace_back(floor, fd.gnss.size() - 1);
+    place(rec, floor);
   }
   std::vector<Eigen::Vector2d> res;
   std::vector<bool> used;
-  map.georef = fit_georeference(placed, fixes.size(), &res, &used, tu);
+  map.georef = fit_georeference(placed, fixes.size() + earlier.fixes.size(), &res, &used, tu);
   for (size_t i = 0; i < placed.size(); ++i) {
     GnssRecord& r = map.floors[where[i].first].gnss[where[i].second];
     r.residual_horizontal_m = map.georef->georeferenced ? res[i].x() : kNaN;
