@@ -6,9 +6,11 @@ name: core
 
 on:
   push:
+    branches: [main]
   pull_request:
 
-# A newer push to a pull request cancels its older run; pushes to a branch all run.
+# Once per commit: a branch is checked by its pull request (a draft one too), and main after each merge. A newer push
+# to a pull request cancels its older run; those to main all run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
