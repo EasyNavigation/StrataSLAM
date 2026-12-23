@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -77,6 +78,15 @@ std::vector<Vector3d> cabin(double z, bool closed) {
   return c;
 }
 
+struct Messages final : Logger {
+  std::vector<std::string> lines;
+  void log(LogLevel, const std::string& m) override { lines.push_back(m); }
+  bool said(const std::string& text) const {
+    return std::any_of(lines.begin(), lines.end(),
+                       [&](const std::string& m) { return m.find(text) != std::string::npos; });
+  }
+};
+
 struct Ride {
   std::unique_ptr<SlamSystem> slam;
   std::vector<Vector3d> halls;
@@ -94,6 +104,8 @@ struct Ride {
   /// The IMU sends nothing between these times of a ride (s from the cabin's start).
   std::optional<std::pair<double, double>> imu_gap;
   bool imu_silent = false;
+  double y = 0;            ///< m, the robot's (and the cabin's) place along the hall's wall
+  double slid = 0;         ///< m along the wall in the next ride, that nothing sees
   double arrived_s = 3;    ///< s the doors stay closed once the cabin has stopped
   double imu_scale = 1.0;  ///< the accelerometer's scale error on the cabin's acceleration
   gtsam::Rot3 R_base_imu;  ///< the IMU's mounting, given to the pipeline too
@@ -105,7 +117,7 @@ struct Ride {
 
   /// `threads`: the pipeline's (0: automatic); 1 makes two runs of the same ride bit-identical.
   explicit Ride(bool with_baro = true, double storey = kStorey, int threads = 0,
-                const gtsam::Rot3& imu_mounting = {})
+                const gtsam::Rot3& imu_mounting = {}, std::shared_ptr<Logger> log = nullptr)
       : baro(with_baro), R_base_imu(imu_mounting) {
     std::mt19937 rng(3);
     hall(halls, rng, 0.0, false);
@@ -121,7 +133,8 @@ struct Ride {
     cfg.runtime.threads = threads;
     Extrinsics ext;
     ext.T_base_imu = gtsam::Pose3(R_base_imu, gtsam::Point3(0, 0, 0));
-    slam = std::make_unique<SlamSystem>(cfg, ext, SystemTuning(), std::make_shared<NullLogger>());
+    slam = std::make_unique<SlamSystem>(cfg, ext, SystemTuning(),
+                                        log ? log : std::make_shared<NullLogger>());
   }
   /// A scan (5 Hz) with the IMU (100 Hz) and the barometer since the last one.
   void scan() {
@@ -139,7 +152,7 @@ struct Ride {
     if (baro)
       slam->add_baro(
           {stamp, 101325.0 * std::exp(-h * kStandardGravity / (kDryAirGasConstant * 288.15))});
-    const gtsam::Pose3 base(gtsam::Rot3::Yaw(yaw), gtsam::Point3(x, 0, floor_z + kSensor));
+    const gtsam::Pose3 base(gtsam::Rot3::Yaw(yaw), gtsam::Point3(x, y, floor_z + kSensor));
     truth[stamp] = base;
     const gtsam::Pose3 sensor(base.rotation(), base.translation() + Vector3d(0, 0, jump));
     LidarScan s;
@@ -148,7 +161,7 @@ struct Ride {
       if ((p - sensor.translation()).norm() < 12.0)
         s.points.push_back(sensor.transformTo(p).cast<float>());
     };
-    for (const auto& p : cabin(floor_z, doors_closed)) see(p);
+    for (const auto& p : cabin(floor_z, doors_closed)) see(p + Vector3d(0, y, 0));
     if (!doors_closed)
       for (const auto& p : halls)
         if (std::abs(p.z() - floor_z) < 3.2) see(p);  // a hall's slab hides the other one
@@ -190,7 +203,9 @@ struct Ride {
   /// registration rises by kCabinJump in the cabin once it stopped.
   void ride(double dz, bool rise) {
     doors_closed = true;
-    stand(3);
+    stand(2);
+    y += std::exchange(slid, 0.0);
+    stand(1);
     const double sign = dz > 0 ? 1 : -1, ramp = 1.0, cruise = std::abs(dz) - 1.0;
     const double z0 = floor_z;
     double s = 0;
@@ -406,6 +421,48 @@ TEST(ElevatorRide, TheCabinAfterARideIsNoPlace) {
     if (f.metadata.id == 0) {
       EXPECT_GT(loops, 0u);
     }
+  }
+}
+
+// Back on a floor by elevator, the ride says where the robot is to a few decimetres, and the first
+// loop, seen from the door, can be false: a Summit XL's put it 2.5 m and 25 deg off, and the pose
+// jumped there and back. A loop that puts it where the ride did is taken at once; one that does not
+// waits until three keyframes agree (ADR-0210). Here it is the ride that is wrong (the robot slid
+// 1.6 m in the cabin, unseen): the loops wait, and then place it where it is.
+TEST(ElevatorRide, TheFirstLoopAfterARideAgreesWithItOrWithOthers) {
+  for (const double slid : {0.0, 1.6}) {
+    SCOPED_TRACE(slid);
+    auto messages = std::make_shared<Messages>();
+    Ride r(/*with_baro=*/true, kStorey, /*threads=*/1, {}, messages);
+    r.stand(2);
+    r.lap();
+    r.elevator(kStorey);
+    r.lap();
+    r.slid = slid;
+    r.elevator(-kStorey);
+    r.lap();
+    r.lap();
+    EXPECT_EQ(messages->said("it waits for others to agree"), slid > 0);
+    const auto& tr = r.slam->transitions();
+    ASSERT_EQ(tr.size(), 2u);
+    const auto kfs = r.slam->keyframes();
+    size_t loops = 0;
+    std::optional<KeyframeId> first;
+    for (const auto& e : r.slam->backend().floor(0).edge_records())
+      if (e.type == "loop" && std::max(e.from, e.to) >= tr[1].kf_after &&
+          std::min(e.from, e.to) < tr[1].kf_after) {
+        ++loops;
+        first = std::min(first.value_or(std::max(e.from, e.to)), std::max(e.from, e.to));
+      }
+    EXPECT_GT(loops, 0u);
+    // Where the robot ends against where it started, on the same floor.
+    const auto pose = [&](const KeyframeInfo& k) { return r.slam->backend().pose_odom(k.id); };
+    const gtsam::Pose3 est = pose(kfs.front()).between(pose(kfs.back()));
+    const gtsam::Pose3 truth = r.truth.at(kfs.front().stamp).between(r.truth.at(kfs.back().stamp));
+    std::cout << "slid " << slid << " m: " << loops << " loops, the first at keyframe "
+              << (first ? *first - tr[1].kf_after : 0) << " after the ride, "
+              << (est.translation() - truth.translation()).head<2>().norm() << " m off\n";
+    EXPECT_LT((est.translation() - truth.translation()).head<2>().norm(), 0.3);
   }
 }
 
