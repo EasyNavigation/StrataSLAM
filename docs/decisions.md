@@ -5632,3 +5632,22 @@ checked in simulation only.
 
 **Tests.** `LoopAmbiguity.ASessionLostInOneOfTwoRoomsBuiltAlikeIsPlacedInNeither` (the run goes on out of the room),
 `ScanContext.DatabaseFindsRevisitAndSkipsRecentEntries` (the places before a restart).
+
+## ADR-0205 · A gyroscope bias is said only if it is there between the turns too
+
+ADR-0156 says a bias that the turns show and the integration does not take off. On CARLA's runs it said 0.014 rad/s of a
+gyroscope whose bias is a fifth of that: against the simulator's own ground truth, that gyroscope reads a turn of 90 deg
+24 deg over and another 17 deg under, a third of it once the turn is over, and right while the car goes straight or
+stands. A least-squares bias spreads those turns' errors over the time around them, and one or two turns make it look
+significant.
+
+**Decision.** The bias is also taken as the median of the seconds in which the base turned slower than 0.05 rad/s, once
+there are 5 of them: a real bias is in all of them, what a turn leaves in few. It is said, and the mounting not
+confirmed over it, only if both are over 0.005 rad/s from what the integration takes off. A body that is never that
+still (a hand-held rig) is judged by its turns, as before.
+
+**Consequences.** What the estimate feeds is unchanged: the mounting, and the bias the gravity of a hand-held rig waits
+for (ADR-0173). A gyroscope whose scale is wrong is not said by this warning: it is not a bias.
+
+**Tests.** `ImuMount.AnErrorOfTheTurnsAloneIsNotAGyroscopesBias`,
+`ImuMount.AGyroscopeBiasLeftInIsSaidAndTheMountingNotConfirmed`.
