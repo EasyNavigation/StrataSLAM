@@ -217,8 +217,8 @@ one takes as much memory as the run that made it.
 
 ![The walls of a building, the cars parked beside it and the robot's path, from a StrataSLAM map, over an aerial photo of the place](../media/gnss_aerial.jpg)
 
-*A ground robot's map over an aerial photo: placed by the robot's GPS, then moved 1.8 m onto the photo. Aerial photo:
-PNOA, CC BY 4.0 [scne.es](https://www.scne.es).*
+*A ground robot's map over an aerial photo. This robot's GPS has no RTK, so its placement was adjusted by 1.8 m to match
+the photo. Aerial photo: PNOA, CC BY 4.0 [scne.es](https://www.scne.es).*
 
 With a GNSS receiver on the robot, enable it in the profile:
 
