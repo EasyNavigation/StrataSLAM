@@ -42,6 +42,8 @@ void BaroFilter::reset() {
   last_stamp_ = 0;
   prev_raw_.reset();
   prev_raw_stamp_ = 0;
+  period_s_ = 0.0;
+  gap_.reset();
   offset_m_ = 0.0;
   jump_.reset();
   outcome_ = Outcome::Taken;
@@ -75,10 +77,19 @@ double BaroFilter::update(Timestamp stamp, double pressure) {
   if (gate_.max_vertical_speed > 0.0 && prev_raw_) {
     const double dt = (stamp - prev_raw_stamp_) * 1e-9;
     const double step = h - *prev_raw_;
+    // Written so that a NaN is no motion.
+    const auto motion = [&](double change, double seconds) {
+      return std::abs(change) <= gate_.max_vertical_speed * std::max(seconds, 0.0) + gate_.margin_m;
+    };
+    if (period_s_ > 0.0 && dt > 2.5 * period_s_ && !jump_)
+      gap_ = Gap{*prev_raw_, prev_raw_stamp_, stamp + (stamp - prev_raw_stamp_)};
+    else if (dt > 0.0)
+      period_s_ = period_s_ > 0.0 ? period_s_ + 0.05 * (dt - period_s_) : dt;
+    if (gap_ && stamp > gap_->judged) gap_.reset();
+    const bool caught_up = gap_ && !jump_ && motion(h - gap_->height, (stamp - gap_->from) * 1e-9);
     prev_raw_ = h;
     prev_raw_stamp_ = stamp;
-    // Written so that a NaN counts as a jump.
-    if (!(std::abs(step) <= gate_.max_vertical_speed * std::max(dt, 0.0) + gate_.margin_m)) {
+    if (!motion(step, dt) && !caught_up) {
       if (!jump_) jump_ = Jump{stamp, 0.0};
       jump_->m += step;
       if (std::abs(jump_->m) <= gate_.margin_m) {

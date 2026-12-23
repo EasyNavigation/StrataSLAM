@@ -73,6 +73,8 @@
 
 ### Fixed
 
+- A ride whose barometer went silent for a moment read short: what the sensor caught up after the gap was taken out as a
+  step of the air pressure (a Summit XL's ride of 3.9 m read 2.4 m, since 0.10.0; ADR-0201).
 - A keyframe's graph update takes the poses it changed, not the whole floor: 1.2 ms for 6.2 at 20000 keyframes on one
   floor, the same map (ADR-0200).
 - Live, an elevator ride could read short or be lost with the machine busy: the IMU's samples went to the first frame

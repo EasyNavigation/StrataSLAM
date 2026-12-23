@@ -5524,3 +5524,29 @@ A keyframe takes 1.2 ms at 20000 on one floor. A Summit XL's E4 gives the same m
 
 **Tests.** `FloorGraphBatch.ThePosesKeptAreTheSolversWhateverEachUpdateChanged`: along a chain, with gravity priors, loops
 that move most of it, an update refused and a batch optimization.
+
+## ADR-0201 · What a barometer missed in a gap is no pressure step
+
+With the barometer, a Summit XL's E1 read its first ride as 2.43 m, for 3.87 m before ADR-0155 and 3.9 m of storey, and
+the ride back down opened a third floor. In the elevator going up at 1 m/s, its ZED's barometer said nothing for 0.85 s,
+came back with the reading from before the gap, and 0.12 s later had the 1.36 m it had missed. The gate of ADR-0155 judges
+a change by the time since the previous sample: 1.36 m in 0.12 s is no motion, it stayed, and it was taken out of the
+height as a step of the air pressure.
+
+**Decision.** After a gap (more than 2.5 of the sensor's periods), and for as long as the gap lasted, a change is also
+judged from the last sample before it: a motion that fits in the whole time is one. A step of the pressure in that
+moment passes, as one inside the gap already did; later, or larger than any motion makes in that time, it is a step.
+
+The six Summit XL recordings with the barometer, m:
+
+| recording | rides, 0.9.2 | rides |
+|---|---|---|
+| E1 | +3.88, -3.77 | +3.87, -3.84 (+2.43, -3.84 before this) |
+| E2 | +4.32, -3.87 | +4.31, -4.09 |
+| E3 | +4.52, -3.84 | +4.64, -3.81 |
+| E3b | +3.89, -3.83 | +3.86, -3.75 |
+| E4 | +3.89, +3.81, -7.63 | +3.93, +3.95, -7.60 |
+| E4b | +3.72, -4.22, +8.15, -7.57 | +3.85, -4.09, +7.91, -7.49 |
+
+**Tests.** `BarometerGate.WhatASensorMissedInAGapIsNoStepOfThePressure` (a gap in a ride, with 0, 1 and 3 old readings
+after it: the height of a filter with no gate; a step long after a gap or too large for it is still taken out).
