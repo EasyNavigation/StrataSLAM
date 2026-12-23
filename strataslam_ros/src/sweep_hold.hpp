@@ -38,7 +38,8 @@ class SweepHold {
 
   /// An IMU sample stamped `stamp` (ns): the scans whose sweep it covers go.
   void imu(int64_t stamp) {
-    if (!last_imu_ || stamp > *last_imu_) last_imu_ = stamp;
+    // Far behind the last one: the clock went back, or that one was wrong.
+    if (!last_imu_ || stamp > *last_imu_ || *last_imu_ - stamp > kQuiet) last_imu_ = stamp;
     release([&](int64_t s) { return covered(s); });
   }
 

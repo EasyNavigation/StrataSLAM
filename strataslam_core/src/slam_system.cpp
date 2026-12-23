@@ -28,6 +28,7 @@
 #include "strataslam/sensors/imu_mount.hpp"
 #include "strataslam/sensors/input_checks.hpp"
 #include "strataslam/sensors/odom_gate.hpp"
+#include "strataslam/sensors/stamp_watch.hpp"
 
 namespace strataslam {
 
@@ -90,10 +91,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   FloorManager mgr;
   std::unique_ptr<BaroFilter> baro_filter;
   std::deque<OdomMeasurement>
-      ext_odom;            // the robot's own odometry (wheels), the last seconds of it
-  OdomJumpGate odom_gate;  // its jumps (ADR-0185)
-  std::vector<GnssFix>
-      gnss;  // every GNSS fix, the loaded map's too: placed at each save (ADR-0191)
+      ext_odom;  // the robot's own odometry (wheels), the last seconds of it
+  StampWatch odom_stamps;
+  OdomJumpGate odom_gate;     // its jumps (ADR-0185)
+  std::vector<GnssFix> gnss;  // every GNSS fix of the run, placed at each save (ADR-0191)
   std::optional<double> baro_h;
   std::deque<ImuSample> imu_buf;        // recent IMU samples (last ~3 s), corrected (sign, scale)
   std::unique_ptr<ImuMount> imu_mount;  // learns how the IMU is really mounted
@@ -298,6 +299,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // The gyroscope's rates as they came, in the IMU frame, ahead of the rest (preview_imu): the
   // turn over a LiDAR sweep (ADR-0188).
   std::deque<std::pair<Timestamp, Eigen::Vector3d>> gyro_preview;
+  StampWatch preview_stamps;
   // Unaligned: a 16-byte aligned member here pads the struct (clang-analyzer Padding).
   Eigen::Quaternion<double, Eigen::DontAlign> gyro_q =
       Eigen::Quaternion<double, Eigen::DontAlign>::Identity();
@@ -915,8 +917,16 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
 
   void note_preview(const ImuSample& raw) {
-    if (!raw.gyro.allFinite() || (!gyro_preview.empty() && raw.stamp <= gyro_preview.back().first))
-      return;
+    if (!raw.gyro.allFinite()) return;
+    switch (preview_stamps.add(raw.stamp)) {  // one corrupt stamp is not the clock's (ADR-0212)
+      case StampWatch::Step::Drop:
+        return;
+      case StampWatch::Step::Back:
+        gyro_preview.clear();
+        break;
+      case StampWatch::Step::Ok:
+        break;
+    }
     gyro_preview.push_back({raw.stamp, raw.gyro});
     constexpr Timestamp kKeep = 2'000'000'000;
     while (gyro_preview.front().first < raw.stamp - kKeep) gyro_preview.pop_front();
@@ -1498,7 +1508,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     for (auto it = imu_buf.rbegin();
          it != imu_buf.rend() && imu_buf.back().stamp - it->stamp <= window; ++it, ++n)
       a += it->accel;
-    if (n < 20 || a.norm() < 1e-6) return std::nullopt;
+    // Cut at the full scale, the rest of a vibration has another mean (ADR-0187).
+    if (n < 20 || a.norm() < 1e-6 ||
+        saturated_between(imu_buf.back().stamp - window, imu_buf.back().stamp) > 0)
+      return std::nullopt;
     return (ext.T_base_imu.rotation().matrix() * a).normalized();
   }
 
@@ -1610,7 +1623,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       sum += (R_bi * it->accel).dot(*up) - kStandardGravity;
       ++n;
     }
-    if (n == 0) return std::nullopt;
+    if (n == 0 || saturated_between(from + 1, to) > 0) return std::nullopt;
     return sum / static_cast<double>(n);
   }
 
@@ -4244,10 +4257,18 @@ void SlamSystem::add_odom(const OdomMeasurement& given) {
   const OdomMeasurement& m =
       on_common_clock(given, s.cfg.sensors.external_odometry.time_offset, moved);
   if (!s.cfg.sensors.external_odometry.enabled) return;
-  if (!s.ext_odom.empty() && m.stamp <= s.ext_odom.back().stamp)
-    return s.refuse(
-        s.rejected.odom_stamp,
-        "odometry: pose not after the last one kept (out of order or repeated), dropped");
+  // One stamp of the future refused every pose after it until the clock got there.
+  switch (s.odom_stamps.add(m.stamp)) {
+    case StampWatch::Step::Ok:
+      break;
+    case StampWatch::Step::Back:
+      s.ext_odom.clear();
+      break;
+    case StampWatch::Step::Drop:
+      return s.refuse(
+          s.rejected.odom_stamp,
+          "odometry: pose not after the last one kept (out of order or repeated), dropped");
+  }
   if (!valid_pose(m.pose))
     return s.refuse(s.rejected.odom_invalid, "odometry: pose not finite, dropped");
   // A pose further from the odometry's own track than any motion is held: dropped if a spike,

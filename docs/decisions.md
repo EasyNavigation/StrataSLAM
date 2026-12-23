@@ -5141,7 +5141,7 @@ driven again where ADR-0135 anchors only on the run's own keyframes, and opened 
 relocalized. A robot that only needs its place on a map made before (the localization mode of other SLAM systems)
 had none, and on a loaded map the node published the first floor the run stood on as `map`.
 
-**Decision.** `output.localization_only: true`, with `output.load_map` (refused without it, and with an autosave):
+**Decision.** `output.localization_only: true`, with `output.load_map` (refused without it):
 `SlamSystem::load_map(map, start_floor, frozen = true)`.
 - The map is frozen: nothing is saved (`~/save_map` refuses; the node saves nothing at the end), no floor is opened
   (`~/mark_floor_change` to a new floor refuses) and its floors stay where it placed them (`online_placement` is the
@@ -5308,7 +5308,7 @@ one LiDAR stopped the run had no scans.
   (after the scans the gyroscope holds, ADR-0188, and with the frames that wait for the wheel odometry, ADR-0071), so
   that a sweep waiting there is not taken as silence.
 - The primary must speak once for the pipeline to start: the others are placed on its frame. `strataslam doctor`
-  listens to the extras and checks their mountings; `/diagnostics` counts them as `extra lidars`.
+  listens to the extras and checks their mountings; `/diagnostics` counts them as `extra lidar <topic>`, each on its own (ADR-0212).
 
 NTU VIRAL, the six flights with the IMU, `/ntu/lidar_horz` with `extra_topics: [/ntu/lidar_vert]` against the bag's
 `/ntu/lidar_merged` (re-merged by nearest stamp, ADR-0188), the same code, ATE RMSE (max):
@@ -5802,3 +5802,44 @@ rest was never learned, and carrying it made the same step where there was none.
 slow mean reaches it.
 
 **Tests.** `FloorManager.ARideRightAfterTheImusScaleIsLearnedEnds`.
+
+## ADR-0212 · One corrupt stamp, another clock or a sensor that says nothing are told apart, and said
+
+The backup IMU and the extra LiDARs (ADR-0195, ADR-0196) compared the stamps of two sensors as if one clock gave both
+and every stamp were right. One sweep stamped 1000 s ahead, or a scanner on TAI (37 s ahead of UTC), made the primary
+LiDAR silent for good: its sweeps were dropped as late. An IMU 40 ms behind the backup, by its clock or its transport,
+changed hands once a second. A clock set back (a bag that loops, NTP at the start) left the run without a LiDAR or
+without an IMU. With both IMUs at full scale the cut samples were hidden from the pipeline, which knows how to treat
+them (ADR-0187). And `/diagnostics` said OK of a frozen primary IMU, of an extra LiDAR that had stopped beside
+another, of an odometry read from `/tf` that had stopped (the robot's other transforms counted as its own) and of a
+SLAM that no scan reached.
+
+**Decision.**
+- `StampWatch`, one per stream (each LiDAR, each IMU, the gyroscope's preview, the wheels). A stamp over 1 s from the
+  one before (or twice the last step, of a slower sensor) is dropped, unless the next one follows it: then the clock
+  jumped, and if it went back what was kept by the old one is forgotten.
+- A sensor's silence is measured by the other's samples with none of its own between them, on the other's clock, never
+  by the difference between their stamps. A driver that delivers in batches is given what its batches take.
+- Clocks apart (IMUs, over 0.2 s; LiDARs, over 0.3 s), by the stamps of each as they come between the other's: the
+  backup does not take over and the extra joins no scan nor leads. The log and `/diagnostics` say by how much.
+- The backup takes over only after a second with every sample usable. Where it is no better the primary's samples go
+  as they came, the cut ones too, for the pipeline to judge as with one IMU.
+- A cloud with no points (a covered scanner) is as if its LiDAR had not spoken, and makes no scan.
+- A window of the IMU with cut samples gives no gravity: not at the start, not for the priors.
+- `/diagnostics` has a status per extra LiDAR (`extra lidar <topic>`), a warning on the IMU whose place the backup
+  takes and on a second sensor whose clock is another, the external odometry's silence by its own transform, and the
+  SLAM's once 2 s go without a scan or image tracked. A sensor's period is taken from its arrivals, so a slow one is
+  not silent between two.
+- Each extra LiDAR is subscribed once, whatever QoS its driver has, and thinned on its own when overloaded (ADR-0199):
+  counted together, two extras could go without a turn. The frames wait for the IMU and the wheels by the stamps with
+  `time_offset`, as they are processed.
+
+**Consequences.** After a silence of over a second a sensor loses one sample. A slow sensor (under 0.2 Hz) can be called
+silent once, before its second message. Not used is not corrected: two clocks a constant apart need `time_offset` or, better,
+one clock. The windows with cut samples changed nothing measurable in the simulated drives, where the rest of the
+vibration is symmetrical.
+
+**Tests.** `StampWatch.*`, `ImuFailover.*` (clocks apart, batches, a corrupt stamp, the clock back, both at full scale,
+a frozen backup), `LidarMerger.*` (a covered extra, another clock, the clock back),
+`SlamSystemRobustness.AWheelPoseOfTheFutureLosesThatOneAlone`, `LoadPolicy.EachSensorIsThinnedOnItsOwn`,
+`SweepHold.AClockThatGoesBackHoldsTheScansStill`, `test_second_sensors.py`.

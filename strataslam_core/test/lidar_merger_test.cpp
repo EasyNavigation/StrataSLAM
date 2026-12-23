@@ -165,7 +165,7 @@ TEST(LidarMerger, ExtrasLeadWhileThePrimaryIsSilent) {
 // Extras before the first primary sweep, and sweeps without per-point times or intensities.
 TEST(LidarMerger, OldPointsAndUntimedSweeps) {
   LidarMerger m(1);
-  m.extra(0, sweep(0, 10, 90.0, 2.0f));  // ten seconds before
+  m.extra(0, sweep(9'400 * kMs, 10, 90.0, 2.0f));  // more than a scan spans before
   LidarScan untimed = sweep(10'000 * kMs, 10, 0.0, 2.0f, false);
   untimed.intensities.clear();
   m.extra(0, untimed);
@@ -201,4 +201,88 @@ TEST(LidarMerger, APrimarySweepOvertakenIsDropped) {
   EXPECT_GE(led, 2u);
   EXPECT_TRUE(m.primary(sweep(1300 * kMs, 10, 90.0, 1.0f)).empty());
   EXPECT_EQ(m.overtaken(), 1u);
+}
+
+// The primary silent and an extra covered (a cloud with no points): no scan of nothing, and the
+// primary leads again when it is back (audit NUC-02).
+TEST(LidarMerger, ACoveredExtraMakesNoScanOfNothing) {
+  LidarMerger m(1);
+  for (int k = 0; k < 10; ++k) {
+    m.primary(sweep((1000 + 100 * k) * kMs, 10, 90.0, 1.0f));
+    m.extra(0, sweep((1000 + 100 * k) * kMs, 10, 90.0, 2.0f));
+  }
+  LidarScan empty;
+  for (int k = 10; k < 30; ++k) {
+    empty.stamp = (1000 + 100 * k) * kMs;
+    for (const auto& s : m.extra(0, empty)) EXPECT_FALSE(s.points.empty());
+  }
+  size_t scans = 0;
+  for (int k = 31; k < 50; ++k) {
+    scans += m.primary(sweep((1000 + 100 * k) * kMs, 10, 90.0, 1.0f)).size();
+    empty.stamp = (1000 + 100 * k) * kMs;
+    m.extra(0, empty);
+  }
+  EXPECT_GE(scans, 17u);
+  EXPECT_EQ(m.overtaken(), 0u);
+}
+
+// One sweep stamped far ahead, of the primary's or of an extra's, or an extra on another clock
+// (TAI, 37 s ahead; or half a second): the primary goes on leading (audit NUC-03, NODO-06).
+TEST(LidarMerger, AnotherClockDoesNotSilenceThePrimary) {
+  struct Case {
+    bool jump_primary, jump_extra;
+    Timestamp ahead;
+  };
+  for (const Case& c :
+       {Case{true, false, 0}, Case{false, true, 0}, Case{false, false, 37'000 * kMs},
+        Case{false, false, 500 * kMs}, Case{false, false, -37'000 * kMs}}) {
+    LidarMerger m(1);
+    size_t scans = 0, primaries = 0;
+    for (int k = 0; k < 100; ++k) {
+      const Timestamp t = (100'000 + 100 * k) * kMs;
+      if (k == 50 && c.jump_primary) m.primary(sweep(t + 1'000'000 * kMs, 10, 90.0, 1.0f));
+      if (k == 50 && c.jump_extra) m.extra(0, sweep(t + 1'000'000 * kMs, 10, 90.0, 2.0f));
+      for (int side = 0; side < 2; ++side)
+        for (const auto& s : side == 0 ? m.primary(sweep(t, 10, 90.0, 1.0f))
+                                       : m.extra(0, sweep(t + c.ahead, 10, 90.0, 2.0f))) {
+          ++scans;
+          primaries += count_tag(s, 1.0f) == 10u;
+          EXPECT_LT(s.stamp, 200'000 * kMs);
+        }
+    }
+    EXPECT_GE(primaries, 98u) << c.ahead;
+    EXPECT_EQ(scans, primaries);
+    EXPECT_EQ(m.overtaken(), 0u);
+    EXPECT_FALSE(m.primary_silent());
+    EXPECT_EQ(m.clock_apart(0).has_value(), c.ahead != 0);
+  }
+}
+
+// An extra on another clock never leads: with the primary silent there is no scan.
+TEST(LidarMerger, AnExtraOnAnotherClockDoesNotLead) {
+  LidarMerger m(1);
+  for (int k = 0; k < 10; ++k) {
+    m.primary(sweep((1000 + 100 * k) * kMs, 10, 90.0, 1.0f));
+    m.extra(0, sweep((38'000 + 100 * k) * kMs, 10, 90.0, 2.0f));
+  }
+  for (int k = 10; k < 30; ++k)
+    EXPECT_TRUE(m.extra(0, sweep((38'000 + 100 * k) * kMs, 10, 90.0, 2.0f)).empty());
+  EXPECT_TRUE(m.primary_silent());
+}
+
+// The clock set back a minute: the scans go on with the new one (audit NODO-02), the extras' too,
+// also while they lead.
+TEST(LidarMerger, TheClockSetBackGoesOn) {
+  for (const bool primary_on : {true, false}) {
+    LidarMerger m(1);
+    size_t scans = 0;
+    for (int k = 0; k < 120; ++k) {
+      const Timestamp t = ((k < 60 ? 100'000 : 40'000) + 100 * k) * kMs;
+      size_t now = 0;
+      if (primary_on || k < 20) now += m.primary(sweep(t, 10, 90.0, 1.0f)).size();
+      now += m.extra(0, sweep(t, 10, 90.0, 2.0f)).size();
+      if (k >= 60) scans += now;
+    }
+    EXPECT_GE(scans, primary_on ? 58u : 50u);
+  }
 }
