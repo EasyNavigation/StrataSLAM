@@ -317,6 +317,69 @@ TEST(ImuMount, AnOdometryTiltedOffGravityIsNotTakenForAHeading) {
   EXPECT_NEAR(real.tf_error_deg, 30.0, 1.0);
 }
 
+// A Summit XL going gently up and down a street with its odometry's frame leaning 1.7 deg off
+// gravity, or its IMU 1.2 deg in the base (ADR-0207): either leaves more in the accelerometer's
+// horizontal force than the motion, and an IMU turned half around passed for its TF. The first is
+// the same in the frame's axes and the second in the base's whichever way the robot heads: with the
+// heading, they are told from the motion.
+TEST(ImuMount, AnImuTurnedHalfAroundIsLearnedUnderALean) {
+  const auto street = [](const gtsam::Rot3& truth, double frame_deg, double imu_deg,
+                         bool with_heading) {
+    ImuMount mount{gtsam::Rot3()};
+    const double lean = frame_deg * M_PI / 180, hz = 100.0;
+    const gtsam::Rot3 tilt = gtsam::Rot3::Pitch(imu_deg * M_PI / 180);  // the accelerometer's
+    double heading = 0, mid = 0;
+    Vector3d turned = Vector3d::Zero(), accel = Vector3d::Zero();
+    for (int i = 0; i <= 500 * hz; ++i) {  // 30 s one way, 20 s turning round, the way back...
+      const double t = i / hz;
+      const Timestamp stamp = 1'000'000'000LL + static_cast<Timestamp>(t * 1e9);
+      const double v = 1.0 + 0.2 * std::sin(0.3 * t), dv = 0.06 * std::cos(0.3 * t);
+      const double wz = std::fmod(t, 50.0) < 30.0 ? 0.0 : M_PI / 20.0;
+      const Vector3d a_base(dv, v * wz, 0);
+      ImuSample s;
+      s.stamp = stamp;
+      s.gyro = truth.matrix().transpose() * Vector3d(0, 0, wz);
+      s.accel =
+          truth.matrix().transpose() * tilt.matrix() * (a_base + Vector3d(0, 0, kStandardGravity));
+      mount.add_imu(s);
+      if (i > 0) {
+        turned.z() += wz / hz;
+        accel += a_base / hz;
+        heading += wz / hz;
+      }
+      if (i % 100 == 50) mid = heading;
+      if (i % 100 != 0 || i == 0) continue;
+      // An elevator ride halfway: the odometry starts again in a frame that leans the other way.
+      if (i == 250 * 100) mount.new_frame();
+      const double now = i >= 250 * 100 ? -lean : lean;
+      const Vector3d up =
+          gtsam::Rot3::Yaw(-mid).matrix() * Vector3d(std::sin(now), 0, std::cos(now));
+      mount.add_base_rotation(stamp - 1'000'000'000LL, stamp, turned, up);
+      mount.add_base_motion(stamp - 1'000'000'000LL, stamp, accel, up,
+                            with_heading ? std::optional(mid) : std::nullopt);
+      turned.setZero();
+      accel.setZero();
+    }
+    const auto e = mount.estimate();
+    EXPECT_TRUE(e.has_value());
+    return e.value_or(ImuMount::Estimate{});
+  };
+  const gtsam::Rot3 around = gtsam::Rot3::Yaw(M_PI);
+  for (const auto& [frame_deg, imu_deg] :
+       {std::pair(1.7, 0.0), std::pair(0.0, 1.7), std::pair(1.2, 1.2)}) {
+    const auto learned = street(around, frame_deg, imu_deg, true);
+    EXPECT_TRUE(learned.yaw_observed) << frame_deg << ", " << imu_deg;
+    EXPECT_FALSE(learned.heading_tf_fits()) << frame_deg << ", " << imu_deg;
+    EXPECT_NEAR(learned.tf_error_deg, 180.0, 10.0) << frame_deg << ", " << imu_deg;
+    EXPECT_LT(street(around, frame_deg, imu_deg, false).tf_error_deg, 170.0)
+        << "the case needs the heading: " << frame_deg << ", " << imu_deg;
+    const auto right = street(gtsam::Rot3(), frame_deg, imu_deg, true);
+    EXPECT_TRUE(right.heading_tf_fits());
+    EXPECT_LT(right.tf_error_deg, 1.0);
+    EXPECT_LT(right.heading_residual_tf, 0.05);
+  }
+}
+
 TEST(ImuMount, WithoutTheAccelerationsTheHeadingStaysTheTfs) {
   const auto e = drive(gtsam::Rot3::Yaw(M_PI), gtsam::Rot3(), false);
   EXPECT_FALSE(e.yaw_observed);

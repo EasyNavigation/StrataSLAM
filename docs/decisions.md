@@ -5693,3 +5693,36 @@ A robot without wheel odometry, or without `ground_contact`, is as before.
 `LidarDegeneracy.InAConfinedSpaceTheWheelsCarryPastWhatMoves`,
 `LidarDegeneracy.AScanThatJumpsFartherThanABodyMovesDoesNotOverruleTheWheels`,
 `LidarFrontend.WheelsStuckDoNotHoldARobotThatMoves`.
+
+## ADR-0207 · The leans of the odometry's frame and of the IMU are not counted against its heading
+
+The heading of the IMU on a ground robot is learned from the robot's accelerations (ADR-0058), and taken only if the
+TF's leaves clearly more of the accelerometer's horizontal force unexplained. The Summit's IMU is mounted half around
+from its TF: in four of its runs the wheels alone put it at 175 to 180 deg. Yet in two of them the TF was "confirmed by
+the motion", and in a third too once the odometry's frame leaned 1.7 deg off gravity instead of 0.8, by chance of the
+first second of driving; that run lost its rides. A lean of a degree leaves in the force, at any heading, more than a
+gentle drive does: 5.1 times the motion's energy at the IMU's own heading and 9.0 at the TF's, under twice as much.
+
+**Decision.** Two forces say nothing of the heading: the one a lean of the frame leaves, the same in the frame's axes
+whichever way the robot heads, and the one a tilt of the IMU in the base (or its offset) leaves, the same in the base's.
+Each window of motion comes with the base's heading, and what the two explain together, each up to a lean of 3 deg, is
+taken out of a heading's remainder. Each restart of the odometry (an elevator ride, a loss) levels its frame anew, so
+each frame has its own lean. A steeper one is a slope read with the wrong heading, and stays.
+
+The heading itself is the one the accelerations ask for, as before, unless another leaves less than half as much: on a
+loop driven one way the leans bend it by tens of degrees. It is then the one they ask for without the leans.
+
+**Consequences.** The six runs of the Summit, with the barometer. The heading by the wheels is the one that best turns
+the IMU's horizontal force onto the wheels' acceleration (four of the runs):
+
+| Run | IMU's heading by the wheels (deg) | Before | Now |
+|---|---|---|---|
+| E1 | -175 | TF "confirmed" | learned, 175.1 deg from the TF |
+| E2 | -176 | TF "confirmed" | learned, 169.2 |
+| E3 | 180 | learned, 178.8 | learned, 178.1 |
+| E3b | -178 | learned, 175.5 | learned, 175.8 |
+| E4 | | learned, 163.7 | learned, 167.3 |
+| E4b | | learned, or the TF "confirmed" and its rides lost | learned, 168.4 |
+
+**Tests.** `ImuMount.AnImuTurnedHalfAroundIsLearnedUnderALean` (either lean and both, turned over by a ride halfway;
+and the TF kept when it is right).
