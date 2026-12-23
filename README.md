@@ -13,6 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/EasyNavigation/StrataSLAM/releases/latest"><img src="https://img.shields.io/github/v/release/EasyNavigation/StrataSLAM?label=release&color=2b7489" alt="latest release"></a>
+  <a href="https://easynavigation.github.io/StrataSLAM/"><img src="https://img.shields.io/badge/docs-website-005ac8?logo=readthedocs&logoColor=white" alt="documentation site"></a>
   <a href="docs/user/install.md"><img src="https://img.shields.io/badge/ROS%202-Jazzy%20%7C%20Lyrical-22314E?logo=ros&logoColor=white" alt="ROS 2 Jazzy | Lyrical"></a>
   <img src="https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white" alt="C++17">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
@@ -122,9 +123,10 @@ strataslam export ~/strataslam_maps/<run>        # one PCD per floor; --format p
 strataslam export ~/strataslam_maps/<run> --format grid   # an occupancy grid per floor for nav2 (PGM + YAML)
 ```
 
-The user guide is in [docs/user/](docs/user/README.md); the on-disk map format in
-[docs/data_format.md](docs/data_format.md); the design decisions (and the deviations from the plan, each with
-its reason) in [docs/decisions.md](docs/decisions.md).
+The documentation, with tutorials on a public recording and answers to common questions, is at
+**[easynavigation.github.io/StrataSLAM](https://easynavigation.github.io/StrataSLAM/)**. The same user guide is in
+[docs/user/](docs/user/README.md), the on-disk map format in [docs/data_format.md](docs/data_format.md) and the design
+decisions (and the deviations from the plan, each with its reason) in [docs/decisions.md](docs/decisions.md).
 
 ## Layout
 
