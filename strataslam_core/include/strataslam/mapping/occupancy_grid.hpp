@@ -17,6 +17,10 @@ struct GridOptions {
   double min_height = 0.05;
   double max_height = 2.0;
   double margin = 0.5;
+  /// Memory for the counts: a grid that takes more is refused, or with `coarsen` made with cells
+  /// twice as large until it fits.
+  uint64_t max_bytes = 4ull << 30;
+  bool coarsen = false;
 };
 
 /// A floor's occupancy grid (ADR-0068, ADR-0193), as `strataslam_tools.grid` builds it: the
@@ -45,9 +49,9 @@ Result<OccupancyGrid> floor_grid(const FloorData& floor, const GridOptions& opti
 /// `<pgm>` and the YAML beside it (same name, `.yaml`), as nav2's map_server loads them.
 Result<void> write_grid(const OccupancyGrid& grid, const std::string& pgm);
 
-/// Each floor's grid written into its folder of the map saved in `map_dir`
-/// (`floor_<k>/occupancy.pgm` and `.yaml`). One line per floor: what was written, or why not.
-std::vector<std::string> write_floor_grids(const std::string& map_dir, const MapData& map,
-                                           const GridOptions& options = {});
+/// The grid of `floor` written into its folder of the map saved in `map_dir`
+/// (`floor_<k>/occupancy.pgm` and `.yaml`): what was written, or why not.
+std::string write_floor_grid(const std::string& map_dir, const FloorData& floor,
+                             const GridOptions& options = {});
 
 }  // namespace strataslam

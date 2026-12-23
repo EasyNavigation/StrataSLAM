@@ -3,7 +3,7 @@
 // ROS-free.
 //
 //   strataslam_sim_export_bag <S01..S12> <out_dir> [--profile profile.yaml] [--corrupt <kind>]
-//                           [--camera-hz 15] [--lidar-hz 12] [--seconds N]
+//                           [--camera-hz 15] [--lidar-hz 12] [--start S] [--seconds N]
 // Writes <out_dir>/bag (mcap/sqlite3), <out_dir>/vocab.bin, <out_dir>/trajectory.tum (ground
 // truth, bag time) and <out_dir>/profile.yaml (the scenario's settings and the bag's topics: what
 // the node needs to map it). The IMU and wheel messages carry the simulator's noise as their
@@ -119,12 +119,12 @@ int main(int argc, char** argv) {
   if (argc < 3) {
     std::cerr << "usage: " << argv[0]
               << " <scenario> <out_dir> [--profile p.yaml] [--corrupt kind] [--camera-hz hz] "
-                 "[--seconds s]\n";
+                 "[--start s] [--seconds s]\n";
     return 2;
   }
   const std::string scenario = argv[1], out = argv[2];
   std::string profile_path, corrupt;
-  double camera_hz = 15.0, lidar_hz = 12.0, seconds = 1e9;
+  double camera_hz = 15.0, lidar_hz = 12.0, start = 0.0, seconds = 1e9;
   for (int i = 3; i + 1 < argc; i += 2) {
     const std::string k = argv[i];
     if (k == "--profile")
@@ -135,6 +135,8 @@ int main(int argc, char** argv) {
       camera_hz = std::stod(argv[i + 1]);
     else if (k == "--lidar-hz")
       lidar_hz = std::stod(argv[i + 1]);
+    else if (k == "--start")
+      start = std::stod(argv[i + 1]);
     else if (k == "--seconds")
       seconds = std::stod(argv[i + 1]);
   }
@@ -176,7 +178,7 @@ int main(int argc, char** argv) {
   std::filesystem::remove_all(bag);
   rosbag2_cpp::Writer writer;
   writer.open(bag);
-  const int64_t t0 = sim.stamp_at(0);
+  const int64_t t0 = sim.stamp_at(start);
 
   // Static TF (omitted for the `no_tf` corruption). The topic is registered with the
   // transient-local QoS that TF listeners require, so that `ros2 bag play` republishes it
@@ -205,6 +207,7 @@ int main(int argc, char** argv) {
   std::array<double, 2> odom_var{0.0, 0.0};  // the pose's: translation, rotation
   for (const auto& ev : sim.events()) {
     if (sim.time_of(ev.stamp) > t_end) break;
+    if (ev.stamp < t0) continue;
     switch (ev.type) {
       case T::Imu: {
         auto m = sim.imu(ev.index);
@@ -245,7 +248,7 @@ int main(int argc, char** argv) {
         const std::string odom_frame = ext.frame.empty() ? cfg.robot.odom_frame : ext.frame;
         auto t = transform_stamped(odom_frame, base, o.pose, o.stamp);
         if (!ext.topic.empty()) {
-          const gtsam::Pose3* prev = ev.index > 0 ? &prev_odom : nullptr;
+          const gtsam::Pose3* prev = prev_odom_stamp != 0 ? &prev_odom : nullptr;
           write(writer, ext.topic,
                 odometry_message(t, o.pose, prev, (o.stamp - prev_odom_stamp) * 1e-9, spec.sim,
                                  odom_var),

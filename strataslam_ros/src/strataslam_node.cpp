@@ -490,7 +490,7 @@ class StrataslamNode : public rclcpp::Node {
   ~StrataslamNode() override {
     stop_ingest();
     if (autosave_timer_) autosave_timer_->cancel();
-    saves_.wait();
+    saves_.wait();  // not for the grids of a save before: after the run's own
     if (bag_path_.empty() && slam_ && cfg_.output.localization_only) say_localization();
     if (!bag_path_.empty() || !slam_ || cfg_.output.localization_only) return;
     const size_t kfs = slam_->keyframes().size();
@@ -3397,15 +3397,20 @@ class StrataslamNode : public rclcpp::Node {
   void autosave() {
     if (!slam_ || discard_on_stop_ || saves_.busy()) return;
     const size_t kfs = slam_->keyframes().size();
-    if (kfs == 0 || kfs == keyframes_at_autosave_) return;
+    if (kfs == 0 || kfs == keyframes_at_autosave_ || kfs == keyframes_at_last_save_) return;
     if (autosave_dir_.empty()) autosave_dir_ = expand_map_dir(cfg_.output.map_dir);
     keyframes_at_autosave_ = kfs;
-    saves_.push([this, make = take_snapshot("autosave"), dir = autosave_dir_, kfs] {
+    saves_.push([this, make = take_snapshot("autosave"), dir = autosave_dir_, kfs,
+                 jumps = continuity_.csv()] {
       try {
-        const auto w = strataslam::write_map(dir, make());
-        if (w)
+        const auto map = std::make_shared<const strataslam::MapData>(make());
+        const auto w = strataslam::write_map(dir, *map);
+        if (w) {
           RCLCPP_INFO(get_logger(), "autosave: %s (%zu keyframes)", dir.c_str(), kfs);
-        else
+          // Where a ~/save_map left its own (map_dir without {time}), what goes beside a map again:
+          // nav2 was left without its grids (audit NODO-12).
+          if (dir == saved_dir_) write_beside(dir, map, jumps);
+        } else
           RCLCPP_ERROR(get_logger(), "autosave failed: %s", w.error().message.c_str());
       } catch (const std::exception& e) {
         RCLCPP_ERROR(get_logger(), "autosave failed: %s", e.what());
@@ -3502,6 +3507,32 @@ class StrataslamNode : public rclcpp::Node {
     answered();
   }
 
+  /// What goes beside a map saved in `dir`: the jumps of the published robot (ADR-0137) and, after
+  /// the answer and after any other save, each floor's occupancy grid for nav2's map_server
+  /// (ADR-0193; a building of 2700 keyframes takes half a minute), unless the folder has been
+  /// written again by then.
+  void write_beside(const std::string& dir, const std::shared_ptr<const strataslam::MapData>& map,
+                    const std::string& jumps_csv) {
+    std::ofstream jumps(std::filesystem::path(dir) / "output_jumps.csv");
+    jumps << jumps_csv;
+    jumps.close();
+    if (!jumps)
+      RCLCPP_WARN(get_logger(), "save_map: could not write %s/output_jumps.csv", dir.c_str());
+    if (!cfg_.output.grid) return;
+    const size_t written = ++map_written_[dir];
+    strataslam::GridOptions options;
+    options.max_bytes = 1ull << 30;  // beside the run
+    options.coarsen = true;
+    for (size_t i = 0; i < map->floors.size(); ++i)
+      saves_.push_after([this, map, dir, options, written, i] {
+        if (map_written_[dir] != written) return;
+        guard("save_map", [&] {
+          RCLCPP_INFO(get_logger(), "save_map: grid %s",
+                      strataslam::write_floor_grid(dir, map->floors[i], options).c_str());
+        });
+      });
+  }
+
   /// Writes `made` in `dir`, with what goes beside it, and says so. In the saves' thread during a
   /// run: nothing of the run's state is read here but at its end.
   void save_map(std_srvs::srv::Trigger::Response& res, const std::string& dir,
@@ -3516,21 +3547,12 @@ class StrataslamNode : public rclcpp::Node {
     const auto w = strataslam::write_map(dir, map);
     res.success = static_cast<bool>(w);
     res.message = w ? dir : w.error().message;
-    if (w) keyframes_at_last_save_ = facts.keyframes;
-    // Each floor's occupancy grid beside it, for nav2's map_server (ADR-0193): after the answer (a
-    // building of 2700 keyframes takes half a minute).
-    if (w && cfg_.output.grid)
-      saves_.push([this, saved, dir] {
-        guard("save_map", [&] {
-          for (const std::string& line : strataslam::write_floor_grids(dir, *saved))
-            RCLCPP_INFO(get_logger(), "save_map: grid %s", line.c_str());
-        });
-      });
     if (w) {
-      std::ofstream jumps(std::filesystem::path(dir) / "output_jumps.csv");
-      jumps << facts.jumps_csv;
-      if (!jumps)
-        RCLCPP_WARN(get_logger(), "save_map: could not write %s/output_jumps.csv", dir.c_str());
+      // Those of a floor change still open are not in it: a run that stops here is saved again
+      // (audit NODO-01: the floor reached last was lost).
+      keyframes_at_last_save_ = facts.keyframes - std::min(facts.keyframes, facts.undecided);
+      saved_dir_ = dir;
+      write_beside(dir, saved, facts.jumps_csv);
     }
     if (end_of_run) {
       const auto c = continuity_.stats();
@@ -3887,7 +3909,10 @@ class StrataslamNode : public rclcpp::Node {
   rclcpp::TimerBase::SharedPtr autosave_timer_;
   std::string autosave_dir_;  ///< where this run autosaves, named by the first autosave
   size_t keyframes_at_autosave_ = 0;
-  std::vector<float> frame_ms_;  ///< each frame's processing, for time_summary
+  // Of the saves, one after the other (the saves' thread, or the node once `saves_` has waited).
+  std::string saved_dir_;                      ///< the last ~/save_map's
+  std::map<std::string, size_t> map_written_;  ///< times, by folder
+  std::vector<float> frame_ms_;                ///< each frame's processing, for time_summary
   rclcpp::Service<strataslam_msgs::srv::MarkFloorChange>::SharedPtr mark_srv_;
   rclcpp::TimerBase::SharedPtr cloud_timer_;
   strataslam_ros::SaveQueue saves_;  ///< the last member: its saves end before the rest goes

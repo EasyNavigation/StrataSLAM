@@ -5867,6 +5867,33 @@ back measured whole goes to the floor it left.
 `ElevatorRide.AFrozenMapIsLocalizedOnAfterARideThroughAGapOfTheImu`,
 `OdometryUncertainty.ARideThroughGapsLoosensTheHeightAlone`.
 
+## ADR-0214 · A map is in its place only once all of it was written, wherever that is
+
+ADR-0120 writes a map beside its folder and swaps the two. Nothing looked at whether the last bytes of each file had
+reached the disk: with the disk full, a map cut short took the place of the whole one, and the save said it had gone
+well. A map's folder that was a link was replaced by a folder, and the map it pointed to stayed old. One that is a
+mount point (a container's volume) cannot be renamed, and nothing was saved. In the node, `~/save_map` with a floor
+change open counted the keyframes it had left out as saved: with nothing more mapped, Ctrl+C did not save, and the
+floor reached last was lost. With a fixed `map_dir`, an autosave over that map took its grids away.
+
+**Decision.**
+- Every file of a map, of its fusion and of its grids is closed and checked: any failure is the save's, and the map
+  before stays.
+- A link is followed. In a mount point the new map is written in a hidden folder inside it and moved in entry by entry,
+  the manifest last; the map before is kept aside until then. What a killed run leaves halfway has no manifest, so it does
+  not read as a map, and the next save puts the one before back first.
+- The node counts as saved only the keyframes in the map. The grids are made once no save waits, and not at all for a
+  map replaced since; the save at the end of the run does not wait for them. An autosave over a map of `~/save_map`
+  writes what goes beside it again.
+- `strataslam_tools.mapio.validate_map` refuses a cloud, a payload or an edge cut short, as the C++ reader does.
+
+**Consequences.** For a moment of a save in a mount point there is no readable map in it: a folder inside the volume as
+`map_dir` has none of that.
+
+**Tests.** `MapIo.AFileCutShortAtItsEndIsAnErrorAndTheMapBeforeStays`, `MapIo.AMapIsSavedThroughALink`,
+`MapIo.AMapIsSavedWhereAFileSystemIsMounted`, `SaveQueue.WhatCanWaitGoesAfterTheSaves`, `test_autosave.py` (a floor
+change open, the grids after an autosave), `test_cli_tools.py`.
+
 ## ADR-0215 · The fixes that agree are judged by the receiver's errors, not by 2 m
 
 ADR-0191 fitted the map's place to the fixes within 2 m of each other. A receiver 3 to 8 m off has a few that agree by

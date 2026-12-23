@@ -225,6 +225,8 @@ namespace detail {
 /// For tests: called by `write_map` once the new map is written and flushed, before it takes the
 /// old one's place.
 extern std::function<void()> write_map_before_swap;
+/// For tests: the map's folder taken as a mount point.
+extern bool write_map_mounted;
 }  // namespace detail
 
 /// Writes `map` into `dir` (created if needed). Floor ids must be >= 0 and unique. When every

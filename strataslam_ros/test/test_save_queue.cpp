@@ -47,3 +47,29 @@ TEST(SaveQueue, WhatWasQueuedIsDoneBeforeItGoes) {
   }
   EXPECT_EQ(done, 5);
 }
+
+// A map's grids go after every save, so that a save asked for meanwhile does not wait for them; and
+// once the node waits for the saves to write its last map, none starts until it has gone.
+TEST(SaveQueue, WhatCanWaitGoesAfterTheSaves) {
+  std::vector<int> done;
+  std::atomic<bool> go{false};
+  {
+    SaveQueue q;
+    q.push([&] {
+      while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      done.push_back(1);
+    });
+    q.push_after([&] { done.push_back(10); });
+    q.push([&] { done.push_back(2); });
+    go = true;
+    while (q.busy()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    EXPECT_EQ(done, (std::vector<int>{1, 2, 10}));
+
+    q.wait();
+    q.push_after([&] { done.push_back(11); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_EQ(done.size(), 3u);  // the caller writes meanwhile
+    EXPECT_TRUE(q.busy());
+  }
+  EXPECT_EQ(done, (std::vector<int>{1, 2, 10, 11}));  // done before the queue goes
+}

@@ -70,6 +70,7 @@ Result<void> write_container(const std::string& path, uint32_t kind, const ByteW
   out.write(reinterpret_cast<const char*>(&size), 8);
   out.write(reinterpret_cast<const char*>(payload.bytes().data()),
             static_cast<std::streamsize>(size));
+  out.close();
   if (!out) return Error{path + ": write failed"};
   return {};
 }

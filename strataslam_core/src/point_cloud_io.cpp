@@ -110,6 +110,7 @@ Result<void> write_pcd(const std::string& path, const PointCloud& cloud) {
     if (has[4]) put(cloud.seen[i]);
     if (has[5]) put(cloud.range[i]);
   }
+  out.close();
   if (!out) return bad(path, "write failed");
   return {};
 }
@@ -268,6 +269,7 @@ Result<void> write_ply(const std::string& path, const PointCloud& cloud) {
     out.write(reinterpret_cast<const char*>(cloud.points[i].data()), 12);
     if (rgb) out.write(reinterpret_cast<const char*>(cloud.colors[i].data()), 3);
   }
+  out.close();
   if (!out) return bad(path, "write failed");
   return {};
 }

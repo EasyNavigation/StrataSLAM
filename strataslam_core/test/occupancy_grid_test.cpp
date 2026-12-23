@@ -122,6 +122,7 @@ TEST(OccupancyGrid, ACellCrossedMoreThanHitIsFree) {
   auto g = floor_grid(rays({{1.0, 0.3}, {2.0, 0.3}, {2.0, 0.3}, {2.0, 0.3}, {2.0, 0.3}}, {}), o);
   ASSERT_TRUE(g.ok());
   EXPECT_NEAR(occupancy_at(g.value(), 1.0, 0.0), 0.2, 1e-12);
+  EXPECT_GT(pixel(g.value(), g.value().image(), 1.0, 0.0), 205);  // free, not the unknown's pixel
   // Seen through a layer higher: it stays an obstacle in its own layer.
   g = floor_grid(rays({{1.0, 0.3}, {2.0, 0.6}, {2.0, 0.6}, {2.0, 0.6}, {2.0, 0.6}}, {}), o);
   EXPECT_NEAR(occupancy_at(g.value(), 1.0, 0.0), 1.0, 1e-12);
@@ -129,6 +130,21 @@ TEST(OccupancyGrid, ACellCrossedMoreThanHitIsFree) {
   // over the table they are above 0.8 m (another layer), and the table stays an obstacle.
   g = floor_grid(rays({{1.0, 0.8}, {2.0, 0.75}, {2.0, 0.75}, {2.0, 0.75}, {2.0, 0.75}}, 1.1), o);
   EXPECT_NEAR(occupancy_at(g.value(), 1.0, 0.0), 1.0, 1e-12);
+}
+
+// A grid too large for the memory allowed is refused with why, or made with larger cells (a save
+// during a run does not take the robot's memory; audit MAPA-10).
+TEST(OccupancyGrid, AGridTooLargeIsRefusedOrMadeCoarser) {
+  GridOptions o;
+  o.max_bytes = 200'000;  // room() takes more at 0.05 m
+  const auto refused = floor_grid(room(), o);
+  ASSERT_FALSE(refused.ok());
+  EXPECT_NE(refused.error().message.find("a coarser resolution is needed"), std::string::npos);
+  o.coarsen = true;
+  const auto g = floor_grid(room(), o);
+  ASSERT_TRUE(g.ok()) << g.error().message;
+  EXPECT_GT(g.value().resolution, 0.05);
+  EXPECT_LE((g.value().hits.size() + g.value().passes.size()) * 2, o.max_bytes);
 }
 
 TEST(OccupancyGrid, CloudsInTheSensorFrameAreRefusedWithWhy) {
@@ -161,8 +177,8 @@ TEST(OccupancyGrid, EachFloorsGridIsWrittenBesideItForNav2) {
   m.floors.push_back(empty);
   fs::create_directories(dir / "floor_000");
   fs::create_directories(dir / "floor_001");
-  const auto lines = write_floor_grids(dir.string(), m);
-  ASSERT_EQ(lines.size(), 2u);
+  std::vector<std::string> lines;
+  for (const FloorData& f : m.floors) lines.push_back(write_floor_grid(dir.string(), f));
   EXPECT_NE(lines[0].find("floor_000/occupancy.pgm: "), std::string::npos) << lines[0];
   EXPECT_NE(lines[1].find("floor 1: no grid: no points"), std::string::npos) << lines[1];
   EXPECT_FALSE(fs::exists(dir / "floor_001" / "occupancy.pgm"));
@@ -172,8 +188,12 @@ TEST(OccupancyGrid, EachFloorsGridIsWrittenBesideItForNav2) {
   EXPECT_NE(ys.str().find("image: occupancy.pgm\nmode: trinary\nresolution: 0.05\norigin:\n- "),
             std::string::npos)
       << ys.str();
-  EXPECT_NE(ys.str().find("negate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.25\n"),
+  EXPECT_NE(ys.str().find("negate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.196\n"),
             std::string::npos);
+  // As nav2's map_server reads it: free under free_thresh, and what was never seen is not.
+  const auto occupied = [](int pixel) { return (255 - pixel) / 255.0; };
+  EXPECT_GT(occupied(205), 0.196);
+  EXPECT_LT(occupied(254), 0.196);
   std::ifstream p(dir / "floor_000" / "occupancy.pgm", std::ios::binary);
   std::string magic, comment;
   int w = 0, h = 0, maxv = 0;
