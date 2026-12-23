@@ -63,6 +63,7 @@ nav:
       - Check your setup: user/doctor.md
       - Map a building: user/mapping.md
       - Fuse, export and evaluate: user/fusion.md
+      - Traversability: user/traversability.md
       - Measure an IMU's noise: user/imu-noise.md
       - Troubleshooting: user/troubleshooting.md
   - Tutorials:

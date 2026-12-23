@@ -4,6 +4,8 @@
 
 ### Added
 
+- The documentation as a site, https://easynavigation.github.io/StrataSLAM/, with tutorials on a public recording (map a
+  building, come back to it, navigate with the map) and questions and answers.
 - `output.traversability` in the profile, with your robot's limits: each map is saved with what its floors' ground is
   like and the costmap of your robot, as `strataslam traversability` makes them (ADR-0219).
 - `sensors.lidar.keyframe_voxel` (`auto` or m, from 0.02 to 1): the cell each keyframe's cloud is kept at, the density
@@ -88,6 +90,8 @@
 
 ### Fixed
 
+- After Ctrl+C the launch file ended the node a minute later whether it had finished or not: on a large building the
+  occupancy grids were left half written, without a word. It waits ten minutes.
 - A ground robot whose LiDAR odometry leaned by a degree or two as it drove off, before its IMU's heading was learned,
   drew a flat corridor as a ramp to another floor. What the IMU does not see of the odometry's tilt is no
   longer taken for a slope (ADR-0218).

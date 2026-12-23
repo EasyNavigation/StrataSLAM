@@ -29,6 +29,9 @@ Each floor gets `traversability/floor_<k>/costmap.yaml` for `map_server`, and th
 roughness, clearance, openings) as TIFF images. For a second robot add `--reuse`: only the limits are applied again.
 `traversability/transitions.yaml` has the rise, run and slope of the stairs and ramps.
 
+To have it with every map, give the limits in the profile (`output.traversability`): see
+[Traversability](../user/traversability.md).
+
 ## The frames
 
 `map -> floor_<k> -> odom -> base_link` ([REP-105](https://www.ros.org/reps/rep-0105.html)):
