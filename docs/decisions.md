@@ -5741,7 +5741,8 @@ warning says so, and the fusion does not take that ride for a measure of it. A g
 nothing and changes nothing.
 
 **Consequences.** Gaps of 0.4 to 1 s placed over a ride of 3.9 m: every ride read wrong (1.9 to 3.5 m) is marked, and
-its error is within the three sigma it declares. The level is assigned as before. Not done: with the push cut half-way
+its error is within the three sigma it declares. The level was still assigned by the height read (ADR-0213
+looks at every level the ride may have reached). Not done: with the push cut half-way
 the ride is not seen at all, and its two floors are one; ADR-0169's warning speaks only of an IMU that misses 10 % of
 ten seconds. A barometer, or a backup IMU (ADR-0196), measures it.
 
@@ -5843,3 +5844,25 @@ vibration is symmetrical.
 a frozen backup), `LidarMerger.*` (a covered extra, another clock, the clock back),
 `SlamSystemRobustness.AWheelPoseOfTheFutureLosesThatOneAlone`, `LoadPolicy.EachSensorIsThinnedOnItsOwn`,
 `SweepHold.AClockThatGoesBackHoldsTheScansStill`, `test_second_sensors.py`.
+
+## ADR-0213 · A ride through the IMU's gaps may have reached any level within what it hides
+
+ADR-0208 says how far off a ride measured through a gap of the IMU may be, and the level it reached was still chosen by
+the height read. Down two storeys (7.8 m) with 0.6 s of the push lost read 3.6 m: the floor one storey down, alike, whose loops
+then closed on it. On a map only localized on (ADR-0192) a ride that read 2.1 m for 3.9 was on a level the map does not
+have, and the robot was localized no more, on any floor.
+
+**Decision.** The levels looked at are those within the ride's own bound (ADR-0208), except the one it left, which a
+ride seen as one is not back on. Over 0.5 m of sigma:
+- Mapping, one that could be two floors opens a floor of its own, of unknown height (ADR-0174), as a loss does.
+- On a frozen map the floor is unknown until places of the map agree on it (ADR-0192), looked for on every floor. The
+  cabin is no place there either (ADR-0209).
+- The odometry's covariance in z grows by what the ride may be off by.
+
+**Consequences.** A floor visited twice, the second time by a ride with a gap, can be two in the map until `strataslam
+fuse` or a loop joins them: two copies of one floor can be joined, two floors drawn as one cannot be told apart. A ride
+back measured whole goes to the floor it left.
+
+**Tests.** `ElevatorRide.ARideThroughAGapOfTheImuIsNotPutOnTheWrongFloor`,
+`ElevatorRide.AFrozenMapIsLocalizedOnAfterARideThroughAGapOfTheImu`,
+`OdometryUncertainty.ARideThroughGapsLoosensTheHeightAlone`.

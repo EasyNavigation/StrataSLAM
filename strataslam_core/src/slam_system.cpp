@@ -538,7 +538,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       pending.on_loaded_map = true;
       pending.alike = alike;
     }
-    if (mapped_floor(f))
+    if (!level_known)
+      log->log(LogLevel::Info,
+               "frozen map: on a floor not known, not localized until a place of the map is found");
+    else if (mapped_floor(f))
       log->log(LogLevel::Info,
                strprintf("frozen map: on floor %d, not localized until a place of it is found", f));
     else
@@ -2847,6 +2850,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // when the odometry is lost in the cabin: a glass cabin looks onto the floor it left
     // (a recorded ride: relocalized on floor 0 half-way up, the ride was dropped).
     if (mgr.state() == FloorState::InTransition) return;
+    // Nor in the cabin after it: it looks the same on every floor of a loaded map (ADR-0209).
+    if (frozen && leaving_cabin) return;
     // Back at the height it left by jumps, not by a way down the odometry followed: which floor it
     // is on is unknown, and so is the place of one floor that would decide it (floors built alike
     // look the same at the same spot, and the only floor in the map then verifies: audit PIPE-04,
@@ -3781,12 +3786,18 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         if (cfg.robot.platform == Platform::Ground && ended_frame)
           arrival_z = ended_frame->start.z() + ev.delta_z;
         restart_frontend(0.0, true, ev.reset_dz, arrival_z);
+        uncertainty.loosen_height(ev.gap_sigma);
+        leaving_cabin = last_confined != 0 && last_confined == last_pose_stamp;
         last_kf.reset();
         last_kf_pose.reset();
         ++session;
         backend.start_session(session, 0.0);
       }
       if (odom_fe) odom_fe->request_keyframe();
+      // By a height that fits no floor of the map because it was not measured well (the IMU's gaps,
+      // ADR-0208), or fits two: any of them.
+      if (ev.level_ambiguous || (ev.gap_sigma > kKnownHeightSigmaM && !mapped_floor(ev.to)))
+        level_known = false;
       await_place_on(ev.to);
       return ev;
     }
@@ -3835,6 +3846,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (cfg.robot.platform == Platform::Ground && open_tr.frame)
         arrival_z = open_tr.frame->start.z() + ev.delta_z;
       restart_frontend(0.0, true, ev.reset_dz, arrival_z);
+      uncertainty.loosen_height(ev.gap_sigma);
       last_kf.reset();
       last_kf_pose.reset();
       ++session;

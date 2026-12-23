@@ -42,6 +42,8 @@ class OdometryUncertainty {
   /// height between them that the floor manager gave it, known to a tenth.
   void restarted(const gtsam::Pose3& from, const gtsam::Pose3& to, double seconds, bool turn_known,
                  double raised);
+  /// Its height is not known better than this (m): a ride through the IMU's gaps (ADR-0208).
+  void loosen_height(double sigma) { P_(2, 2) += sigma * sigma; }
   /// Something absolute holds these: the IMU's gravity, roll and pitch; a plane, the height too.
   void hold_attitude(double sigma);
   void hold_height(double sigma);

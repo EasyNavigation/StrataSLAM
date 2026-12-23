@@ -305,26 +305,34 @@ double FloorManager::level_var_between(FloorId a, FloorId b) const {
 /// 0.5 m over floor 0 and was put on it). Where it lands does not decide: that arrival, half its
 /// uncertainty from floor 0, looked surer of it than a shorter one, known better, that lands
 /// farther from the floor it did reach.
-FloorId FloorManager::assign_level(double altitude, double tol_override, FloorId from,
-                                   double sigma) {
+FloorId FloorManager::assign_level(double altitude, double tol_override, FloorId from, double sigma,
+                                   double gap_sigma) {
+  // Through gaps of the IMU a ride's height is bounded, not measured: any level within the bound,
+  // three sigma, is looked at. Not the one it left, which a ride seen as one is not back on.
+  const double other = std::hypot(sigma, 1.5 * gap_sigma);
+  const auto known = [&](size_t i) {
+    const auto f = static_cast<FloorId>(i);
+    const double s = f == from ? sigma : other;
+    return 2.0 * std::sqrt(s * s + level_var_between(from, f));
+  };
   const double tol = tol_override > 0 ? tol_override : tolerance();
   assign_ambiguous_ = false;
   FloorId best = -1;
   double best_d = 1e9;
   for (size_t i = 0; i < levels_.size(); ++i) {
     const double d = std::abs(levels_[i] - altitude);
-    const double u =
-        2.0 * std::sqrt(sigma * sigma + level_var_between(from, static_cast<FloorId>(i)));
-    if (d < std::max(tol, u) && d < best_d) {
+    if (d < std::max(tol, known(i)) && d < best_d) {
       best_d = d;
       best = static_cast<FloorId>(i);
     }
   }
   if (best >= 0) {
     const double l = levels_[static_cast<size_t>(best)];
-    const double u = 2.0 * std::sqrt(sigma * sigma + level_var_between(from, best));
+    const double u = known(static_cast<size_t>(best));
     for (size_t j = 0; j < levels_.size(); ++j) {
       if (static_cast<FloorId>(j) == best) continue;
+      // The change was measured from the level it left: farther than its uncertainty, not that one.
+      if (static_cast<FloorId>(j) == from && std::abs(levels_[j] - altitude) > known(j)) continue;
       if (u >= 0.5 * std::abs(levels_[j] - l)) {
         assign_ambiguous_ = true;
         log_->log(LogLevel::Warn,
@@ -338,7 +346,7 @@ FloorId FloorManager::assign_level(double altitude, double tol_override, FloorId
   }
   levels_.push_back(altitude);
   level_parent_.push_back(from);
-  level_var_.push_back(sigma * sigma);
+  level_var_.push_back(other * other);
   return static_cast<FloorId>(levels_.size() - 1);
 }
 
@@ -544,10 +552,10 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
   if (elevator_baro) sigma = std::hypot(sigma, kBaroRideM);
   if (!elevator) sigma = std::hypot(sigma, kOdomClimbRelError * dz);
   const size_t n_levels = levels_.size();
-  const FloorId to =
-      (elevator || valid_level_change(dz) || plateau)
-          ? assign_level(target, plateau ? 0.5 * cfg_.plateau_min_change : -1.0, from, sigma)
-          : from;
+  const FloorId to = (elevator || valid_level_change(dz) || plateau)
+                         ? assign_level(target, plateau ? 0.5 * cfg_.plateau_min_change : -1.0,
+                                        from, sigma, ev.gap_sigma)
+                         : from;
   // A new level: is an existing one nearer than a whole level's change? Two identical floors
   // stacked are a storey apart and never this near; a level reached again by other stairs is
   // (ADR-0073).
