@@ -51,6 +51,10 @@ the elevator nor plan a route across floors.
 **Can I place the map on the Earth?** With a GNSS receiver and some of the route outdoors:
 [georeferencing](user/mapping.md#placing-the-map-on-the-earth-gnss).
 
+**Does it know where my robot can go?** Yes: with your robot's limits (the step it climbs, the slope, its height) each
+floor gets a costmap for Nav2, made when the map is saved or later from any map. See
+[Traversability](user/traversability.md).
+
 ## The project
 
 **Which systems?** Ubuntu 24.04 with ROS 2 Jazzy and Ubuntu 26.04 with ROS 2 Lyrical. The core library also builds

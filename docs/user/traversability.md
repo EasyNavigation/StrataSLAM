@@ -60,7 +60,8 @@ In `<map_dir>/traversability/floor_<k>/`, in the frame of that floor:
 
 `traversability/transitions.yaml` gives the rise, the run and the mean and steepest slope of each stairs and ramp.
 
-The files are described in the [map format](../data_format.md).
+To use the costmap while the robot changes floor, see [Navigate with the map](../tutorials/navigate.md). The files are
+described in the [map format](../data_format.md).
 
 ## Good to know
 

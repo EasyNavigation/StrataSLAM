@@ -52,8 +52,13 @@ with the transition constraints, the barometer, structural anchors and a weak fl
 
 -   **For navigation**
 
-    `map -> floor_<k> -> odom` (REP-105) for Nav2 or EasyNav while it maps, and an occupancy grid per floor to
-    export.
+    `map -> floor_<k> -> odom` (REP-105) for Nav2 or EasyNav while it maps, and an occupancy grid per floor saved
+    with the map: [navigate with it](tutorials/navigate.md).
+
+-   **Where your robot can go**
+
+    Give it your robot's limits and each floor comes with its costmap: kerbs, slopes, low tables and stairwells:
+    [traversability](user/traversability.md).
 
 -   **Live views**
 
