@@ -5510,3 +5510,17 @@ none in the whole recording at 16 times its speed, where there is time for some.
 **Tests.** `test_load_policy.cpp` (a simulated queue: no drop on a machine with time, the delay bounded on one without, the
 end of an overload, one that comes back), `FloorRevisit.AnOverloadedCallerShedsTheLoopSearch`,
 `test_diagnostics.py::test_an_overloaded_node_keeps_its_pose_on_time_and_says_so` (a node stopped 95 of every 100 ms).
+
+## ADR-0200 · A graph update takes the poses it changed
+
+After every keyframe the floor's graph asked iSAM2 for its whole estimate and checked every pose of it: 0.2 ms at 1000
+keyframes, 6.2 ms at 20000 on one floor (re-audit PERF-03). iSAM2 itself changes a few.
+
+**Decision.** `FloorGraph::commit` keeps iSAM2's correction of each pose. After an update, the poses whose correction is
+another, or whose linearization point moved, are taken; the rest are the same to the last bit. An update refused is undone
+as before, and after a rebuild of the solver all of them are taken once.
+
+A keyframe takes 1.2 ms at 20000 on one floor. A Summit XL's E4 gives the same map byte for byte.
+
+**Tests.** `FloorGraphBatch.ThePosesKeptAreTheSolversWhateverEachUpdateChanged`: along a chain, with gravity priors, loops
+that move most of it, an update refused and a batch optimization.

@@ -12,6 +12,9 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <tuple>
+#include <unordered_set>
+#include <vector>
 
 #include "strataslam/backend/factors.hpp"
 #include "strataslam/common/logging.hpp"
@@ -363,6 +366,7 @@ Result<void> FloorGraph::add_loop(KeyframeId from, KeyframeId to, const gtsam::P
 
 gtsam::ISAM2Params FloorGraph::isam_params() {
   gtsam::ISAM2Params p;
+  p.enableDetailedResults = true;  // which poses it linearized again (commit)
   p.relinearizeThreshold = 0.05;
   p.relinearizeSkip = 1;
   return p;
@@ -371,6 +375,7 @@ gtsam::ISAM2Params FloorGraph::isam_params() {
 void FloorGraph::rebuild_isam(bool refresh_estimate) {
   isam_ = std::make_unique<gtsam::ISAM2>(isam_params());
   isam_->update(graph_, estimate_);
+  delta_.clear();
   if (refresh_estimate) estimate_ = isam_->calculateEstimate();
 }
 
@@ -378,12 +383,37 @@ Result<void> FloorGraph::commit(const gtsam::NonlinearFactorGraph& factors,
                                 const gtsam::Values& values, int relinearize) {
   std::string what;
   try {
-    isam_->update(factors, values);
-    for (int i = 0; i < relinearize; ++i) isam_->update();
-    gtsam::Values estimate = isam_->calculateEstimate();
-    if (finite(estimate)) {
+    std::unordered_set<gtsam::Key> relinearized;
+    const auto note = [&](const gtsam::ISAM2Result& r) {
+      if (!r.detail) return;
+      for (const auto& [k, status] : r.detail->variableStatus)
+        if (status.isRelinearized) relinearized.insert(k);
+    };
+    note(isam_->update(factors, values));
+    for (int i = 0; i < relinearize; ++i) note(isam_->update());
+    // The poses this update changed, not all of them (calculateEstimate): a keyframe's cost grew
+    // with the floor, 6 ms at 20000 keyframes (re-audit PERF-03, ADR-0200). The same estimate.
+    const gtsam::Values& theta = isam_->getLinearizationPoint();
+    std::vector<std::tuple<gtsam::Key, gtsam::Vector6, gtsam::Pose3>> changed;
+    bool all_finite = true;
+    for (const auto& [k, d] : isam_->getDelta()) {
+      const auto had = delta_.find(k);
+      if (had != delta_.end() && had->second == d && !relinearized.count(k)) continue;
+      changed.emplace_back(k, d, theta.at<gtsam::Pose3>(k).retract(d));
+      if (!finite(std::get<2>(changed.back()))) {
+        all_finite = false;
+        break;
+      }
+    }
+    if (all_finite) {
       graph_.push_back(factors);
-      estimate_.swap(estimate);
+      for (const auto& [k, d, pose] : changed) {
+        delta_.insert_or_assign(k, d);
+        if (estimate_.exists(k))
+          estimate_.update(k, pose);
+        else
+          estimate_.insert(k, pose);
+      }
       return {};
     }
     what = "the solver returned a pose that is not finite";
@@ -432,6 +462,13 @@ Result<void> FloorGraph::optimize_batch() {
   }
   return Error{strprintf("floor %d: batch optimization failed, incremental estimate kept (%s)", id_,
                          what.c_str())};
+}
+
+std::map<KeyframeId, gtsam::Pose3> FloorGraph::solver_poses() const {
+  std::map<KeyframeId, gtsam::Pose3> out;
+  const gtsam::Values estimate = isam_->calculateEstimate();
+  for (KeyframeId id : order_) out[id] = estimate.at<gtsam::Pose3>(key(id));
+  return out;
 }
 
 std::map<KeyframeId, gtsam::Pose3> FloorGraph::batch_poses() const {
