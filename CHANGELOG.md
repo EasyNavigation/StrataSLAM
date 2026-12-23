@@ -78,6 +78,8 @@
 
 ### Fixed
 
+- An IMU mounted half around from its TF could pass for right when it, or the odometry's frame, leaned a degree or two,
+  and the map lost its elevator rides (ADR-0207).
 - At an elevator, the LiDAR odometry followed the doors as they slid open, 0.6 to 1.4 m with the robot parked, and the
   next floor was placed as much aside. A ground robot stays, or in a confined space goes, as its wheels say, unless the
   scans clearly show otherwise; and anywhere, a registration that jumps farther than a body moves in one scan is not

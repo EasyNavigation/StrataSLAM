@@ -5,7 +5,9 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 #include <cmath>
+#include <complex>
 #include <deque>
+#include <map>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -82,8 +84,14 @@ class ImuMount {
   /// The base's own acceleration between `t0` and `t1` by the odometry (mean of dv/dt + w x v,
   /// base frame, gravity excluded) and up in the base frame then (from the odometry's attitude):
   /// paired with the mean specific force of the IMU over the same interval for the heading.
+  /// `heading`: the base's in the odometry frame halfway through (rad), when known. With it, what a
+  /// lean of that frame off gravity (up to kMaxLeanDeg) leaves in the force, the same way all
+  /// along, is not counted against a heading (ADR-0207).
   void add_base_motion(Timestamp t0, Timestamp t1, const Eigen::Vector3d& accel_base,
-                       const Eigen::Vector3d& up_base);
+                       const Eigen::Vector3d& up_base,
+                       std::optional<double> heading = std::nullopt);
+  /// The odometry starts again in a frame levelled anew: it leans another way (ADR-0207).
+  void new_frame() { ++frame_; }
   /// The accelerometer's force is cut at its full scale (ADR-0187): the size of its mean is not the
   /// force's, with the samples at the full scale or without them, so its scale is not learned (1).
   void scale_unmeasurable() { scale_unmeasurable_ = true; }
@@ -115,6 +123,8 @@ class ImuMount {
     Eigen::Vector3d rotvec_base, up_base;
     bool motion = false;  // a motion interval (accel_base, up_base) rather than a turn
     Eigen::Vector3d accel_base = Eigen::Vector3d::Zero();
+    std::optional<double> heading = std::nullopt;
+    size_t frame = 0;
   };
   void pair(const Turn& t);
   void pair_motion(const Turn& t);
@@ -154,6 +164,19 @@ class ImuMount {
   Eigen::Matrix3d FF_ = Eigen::Matrix3d::Zero(), FU_ = Eigen::Matrix3d::Zero(),
                   UU_ = Eigen::Matrix3d::Zero();
   double motion_energy_ = 0;
+  // The windows with a heading, those of one odometry frame together (a restart levels it anew):
+  // sums of the specific force and of the base's horizontal force, as they are and turned by the
+  // heading into that frame's axes (the force's cosine and sine parts, for a mounting not known
+  // yet), of the headings' cosine and sine, and of the base's acceleration alone.
+  struct FrameSums {
+    size_t n = 0;
+    Eigen::Vector3d force = Eigen::Vector3d::Zero(), force_cos = Eigen::Vector3d::Zero(),
+                    force_sin = Eigen::Vector3d::Zero();
+    std::complex<double> base{0, 0}, base_world{0, 0}, headings{0, 0}, accel{0, 0},
+        accel_world{0, 0};
+  };
+  std::map<size_t, FrameSums> frames_;
+  size_t frame_ = 0;
 };
 
 /// Up in the base frame from a calibrated IMU (a Mahony filter on the gravity direction): the

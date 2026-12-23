@@ -1367,7 +1367,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (win_v0 && last_v) {
       const double window_s = (stamp - turn_start) * 1e-9;
       imu_mount->add_base_motion(turn_start, stamp, (*last_v - *win_v0 + win_w_x_v) / window_s,
-                                 win_up.normalized());
+                                 win_up.normalized(),
+                                 r.T_odom_base.rotation().yaw() - 0.5 * turn_sum.z());
     }
     turn_start = stamp;
     turn_sum.setZero();
@@ -3420,6 +3421,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                                corrected.translation() + gtsam::Point3(0, 0, climb_dz + rebase));
     odom_fe->reset(restart);
     ++restarts;
+    if (imu_mount) imu_mount->new_frame();
     // The frame changed: a transition's poses from before follow it. The turn the gyroscope
     // measured is the body's, not the frame's: counted as the frame's, a flight that lost the
     // camera while turning had its floor placed 9 deg off by its transition.

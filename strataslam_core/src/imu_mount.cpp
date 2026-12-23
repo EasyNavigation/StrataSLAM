@@ -35,6 +35,9 @@ constexpr double kMinExplained = 0.5;
 /// restarted for the 20 s of an elevator ride (on a recorded one, the 4.5 m ride became a 1.5 m
 /// ramp).
 constexpr double kHeadingResolutionDeg = 20.0;
+/// How far the odometry's frame may lean off gravity, and the IMU in the base, and be told from a
+/// slope (ADR-0207).
+constexpr double kMaxLeanDeg = 3.0;
 }  // namespace
 
 ImuMount::ImuMount(const gtsam::Rot3& R_base_imu_tf, double min_turn_deg)
@@ -72,10 +75,12 @@ void ImuMount::add_base_rotation(Timestamp t0, Timestamp t1, const Eigen::Vector
 }
 
 void ImuMount::add_base_motion(Timestamp t0, Timestamp t1, const Eigen::Vector3d& accel_base,
-                               const Eigen::Vector3d& up_base) {
+                               const Eigen::Vector3d& up_base, std::optional<double> heading) {
   if (t1 <= t0) return;
   Turn m{t0, t1, Eigen::Vector3d::Zero(), up_base};
   m.motion = true;
+  m.heading = heading;
+  m.frame = frame_;
   m.accel_base = accel_base;
   waiting_.push_back(m);
   pair_ready();
@@ -141,20 +146,38 @@ void ImuMount::pair_motion(const Turn& m) {
   FU_ += f * m.up_base.transpose();
   UU_ += m.up_base * m.up_base.transpose();
   motion_energy_ += m.accel_base.head<2>().squaredNorm();
+  if (m.heading) {
+    const std::complex<double> turn = std::polar(1.0, *m.heading);
+    const Eigen::Vector3d y = kStandardGravity * m.up_base + m.accel_base;
+    const std::complex<double> a(m.accel_base.x(), m.accel_base.y());
+    FrameSums& in = frames_[m.frame];
+    ++in.n;
+    in.force += f;
+    in.force_cos += turn.real() * f;
+    in.force_sin += turn.imag() * f;
+    in.base += std::complex<double>(y.x(), y.y());
+    in.base_world += turn * std::complex<double>(y.x(), y.y());
+    in.headings += turn;
+    in.accel += a;
+    in.accel_world += turn * a;
+  }
 }
 
+namespace {
+/// A rotation explains the motion about as well as another: it leaves at most twice its remainder,
+/// or a few percent (`floor`: the odometry's and the sensors' own noise).
+bool explains_as_well(double left, double by_other, double floor) {
+  return left <= 2.0 * by_other + floor;
+}
+}  // namespace
+
 bool ImuMount::Estimate::tf_fits() const {
-  // The TF leaves at most twice the learned mounting's residual, or a few percent of the turns
-  // (the odometry's and the gyroscope's own noise over a second).
-  constexpr double kRatio = 2.0, kFloor = 0.03;
-  return residual_tf <= kRatio * residual + kFloor;
+  return explains_as_well(residual_tf, residual, 0.03);  // noise over a second
 }
 
 bool ImuMount::Estimate::heading_tf_fits() const {
-  // As for the turns (tf_fits): at most twice the residual, or a few percent of the acceleration
-  // (the odometry's velocity, differentiated, is noisier than its turns).
-  constexpr double kRatio = 2.0, kFloor = 0.05;
-  return heading_residual_tf <= kRatio * heading_residual + kFloor;
+  // The odometry's velocity, differentiated, is noisier than its turns.
+  return explains_as_well(heading_residual_tf, heading_residual, 0.05);
 }
 
 double ImuMount::Estimate::bias_left(const Eigen::Vector3d& taken_off) const {
@@ -227,9 +250,8 @@ std::optional<ImuMount::Estimate> ImuMount::estimate() const {
   if (motion_energy_ > 0) {
     const Eigen::Matrix3d H = e.accel_sign * e.accel_scale * R * A_ - kStandardGravity * C_;
     const double c = H(0, 0) + H(1, 1), s = H(0, 1) - H(1, 0);
-    const double yaw = std::atan2(s, c);
+    double yaw = std::atan2(s, c);
     e.explained = std::hypot(c, s) / motion_energy_;
-    e.yaw_deg = yaw * 180.0 / M_PI;
     // What the accelerometer leaves unexplained at a heading psi: the residual of the whole
     // specific force, turned by psi, against the base's (g up + its acceleration), horizontal parts
     // (P keeps x and y). A heading turns the gravity a slope leaves in the horizontal with the
@@ -243,10 +265,89 @@ std::optional<ImuMount::Estimate> ImuMount::estimate() const {
     const double Y = kStandardGravity * kStandardGravity * (UU_(0, 0) + UU_(1, 1)) +
                      2.0 * kStandardGravity * (C_(0, 0) + C_(1, 1)) + motion_energy_;
     const double cf = Hf(0, 0) + Hf(1, 1), sf = Hf(0, 1) - Hf(1, 0);
+    // Two forces that say nothing of the heading: the one a lean of the odometry's frame leaves,
+    // the same in that frame's axes in every window whichever way the base heads, and the one a
+    // tilt of the IMU in the base (or its offset) leaves, the same in the base's. As complex
+    // numbers, the error of a window is world e^(-i heading) + base + the rest, and what the two
+    // explain together, each within its bound, is taken out. On a recorded run a lean of 1.7 deg
+    // left five times the motion's energy, and an IMU turned half around passed for its TF
+    // (ADR-0207).
+    using C = std::complex<double>;
+    struct Leans {
+      std::vector<C> world;  // of each frame
+      C base = 0;
+      double explain = 0;
+    };
+    const auto leans = [&](double psi) {
+      constexpr size_t kMinWindows = 20;  // a frame seen for less has no lean of its own
+      const double most = kStandardGravity * std::sin(kMaxLeanDeg * M_PI / 180);
+      const auto bounded = [&](C z) { return std::abs(z) > most ? z * (most / std::abs(z)) : z; };
+      const C turn = std::polar(1.0, psi);
+      Leans l;
+      l.world.assign(frames_.size(), 0);
+      std::vector<C> e_world;
+      C e_base = 0;
+      double n = 0;
+      for (const auto& [id, in] : frames_) {
+        const Eigen::Vector3d fb = k * R * in.force, fc = k * R * in.force_cos,
+                              fs = k * R * in.force_sin;
+        e_base += turn * C(fb.x(), fb.y()) - in.base;
+        e_world.push_back(turn * C(fc.x() - fs.y(), fs.x() + fc.y()) - in.base_world);
+        n += static_cast<double>(in.n);
+      }
+      if (n < 1) return l;
+      C of_worlds = 0;                // what the frames' leans add up to in the base
+      for (int i = 0; i < 50; ++i) {  // the least squares, one at a time
+        of_worlds = 0;
+        size_t j = 0;
+        for (const auto& [id, in] : frames_) {
+          if (in.n >= kMinWindows)
+            l.world[j] = bounded((e_world[j] - in.headings * l.base) / static_cast<double>(in.n));
+          of_worlds += std::conj(in.headings) * l.world[j++];
+        }
+        l.base = bounded((e_base - of_worlds) / n);
+      }
+      l.explain = 2.0 * (std::conj(l.base) * (e_base - of_worlds)).real() - n * std::norm(l.base);
+      size_t j = 0;
+      for (const auto& [id, in] : frames_) {
+        l.explain += 2.0 * (std::conj(l.world[j]) * e_world[j]).real() -
+                     static_cast<double>(in.n) * std::norm(l.world[j]);
+        ++j;
+      }
+      return l;
+    };
     const auto unexplained = [&](double psi) {
-      return std::max(0.0, X + Y - 2.0 * (cf * std::cos(psi) + sf * std::sin(psi))) /
+      return std::max(0.0, X + Y - 2.0 * (cf * std::cos(psi) + sf * std::sin(psi)) -
+                               leans(psi).explain) /
              motion_energy_;
     };
+    // The leans can bend the heading the accelerations ask for by tens of degrees (what they leave
+    // adds up along a loop driven one way): where another leaves clearly less, the one the
+    // accelerations ask for from there without the leans.
+    if (!frames_.empty()) {
+      constexpr double kDeg = M_PI / 180.0;
+      const double asked = unexplained(yaw);
+      double least = asked, best = yaw;
+      for (int d = 5; d < 360; d += 5)
+        if (const double u = unexplained(yaw + d * kDeg); u < least) {
+          least = u;
+          best = yaw + d * kDeg;
+        }
+      if (!explains_as_well(asked, least, 0.05)) {
+        yaw = best;
+        for (int i = 0; i < 10; ++i) {
+          const Leans l = leans(yaw);
+          C of_leans = 0;
+          size_t j = 0;
+          for (const auto& [id, in] : frames_)
+            of_leans += std::conj(l.world[j++]) * in.accel_world + std::conj(l.base) * in.accel;
+          const C without = C(c, s) - std::polar(1.0, yaw) * of_leans;
+          yaw = std::arg(without);
+          e.explained = std::abs(without) / motion_energy_;
+        }
+      }
+    }
+    e.yaw_deg = yaw * 180.0 / M_PI;
     e.heading_residual = unexplained(yaw);
     e.heading_residual_tf = unexplained(0.0);
     if (motion_energy_ >= kMinMotionEnergy && e.explained >= kMinExplained) {
