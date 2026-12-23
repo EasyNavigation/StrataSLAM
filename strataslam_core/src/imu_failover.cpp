@@ -4,6 +4,7 @@
 #include <Eigen/SVD>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <utility>
 
 #include "strataslam/sensors/barometer.hpp"  // kStandardGravity
@@ -65,13 +66,18 @@ bool ImuHealth::add(const ImuSample& m) {
   }
   const bool finite = m.accel.allFinite() && m.gyro.allFinite();
   problem_ = !finite ? "not finite" : frozen ? "frozen" : saturated ? "saturated" : "";
-  return finite && !frozen && !saturated;
+  const bool usable = finite && !frozen && !saturated;
+  if (!usable)
+    usable_since_.reset();
+  else if (!usable_since_)
+    usable_since_ = m.stamp;
+  return usable;
 }
 
-bool ImuHealth::silent(Timestamp now) const {
-  if (!last_stamp_) return true;
-  const double limit = std::max(5.0 * period_s_, 0.02);
-  return 1e-9 * static_cast<double>(now - *last_stamp_) > limit;
+void ImuHealth::clock_back() {
+  last_stamp_.reset();
+  usable_since_.reset();
+  for (auto& hits : sat_hits_) hits.clear();
 }
 
 ImuFailover::ImuFailover(const Eigen::Matrix3d& R_primary_backup, const Eigen::Vector3d& lever)
@@ -194,43 +200,91 @@ std::vector<ImuSample> ImuFailover::emit(ImuSample m) {
   return {std::move(m)};
 }
 
+void ImuFailover::Quiet::other(Timestamp t) {
+  if (!since) since = t;
+  last = t;
+}
+
+void ImuFailover::Quiet::spoke() {
+  // A driver or a transport that delivers in batches is no silence; a real one says little of
+  // them: it counts as 0.1 s at most, and is forgotten within a few dozen samples.
+  constexpr double kLongest = 0.1, kForget = 0.98;
+  if (since && last) usual = std::max(std::min(by_other(*last), kLongest), kForget * usual);
+  since.reset();
+  last.reset();
+}
+
+std::optional<double> ImuFailover::clocks_apart_s() const {
+  if (!ahead_ || std::abs(*ahead_) <= kClocksApart) return std::nullopt;
+  return 1e-9 * static_cast<double>(*ahead_);
+}
+
+void ImuFailover::clock_back() {
+  windows_open_.clear();
+  t0_.reset();
+  last_p_ = last_b_ = -1;
+  last_out_.reset();
+  healthy_since_.reset();
+  primary_quiet_ = backup_quiet_ = Quiet{};
+  ahead_.reset();
+}
+
 std::vector<ImuSample> ImuFailover::primary(const ImuSample& m) {
+  const auto step = primary_stamps_.add(m.stamp);
+  if (step == StampWatch::Step::Drop) return {};
+  if (step == StampWatch::Step::Back) {
+    primary_health_.clock_back();
+    clock_back();
+  }
+  // How far ahead the backup's clock is, by its samples' coming between the primary's.
+  if (!backup_quiet_.since && backup_health_.last_stamp())
+    ahead_ = *backup_health_.last_stamp() - m.stamp;
+  backup_quiet_.other(m.stamp);
+  primary_quiet_.spoke();
   const bool usable = primary_health_.add(m);
   learn(m, true, usable);
-  const bool backup_alive = !backup_health_.silent(m.stamp);
+  const bool ready = backup_ready(m.stamp);
   if (!usable) {
     healthy_since_.reset();
-    if (!on_backup_ && backup_alive) {
-      on_backup_ = true;
-      ++takeovers_;
+    if (ready) {
+      if (!on_backup_) {
+        on_backup_ = true;
+        ++takeovers_;
+      }
       reason_ = primary_health_.problem();
       return {};
     }
-    if (on_backup_ && backup_alive) return {};
-    return emit(m);  // no backup to take over: the pipeline drops what it must
+    // No backup to take over, or no better: the pipeline drops what it must.
+  } else if (on_backup_ && ready) {
+    if (!healthy_since_) healthy_since_ = m.stamp;
+    if (m.stamp - *healthy_since_ < kBackAfter) return {};
   }
-  if (on_backup_) {
-    if (backup_alive) {
-      if (!healthy_since_) healthy_since_ = m.stamp;
-      if (m.stamp - *healthy_since_ < kBackAfter) return {};
-    }
-    on_backup_ = false;
-    reason_.clear();
-    healthy_since_.reset();
-  }
+  on_backup_ = false;
+  reason_.clear();
+  healthy_since_.reset();
   return emit(m);
 }
 
 std::vector<ImuSample> ImuFailover::backup(const ImuSample& m) {
+  const auto step = backup_stamps_.add(m.stamp);
+  if (step == StampWatch::Step::Drop) return {};
+  if (step == StampWatch::Step::Back) {
+    backup_health_.clock_back();
+    clock_back();
+  }
+  primary_quiet_.other(m.stamp);
+  backup_quiet_.spoke();
   const bool usable = backup_health_.add(m);
   ImuSample out = at_primary(m);
   learn(out, false, usable);
   // A primary not heard yet is not replaced: the pipeline starts from it.
-  if (!on_backup_ && primary_health_.last_stamp() && primary_health_.silent(m.stamp)) {
-    on_backup_ = true;
-    ++takeovers_;
-    reason_ = "silent";
+  if (primary_health_.last_stamp() && primary_silent(m.stamp)) {
     healthy_since_.reset();
+    if (!on_backup_ && backup_health_.sound() && !clocks_apart_s()) {
+      on_backup_ = true;
+      ++takeovers_;
+      reason_ = "silent";
+    }
   }
   if (!on_backup_ || !usable) return {};
   out.gyro = R_pb_ * out.gyro - gyro_offset_;

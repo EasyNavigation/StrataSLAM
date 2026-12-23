@@ -39,12 +39,9 @@ Trial run(double seconds, const std::function<double(double, bool)>& cost) {
     const double t = i * 0.1;
     process_until(t);
     if (r.policy.frame(t, queue.empty() ? 0.0 : t - queue.front())) {
-      std::deque<double> kept;
-      for (size_t k = 0; k < queue.size(); ++k)
-        if (!LoadPolicy::drops(k, queue.size(), 1)) kept.push_back(queue[k]);
-      r.policy.dropped(queue.size() - kept.size());
-      r.dropped += queue.size() - kept.size();
-      queue.swap(kept);
+      const size_t gone = LoadPolicy::thin(queue, [](double) { return true; }).first;
+      r.policy.dropped(gone);
+      r.dropped += gone;
     }
     queue.push_back(t);
   }
@@ -90,4 +87,18 @@ TEST(LoadPolicy, WhatDoesNotFitIsTriedLessAndLess) {
   EXPECT_GE(r.policy.episodes(), 5u);
   EXPECT_LE(r.policy.episodes(), 15u);
   EXPECT_LT(percentile(r.delay, 0.95), 0.3);
+}
+
+// The frames of several sensors wait in one queue (a LiDAR and its two extras): each is thinned on
+// its own. Counted together, every other frame of three streams could be always the same ones'.
+TEST(LoadPolicy, EachSensorIsThinnedOnItsOwn) {
+  std::deque<int> queue;
+  for (int i = 0; i < 12; ++i) queue.push_back(i);  // sensor i % 3, sweep i / 3
+  const auto [gone, place] = LoadPolicy::thin(queue, [](int f) { return f % 3 == 1; });
+  EXPECT_EQ(gone, 2u);
+  EXPECT_EQ(place, 6u);  // 7 went, after 0, 2, 3, 4, 5 and 6
+  EXPECT_EQ(queue, (std::deque<int>{0, 2, 3, 4, 5, 6, 8, 9, 10, 11}));
+  std::deque<int> one{4};
+  EXPECT_EQ(LoadPolicy::thin(one, [](int) { return false; }).first, 0u);
+  EXPECT_EQ(one.size(), 1u);
 }

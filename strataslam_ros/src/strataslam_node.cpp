@@ -796,9 +796,17 @@ class StrataslamNode : public rclcpp::Node {
     Count
   };
   static constexpr size_t kInputs = static_cast<size_t>(Input::Count);
-  static const char* input_name(Input k) {
+  /// Each input's counts, one after the other; the extra LiDARs after the first at the end: each
+  /// has its own rate, its own silence and its own place among the frames thinned.
+  static size_t channel(Input k, size_t i = 0) {
+    return i == 0 ? static_cast<size_t>(k) : kInputs + i - 1;
+  }
+  static Input input_of(size_t c) {
+    return c < kInputs ? static_cast<Input>(c) : Input::LidarExtra;
+  }
+  std::string input_name(size_t c) const {
     static const char* const names[kInputs] = {"lidar",
-                                               "extra lidars",
+                                               "extra lidar",
                                                "camera",
                                                "imu",
                                                "imu backup",
@@ -807,7 +815,14 @@ class StrataslamNode : public rclcpp::Node {
                                                "external odometry",
                                                "external odometry (tf)",
                                                "gnss"};
-    return names[static_cast<size_t>(k)];
+    const std::string name = names[channel(input_of(c))];
+    const std::optional<size_t> extra = extra_of(c);
+    return extra ? name + " " + cfg_.sensors.lidar.extra_topics[*extra] : name;
+  }
+  /// Which of `lidar.extra_topics` a channel is, if any.
+  static std::optional<size_t> extra_of(size_t c) {
+    if (input_of(c) != Input::LidarExtra) return std::nullopt;
+    return c < kInputs ? 0 : c - kInputs + 1;
   }
   /// The most of one input waiting to be processed, for the memory: the oldest is dropped beyond
   /// it. Scans and frames weigh megabytes; the rest, a few hundred bytes. The frames are thinned
@@ -828,6 +843,7 @@ class StrataslamNode : public rclcpp::Node {
     std::chrono::steady_clock::time_point last_arrival = std::chrono::steady_clock::now();
     double arrival_period_s = 0.0;  ///< between arrivals, by the wall clock (a bag may play slower)
     bool silent = false;            ///< it stopped, and it was said
+    bool problem = false;           ///< it is not used (another clock), and it was said
   };
   /// An input is silent after this long without a message, or five of its periods if longer.
   static constexpr double kSilentAfterS = 2.0;
@@ -873,11 +889,13 @@ class StrataslamNode : public rclcpp::Node {
   }
 
   /// In the ingest thread: counts the message, follows its sensor's period, queues its processing.
-  void ingest(Input k, Timestamp stamp, std::function<void()> process) {
+  void ingest(Input k, Timestamp stamp, std::function<void()> process, size_t extra = 0) {
     std::lock_guard<std::mutex> lock(ingest_mutex_);
-    InputStats& s = ingest_stats_[static_cast<size_t>(k)];
+    const size_t c = channel(k, extra);
+    InputStats& s = ingest_stats_[c];
     const auto arrival = std::chrono::steady_clock::now();
-    if (s.received > 0 && !s.silent) {
+    // A silence is no period, but for a sensor whose first step is that long: a slow one.
+    if (s.received > 0 && (!s.silent || s.arrival_period_s == 0.0)) {
       const double gap = std::chrono::duration<double>(arrival - s.last_arrival).count();
       s.arrival_period_s =
           s.arrival_period_s > 0.0 ? s.arrival_period_s + 0.05 * (gap - s.arrival_period_s) : gap;
@@ -895,21 +913,27 @@ class StrataslamNode : public rclcpp::Node {
     }
     if (stamp > 0 && (stamp > s.last_stamp || s.last_stamp - stamp > 10'000'000'000))
       s.last_stamp = stamp;  // a jump back of more than 10 s: the source started again
+    std::optional<size_t> place;
     if (is_frame(k)) {
-      thin_frames(k, arrival);
+      place = thin_frames(c, arrival);
       frame_arrivals_.emplace_back(stamp, arrival);
       if (frame_arrivals_.size() > 300) frame_arrivals_.pop_front();
     }
     if (s.queued >= max_queued(k)) {
       const auto oldest = std::find_if(ingest_queue_.begin(), ingest_queue_.end(),
-                                       [k](const auto& e) { return e.input == k; });
+                                       [c](const auto& e) { return e.channel == c; });
       if (oldest != ingest_queue_.end()) {
         ingest_queue_.erase(oldest);
         --s.queued;
         ++s.dropped;
       }
     }
-    ingest_queue_.push_back({k, arrival, std::move(process)});
+    Waiting w{c, arrival, std::move(process)};
+    if (place && *place <= ingest_queue_.size())
+      ingest_queue_.insert(ingest_queue_.begin() + static_cast<std::ptrdiff_t>(*place),
+                           std::move(w));
+    else
+      ingest_queue_.push_back(std::move(w));
     ++s.queued;
   }
 
@@ -917,31 +941,28 @@ class StrataslamNode : public rclcpp::Node {
     return k == Input::Lidar || k == Input::LidarExtra || k == Input::Camera;
   }
 
-  /// A frame of `k` came: with the processing behind for too long, those of its kind that wait are
-  /// thinned, down to the newest of each sensor (ADR-0199). Under ingest_mutex_.
-  void thin_frames(Input k, std::chrono::steady_clock::time_point arrival) {
+  /// A frame of `c` came: with the processing behind for too long, those of its sensor that wait
+  /// are thinned, down to the newest (ADR-0199). Where the new one goes, if not at the end: an
+  /// extra LiDAR's, in the place of the last one gone. Behind the primary's next sweep it would be
+  /// gone in its turn before that sweep was done, and the scans had the primary's points alone
+  /// (audit NODO-14). Under ingest_mutex_.
+  std::optional<size_t> thin_frames(size_t c, std::chrono::steady_clock::time_point arrival) {
     const auto seconds = [](std::chrono::steady_clock::duration d) {
       return std::chrono::duration<double>(d).count();
     };
-    const auto oldest = std::find_if(ingest_queue_.begin(), ingest_queue_.end(),
-                                     [](const Waiting& e) { return is_frame(e.input); });
+    const auto oldest =
+        std::find_if(ingest_queue_.begin(), ingest_queue_.end(),
+                     [](const Waiting& e) { return is_frame(input_of(e.channel)); });
     const double wait = oldest == ingest_queue_.end() ? 0.0 : seconds(arrival - oldest->arrival);
-    if (!load_.frame(seconds(arrival.time_since_epoch()), wait)) return;
-    InputStats& s = ingest_stats_[static_cast<size_t>(k)];
-    const size_t waiting = s.queued,
-                 kept = k == Input::LidarExtra ? cfg_.sensors.lidar.extra_topics.size() : 1;
-    size_t index = 0;
-    const auto gone = [&](const Waiting& e) {
-      return e.input == k && strataslam_ros::LoadPolicy::drops(index++, waiting, kept);
-    };
-    // Not std::remove_if: it does not promise the order it asks in.
-    for (auto it = ingest_queue_.begin(); it != ingest_queue_.end();)
-      it = gone(*it) ? ingest_queue_.erase(it) : std::next(it);
-    size_t left = 0;
-    for (const Waiting& e : ingest_queue_) left += e.input == k ? 1 : 0;
-    load_.dropped(waiting - left);
-    s.dropped += waiting - left;
-    s.queued = left;
+    if (!load_.frame(seconds(arrival.time_since_epoch()), wait)) return std::nullopt;
+    InputStats& s = ingest_stats_[c];
+    const auto [gone, place] = strataslam_ros::LoadPolicy::thin(
+        ingest_queue_, [c](const Waiting& e) { return e.channel == c; });
+    load_.dropped(gone);
+    s.dropped += gone;
+    s.queued -= gone;
+    if (gone == 0 || input_of(c) != Input::LidarExtra) return std::nullopt;
+    return place;
   }
 
   /// In the executor: processes what came, in its order, for at most 50 ms at a time (the services
@@ -954,7 +975,7 @@ class StrataslamNode : public rclcpp::Node {
       {
         std::lock_guard<std::mutex> lock(ingest_mutex_);
         if (ingest_queue_.empty()) return;
-        --ingest_stats_[static_cast<size_t>(ingest_queue_.front().input)].queued;
+        --ingest_stats_[ingest_queue_.front().channel].queued;
         process = std::move(ingest_queue_.front().process);
         ingest_queue_.pop_front();
         overloaded = load_.overloaded();
@@ -1071,18 +1092,39 @@ class StrataslamNode : public rclcpp::Node {
     const strataslam::InputRejections refusals =
         slam_ ? slam_->input_rejections() : strataslam::InputRejections();
     std::lock_guard<std::mutex> lock(ingest_mutex_);
-    for (size_t i = 0; i < kInputs; ++i)
-      if (ingest_stats_[i].received > 0 || !ingest_stats_[i].topic.empty())
-        a.status.push_back(input_status(static_cast<Input>(i), refusals));
+    for (size_t c = 0; c < ingest_stats_.size(); ++c)
+      if (ingest_stats_[c].received > 0 || !ingest_stats_[c].topic.empty())
+        a.status.push_back(input_status(c, refusals));
     diagnostics_pub_->publish(a);
   }
 
+  /// What a sensor's messages do not show, coming as they should: the IMU not read because its
+  /// samples are no good (the backup leads), and a backup or an extra LiDAR on another clock, which
+  /// is not used (ADR-0212). Empty: nothing.
+  std::string second_sensor_problem(size_t c) const {
+    const Input k = input_of(c);
+    if (k == Input::Imu && imu_failover_ && imu_failover_->on_backup())
+      return imu_failover_->reason() + ": the samples of " + cfg_.sensors.imu.backup_topic +
+             " are taken instead";
+    double apart = 0.0;
+    if (k == Input::ImuBackup && imu_failover_) apart = imu_failover_->clocks_apart_s().value_or(0);
+    if (const auto extra = extra_of(c); extra && merger_ && *extra < extra_logs_.size())
+      apart = 1e-9 * static_cast<double>(merger_->clock_apart(*extra).value_or(0));
+    if (apart == 0.0) return {};
+    return strataslam::strprintf(
+        "not used: its stamps are %.2f s %s those of %s (one clock for both is needed)",
+        std::abs(apart), apart > 0.0 ? "ahead of" : "behind",
+        (k == Input::ImuBackup ? cfg_.sensors.imu.topic : cfg_.sensors.lidar.topic).c_str());
+  }
+
   /// One input's status, and what changed said in the log. Under ingest_mutex_.
-  diagnostic_msgs::msg::DiagnosticStatus input_status(Input k,
+  diagnostic_msgs::msg::DiagnosticStatus input_status(size_t c,
                                                       const strataslam::InputRejections& r) {
     using Status = diagnostic_msgs::msg::DiagnosticStatus;
-    InputStats& s = ingest_stats_[static_cast<size_t>(k)];
-    const char* name = input_name(k);
+    InputStats& s = ingest_stats_[c];
+    const Input k = input_of(c);
+    const std::string named = input_name(c);
+    const char* name = named.c_str();
     const uint64_t dropped = s.dropped - s.reported_dropped, missed = s.missed - s.reported_missed;
     const uint64_t received = s.received - s.received_at_report;
     const size_t refused_total = refused_by_core(k, r);
@@ -1104,6 +1146,9 @@ class StrataslamNode : public rclcpp::Node {
     } else if (refused > 0) {
       st.level = Status::WARN;
       st.message = "samples refused by the SLAM in the last second";
+    } else if (const std::string wrong = second_sensor_problem(c); !wrong.empty()) {
+      st.level = Status::WARN;
+      st.message = wrong;
     } else if (dropped + missed > 0) {
       st.level = Status::WARN;
       st.message = "messages lost in the last second";
@@ -1121,6 +1166,13 @@ class StrataslamNode : public rclcpp::Node {
     else if (!silent && s.silent)
       RCLCPP_INFO(get_logger(), "%s: messages come again", name);
     s.silent = silent;
+    // Said once each time: the backup taking over and the extras leading have their own messages.
+    const std::string wrong = k == Input::Imu ? std::string() : second_sensor_problem(c);
+    if (!wrong.empty() && !s.problem)
+      RCLCPP_WARN(get_logger(), "%s: %s", name, wrong.c_str());
+    else if (wrong.empty() && s.problem)
+      RCLCPP_INFO(get_logger(), "%s: used again, its stamps are on the clock of the others", name);
+    s.problem = !wrong.empty();
     if (dropped > 0)
       RCLCPP_WARN(get_logger(),
                   "%s: %lu message(s) dropped by the node in the last second, the processing was "
@@ -1163,10 +1215,16 @@ class StrataslamNode : public rclcpp::Node {
     reported_kf_refused_ = refused.keyframes;
     const auto [good, degraded, lost] = std::exchange(frames_, {});
     const size_t frames = good + degraded + lost;
+    const auto now_t = std::chrono::steady_clock::now();
+    if (frames > 0 || last_tracked_ == std::chrono::steady_clock::time_point{})
+      last_tracked_ = now_t;
+    const double idle_s = std::chrono::duration<double>(now_t - last_tracked_).count();
     std::string warnings;
     const auto warn = [&](const char* text) {
       warnings += (warnings.empty() ? "" : "; ") + std::string(text);
     };
+    if (idle_s >= kSilentAfterS)
+      warn(strataslam::strprintf("no scan or image tracked for %.0f s", idle_s).c_str());
     if (frames > 0 && 2 * degraded > frames)
       warn("tracking degraded: the scans or images hold the motion poorly");
     if (floor.pending)
@@ -1232,12 +1290,12 @@ class StrataslamNode : public rclcpp::Node {
   std::string input_summary() {
     std::lock_guard<std::mutex> lock(ingest_mutex_);
     std::string out;
-    for (size_t i = 0; i < kInputs; ++i) {
-      const InputStats& s = ingest_stats_[i];
+    for (size_t c = 0; c < ingest_stats_.size(); ++c) {
+      const InputStats& s = ingest_stats_[c];
       if (s.received == 0) continue;
       out += strataslam::strprintf(
           "%s%s %lu received, %lu dropped, %lu missed", out.empty() ? "" : "; ",
-          input_name(static_cast<Input>(i)), static_cast<unsigned long>(s.received),
+          input_name(c).c_str(), static_cast<unsigned long>(s.received),
           static_cast<unsigned long>(s.dropped), static_cast<unsigned long>(s.missed));
     }
     return out;
@@ -1269,16 +1327,24 @@ class StrataslamNode : public rclcpp::Node {
       sensor_topics_.push_back({topic, std::move(make), q, false});
     };
     // Expected from now on: one that never speaks is said too.
-    const auto expect = [this](Input k, bool on, const std::string& topic) {
+    const auto expect = [this](Input k, bool on, const std::string& topic, size_t extra = 0) {
       if (!on) return;
       std::lock_guard<std::mutex> lock(ingest_mutex_);
-      ingest_stats_[static_cast<size_t>(k)].topic = topic;
-      ingest_stats_[static_cast<size_t>(k)].last_arrival = std::chrono::steady_clock::now();
+      InputStats& st = ingest_stats_[channel(k, extra)];
+      st.topic = topic;
+      st.last_arrival = std::chrono::steady_clock::now();
     };
     expect(Input::Camera, s.camera.enabled, s.camera.depth_topic);
     expect(Input::Lidar, s.lidar.enabled, s.lidar.topic);
-    expect(Input::LidarExtra, merger_ != nullptr,
-           s.lidar.extra_topics.empty() ? std::string() : s.lidar.extra_topics.front());
+    if (merger_) {
+      const auto& extras = s.lidar.extra_topics;
+      {
+        std::lock_guard<std::mutex> lock(ingest_mutex_);
+        ingest_stats_.resize(kInputs + extras.size() - 1);
+      }
+      for (size_t i = 0; i < extras.size(); ++i) expect(Input::LidarExtra, true, extras[i], i);
+      extra_subs_.resize(extras.size());
+    }
     expect(Input::Imu, s.imu.enabled, s.imu.topic);
     expect(Input::ImuBackup, s.imu.enabled && !s.imu.backup_topic.empty(), s.imu.backup_topic);
     expect(Input::Barometer, s.barometer.enabled, s.barometer.topic);
@@ -1289,7 +1355,8 @@ class StrataslamNode : public rclcpp::Node {
            s.external_odometry.enabled && !s.external_odometry.topic.empty(),
            s.external_odometry.topic);
     expect(Input::ExternalOdometryTf,
-           s.external_odometry.enabled && !s.external_odometry.frame.empty(), "/tf");
+           s.external_odometry.enabled && !s.external_odometry.frame.empty(),
+           "/tf, from " + s.external_odometry.frame);
     if (s.camera.enabled) {
       add(s.camera.depth_topic, qos, [this, opts, t = s.camera.depth_topic](const rclcpp::QoS& q) {
         subscribe(depth_sub_, this, t, q, opts);
@@ -1345,15 +1412,19 @@ class StrataslamNode : public rclcpp::Node {
       for (size_t i = 0; i < s.lidar.extra_topics.size(); ++i)
         add(s.lidar.extra_topics[i], qos,
             [this, opts, i, t = s.lidar.extra_topics[i]](const rclcpp::QoS& q) {
-              extra_subs_.push_back(create_subscription<sm::PointCloud2>(
+              // In its own place: subscribed again with another reliability, the one before goes.
+              extra_subs_[i] = create_subscription<sm::PointCloud2>(
                   t, q,
                   [this, i](sm::PointCloud2::ConstSharedPtr m) {
-                    ingest(Input::LidarExtra, stamp_ns(m->header.stamp), [this, i, m] {
-                      check_sim_clock();
-                      guard("lidar", [&] { dispatch_extra(i, m); });
-                    });
+                    ingest(
+                        Input::LidarExtra, stamp_ns(m->header.stamp),
+                        [this, i, m] {
+                          check_sim_clock();
+                          guard("lidar", [&] { dispatch_extra(i, m); });
+                        },
+                        i);
                   },
-                  opts));
+                  opts);
             });
     }
     if (s.imu.enabled)
@@ -1444,7 +1515,12 @@ class StrataslamNode : public rclcpp::Node {
       ext_tf_sub_ = create_subscription<tf2_msgs::msg::TFMessage>(
           "/tf", rclcpp::QoS(1000),
           [this](tf2_msgs::msg::TFMessage::ConstSharedPtr m) {
-            // /tf mixes every transform at its own rate: no stamp to follow.
+            // /tf has everyone's transforms, the node's own among them.
+            if (std::none_of(m->transforms.begin(), m->transforms.end(), [this](const auto& tf) {
+                  return tf.header.frame_id == cfg_.sensors.external_odometry.frame &&
+                         !own_odom_tf(tf);
+                }))
+              return;
             ingest(Input::ExternalOdometryTf, 0,
                    [this, m] { guard("external odometry", [&] { on_ext_tf(*m); }); });
           },
@@ -1475,14 +1551,18 @@ class StrataslamNode : public rclcpp::Node {
 
   /// In the ingest thread: a transform from robot.odom_frame that is not one the node sent (its
   /// odom -> base at a stamp it published) means that another node publishes the robot's odometry.
+  bool own_odom_tf(const geometry_msgs::msg::TransformStamped& tf) {
+    std::lock_guard<std::mutex> lock(ingest_mutex_);
+    return tf.child_frame_id == cfg_.robot.base_frame &&
+           tf.header.frame_id == cfg_.robot.odom_frame &&
+           own_odom_stamps_.count(stamp_ns(tf.header.stamp)) > 0;
+  }
   void watch_odom_tf(const tf2_msgs::msg::TFMessage& m) {
     if (foreign_odom_tf_) return;
     for (const auto& tf : m.transforms) {
       if (tf.header.frame_id != cfg_.robot.odom_frame) continue;
+      if (own_odom_tf(tf)) continue;
       std::lock_guard<std::mutex> lock(ingest_mutex_);
-      if (tf.child_frame_id == cfg_.robot.base_frame &&
-          own_odom_stamps_.count(stamp_ns(tf.header.stamp)))
-        continue;
       foreign_odom_child_ = tf.child_frame_id;
       foreign_odom_tf_ = true;
       return;
@@ -1494,14 +1574,15 @@ class StrataslamNode : public rclcpp::Node {
                            const strataslam_msgs::msg::FeatureFrame::ConstSharedPtr& feat,
                            const sm::CameraInfo::ConstSharedPtr& info) {
     check_sim_clock();
-    queue_frame(stamp_ns(depth->header.stamp), [this, depth, feat, info] {
-      guard("camera features", [&] { on_features(depth, feat, info); });
-    });
+    queue_frame(stamp_ns(depth->header.stamp), cfg_.sensors.camera.time_offset,
+                [this, depth, feat, info] {
+                  guard("camera features", [&] { on_features(depth, feat, info); });
+                });
   }
   void on_rgb_guarded(const sm::Image::ConstSharedPtr& depth, const sm::Image::ConstSharedPtr& rgb,
                       const sm::CameraInfo::ConstSharedPtr& info) {
     check_sim_clock();
-    queue_frame(stamp_ns(depth->header.stamp),
+    queue_frame(stamp_ns(depth->header.stamp), cfg_.sensors.camera.time_offset,
                 [this, depth, rgb, info] { guard("camera", [&] { on_rgb(depth, rgb, info); }); });
   }
   /// A colour image (or feature frame) and a depth image are one frame within this: below half
@@ -1546,22 +1627,32 @@ class StrataslamNode : public rclcpp::Node {
   /// frames', and a frame without its samples does not see a ride's push (ADR-0198). In arrival
   /// order, so a bag gives the same result run after run. `all`: process every frame waiting (end
   /// of a bag).
-  void queue_frame(Timestamp stamp, std::function<void()> process) {
-    frame_queue_.emplace_back(stamp, std::move(process));
-    newest_frame_ = std::max(newest_frame_, stamp);
+  /// `offset_s`: the frame's `time_offset`. The stamps compared are on the common clock.
+  void queue_frame(Timestamp stamp, double offset_s, std::function<void()> process) {
+    const Timestamp common = on_common_clock(stamp, offset_s);
+    frame_queue_.push_back({stamp, common, std::move(process)});
+    follow(newest_frame_, common);
     drain_frames(false);
+  }
+  static Timestamp on_common_clock(Timestamp stamp, double offset_s) {
+    return stamp + static_cast<Timestamp>(std::llround(offset_s * 1e9));
+  }
+  /// The newest stamp so far; one far behind it means that the clock went back, or that the one
+  /// before was wrong.
+  static void follow(Timestamp& newest, Timestamp stamp) {
+    if (stamp > newest || newest - stamp > strataslam::StampWatch::kFar) newest = stamp;
   }
   void drain_frames(bool all) {
     constexpr Timestamp kFrameWait = 500'000'000;  // ns
     const bool prior = strataslam::resolve_modes(cfg_).odometry_prior;
     while (!frame_queue_.empty()) {
-      const Timestamp stamp = frame_queue_.front().first;
+      const Timestamp stamp = frame_queue_.front().common, raw = frame_queue_.front().stamp;
       const bool behind = (prior && stamp > last_ext_stamp_) || imu_behind(stamp);
       if (!all && behind && stamp + kFrameWait > newest_frame_) break;
       if (prior) warn_if_no_ext_odometry(stamp);
-      const auto process = std::move(frame_queue_.front().second);
+      const auto process = std::move(frame_queue_.front().process);
       frame_queue_.pop_front();
-      processing_frame_ = stamp;
+      processing_frame_ = raw;
       process();
     }
   }
@@ -1585,18 +1676,19 @@ class StrataslamNode : public rclcpp::Node {
   /// sweep (ADR-0188): a bag converted from another format records each scan at its sweep's start.
   void dispatch_cloud(sm::PointCloud2::ConstSharedPtr m) {
     if (!strataslam::resolve_modes(cfg_).gyro_deskew) return dispatch_cloud_now(m);
-    sweep_hold_.push(stamp_ns(m->header.stamp),
+    sweep_hold_.push(on_common_clock(stamp_ns(m->header.stamp), cfg_.sensors.lidar.time_offset),
                      [this, m] { guard("lidar", [&] { dispatch_cloud_now(m); }); });
   }
   void dispatch_cloud_now(const sm::PointCloud2::ConstSharedPtr& m) {
     processing_frame_ = stamp_ns(m->header.stamp);
     if (!lidar_waits()) return on_lidar(*m);
-    queue_frame(stamp_ns(m->header.stamp), [this, m] { guard("lidar", [&] { on_lidar(*m); }); });
+    queue_frame(stamp_ns(m->header.stamp), cfg_.sensors.lidar.time_offset,
+                [this, m] { guard("lidar", [&] { on_lidar(*m); }); });
   }
   void dispatch_scan(sm::LaserScan::ConstSharedPtr m) {
     processing_frame_ = stamp_ns(m->header.stamp);
     if (!lidar_waits()) return on_laser_scan(*m);
-    queue_frame(stamp_ns(m->header.stamp),
+    queue_frame(stamp_ns(m->header.stamp), cfg_.sensors.lidar.time_offset,
                 [this, m] { guard("lidar", [&] { on_laser_scan(*m); }); });
   }
 
@@ -1608,7 +1700,7 @@ class StrataslamNode : public rclcpp::Node {
         gtsam::Rot3::Quaternion(p.orientation.w, p.orientation.x, p.orientation.y, p.orientation.z),
         gtsam::Point3(p.position.x, p.position.y, p.position.z));
     if (slam_) slam_->add_odom(o);
-    last_ext_stamp_ = std::max(last_ext_stamp_, o.stamp);
+    follow(last_ext_stamp_, on_common_clock(o.stamp, cfg_.sensors.external_odometry.time_offset));
     drain_frames(false);
   }
 
@@ -1637,7 +1729,8 @@ class StrataslamNode : public rclcpp::Node {
                     t.child_frame_id.c_str(), chain.c_str());
       }
       if (slam_) slam_->add_odom({stamp_ns(t.header.stamp), T_odom_base});
-      last_ext_stamp_ = std::max(last_ext_stamp_, stamp_ns(t.header.stamp));
+      follow(last_ext_stamp_,
+             on_common_clock(stamp_ns(t.header.stamp), cfg_.sensors.external_odometry.time_offset));
     }
     drain_frames(false);
   }
@@ -2000,8 +2093,9 @@ class StrataslamNode : public rclcpp::Node {
         if (imu_backlog_.size() > 1200) imu_backlog_.pop_front();  // ~6 s at 200 Hz
       }
     });
-    sweep_hold_.imu(s.stamp);  // the scans whose sweep it covers
-    last_imu_stamp_ = std::max(last_imu_stamp_, s.stamp);
+    const Timestamp common = on_common_clock(s.stamp, cfg_.sensors.imu.time_offset);
+    sweep_hold_.imu(common);  // the scans whose sweep it covers
+    follow(last_imu_stamp_, common);
     drain_frames(false);
   }
 
@@ -2569,7 +2663,7 @@ class StrataslamNode : public rclcpp::Node {
     auto go = [this, i, m] { guard("lidar", [&] { on_extra_lidar(i, *m); }); };
     auto queued = [this, m, go] {
       if (lidar_waits())
-        queue_frame(stamp_ns(m->header.stamp), go);
+        queue_frame(stamp_ns(m->header.stamp), cfg_.sensors.lidar.time_offset, go);
       else
         go();
     };
@@ -3736,14 +3830,15 @@ class StrataslamNode : public rclcpp::Node {
   std::mutex ingest_mutex_;
   /// A message waiting to be processed.
   struct Waiting {
-    Input input;
+    size_t channel;
     std::chrono::steady_clock::time_point arrival;
     std::function<void()> process;
   };
-  std::deque<Waiting> ingest_queue_;                ///< guarded by ingest_mutex_
-  std::array<InputStats, kInputs> ingest_stats_{};  ///< guarded by ingest_mutex_
-  strataslam_ros::LoadPolicy load_;                 ///< guarded by ingest_mutex_
-  bool shedding_ = false;                           ///< what the SLAM was last told of it
+  std::deque<Waiting> ingest_queue_;  ///< guarded by ingest_mutex_
+  /// By `channel`; guarded by ingest_mutex_.
+  std::vector<InputStats> ingest_stats_ = std::vector<InputStats>(kInputs);
+  strataslam_ros::LoadPolicy load_;  ///< guarded by ingest_mutex_
+  bool shedding_ = false;            ///< what the SLAM was last told of it
   /// Stamp and arrival of the last frames, for the pose's delay; guarded by ingest_mutex_.
   std::deque<std::pair<Timestamp, std::chrono::steady_clock::time_point>> frame_arrivals_;
   strataslam::StageTime pose_delay_;  ///< since the last /diagnostics; guarded by ingest_mutex_
@@ -3751,7 +3846,8 @@ class StrataslamNode : public rclcpp::Node {
   struct Frames {
     size_t good = 0, degraded = 0, lost = 0;
   };
-  Frames frames_;                   ///< tracked since the last /diagnostics, by how
+  Frames frames_;  ///< tracked since the last /diagnostics, by how
+  std::chrono::steady_clock::time_point last_tracked_{};  ///< when some was, by those
   size_t reported_kf_refused_ = 0;  ///< keyframes the graph refused, at the last /diagnostics
   /// m/s and rad/s: the odometry's velocity over three frames (0.3 s of scans), with 1-2 cm and
   /// 0.1-0.2 deg of noise in each pose.
@@ -3777,10 +3873,13 @@ class StrataslamNode : public rclcpp::Node {
   std::optional<strataslam::BaroSample> last_baro_reference_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr ext_odom_sub_;
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr ext_tf_sub_;
-  std::deque<std::pair<Timestamp, std::function<void()>>>
-      frame_queue_;                       ///< frames waiting for the external odometry
+  struct Frame {
+    Timestamp stamp, common;  ///< as sent, and on the common clock (`time_offset`)
+    std::function<void()> process;
+  };
+  std::deque<Frame> frame_queue_;         ///< frames waiting for the external odometry or the IMU
   strataslam_ros::SweepHold sweep_hold_;  ///< scans waiting for the IMU to cover their sweep
-  Timestamp newest_frame_ = 0, last_ext_stamp_ = 0, last_imu_stamp_ = 0;
+  Timestamp newest_frame_ = 0, last_ext_stamp_ = 0, last_imu_stamp_ = 0;  ///< on the common clock
   bool ext_tf_reported_ = false, ext_odom_warned_ = false;
   std::optional<Timestamp> first_unodometered_;  ///< first frame without external odometry
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr save_srv_, session_srv_, discard_srv_;

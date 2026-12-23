@@ -70,6 +70,8 @@
 
 ### Changed
 
+- `/diagnostics` has a status for each extra LiDAR (`extra lidar <topic>`), and warns of an IMU whose place its backup
+  takes, of a second sensor on another clock, which is not used, and of a SLAM no scan or image reaches (ADR-0212).
 - A save during the run (`~/save_map`, the autosave) no longer pauses the processing: the map is made and written in a
   thread of its own, and the service answers once it is written (0.8 s of pause with 3000 keyframes before, 2 ms now;
   ADR-0202). The end of a run says how long its scans or images took.
@@ -78,6 +80,8 @@
 
 ### Fixed
 
+- One corrupt stamp, a clock set back or a second sensor on another clock could silence the primary LiDAR or both IMUs
+  for the rest of the run; two healthy IMUs a few hundredths of a second apart changed hands once a second (ADR-0212).
 - Back on a floor by elevator, the first loop could be closed from inside the cabin, which looks alike everywhere: the
   pose jumped 2.7 m and back. Loops now wait until the robot is out of it (ADR-0209), and the first one has to agree
   with where the ride left the robot, or with two others (ADR-0210).

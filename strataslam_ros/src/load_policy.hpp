@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace strataslam_ros {
 
@@ -46,12 +47,22 @@ class LoadPolicy {
   /// Frames the node dropped.
   void dropped(size_t n) { dropped_ += n; }
 
-  /// Whether, of `waiting` frames of one input, the one at `index` (0: the oldest) goes, a new one
-  /// having come. Every other one, the oldest first: dropped in a row, they would leave the
-  /// tracking a gap as long as the wait. The last ones (`kept`, one per sensor of the input) stay
-  /// until another takes their place.
-  static bool drops(size_t index, size_t waiting, size_t kept) {
-    return waiting >= kept && index % 2 == 0;
+  /// Of the frames of one sensor waiting in `queue` (those `of_it`), a new one having come, every
+  /// other one goes, the oldest first: dropped in a row, they would leave the tracking a gap as
+  /// long as the wait. How many went, and where in the queue left the last of them was.
+  template <class Queue, class OfIt>
+  static std::pair<size_t, size_t> thin(Queue& queue, const OfIt& of_it) {
+    size_t index = 0, gone = 0, place = 0;
+    for (auto it = queue.begin(); it != queue.end();) {
+      if (of_it(*it) && index++ % 2 == 0) {
+        place = static_cast<size_t>(it - queue.begin());
+        it = queue.erase(it);
+        ++gone;
+      } else {
+        ++it;
+      }
+    }
+    return {gone, place};
   }
 
   bool overloaded() const { return overloaded_; }

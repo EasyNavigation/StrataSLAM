@@ -90,3 +90,19 @@ TEST(SweepHold, WhatCameAfterAHeldScanGoesAfterIt) {
   hold.later([&] { out.push_back(-2); });
   EXPECT_EQ(out.back(), -2);
 }
+
+// The clock goes back (a bag that loops): the scans are held for the IMU's new stamps. The last
+// stamp of before covered every sweep, and none was held again.
+TEST(SweepHold, AClockThatGoesBackHoldsTheScansStill) {
+  SweepHold hold;
+  std::vector<int64_t> out;
+  hold.imu(100'000 * kMs);
+  hold.push(100'000 * kMs, [&] { out.push_back(1); });
+  hold.imu(100'100 * kMs);
+  EXPECT_EQ(out.size(), 1u);
+  hold.imu(0);
+  hold.push(0, [&] { out.push_back(2); });
+  EXPECT_EQ(out.size(), 1u);
+  hold.imu(100 * kMs);
+  EXPECT_EQ(out.size(), 2u);
+}

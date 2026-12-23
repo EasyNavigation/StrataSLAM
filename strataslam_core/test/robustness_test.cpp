@@ -422,6 +422,19 @@ TEST(SlamSystemRobustness, OnlyAnAccelerometerAtItsFullScaleIsSaturated) {
   EXPECT_EQ(still.s->input_rejections().imu_saturated, 0u);
 }
 
+// One wheel pose stamped in the future loses that pose, not every one after it until the clock gets
+// there; and the same clock set back goes on from the second one (ADR-0212).
+TEST(SlamSystemRobustness, AWheelPoseOfTheFutureLosesThatOneAlone) {
+  Drive d;
+  d.odom = true;
+  d.scans(10);
+  d.s->add_odom({d.t + 3'600'000'000'000LL, gtsam::Pose3()});
+  EXPECT_EQ(d.s->input_rejections().odom_stamp, 1u);
+  d.scans(10);
+  EXPECT_EQ(d.s->input_rejections().odom_stamp, 1u);
+  EXPECT_EQ(d.exceptions, 0);
+}
+
 // One NaN IMU sample: before, the mounting was learned from it and the pose stayed NaN for good
 // (keyframes stopped at 4 of 8), with the floor state still "on_floor".
 TEST(SlamSystemRobustness, ANanImuSampleIsDropped) {

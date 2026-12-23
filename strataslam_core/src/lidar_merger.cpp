@@ -15,7 +15,27 @@ Timestamp sweep_end(const LidarScan& scan) {
 
 LidarMerger::LidarMerger(size_t n_extras) : extras_(n_extras) {}
 
+void LidarMerger::clock_back() {
+  for (auto& e : extras_) e = Extra{};
+  held_.clear();
+  last_end_.reset();
+  last_stamp_.reset();
+  primary_end_.reset();
+  primary_start_.reset();
+}
+
+std::optional<Timestamp> LidarMerger::clock_apart(size_t i) const {
+  const Extra& e = extras_.at(i);
+  if (!e.before || !e.after) return std::nullopt;
+  const Timestamp ahead = (*e.before + *e.after) / 2;
+  if (std::abs(ahead) <= kClocksApart) return std::nullopt;
+  return ahead;
+}
+
 std::vector<LidarScan> LidarMerger::primary(const LidarScan& scan) {
+  const auto step = primary_stamps_.add(scan.stamp);
+  if (step == StampWatch::Step::Drop) return {};
+  if (step == StampWatch::Step::Back) clock_back();
   if (last_stamp_ && scan.stamp <= *last_stamp_) {
     ++overtaken_;  // the extras led past it: a scan never goes back in time
     return {};
@@ -25,6 +45,11 @@ std::vector<LidarScan> LidarMerger::primary(const LidarScan& scan) {
   primary_start_ = scan.stamp;
   primary_end_ = sweep_end(scan);
   silent_ = false;
+  primary_heard_ = true;
+  for (auto& e : extras_) {
+    if (e.since_primary) e.before = *e.end - *primary_end_;
+    e.since_primary.reset();
+  }
   // The sweep before goes now, with what came: an extra that lags a sweep is not waited for more.
   std::vector<LidarScan> out = release(true);
   held_.push_back(scan);
@@ -35,6 +60,16 @@ std::vector<LidarScan> LidarMerger::primary(const LidarScan& scan) {
 std::vector<LidarScan> LidarMerger::extra(size_t i, const LidarScan& scan) {
   if (i >= extras_.size()) return {};
   Extra& e = extras_[i];
+  const auto step = e.stamps.add(scan.stamp);
+  if (step == StampWatch::Step::Drop) return {};
+  if (step == StampWatch::Step::Back) {
+    // The primary silent, no sweep of its own will say so.
+    if (silent_) clock_back();
+    const StampWatch stamps = e.stamps;
+    e = Extra{};
+    e.stamps = stamps;
+  }
+  if (scan.points.empty()) return {};  // covered, or nothing in range: as if it had not spoken
   const bool timed = scan.time_offsets_s.size() == scan.points.size();
   const bool lit = scan.intensities.size() == scan.points.size();
   e.intensities = e.intensities && lit;
@@ -50,6 +85,10 @@ std::vector<LidarScan> LidarMerger::extra(size_t i, const LidarScan& scan) {
   }
   const Timestamp end = sweep_end(scan);
   if (!e.end || end > *e.end) e.end = end;
+  if (!e.since_primary) {
+    e.since_primary = e.end;
+    if (primary_end_) e.after = *e.end - *primary_end_;
+  }
   // Bounded: what no scan could take any more goes.
   const auto old = std::remove_if(e.pending.begin(), e.pending.end(),
                                   [&](const Point& p) { return p.t + kKeep < *e.end; });
@@ -60,11 +99,14 @@ std::vector<LidarScan> LidarMerger::extra(size_t i, const LidarScan& scan) {
   if (!held_.empty()) return out;
   // The primary silent: the first extra speaking leads.
   const Timestamp silence = std::max(kSilentMin, kSilentPeriods * primary_period_);
-  silent_ = primary_end_.has_value() && *primary_end_ + silence < end;
+  silent_ = primary_heard_ && *e.since_primary + silence < end;
   if (!silent_) return out;
   for (size_t k = 0; k < extras_.size(); ++k) {
-    if (!waited_for(k, end)) continue;
-    if (k == i) out.push_back(merge(nullptr, end));
+    if (clock_apart(k) || !waited_for(k, end)) continue;
+    if (k == i) {
+      LidarScan led = merge(nullptr, end);
+      if (!led.points.empty()) out.push_back(std::move(led));
+    }
     break;
   }
   return out;
@@ -77,16 +119,15 @@ std::vector<LidarScan> LidarMerger::flush() {
     Timestamp until = std::numeric_limits<Timestamp>::min();
     for (const auto& e : extras_)
       if (e.end) until = std::max(until, *e.end);
-    bool any = false;
-    for (const auto& e : extras_) any = any || !e.pending.empty();
-    if (any) out.push_back(merge(nullptr, until));
+    LidarScan led = merge(nullptr, until);
+    if (!led.points.empty()) out.push_back(std::move(led));
   }
   return out;
 }
 
 bool LidarMerger::waited_for(size_t i, Timestamp until) const {
   const Extra& e = extras_[i];
-  return e.end && *e.end + kLive >= until;
+  return !clock_apart(i) && e.end && *e.end + kLive >= until;
 }
 
 std::vector<LidarScan> LidarMerger::release(bool all) {
@@ -111,7 +152,13 @@ LidarScan LidarMerger::merge(const LidarScan* lead, Timestamp until) {
   std::vector<Point> taken;
   bool lit = lead ? lead->intensities.size() == lead->points.size() : true;
   bool any_extra = false;
-  for (auto& e : extras_) {
+  for (size_t i = 0; i < extras_.size(); ++i) {
+    Extra& e = extras_[i];
+    if (clock_apart(i)) {  // its times say nothing of when its points were measured
+      late_ += e.pending.size();
+      e.pending.clear();
+      continue;
+    }
     auto cut = std::stable_partition(e.pending.begin(), e.pending.end(),
                                      [until](const Point& p) { return p.t <= until; });
     if (cut != e.pending.begin()) {
@@ -127,6 +174,7 @@ LidarScan LidarMerger::merge(const LidarScan* lead, Timestamp until) {
     e.pending.erase(e.pending.begin(), cut);
   }
   LidarScan out;
+  if (!lead && taken.empty()) return out;  // no scan: nothing goes past
   if (lead && !any_extra) {
     out = *lead;
   } else {

@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <random>
+#include <tuple>
 #include <vector>
 
 using namespace strataslam;
@@ -158,7 +159,7 @@ TEST(ImuFailover, WithoutABackupThePrimaryGoesOn) {
   EXPECT_EQ(out.size(), 1000u);
   EXPECT_EQ(f.takeovers(), 0u);
   ImuHealth h;
-  EXPECT_TRUE(h.silent(0));
+  EXPECT_FALSE(h.sound());
   ImuSample nan;
   nan.accel = Eigen::Vector3d::Constant(std::nan(""));
   EXPECT_FALSE(h.add(nan));
@@ -243,4 +244,143 @@ TEST(ImuFailover, TheOffsetsAreNotTheLastSecondsNoise) {
   EXPECT_NEAR(f.accel_offset().z(), 0.09, 0.015);
   EXPECT_TRUE(f.backup_slow());  // too slow to measure a ride by
   EXPECT_NEAR(f.backup_rate(), 9.1, 0.2);
+}
+
+namespace {
+
+/// Both IMUs level on one body at rest, their samples `n` (ms / 5) for `ms`; the primary's reach
+/// the failover `late` samples after, in batches of `batch`, and the backup's clock is `ahead` off.
+struct Streams {
+  int late = 0, batch = 1;
+  Timestamp ahead = 0;
+  std::mt19937 rng{3};
+  std::normal_distribution<double> noise{0.0, 0.01};
+  std::vector<ImuSample> held;
+  ImuSample at_rest(Timestamp stamp) {
+    ImuSample m;
+    m.stamp = stamp;
+    m.accel = Eigen::Vector3d(noise(rng), noise(rng), 9.81 + noise(rng));
+    m.gyro = 0.1 * Eigen::Vector3d(noise(rng), noise(rng), noise(rng));
+    return m;
+  }
+  std::vector<ImuSample> run(ImuFailover& f, int from_ms, int to_ms) {
+    std::vector<ImuSample> out;
+    for (int ms = from_ms; ms < to_ms; ms += 5) {
+      held.push_back(at_rest(ms * kMs));
+      if (static_cast<int>(held.size()) >= late + batch)
+        for (int k = 0; k < batch; ++k) {
+          for (auto& s : f.primary(held.front())) out.push_back(s);
+          held.erase(held.begin());
+        }
+      for (auto& s : f.backup(at_rest((ms + 1) * kMs + ahead))) out.push_back(s);
+    }
+    return out;
+  }
+};
+
+ImuFailover level() { return {Eigen::Matrix3d::Identity(), Eigen::Vector3d::Zero()}; }
+
+}  // namespace
+
+// Both healthy, their clocks or their ways here tens of milliseconds apart, the primary's samples
+// alone or in batches: the primary leads (ADR-0212). The backup used to take over once a second.
+TEST(ImuFailover, TwoClocksOrTransportsApartAreNoSilence) {
+  for (const auto& [late, batch, ahead] : {std::tuple{8, 1, Timestamp{0}},
+                                           {0, 1, 40 * kMs},
+                                           {0, 1, 300 * kMs},
+                                           {0, 10, Timestamp{0}},
+                                           {0, 1, -300 * kMs},
+                                           {0, 1, 37'000 * kMs}}) {
+    ImuFailover f = level();
+    Streams s;
+    s.late = late, s.batch = batch, s.ahead = ahead;
+    const auto out = s.run(f, 0, 20'000);
+    EXPECT_EQ(f.takeovers(), 0u) << late << " " << batch << " " << ahead;
+    EXPECT_GE(out.size(), 3950u);
+    for (const auto& m : out) ASSERT_EQ(m.stamp % (5 * kMs), 0);
+    EXPECT_EQ(f.clocks_apart_s().has_value(), std::abs(ahead) >= 300 * kMs);
+  }
+}
+
+// A backup whose clock is another does not take over: its stamps would be of another time.
+TEST(ImuFailover, ABackupOnAnotherClockDoesNotTakeOver) {
+  ImuFailover f = level();
+  Streams s;
+  s.ahead = 37'000 * kMs;
+  s.run(f, 0, 5'000);
+  for (int ms = 5'000; ms < 8'000; ms += 5)
+    EXPECT_TRUE(f.backup(s.at_rest(ms * kMs + s.ahead)).empty());
+  EXPECT_FALSE(f.on_backup());
+}
+
+// One corrupt stamp, far ahead, in either stream: only that sample is lost.
+TEST(ImuFailover, OneStampOfTheFutureLosesOneSample) {
+  for (const bool of_primary : {true, false}) {
+    ImuFailover f = level();
+    Streams s;
+    s.run(f, 0, 5'000);
+    const ImuSample corrupt = s.at_rest(1'000'000 * kMs);
+    EXPECT_TRUE((of_primary ? f.primary(corrupt) : f.backup(corrupt)).empty());
+    EXPECT_EQ(s.run(f, 5'000, 10'000).size(), 1000u);
+    EXPECT_EQ(f.takeovers(), 0u);
+  }
+}
+
+// The clock set back a minute: the samples go on with the new one.
+TEST(ImuFailover, TheClockSetBackGoesOn) {
+  ImuFailover f = level();
+  Streams s;
+  s.run(f, 100'000, 110'000);
+  const auto out = s.run(f, 50'000, 60'000);
+  EXPECT_GE(out.size(), 1998u);
+  EXPECT_LE(out.front().stamp, 50'010 * kMs);
+  EXPECT_EQ(f.takeovers(), 0u);
+}
+
+// Both shaken past their full scale: the backup is no better, and the primary's samples go as they
+// came, the cut ones too, for the pipeline to know them (ADR-0187). Without them the rest of a
+// vibration cut on one side has another mean.
+TEST(ImuFailover, BothAtFullScaleGoAsOneImu) {
+  ImuFailover f = level();
+  Streams s;
+  s.run(f, 0, 5'000);
+  size_t cut = 0, given = 0;
+  for (int ms = 5'000; ms < 15'000; ms += 5) {
+    const double shake = 3.0 * std::sin(2 * M_PI * 30.0 * 1e-3 * ms);
+    ImuSample p = s.at_rest(ms * kMs), b = s.at_rest((ms + 1) * kMs);
+    for (auto* m : {&p, &b}) m->accel.z() = std::min(11.0, m->accel.z() + shake);
+    for (const auto& m : f.primary(p)) ++given, cut += m.accel.z() >= 11.0;
+    given += f.backup(b).size();
+  }
+  EXPECT_GE(given, 1990u);
+  EXPECT_GT(cut, 300u);
+}
+
+// A frozen backup does not take over a primary that loses a few samples.
+TEST(ImuFailover, AFrozenBackupDoesNotTakeOver) {
+  ImuFailover f = level();
+  Streams s;
+  s.run(f, 0, 5'000);
+  const ImuSample stuck = s.at_rest(0);
+  Timestamp last = 5'000 * kMs, longest = 0;
+  for (int ms = 5'000; ms < 9'000; ms += 5) {
+    if (ms < 7'000 || ms >= 7'040)
+      for (const auto& m : f.primary(s.at_rest(ms * kMs)))
+        longest = std::max(longest, m.stamp - last), last = m.stamp;
+    ImuSample b = stuck;
+    b.stamp = (ms + 1) * kMs;
+    f.backup(b);
+  }
+  EXPECT_EQ(f.takeovers(), 0u);
+  EXPECT_LE(longest, 45 * kMs);
+}
+
+// The primary back for a moment and silent again: it leads only after a second healthy on end.
+TEST(ImuFailover, APrimaryThatComesAndGoesDoesNotLead) {
+  Rig rig;
+  ImuFailover f(rig.R_pb, rig.lever);
+  run(rig, f, 0, 10'000, kAlways, kAsIs);
+  run(rig, f, 10'000, 20'000, [](int ms) { return ms % 2'000 >= 1'900; }, kAsIs);
+  EXPECT_TRUE(f.on_backup());
+  EXPECT_EQ(f.takeovers(), 1u);
 }
