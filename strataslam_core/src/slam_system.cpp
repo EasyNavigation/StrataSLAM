@@ -95,6 +95,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   StampWatch odom_stamps;
   OdomJumpGate odom_gate;     // its jumps (ADR-0185)
   std::vector<GnssFix> gnss;  // every GNSS fix of the run, placed at each save (ADR-0191)
+  EarlierRuns earlier_gnss;   // and what the loaded map brings of the runs before it
   std::optional<double> baro_h;
   std::deque<ImuSample> imu_buf;        // recent IMU samples (last ~3 s), corrected (sign, scale)
   std::unique_ptr<ImuMount> imu_mount;  // learns how the IMU is really mounted
@@ -4077,6 +4078,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     std::vector<TransitionRecord> transitions;
     std::vector<Revisit> revisits;
     std::vector<GnssFix> gnss;
+    EarlierRuns earlier_gnss;
     std::vector<Floor> floors;
     std::unordered_map<KeyframeId, Keyframe> keyframes;  ///< the floors'
     ColorImageStore images{0};                           ///< the images are shared
@@ -5041,8 +5043,7 @@ Result<void> SlamSystem::load_map(const MapData& map, std::optional<FloorId> sta
   }
   s.transitions = map.transitions;
   // Its GNSS fixes, placed again with the run's at each save (ADR-0191).
-  for (const FloorData* fd : floors)
-    for (const GnssRecord& r : fd->gnss) s.gnss.push_back(r.fix);
+  for (const FloorData* fd : floors) s.earlier_gnss.add(*fd);
   // A floor the saved run did not place stays so: its placement is where the odometry left it.
   for (const FloorData* fd : floors)
     if (!fd->metadata.placed) s.unplaced.insert(fd->metadata.id);
@@ -5107,6 +5108,7 @@ std::shared_ptr<const SlamSystem::Impl::MapSource> SlamSystem::Impl::map_source(
   m.transitions = transitions;
   m.revisits = revisits;
   m.gnss = gnss;
+  m.earlier_gnss = earlier_gnss;
   m.images = keyframe_images;
   m.batch = batch;
   // A transition's keyframes on the way that a floor kept (one forgotten since is no place to
@@ -5267,7 +5269,7 @@ MapData SlamSystem::Impl::MapSource::build() const {
     m.floors.push_back(std::move(fd));
   }
   // The map on the Earth, from the GNSS fixes on its trajectory (ADR-0191).
-  georeference_map(m, s.gnss);
+  georeference_map(m, s.gnss, {}, s.earlier_gnss);
   return m;
 }
 

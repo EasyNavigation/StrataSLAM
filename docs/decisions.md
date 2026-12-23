@@ -5866,3 +5866,24 @@ back measured whole goes to the floor it left.
 **Tests.** `ElevatorRide.ARideThroughAGapOfTheImuIsNotPutOnTheWrongFloor`,
 `ElevatorRide.AFrozenMapIsLocalizedOnAfterARideThroughAGapOfTheImu`,
 `OdometryUncertainty.ARideThroughGapsLoosensTheHeightAlone`.
+
+## ADR-0215 · The fixes that agree are judged by the receiver's errors, not by 2 m
+
+ADR-0191 fitted the map's place to the fixes within 2 m of each other. A receiver 3 to 8 m off has a few that agree by
+chance: with simulated errors of 3 m and more, 95 to 100 % of the runs were outside the three sigma they declared, and
+said `georeferenced: true`. A map continued by another run placed every fix by its stamp alone: two runs whose clocks
+overlap (a simulated time, a robot without a clock of its own) swapped theirs.
+
+**Decision.** The bound starts at 2 m and grows by 1.4 up to 40 m while the errors are cut by it: the mean squared
+residual over 0.275 of its square (0.33 would be errors spread evenly up to the bound), over half as many fixes again within 1.4
+times it, or fewer than ten in it. The fixes of a loaded map stay on the keyframe each was placed by, and a run's own
+are placed on its own poses. The UTM heading is taken within one hemisphere: at the equator it was turned half around.
+
+**Consequences.** Simulated (100 runs a case, errors of 1 to 8 m a fix): with errors independent or lasting a few
+seconds the fit uses 88 to 99 % of the fixes and 1 to 2 % of the runs are outside three sigma; with errors that last a
+minute, 10 to 18 %. A receiver 15 m off for a minute at a time still places wrong 14 of the 20 runs it places. The
+Summit's four maps: three are the same as before; the canyon one, where fixes reflect on the walls, uses 245 fixes and
+not 108, its heading 6.19 deg (sigma 1.36) where it was 6.79 (0.87).
+
+**Tests.** `Georeference.APoorReceiverIsNotTakenForAGoodOne`, `Georeference.TheGridHeadingHoldsAcrossTheEquator`,
+`Georeference.FixesStayWithTheRunThatGotThem`.

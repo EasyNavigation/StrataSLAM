@@ -272,6 +272,117 @@ TEST(Georeference, TheSigmaSaidAllowsForErrorsThatLast) {
   EXPECT_LT(fresh, 1.6);
 }
 
+// A receiver some metres off, as most are: its fixes are used, not the few that happen to agree
+// within 2 m, and the sigma said is that of the error (audit MAPA-06: a quarter of the fixes at 3 m
+// and a twentieth at 8 m, with sigmas several times under the error in 95 of 100 runs).
+TEST(Georeference, APoorReceiverIsNotTakenForAGoodOne) {
+  for (const double sd : {3.0, 5.0, 8.0}) {
+    int placed_runs = 0, over = 0;
+    for (int seed = 0; seed < 40; ++seed) {
+      std::mt19937 rng(seed);
+      std::normal_distribution<double> n(0.0, 1.0);
+      const double rho = std::exp(-1.0 / 20.0);
+      const auto draw = [&] { return Eigen::Vector3d(n(rng), n(rng), 1.5 * n(rng)); };
+      Eigen::Vector3d e = sd * draw();
+      std::vector<PlacedFix> placed;
+      for (int k = 0; k < 600; ++k) {
+        e = rho * e + std::sqrt(1.0 - rho * rho) * sd * draw();
+        const double a = 2.0 * kPi * k / 300.0;  // an 80 x 40 m loop, twice
+        const Eigen::Vector3d p(40.0 * std::sin(a), 20.0 * (1.0 - std::cos(a)), 0.0);
+        placed.push_back({fix_at(k, p, Eigen::Vector3d::Zero(), e), p});
+      }
+      std::vector<Eigen::Vector2d> res;
+      std::vector<bool> used;
+      const Georeference g = fit_georeference(placed, placed.size(), &res, &used);
+      if (!g.georeferenced) continue;
+      ++placed_runs;
+      EXPECT_GT(g.fixes_used, 300u) << sd << " m, run " << seed;
+      const Eigen::Vector2d off = geodetic_to_enu(kOrigin, g.origin).head<2>();
+      over += std::abs(g.heading_deg - kHeadingDeg) * kDeg > 3.0 * std::sqrt(g.covariance(0, 0)) ||
+              off.norm() > 3.0 * std::sqrt(g.covariance(1, 1) + g.covariance(2, 2));
+    }
+    EXPECT_GT(placed_runs, 30) << sd;
+    EXPECT_LT(over, 6) << sd;
+  }
+}
+
+// The heading on the UTM grid beside the equator, where a point 100 m on may be in the other
+// hemisphere, whose northing counts from 10 000 km (audit MAPA-13: turned by 180 deg).
+TEST(Georeference, TheGridHeadingHoldsAcrossTheEquator) {
+  for (const double lat : {0.0003, -0.0003}) {
+    const Geodetic origin{lat, -3.0, 0.0};
+    std::vector<PlacedFix> placed;
+    const double turn = (lat > 0 ? -90.0 : 90.0) * kDeg;  // the x axis towards the equator
+    for (int k = 0; k < 60; ++k) {
+      const Eigen::Vector3d p(0.3 * k, 5.0 * std::sin(0.2 * k), 0.0);
+      const Geodetic g =
+          enu_to_geodetic(origin, Eigen::AngleAxisd(turn, Eigen::Vector3d::UnitZ()) * p);
+      GnssFix f;
+      f.stamp = k * 1'000'000'000LL;
+      f.latitude_deg = g.latitude_deg;
+      f.longitude_deg = g.longitude_deg;
+      f.altitude_m = g.altitude_m;
+      f.status = GnssFix::Status::Fix;
+      placed.push_back({f, p});
+    }
+    std::vector<Eigen::Vector2d> res;
+    std::vector<bool> used;
+    const Georeference g = fit_georeference(placed, placed.size(), &res, &used);
+    ASSERT_TRUE(g.georeferenced) << g.reason;
+    EXPECT_NEAR(g.utm_heading_deg, turn / kDeg, 0.1);
+  }
+}
+
+// A map continued by a run whose clock overlaps the first one's (a simulated time from 0): each
+// run's fixes stay on its own poses (audit MAPA-07: placed by their stamps alone, on the other's;
+// the heading was 90 deg off with a sigma of 0). An earlier fix follows its keyframe when the
+// optimization has moved it since.
+TEST(Georeference, FixesStayWithTheRunThatGotThem) {
+  const Eigen::Vector3d antenna(0.5, 0.2, 0.8);
+  const auto straight = [](double t0, KeyframeId first, SessionId session,
+                           const Eigen::Vector2d& d) {
+    std::vector<KeyframeRecord> out;
+    for (int k = 0; k <= 100; ++k) {
+      KeyframeRecord r;
+      r.id = first + static_cast<KeyframeId>(k);
+      r.stamp_ns = static_cast<Timestamp>((t0 + k) * 1e9);
+      r.session = session;
+      r.t = Eigen::Vector3d(k * d.x(), k * d.y(), 0.0);
+      out.push_back(r);
+    }
+    return out;
+  };
+  MapData map;
+  map.floors.push_back(floor_with(0, straight(0.0, 0, 0, {1.0, 0.0}), Eigen::Vector4d::Zero()));
+  std::vector<GnssFix> first, second;
+  for (int k = 0; k < 100; ++k) {
+    const double t = k + 0.7;
+    first.push_back(
+        fix_at(t, Eigen::Vector3d(t, 0, 0) + antenna, antenna, Eigen::Vector3d::Zero()));
+    second.push_back(
+        fix_at(t, Eigen::Vector3d(0, t - 0.4, 0) + antenna, antenna, Eigen::Vector3d::Zero()));
+  }
+  georeference_map(map, first);
+  EarlierRuns earlier;
+  earlier.add(map.floors[0]);
+  ASSERT_EQ(earlier.fixes.size(), 100u);
+  // The second run, across the first, 0.4 s apart in the stamps; the first moved 2 m up since.
+  for (auto& k : map.floors[0].keyframes) k.t.z() += 2.0;
+  for (const auto& k : straight(0.4, 1000, 1, {0.0, 1.0})) map.floors[0].keyframes.push_back(k);
+  georeference_map(map, second, {}, earlier);
+  ASSERT_TRUE(map.georef && map.georef->georeferenced) << map.georef->reason;
+  EXPECT_NEAR(map.georef->heading_deg, kHeadingDeg, 0.01);
+  EXPECT_LT(geodetic_to_enu(kOrigin, map.georef->origin).head<2>().norm(), 0.02);
+  EXPECT_EQ(map.georef->fixes_used, 200u);
+  EXPECT_EQ(map.georef->fixes_received, 200u);
+  for (const GnssRecord& r : map.floors[0].gnss) {
+    const bool of_first = r.keyframe < 1000;
+    EXPECT_NEAR(r.antenna_in_floor.z(), antenna.z() + (of_first ? 2.0 : 0.0), 1e-9);
+    EXPECT_NEAR(of_first ? r.antenna_in_floor.y() : r.antenna_in_floor.x(),
+                of_first ? antenna.y() : antenna.x(), 1e-9);
+  }
+}
+
 // Fixes that cannot place the map say why, and no fix is used.
 TEST(Georeference, FixesThatCannotPlaceTheMapSayWhy) {
   const Eigen::Vector3d antenna = Eigen::Vector3d::Zero();

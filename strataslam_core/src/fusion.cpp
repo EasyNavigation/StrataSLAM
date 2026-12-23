@@ -1016,8 +1016,14 @@ Result<void> write_fusion_outputs(const std::string& dir, const MapData& map,
                                   const FusionResult& r) {
   try {
     std::filesystem::create_directories(dir);
-    std::ofstream(dir + "/floor_transforms.yaml") << r.transforms_yaml();
-    std::ofstream(dir + "/fusion_report.yaml") << r.report_yaml();
+    const auto write_file = [&dir](const char* name, const std::string& text) {
+      std::ofstream out(dir + "/" + name);
+      out << text;
+      out.close();
+      if (!out) throw std::runtime_error(dir + "/" + name + ": write failed");
+    };
+    write_file("floor_transforms.yaml", r.transforms_yaml());
+    write_file("fusion_report.yaml", r.report_yaml());
     PointCloud global;
     for (const auto& f : map.floors) {
       if (!f.floor_cloud || !r.floor_to_map.count(f.metadata.id) || r.unplaced.count(f.metadata.id))
@@ -1031,16 +1037,14 @@ Result<void> write_fusion_outputs(const std::string& dir, const MapData& map,
     }
     // The map on the Earth with the floors as fused: the fixes of every floor again, each floor
     // placed by its fused transform (ADR-0191).
-    std::vector<GnssFix> fixes;
-    for (const auto& f : map.floors)
-      for (const auto& g : f.gnss) fixes.push_back(g.fix);
-    if (!fixes.empty()) {
+    EarlierRuns fixes;
+    for (const auto& f : map.floors) fixes.add(f);
+    if (!fixes.fixes.empty()) {
       MapData placed;  // the trajectories alone: not a copy of every cloud
       for (const auto& f : map.floors) {
         FloorData light;
         light.metadata = f.metadata;
         light.keyframes = f.keyframes;
-        light.revisits = f.revisits;
         placed.floors.push_back(std::move(light));
       }
       for (auto& f : placed.floors) {
@@ -1051,8 +1055,8 @@ Result<void> write_fusion_outputs(const std::string& dir, const MapData& map,
               Eigen::Vector4d(X->second.theta(), X->second.translation().x(),
                               X->second.translation().y(), X->second.translation().z());
       }
-      georeference_map(placed, fixes);
-      std::ofstream(dir + "/georef.yaml") << georef_to_yaml(*placed.georef);
+      georeference_map(placed, {}, {}, fixes);
+      write_file("georef.yaml", georef_to_yaml(*placed.georef));
     }
     return write_pcd(dir + "/global_cloud.pcd", global);
   } catch (const std::exception& e) {
