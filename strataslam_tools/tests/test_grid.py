@@ -89,7 +89,10 @@ def test_a_cell_crossed_more_than_hit_is_free() -> None:
     occ = g.occupancy()
     i, j = int((0.0 - g.origin[1]) / 0.1), int((1.0 - g.origin[0]) / 0.1)
     assert occ[i, j] == pytest.approx(1 / 5)
-    assert g.image()[g.shape[0] - 1 - i, j] > 254 * (1 - grid.FREE_THRESH)
+    # As nav2's map_server reads it: free, and what was never seen is not (audit MAPA-02).
+    img = g.image()
+    assert (255 - int(img[g.shape[0] - 1 - i, j])) / 255 < grid.FREE_THRESH < (255 - grid.UNKNOWN) / 255
+    assert (img == grid.UNKNOWN).any()
     # Seen through a layer higher: it stays an obstacle in its own layer.
     g = grid.build_grid([ray(1.0, 0.3)] + [ray(2.0, 0.6)] * 4, 0.05, 2.0, resolution=0.1)
     assert g.occupancy()[i, j] == pytest.approx(1.0)

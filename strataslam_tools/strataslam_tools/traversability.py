@@ -10,7 +10,7 @@ its occupancy grid (`occupancy.pgm`, ADR-0193):
 - `slope` (deg) and `roughness` (m): the plane fitted to the ground around the cell (`window` m), its tilt and the
   spread of the ground about it.
 - `clearance` (m): from the ground (or where it should be) up to the lowest thing more than `ground_window` above it
-  (a table; a wall: `ground_window`); inf where nothing above was seen. Lower things are the ground's: a step.
+  (a table; a wall: `ground_window`, so what starts within 0.1 m of it is lethal to the lowest robot too); inf where nothing above was seen. Lower things are the ground's: a step.
 - `no_ground` (0/1): openings seen down into: cells with no ground where the rays to points well below the ground's
   height crossed it (a stairwell, an atrium's well, a stair going down, a dock). Not the cells the points are in:
   through an opening a LiDAR sees the level below under the floor around it too. Not where rays crossed it on
@@ -38,6 +38,7 @@ import yaml
 from numpy.typing import NDArray
 
 from . import mapio
+from .grid import FREE_THRESH, MAX_HEIGHT, MIN_HEIGHT, OCCUPIED_THRESH
 
 Array = NDArray[np.float64]
 Occupancy = tuple[NDArray[np.uint8], dict[str, Any]]  # an occupancy grid's pixels and YAML
@@ -48,7 +49,7 @@ UNITS = {"ground_height": "m", "step": "m", "slope": "deg", "roughness": "m", "c
          "driven": "m", "transient": "0-1", "observed_free": "0/1"}
 GROUND_QUANTILE = 0.2  # of a cell's points near where the ground should be
 UNKNOWN, FREE, LETHAL = 205, 254, 0  # nav2's trinary values, as the occupancy grid
-OCCUPIED_THRESH = 0.65  # the occupancy grid's (ADR-0068)
+WALL = 0.1  # m: what starts this little above `ground_window` stands on the ground, whatever the robot's height
 STOOD_ON = 0.3  # m: the cells this near the route are ground, whatever was seen there (the robot stood on them)
 
 
@@ -58,6 +59,7 @@ class Layers:
     resolution: float
     values: dict[str, Array] = field(default_factory=dict)  # [rows, cols], row 0 at the lowest y
     base_above_ground: float = 0.0  # m, as measured under the keyframes
+    ground_window: float = 0.3  # m, as the layers were made with
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -140,7 +142,7 @@ def floor_layers(floor_dir: Path, resolution: float = 0.1, window: float = 0.5, 
     crossings = np.zeros(rows * cols, dtype=np.int64)
     if below.any() and "keyframe" in f and "range" in f:
         c = _crossings(pts[below], f["keyframe"][below], f["range"][below], kf, expected[flat[below]], lo, resolution,
-                       rows, cols)
+                       rows, cols, ray_origins(floor_dir))
         crossings = np.bincount(c[c >= 0], minlength=rows * cols)
     elif below.any():  # a map saved before 1.0.0 (no keyframe nor range per point): where the points are
         crossings = np.bincount(flat[below], minlength=rows * cols) * 2
@@ -149,8 +151,11 @@ def floor_layers(floor_dir: Path, resolution: float = 0.1, window: float = 0.5, 
     base = np.where(np.isnan(ground), expected, ground)
     above = z > base[flat] + ground_window  # lower, it is the ground's (a step) or the passes' disagreement
     # Not what the occupancy grid saw through more often than it hit: a person who walked by (behind the robot, all
-    # along its route), a door opened since.
-    above &= ~_seen_through(pts[:, :2], occupancy)
+    # along its route), a door opened since. The grid looks at its height band alone: of a point out of it (a low
+    # block, with a base well above the ground) it only knows when something in the band above it moved.
+    h = z - (expected[flat] + offset)
+    through, moved = _seen_through(pts[:, :2], occupancy)
+    above &= ~np.where((h >= MIN_HEIGHT) & (h <= MAX_HEIGHT), through, moved)
     low = np.full(rows * cols, np.inf)
     np.minimum.at(low, flat[above], z[above])
     clearance = low - base
@@ -163,21 +168,42 @@ def floor_layers(floor_dir: Path, resolution: float = 0.1, window: float = 0.5, 
     values["no_ground"] = drop.reshape(rows, cols).astype(np.float64)
     free, values["transient"] = _from_occupancy(occupancy, lo, resolution, rows, cols)
     values["observed_free"] = free.astype(np.float64)
-    return Layers((float(lo[0]), float(lo[1])), resolution, values, offset)
+    return Layers((float(lo[0]), float(lo[1])), resolution, values, offset, ground_window)
+
+
+def ray_origins(floor_dir: Path) -> list[Array]:
+    """Where the rays of the keyframes' clouds start in the base frame: the LiDAR's or the camera's place
+    (`cloud_origin`) and, with a planar scanner, the camera's (`depth_origin`). None in an old map."""
+    meta = yaml.safe_load((floor_dir / "metadata.yaml").read_text()) or {}
+    return [np.asarray(meta[k], dtype=np.float64) for k in ("cloud_origin", "depth_origin") if meta.get(k)]
+
+
+def _rotate(q: Array, v: Array) -> Array:
+    """`v` turned by each quaternion (x, y, z, w) of `q`."""
+    t = 2.0 * np.cross(q[:, :3], v)
+    out: Array = v + q[:, 3:4] * t + np.cross(q[:, :3], t)
+    return out
 
 
 def _crossings(p: Array, keyframe: NDArray[np.generic], rng: NDArray[np.generic], kf: Array, e: Array, lo: Array,
-               resolution: float, rows: int, cols: int) -> NDArray[np.int64]:
+               resolution: float, rows: int, cols: int, origins: list[Array]) -> NDArray[np.int64]:
     """For each point below the ground's height `e`, the cell (flat index) where the ray to it from the sensor of the
-    keyframe that saw it crossed that height; -1 off the grid or for an unknown keyframe. The sensor: above the
-    keyframe's base, as high as the point's range says (the base's height where it does not fit)."""
+    keyframe that saw it crossed that height; -1 off the grid or for an unknown keyframe. The sensor: of `origins`
+    (in the base frame), the one as far from the point as its range says; without any, above the keyframe's base, as
+    high as the range says (the base's height where it does not fit)."""
     rows_of = {int(i): k for k, i in enumerate(kf[:, 0])}
     at = np.array([rows_of.get(int(k), -1) for k in keyframe], dtype=np.int64)
     s = kf[np.maximum(at, 0), 3:6]
     r = np.asarray(rng, dtype=np.float64)
     with np.errstate(invalid="ignore"):
         up = np.sqrt(r * r - np.sum((p[:, :2] - s[:, :2]) ** 2, axis=1))
-        sz = np.where(np.isfinite(up), p[:, 2] + up, s[:, 2])
+        s = np.c_[s[:, :2], np.where(np.isfinite(up), p[:, 2] + up, s[:, 2])]
+        if origins:
+            q = kf[np.maximum(at, 0), 6:10]
+            each = np.stack([kf[np.maximum(at, 0), 3:6] + _rotate(q, o) for o in origins])
+            off = np.abs(np.linalg.norm(p[None] - each, axis=2) - r)
+            s = each[np.argmin(off, axis=0), np.arange(len(p))]
+        sz = s[:, 2]
         t = np.clip(np.nan_to_num((sz - e) / (sz - p[:, 2])), 0.0, 1.0)
     ij = _cells(s[:, :2] + t[:, None] * (p[:, :2] - s[:, :2]), lo, resolution)
     ok = (at >= 0) & (ij[:, 0] >= 0) & (ij[:, 0] < cols) & (ij[:, 1] >= 0) & (ij[:, 1] < rows)
@@ -246,10 +272,11 @@ def _plane(g: Array, half: int, resolution: float) -> tuple[Array, Array]:
     return slope, rough
 
 
-def _seen_through(xy: Array, occ: Occupancy | None) -> NDArray[np.bool_]:
-    """For each point, whether the occupancy grid has its cell observed and below its occupied threshold."""
+def _seen_through(xy: Array, occ: Occupancy | None) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
+    """For each point, whether the occupancy grid has its cell observed and below its occupied threshold, and whether
+    it was also hit (something that moved)."""
     if occ is None:
-        return np.zeros(len(xy), dtype=bool)
+        return np.zeros(len(xy), dtype=bool), np.zeros(len(xy), dtype=bool)
     img, meta = occ
     r, (ox, oy) = float(meta["resolution"]), meta["origin"][:2]
     p = img[::-1]
@@ -258,7 +285,7 @@ def _seen_through(xy: Array, occ: Occupancy | None) -> NDArray[np.bool_]:
     v = np.full(len(xy), UNKNOWN, dtype=np.int64)
     v[inside] = p[i[inside], j[inside]]
     seen: NDArray[np.bool_] = (v != UNKNOWN) & (1.0 - v / 254.0 < OCCUPIED_THRESH)
-    return seen
+    return seen, seen & (v < FREE)
 
 
 def _from_occupancy(occ: Occupancy | None, lo: Array, resolution: float, rows: int,
@@ -339,6 +366,7 @@ def write_layers(layers: Layers, out: Path) -> Path:
         write_tiff(out / f"{name}.tif", layers.values[name])
     meta = {"resolution": layers.resolution, "origin": [layers.origin[0], layers.origin[1], 0.0],
             "rows": layers.shape[0], "cols": layers.shape[1], "base_above_ground": round(layers.base_above_ground, 4),
+            "ground_window": layers.ground_window,
             "layers": {name: {"file": f"{name}.tif", "unit": UNITS[name]} for name in LAYERS}}
     y = out / "layers.yaml"
     y.write_text(yaml.safe_dump(meta, sort_keys=False))
@@ -351,7 +379,7 @@ def costmap(layers: Layers, robot: RobotLimits) -> NDArray[np.uint8]:
     v = layers.values
     with np.errstate(invalid="ignore"):
         lethal = ((v["step"] > robot.max_step) | (v["slope"] > robot.max_slope) | (v["roughness"] > robot.max_roughness)
-                  | (v["clearance"] < robot.height))
+                  | (v["clearance"] < max(robot.height, layers.ground_window + WALL)))
     if robot.avoid_no_ground:
         lethal |= v["no_ground"] > 0
     # Free: the ground seen, or the cell crossed by the rays with nothing in it (most of a floor: a LiDAR sees the
@@ -370,8 +398,8 @@ def write_costmap(img: NDArray[np.uint8], layers: Layers, pgm: Path) -> Path:
         f.write(f"P5\n# StrataSLAM traversability costmap\n{top.shape[1]} {top.shape[0]}\n255\n".encode())
         f.write(np.ascontiguousarray(top).tobytes())
     meta = {"image": pgm.name, "mode": "trinary", "resolution": layers.resolution,
-            "origin": [layers.origin[0], layers.origin[1], 0.0], "negate": 0, "occupied_thresh": 0.65,
-            "free_thresh": 0.25}
+            "origin": [layers.origin[0], layers.origin[1], 0.0], "negate": 0, "occupied_thresh": OCCUPIED_THRESH,
+            "free_thresh": FREE_THRESH}
     y = pgm.with_suffix(".yaml")
     y.write_text(yaml.safe_dump(meta, sort_keys=False))
     return y
@@ -382,7 +410,7 @@ def read_layers(out: Path) -> Layers:
     meta = yaml.safe_load((out / "layers.yaml").read_text())
     values = {name: read_tiff(out / spec["file"]) for name, spec in meta["layers"].items()}
     return Layers((float(meta["origin"][0]), float(meta["origin"][1])), float(meta["resolution"]), values,
-                  float(meta.get("base_above_ground", 0.0)))
+                  float(meta.get("base_above_ground", 0.0)), float(meta.get("ground_window", 0.3)))
 
 
 def transition_profiles(root: Path, steepest_over: float = 1.0) -> list[dict[str, object]]:
@@ -428,12 +456,13 @@ def transition_profiles(root: Path, steepest_over: float = 1.0) -> list[dict[str
     return out
 
 
-def build(root: Path, robot: RobotLimits, resolution: float = 0.1, floors: list[int] | None = None,
-          reuse: bool = False) -> list[tuple[int, Path, NDArray[np.uint8]]]:
+def build(root: Path, robot: RobotLimits, resolution: float | None = None, floors: list[int] | None = None,
+          reuse: bool = False) -> list[tuple[int, Path, NDArray[np.uint8], float]]:
     """The layers and the costmap of each floor of the map at `root` (or of `floors`) into
     `<root>/traversability/floor_<k>/` (`layers.yaml` and a TIFF a layer; `costmap.pgm` and `.yaml`), and the profile
-    of its stairs and ramps into `<root>/traversability/transitions.yaml`. `reuse`: the layers written before, if
-    any (another robot's costmap); otherwise they are measured again."""
+    of its stairs and ramps into `<root>/traversability/transitions.yaml`. `resolution`: of the cells, 0.1 m unless
+    given. `reuse`: the layers written before, if any and of that resolution (another robot's costmap); otherwise
+    they are measured again."""
     base = root / "traversability"
     done = []
     for f in mapio.read_manifest(root)["floors"]:
@@ -442,14 +471,13 @@ def build(root: Path, robot: RobotLimits, resolution: float = 0.1, floors: list[
             continue
         src = root / f["dir"]
         out = base / Path(f["dir"]).name
-        if reuse and (out / "layers.yaml").exists():
-            layers = read_layers(out)
-        else:
-            layers = floor_layers(src, resolution, occupancy=read_occupancy(src))
+        layers = read_layers(out) if reuse and (out / "layers.yaml").exists() else None
+        if layers is None or resolution not in (None, layers.resolution):
+            layers = floor_layers(src, resolution or 0.1, occupancy=read_occupancy(src))
             write_layers(layers, out)
         img = costmap(layers, robot)
         write_costmap(img, layers, out / "costmap.pgm")
-        done.append((fid, out, img))
+        done.append((fid, out, img, layers.resolution))
     base.mkdir(parents=True, exist_ok=True)
     (base / "transitions.yaml").write_text(yaml.safe_dump({"transitions": transition_profiles(root)},
                                                           sort_keys=False))

@@ -72,6 +72,8 @@
 
 - `/diagnostics` has a status for each extra LiDAR (`extra lidar <topic>`), and warns of an IMU whose place its backup
   takes, of a second sensor on another clock, which is not used, and of a SLAM no scan or image reaches (ADR-0212).
+- The saved grids' `free_thresh` is 0.196, it was 0.25: nav2 read what was never seen as free. In the YAML of a grid
+  written before, change it by hand (ADR-0216).
 - A save during the run (`~/save_map`, the autosave) no longer pauses the processing: the map is made and written in a
   thread of its own, and the service answers once it is written (0.8 s of pause with 3000 keyframes before, 2 ms now;
   ADR-0202). The end of a run says how long its scans or images took.
@@ -91,6 +93,8 @@
   the robot for good (ADR-0213).
 - A GNSS receiver several metres off placed the map with a sigma many times under its error, and a continued map could
   swap the fixes of its runs (ADR-0215).
+- `strataslam traversability`: openings were misplaced with a LiDAR away from the base's vertical, low obstacles were
+  lost with a high base, and a robot under 0.3 m had no walls (ADR-0216).
 - Back on a floor by elevator, the first loop could be closed from inside the cabin, which looks alike everywhere: the
   pose jumped 2.7 m and back. Loops now wait until the robot is out of it (ADR-0209), and the first one has to agree
   with where the ride left the robot, or with two others (ADR-0210).

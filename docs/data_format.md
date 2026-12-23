@@ -34,7 +34,7 @@ not read as a map; the next save puts the map before back first (ADR-0214).
 │   ├── edges.csv        type,from,to,measurement,info_dim,information
 │   ├── gps.csv          the GNSS fixes taken on the floor (optional, ADR-0191; columns below)
 │   ├── unreliable.csv   keyframe,state (optional, ADR-0193): the keyframes the odometry tracked `degraded` or `lost`
-│   ├── clouds/<id>.pcd  per-keyframe cloud (binary PCD v0.7: x y z [rgb], float32), in the frame `cloud_frame` names
+│   ├── clouds/<id>.pcd  per-keyframe cloud (binary PCD v0.7: x y z [rgb] [intensity], float32), in the frame `cloud_frame` names
 │   ├── depth_clouds/<id>.pcd  a planar scanner's keyframe with a camera: the depth image's cloud, x y z [rgb], in
 │   │                    the keyframe's base frame (ADR-0068)
 │   ├── visual/<id>.bin  keypoints + descriptors (only keyframes with a camera observation)
@@ -84,7 +84,10 @@ around them, and a run continuing the map keeps them so. Absent when there are n
 Occupancy grids (ADR-0193): with `output.grid` (on by default) the node writes, beside each floor's files, its
 occupancy grid as nav2's map_server reads it: `occupancy.pgm` (0 occupied ... 254 free, 205 unknown) and
 `occupancy.yaml`, in the floor's frame, from the points between 0.05 and 2.0 m above the base of the keyframe that saw
-them, cells of 0.05 m, the same grid as `strataslam export --format grid` with its defaults.
+them, cells of 0.05 m, the same grid as `strataslam export --format grid` with its defaults (a floor whose grid would
+take more than 1 GB to make gets cells twice as large, or more: the YAML says it). `free_thresh` is 0.196: a reader
+takes 205 as 0.19608 occupied, and with the 0.25 of the grids written before 1.0.0 what was never seen loads as free
+(set it to 0.196 in their YAML, or write the grid again).
 
 Traversability (ADR-0194): `strataslam traversability` writes `traversability/floor_<k>/`, in the floor's frame:
 `layers.yaml` (`resolution`, `origin` of the lower-left cell's corner, `rows`, `cols`, `base_above_ground` and each

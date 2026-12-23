@@ -1,5 +1,6 @@
 """Map reading, export and the CLI parser."""
 
+import struct
 from pathlib import Path
 
 import numpy as np
@@ -89,6 +90,15 @@ def test_unknown_format_version_and_missing_files(tmp_path: Path) -> None:
     assert "missing" in mapio.validate_map(tmp_path / "nothing")[0]
 
 
+def _cut_cloud(clouds: Path) -> None:
+    """Keyframe 0's cloud whole, keyframe 1's one byte short."""
+    clouds.mkdir()
+    for k in (0, 1):
+        mapio.write_pcd(clouds / f"{k}.pcd", np.zeros((10, 3)))
+    assert not mapio.cut_short(clouds / "0.pcd")
+    (clouds / "1.pcd").write_bytes((clouds / "1.pcd").read_bytes()[:-1])
+
+
 def test_a_map_whose_files_disagree_is_invalid(tmp_path: Path) -> None:
     """A map damaged after it was written is reported, the file named (audit ROB-07): as the C++ reader."""
     cases = {
@@ -114,6 +124,11 @@ def test_a_map_whose_files_disagree_is_invalid(tmp_path: Path) -> None:
             "keyframe,state\n1,degraded\n4,lost\n"),
         "neither degraded nor lost": lambda r: (r / "floor_000" / "unreliable.csv").write_text(
             "keyframe,state\n1,shaky\n"),
+        "1.pcd: truncated": lambda r: _cut_cloud(r / "floor_000" / "clouds"),
+        "1.bin: truncated": lambda r: ((r / "floor_000" / "lidar").mkdir(), (r / "floor_000" / "lidar" / "1.bin")
+                                       .write_bytes(b"ESLM" + struct.pack("<IIQ", 1, 2, 100) + b"\0" * 99)),
+        "information size does not": lambda r: (r / "floor_000" / "edges.csv").write_text(
+            "type,from,to,measurement,info_dim,information\nodometry,0,1,1;0;0;0;0;0;1,2,2.5\n"),
         "a transition with a number that is not": lambda r: (r / "transitions.yaml").write_text(
             "transitions:\n  - {type: stairs, from: 0, to: 0, delta_z: 3, covariance: [], at_to: [1, .inf, 0]}\n"),
     }

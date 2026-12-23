@@ -5914,3 +5914,25 @@ not 108, its heading 6.19 deg (sigma 1.36) where it was 6.79 (0.87).
 
 **Tests.** `Georeference.APoorReceiverIsNotTakenForAGoodOne`, `Georeference.TheGridHeadingHoldsAcrossTheEquator`,
 `Georeference.FixesStayWithTheRunThatGotThem`.
+
+## ADR-0216 · What was never seen is unknown to nav2 too, and the ground is judged from where the rays start
+
+The grids (ADR-0193, and `strataslam export` before) mark an unseen cell 205, which map_server reads as 0.19608
+occupied, under the `free_thresh` of 0.25 written beside it: nav2 took the unknown for free, and planned through it. In
+`strataslam traversability` (ADR-0194) an opening was placed as if the LiDAR stood over the base: with one 0.5 m
+ahead, half a metre off. A low block seen from a base well above the ground was removed as something that had moved. And a robot
+lower than the window the ground is taken from (0.3 m) had no walls.
+
+**Decision.**
+- `free_thresh: 0.196`. A cell is free as before, hit less than 25 % of the time, and written 206 at least.
+- The rays start at the keyframe's `cloud_origin` or `depth_origin`, the one as far from the point as its range says.
+- The grid removes a point only in the band of heights it was made of.
+- A robot needs, whatever its height, a clearance of the ground's window and 0.1 m more.
+- `--reuse` measures again if `--resolution` is another than the layers'.
+- The node's grids take at most 1 GB to make, with cells twice as large where they would take more; the command keeps
+  4 GB and refuses.
+
+**Consequences.** A grid written before is read right with `free_thresh: 0.196` in its YAML. A robot under 0.4 m cannot
+be sent under a table 0.35 m high: the layers do not tell its top from a wall's foot.
+
+**Tests.** `OccupancyGrid.*`, `test_grid.py`, `test_traversability.py`.
