@@ -30,7 +30,9 @@ double hypsometric_height(double p_ref_pa, double p_pa, double temperature_k);
 /// The rate gate of the barometer (re-audit CIERRE-02, FUS-06): a change of the height between two
 /// samples faster than any vertical motion is not motion. A jump that comes back is a spike and its
 /// samples are held; one that stays `step_confirm_s` is a step of the air pressure (a door, the
-/// ventilation) and is taken into the reference, so the height goes on from where it was.
+/// ventilation) and is taken into the reference, so the height goes on from where it was. After a
+/// gap, for as long as it lasted, a change is judged from before it too: a sensor that comes back
+/// with an old reading catches up in one sample (ADR-0201).
 struct BaroJumpGate {
   double max_vertical_speed = 0.0;  ///< m/s; 0: no gate
   double margin_m = 0.6;            ///< m allowed on top of speed x dt: the sensor's noise
@@ -85,7 +87,14 @@ class BaroFilter {
   BaroJumpGate gate_;
   std::optional<double> prev_raw_;  ///< the previous sample's height, taken or held
   Timestamp prev_raw_stamp_ = 0;
-  double offset_m_ = 0.0;  ///< the pressure steps taken into the reference, in m of height
+  double period_s_ = 0.0;  ///< between the samples, followed
+  struct Gap {
+    double height;     ///< the last sample's before it (raw)
+    Timestamp from;    ///< and its stamp
+    Timestamp judged;  ///< until when the changes are judged from there too
+  };
+  std::optional<Gap> gap_;  ///< the last gap between samples
+  double offset_m_ = 0.0;   ///< the pressure steps taken into the reference, in m of height
   struct Jump {
     Timestamp since;
     double m;  ///< summed over the jumps since: 0 again when a spike comes back

@@ -537,6 +537,42 @@ TEST(BarometerGate, AnElevatorRideAtThreeMetresASecondPassesUntouched) {
   EXPECT_NEAR(*on.height(), 6.0, 0.01);
 }
 
+// A Summit XL's E1: its ZED's barometer said nothing for 0.85 s in an elevator going up at 1 m/s,
+// came back with the reading from before the gap and 0.12 s later had the 1.4 m it had missed.
+// Taken for a step of the air pressure, the ride read 2.4 m for 3.9 (ADR-0201).
+TEST(BarometerGate, WhatASensorMissedInAGapIsNoStepOfThePressure) {
+  const double temp = 288.15, p0 = 95000.0;
+  const auto pressure = [&](double h) {
+    return p0 * std::exp(-h * kStandardGravity / (kDryAirGasConstant * temp));
+  };
+  for (const int stale : {0, 1, 3}) {  // samples after the gap with the reading from before it
+    SCOPED_TRACE(stale);
+    BaroFilter gated(temp, 0.5, gate_on()), plain(temp, 0.5);
+    const auto ride = [](double t) { return std::clamp(t - 5.0, 0.0, 4.0); };  // 1 m/s, 4 m
+    int after = 0;
+    for (int k = 0; k <= 150; ++k) {
+      const double t = 0.1 * k;
+      if (t > 6.05 && t < 6.95) continue;  // the gap
+      const double h = t > 6.95 && after++ < stale ? ride(6.0) : ride(t);
+      const auto stamp = static_cast<Timestamp>(std::llround(t * 1e9));
+      const double want = plain.update(stamp, pressure(h));
+      ASSERT_DOUBLE_EQ(gated.update(stamp, pressure(h)), want) << t;
+    }
+    EXPECT_NEAR(*gated.height(), 4.0, 0.01);
+  }
+  // Long after a gap, or with more than a motion makes since before it, a step is still one.
+  for (const auto& [at, m] : std::vector<std::pair<double, double>>{{9.0, 2.5}, {7.0, 12.0}}) {
+    SCOPED_TRACE(at);
+    BaroFilter gated(temp, 0.5, gate_on());
+    for (int k = 0; k <= 150; ++k) {
+      const double t = 0.1 * k;
+      if (t > 6.05 && t < 6.95) continue;
+      gated.update(static_cast<Timestamp>(std::llround(t * 1e9)), pressure(t > at + 0.05 ? m : 0));
+    }
+    EXPECT_NEAR(*gated.height(), 0.0, 0.05);
+  }
+}
+
 TEST(BarometerGate, TheNoiseOfAGoodSensorNeverTripsIt) {
   BaroFilter on(kT, 2.0, gate_on()), off(kT, 2.0);
   std::mt19937 rng(11);
