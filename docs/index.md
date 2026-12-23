@@ -12,6 +12,7 @@ hide:
 without the floors collapsing into each other.</strong></p>
 
 [Get started](user/install.md){ .md-button .md-button--primary }
+[Tutorials](tutorials/README.md){ .md-button }
 [User guide](user/README.md){ .md-button }
 [GitHub](https://github.com/EasyNavigation/StrataSLAM){ .md-button }
 </div>
@@ -74,7 +75,8 @@ strataslam --help
 ```
 
 No sensor at hand? [A first map, start to finish](user/mapping.md#a-first-map-start-to-finish-simulated-building)
-maps a simulated two-storey building from a rosbag the simulator writes.
+maps a simulated two-storey building from a rosbag the simulator writes. Or
+[map a real one](tutorials/real-building.md), three floors and an elevator, from a public recording.
 
 With a robot, or a recorded rosbag:
 

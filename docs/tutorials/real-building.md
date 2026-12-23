@@ -1,0 +1,113 @@
+# Map a real building with an elevator
+
+A Robotnik Summit XL drives through three floors of a university building, two of them with the same layout, and
+changes floor by elevator. In the cabin the LiDAR sees four walls that do not move: the ride is measured by the IMU and
+the barometer. The recording is public
+([10.5281/zenodo.24899584](https://doi.org/10.5281/zenodo.24899584), CC BY 4.0) and has no images.
+
+You need StrataSLAM [built](../user/install.md), 13 GB of disk and about 4 GB of free memory.
+
+## 1. The recording
+
+```bash
+mkdir -p ~/summit && cd ~/summit
+wget https://zenodo.org/records/24899584/files/summit_20261203_113920_E4.tar   # 6 GB, 19 minutes of driving
+tar xf summit_20261203_113920_E4.tar
+ros2 bag info summit_20261203_113920_E4
+```
+
+## 2. The profile
+
+A profile tells StrataSLAM which sensors the robot has and on which topics. This is the whole of this robot's
+([summit.yaml](summit.yaml), to save as `~/summit/summit.yaml`); everything it does not say keeps its default
+([every option](../user/profiles.md)):
+
+```yaml
+strataslam: {version: 1}
+robot: {platform: ground, base_frame: base_link, odom_frame: odom, map_frame: map}
+sensors:
+  lidar: {enabled: true, topic: /front_laser/points, type: 3d, min_range: 0.5, max_range: 50.0}
+  imu: {enabled: true, topic: /imu/data, floor_changes: true}
+  barometer: {enabled: true, topic: /zed2/zed_node/atm_press}
+  external_odometry: {enabled: true, topic: /robotnik_base_control/odom, prior: true}
+fusion: {odometry_from: auto, loop_closure_from: lidar}
+multifloor: {mode: floors}
+output: {map_dir: "~/strataslam_maps/summit", fuse_on_save: true}
+runtime: {threads: 1}
+```
+
+Check it against the recording before mapping. `doctor` looks at the topics, their rates, the transforms and the
+clocks, and says what to do about each row that is not right ([doctor](../user/doctor.md)):
+
+```bash
+strataslam doctor ~/summit/summit.yaml --bag ~/summit/summit_20261203_113920_E4
+```
+
+## 3. Map
+
+```bash
+ros2 launch strataslam_ros strataslam.launch.py profile:=$HOME/summit/summit.yaml \
+    bag:=$HOME/summit/summit_20261203_113920_E4 viewer:=true
+```
+
+With `bag:=` every message is processed in order and none is lost, so the map is the same on any computer. The viewer
+is optional. The log says each floor change as it is measured:
+
+```text
+IMU: mounting learned from 912 deg of turning and the accelerations: 168.4 deg from the TF, gravity scaled by 1.019; used from now on
+floor transition ended: elevator 0->1 dz=3.848872
+floor transition ended: elevator 1->0 dz=-4.087440
+floor transition ended: elevator 0->2 dz=7.905943
+floor transition ended: elevator 2->0 dz=-7.486419
+save_map: 3 floor(s) fused into /home/you/strataslam_maps/summit/fused
+```
+
+The first line is not about floors: this robot's IMU is mounted turned half around from what its TF says. StrataSLAM
+found out by driving, and corrected it.
+
+## 4. What you get
+
+`~/strataslam_maps/summit` has a folder per floor and the building fused from them (`fuse_on_save`):
+
+```bash
+strataslam fuse ~/strataslam_maps/summit   # again by hand: prints the floors' heights and the constraints it used
+```
+
+```text
+floors:
+  - floor: 0
+    theta: -1.38734708809e-23
+    t: [3.37272816378e-22, 2.74930251708e-23, 3.07351891365e-26]
+  - floor: 1
+    theta: -3.13459815419
+    t: [-1.59253327243, -0.0609410711067, 3.96167586727]
+  - floor: 2
+    theta: -2.98733995078
+    t: [-1.6548144019, -0.16526605562, 7.70867028966]
+```
+
+Each floor's place in the building: its turn (rad) and `x, y, z` (m). A floor's own frame starts where the robot first
+stood on it, so here the upper two are turned around.
+
+The first two floors are 3.92 m apart, measured on the stairs, and the third is as many steps above: 3.92 and 7.84 m,
+against 3.96 and 7.71 m here.
+
+| File | What it is |
+|---|---|
+| `floor_<k>/floor_cloud.pcd` | the floor's cloud; each point says which keyframe saw it, how many did and from how far |
+| `floor_<k>/occupancy.pgm`, `.yaml` | the floor's occupancy grid, for Nav2 |
+| `transitions.yaml` | the elevator rides: from which floor to which, their height, and where on each plan |
+| `fused/global_cloud.pcd` | the building |
+| `fused/fusion_report.yaml` | how each floor was placed, and how sure it is |
+
+Every file is described in the [map format](../data_format.md). Next: [come back to this building](localize.md) with
+another day's recording.
+
+## With your own robot
+
+Copy the [template](https://github.com/EasyNavigation/StrataSLAM/tree/main/strataslam_ros/profiles) closest to it,
+change the topics and frames, and run `doctor` until every row is right. What matters most for floors:
+
+- **An elevator** needs an IMU or a barometer; with both, each covers the other. Stand still in the cabin.
+- **Stairs and ramps** need an odometry that keeps going: a 3D LiDAR, or a camera with light.
+- **Start at rest** for a second or two: it levels the map and measures the gyroscope's bias.

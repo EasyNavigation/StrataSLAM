@@ -65,6 +65,11 @@ nav:
       - Fuse, export and evaluate: user/fusion.md
       - Measure an IMU's noise: user/imu-noise.md
       - Troubleshooting: user/troubleshooting.md
+  - Tutorials:
+      - Overview: tutorials/README.md
+      - Map a real building: tutorials/real-building.md
+      - Come back to it: tutorials/localize.md
+      - Navigate with the map: tutorials/navigate.md
   - Results:
       - Results: results.md
       - Scenarios: scenarios.md

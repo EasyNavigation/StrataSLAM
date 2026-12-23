@@ -1,0 +1,13 @@
+# The Robotnik Summit XL of the public recordings (doi 10.5281/zenodo.24899584): a 3D LiDAR, the robot's IMU, a
+# barometer and the wheel odometry.
+strataslam: {version: 1}
+robot: {platform: ground, base_frame: base_link, odom_frame: odom, map_frame: map}
+sensors:
+  lidar: {enabled: true, topic: /front_laser/points, type: 3d, min_range: 0.5, max_range: 50.0}
+  imu: {enabled: true, topic: /imu/data, floor_changes: true}
+  barometer: {enabled: true, topic: /zed2/zed_node/atm_press}
+  external_odometry: {enabled: true, topic: /robotnik_base_control/odom, prior: true}
+fusion: {odometry_from: auto, loop_closure_from: lidar}
+multifloor: {mode: floors}
+output: {map_dir: "~/strataslam_maps/summit", fuse_on_save: true}
+runtime: {threads: 1}
