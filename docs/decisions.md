@@ -5975,3 +5975,31 @@ heading is learned the direction is bounded too, and nothing is added.
 E1, E2 and E3 keep theirs, and RR its four real ramps (keyframes tilted by up to 4 to 10 deg on each).
 
 **Tests.** `FrameLean.IsWhatTheIMUDoesNotSeeOfTheOdometrysTilt`.
+
+## ADR-0219 · A map is saved with its robot's costmap when the profile gives the robot's limits
+
+The occupancy grids are saved with the map, but the traversability (ADR-0194) had to be asked for by hand on each map:
+who did not know the command did not know there was one. And measured on the Summit XL's E4 and E4b, 0.6 to 7.9 % of the
+cells the robot itself had driven over came out lethal by floor, most of them as rough: the passes over E4b's upper
+corridor are up to 0.18 m apart in height in the map, and what a keyframe sees of the ground 10 m away is off by some
+10 cm (a tilt off by 0.6 deg).
+
+**Decision.** `output.traversability`: `enabled` (off by default: the limits have to be the robot's) and the limits of
+the command, `max_step`, `max_slope_deg`, `max_roughness`, `height`. After the map and its grids, at the end of the run
+and at each `~/save_map`, the node runs `strataslam traversability` on it with them: a process of its own, at a lower
+priority and in a process group of its own, so that the Ctrl+C that ends the run does not end it half way. If it fails
+the node says so, with the command to run by hand; the map is already saved. With `localization_only` it is said not to
+be used, and without `output.grid` that fewer cells will be free.
+
+The ground is measured with each keyframe, and what it saw, moved in height to the mean of the keyframes within 0.6 m in
+plan and 0.3 m in height; and in a cell only from the points seen from no farther than twice the shortest range (and
+1 m) of its own and its neighbours'. The cells driven over that come out lethal: 0.1 to 0.6 % by floor.
+
+**Rejected.** To make free whatever was driven over: a robot that climbs a kerb would hide it from one that does not.
+The layers in C++ in the node, a second copy of what is in Python: the grids have one because every map has them.
+
+**Consequences.** Three floors 100 m long take 4 s and 0.9 GB, once the run is over or beside it. `ground_height` is that
+of the passes' mean. An older map, without the points' `keyframe` and `range`, is measured as before.
+
+**Tests.** `test_traversability.py` (passes that disagree, the ground seen from near), `RunCommand.*`, `Rules.*`,
+`ProfileWriter.*`, `test_profiles.py`, `test_sim_export.py` (the map saved with it, the same as by hand).

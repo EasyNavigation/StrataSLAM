@@ -45,7 +45,7 @@ not read as a map; the next save puts the map before back first (ADR-0214).
 ├── floor_001/ ...
 ├── export/              written by `strataslam export` (optional): the clouds (PCD or PLY), or with `--format grid`
 │                        an occupancy grid per floor, floor_<k>.pgm + floor_<k>.yaml (nav2 map_server, trinary)
-├── traversability/      written by `strataslam traversability` (optional, ADR-0194)
+├── traversability/      written by `strataslam traversability`, or by the node at save time with output.traversability (optional)
 │   ├── floor_000/       layers.yaml + <layer>.tif (float32 TIFF, one a layer) and costmap.pgm + costmap.yaml
 │   └── transitions.yaml each stairs and ramp: type, from, to, rise, run, mean_slope_deg, steepest_slope_deg
 └── fused/               written by `strataslam fuse`, or by the node at save time with output.fuse_on_save (optional)
@@ -89,7 +89,7 @@ take more than 1 GB to make gets cells twice as large, or more: the YAML says it
 takes 205 as 0.19608 occupied, and with the 0.25 of the grids written before 1.0.0 what was never seen loads as free
 (set it to 0.196 in their YAML, or write the grid again).
 
-Traversability (ADR-0194): `strataslam traversability` writes `traversability/floor_<k>/`, in the floor's frame:
+Traversability (ADR-0194, ADR-0219): `strataslam traversability` writes `traversability/floor_<k>/`, in the floor's frame:
 `layers.yaml` (`resolution`, `origin` of the lower-left cell's corner, `rows`, `cols`, `base_above_ground` and each
 layer's `file` and `unit`) and one single-band float32 TIFF a layer, the top row at the highest y as in an image:
 `ground_height` (m, NaN where no ground was seen), `step` (m), `slope` (deg), `roughness` (m), `clearance` (m, inf

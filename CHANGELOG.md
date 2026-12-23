@@ -4,6 +4,8 @@
 
 ### Added
 
+- `output.traversability` in the profile, with your robot's limits: each map is saved with what its floors' ground is
+  like and the costmap of your robot, as `strataslam traversability` makes them (ADR-0219).
 - `sensors.lidar.keyframe_voxel` (`auto` or m, from 0.02 to 1): the cell each keyframe's cloud is kept at, the density
   of the LiDAR's map (ADR-0203).
 - Overloaded, the node keeps its pose on time: once a scan has waited half a second the older ones are thinned and loops

@@ -26,19 +26,8 @@ from the map (`cloud_origin`, `depth_origin`); a map written before them has its
 is the band), a 3D LiDAR's or a camera's. A map written
 before `cloud_frame` (ADR-0062) keeps its clouds in a sensor frame whose pose it does not know, and is refused (ADR-0067).
 
-`traversability` says what each floor's ground is like, for any robot, and makes the costmap of one (ADR-0194). In
-`<map_dir>/traversability/floor_<k>/`, on cells of `--resolution` m (default 0.1) of the floor's frame, a float32 TIFF
-a layer with `layers.yaml` (origin, resolution, units): `ground_height`, `step` (the largest jump to a neighbour: a
-kerb, a stair's edge), `slope` (deg) and `roughness` (the ground's spread about its plane over 0.5 m), `clearance`
-(from the ground up to the lowest thing above it), `no_ground` (openings seen down into: a stairwell, a well, a stair
-going down), `driven` (how far from the route), `transient` (what moved) and `observed_free`. Beside them
-`costmap.pgm` + `.yaml` for nav2's map_server: lethal where the robot's limits are passed (`--max-step` m,
-`--max-slope` deg, `--max-roughness` m, `--height`: the clearance it needs; openings unless `--allow-no-ground`),
-free where the ground was seen or the rays crossed the cell, unknown elsewhere. `--reuse` makes another robot's
-costmap from the layers already there; `--floors 0,2` only those. `traversability/transitions.yaml` gives each
-stairs and ramp its rise, run and mean and steepest slope. The layers come from the floor cloud's per-point fields of
-a 1.0.0 map (`keyframe`, `range`) and its occupancy grid; on an older map the openings are where the points below the
-floor are, which marks the floor around them too. Saving the map again in its directory removes `traversability/`.
+`traversability` says what each floor's ground is like and makes the costmap of a robot's limits: it has
+[a page of its own](traversability.md). `output.traversability` in the profile makes it with every map (ADR-0219).
 
 `fuse` puts every floor in the frame of the lowest floor, optimizing one `Pose4 = SE(2)×R` per floor (yaw
 about gravity + 3D translation). Constraints, most to least reliable: transitions with continuous tracking,
