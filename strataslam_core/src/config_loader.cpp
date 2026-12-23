@@ -505,9 +505,6 @@ void parse_output(Section s, OutputConfig& o, Diagnostics* d) {
   s.get("localization_only", o.localization_only);
   if (o.localization_only && o.load_map.empty())
     d->error(s.child_path("localization_only"), "localizes on a saved map: set load_map");
-  if (o.localization_only && o.autosave_period_s != 0.0)
-    d->error(s.child_path("autosave_period_s"),
-             "must be 0 with localization_only: the map is frozen, nothing is saved");
   if (o.start_floor < -1) d->error(s.child_path("start_floor"), "must be -1 (any) or a floor id");
   if (o.start_floor >= 0 && o.load_map.empty())
     d->error(s.child_path("start_floor"), "is the floor of a loaded map: set load_map");
@@ -522,6 +519,13 @@ void parse_output(Section s, OutputConfig& o, Diagnostics* d) {
   if (!(o.autosave_period_s == 0.0 ||
         (o.autosave_period_s >= 10.0 && o.autosave_period_s <= 86400.0)))
     d->error(s.child_path("autosave_period_s"), "must be 0 (never) or in [10, 86400] s");
+  if (o.localization_only) {
+    // Not said of the default, which a saved map's profile has written out.
+    if (o.autosave_period_s != 0.0 && o.autosave_period_s != OutputConfig().autosave_period_s)
+      d->warn(s.child_path("autosave_period_s"),
+              "not used with localization_only: the map is frozen, nothing is saved");
+    o.autosave_period_s = 0.0;
+  }
   s.finish();
 }
 
@@ -606,6 +610,19 @@ void cross_validate(const Config& c, Diagnostics* d) {
         "multifloor.mode",
         "\"planar\" requires robot.platform: ground (a hand-held or flying sensor changes height)");
   }
+  if (!c.output.load_map.empty() && resolve_modes(c).odometry != OdometrySource::Lidar)
+    d->error("output.load_map", "needs the LiDAR's odometry (fusion.odometry_from: auto or lidar)");
+  // Asked for and not used (audit NODO-16).
+  if (c.output.localization_only && c.output.fuse_on_save)
+    d->warn("output.fuse_on_save", "not used with localization_only: nothing is saved");
+  if (s.imu.gyro_deskew == DeskewMode::True &&
+      !(s.imu.enabled && s.lidar.enabled && s.lidar.deskew != DeskewMode::False))
+    d->warn("sensors.imu.gyro_deskew",
+            "not used: it needs the IMU and a LiDAR with its deskew (sensors.lidar.deskew)");
+  if (!s.imu.enabled && !s.imu.backup_topic.empty())
+    d->warn("sensors.imu.backup_topic", "not used without the IMU (sensors.imu.enabled)");
+  if (!s.imu.enabled && s.imu.gravity_priors == GravityPriors::True)
+    d->warn("sensors.imu.gravity_priors", "not used without the IMU (sensors.imu.enabled)");
   if (c.robot.platform == Platform::Aerial && !s.imu.enabled) {
     d->warn("robot.platform",
             "aerial platform without an IMU: the flight estimate is not reliable (strong warning)");
@@ -702,8 +719,10 @@ ResolvedModes resolve_modes(const Config& c) {
   m.lidar_max_tilt_deg = s.lidar.max_tilt_deg.value_or(aerial ? 4.0 : 1.0);
   m.lidar_keyframe_voxel =
       s.lidar.keyframe_voxel.value_or(s.lidar.type == LidarType::Planar ? 0.05 : 0.3);
-  m.gyro_deskew = s.imu.enabled && (s.imu.gyro_deskew == DeskewMode::True ||
-                                    (s.imu.gyro_deskew == DeskewMode::Auto && aerial));
+  // Nor without the LiDAR's deskew: every sweep was held for an IMU that nothing read.
+  m.gyro_deskew =
+      s.imu.enabled && s.lidar.enabled && s.lidar.deskew != DeskewMode::False &&
+      (s.imu.gyro_deskew == DeskewMode::True || (s.imu.gyro_deskew == DeskewMode::Auto && aerial));
   return m;
 }
 

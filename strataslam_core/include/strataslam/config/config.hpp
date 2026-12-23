@@ -224,8 +224,8 @@ struct OutputConfig {
   /// Live runs: every this many seconds the map as it stands is also saved, so that a crash loses
   /// at most that much of the run (audit ROB-08, ADR-0122). One folder per run, `map_dir` named
   /// when the first one is written; the map saved when the node stops goes there too. 0: never.
-  /// Each one pauses the processing while the map is copied (as `~/save_map` does).
-  double autosave_period_s = 0.0;
+  /// It is made and written beside the processing (ADR-0202), which takes the map twice in memory.
+  double autosave_period_s = 300.0;
   /// A saved map the run continues (ADR-0146): its folder, the run's first session placed on it by
   /// relocalization, and the map saved at the end holding both. Empty: a new map.
   std::string load_map;

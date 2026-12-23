@@ -154,12 +154,14 @@ and nothing starts.
   does that itself when it saves the map (the map's own files stay as the odometry left them), says what the fusion
   could not use, and the live view shows the fused building (ADR-0087).
 - **Autosave.** A live run keeps its map in memory until it stops: a crash, an out-of-memory kill or a power cut
-  would lose all of it. With `output.autosave_period_s: 300` in the profile the map as it stands is also saved every
-  5 minutes (as `~/save_map` does: what is still undecided, a floor change under way, is not in it), so that such a
-  stop loses at most that much. The autosaves go to one folder, named by `output.map_dir` when the first one is
-  written, and the map saved when the node stops replaces the last of them there. It is made and written in a thread
-  of its own, as `~/save_map` is during the run: the processing goes on, and meanwhile the node takes about twice its
-  memory. 0 (the default) never autosaves; with `bag:=` there is no autosave (ADR-0122, ADR-0202).
+  would lose all of it. So the map as it stands is also saved every 5 minutes (`output.autosave_period_s: 300`, as
+  `~/save_map` does: what is still undecided, a floor change under way, is not in it), and such a stop loses at most
+  that much. The autosaves go to one folder, named by `output.map_dir` when the first one is written, and the map saved
+  when the node stops replaces the last of them there; a `~/save_map` during the run goes to a folder of its own, named
+  when it is asked for (the same one if `map_dir` has no `{time}`). It is made and written in a thread of its own, as
+  `~/save_map` is during the run: the processing goes on, and meanwhile the node takes about twice its memory. After
+  `~/discard_map` the last autosave stays where it is, and the node says where. `autosave_period_s: 0` never autosaves;
+  with `bag:=` and with `localization_only` there is no autosave (ADR-0122, ADR-0202, ADR-0217).
 
 ## Processing a rosbag offline
 

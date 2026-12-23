@@ -31,7 +31,7 @@ sensors:
 fusion:     {odometry_from: auto, loop_closure_from: auto, colorize_cloud: true, colorize_views: 8, colorize_image_scale: 1.0, colorize_memory_mb: 1024, vocabulary: ""}
 multifloor: {mode: floors, floor_height_prior: 3.0, split_on_tracking_loss: true, tracking_loss_timeout: 2.0, min_vertical_change: 1.5}
 output:     {map_dir: "~/strataslam_maps/{date}_{time}", voxel_size: 0.05, keyframe_translation: 0.25, keyframe_rotation_deg: 10.0, publish_tf: true, fuse_on_save: false, grid: true,
-             autosave_period_s: 0, load_map: "", start_floor: -1, localization_only: false}
+             autosave_period_s: 300, load_map: "", start_floor: -1, localization_only: false}
 runtime:    {seed: 42, threads: 0}
 ```
 

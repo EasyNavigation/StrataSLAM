@@ -578,9 +578,20 @@ TEST(MapLoad, TheProfileAsksForLocalizationOnly) {
       load_profile_string(base + "output: {load_map: \"~/maps/first\", localization_only: true}\n");
   ASSERT_TRUE(r.ok());
   EXPECT_TRUE(r.config->output.localization_only);
+  // Without the autosave a run that maps has by default; the profile written back loads too.
+  EXPECT_EQ(r.config->output.autosave_period_s, 0.0);
+  EXPECT_TRUE(load_profile_string(profile_to_yaml(*r.config)).ok());
   EXPECT_FALSE(load_profile_string(base + "output: {localization_only: true}\n").ok());  // no map
-  EXPECT_FALSE(load_profile_string(base + "output: {load_map: x, localization_only: true, "
-                                          "autosave_period_s: 60}\n")
-                   .ok());
+  // An autosave asked for is not used, and said so; not so the default, written out in the profile
+  // a map is saved with.
+  for (const auto& [period, said] : {std::pair{"60", 1u}, std::pair{"300", 0u}}) {
+    const auto with = load_profile_string(base +
+                                          "output: {load_map: x, localization_only: true, "
+                                          "autosave_period_s: " +
+                                          period + "}\n");
+    ASSERT_TRUE(with.ok()) << period;
+    EXPECT_EQ(with.config->output.autosave_period_s, 0.0);
+    EXPECT_EQ(with.warnings.size(), said);
+  }
   EXPECT_FALSE(load_profile_string(base).config->output.localization_only);
 }
