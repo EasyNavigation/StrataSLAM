@@ -25,6 +25,12 @@ and applies your robot's limits:
 strataslam traversability ~/strataslam_maps/summit --max-step 0.05 --max-slope 10 --height 0.8
 ```
 
+![Floor 1 of the building twice: its occupancy grid, where the round opening of the hall is free, and the robot's costmap, where it is an obstacle](../media/tutorial_grids.png)
+
+*Floor 1 of the tutorial's map. The hall has a round opening down to the floor below: nothing stands there, so the
+occupancy grid calls it free, and the costmap does not let the robot in. White: free; dark: not to be crossed; grey:
+not known.*
+
 Each floor gets `traversability/floor_<k>/costmap.yaml` for `map_server`, and the layers it came from (step, slope,
 roughness, clearance, openings) as TIFF images. For a second robot add `--reuse`: only the limits are applied again.
 `traversability/transitions.yaml` has the rise, run and slope of the stairs and ramps.
