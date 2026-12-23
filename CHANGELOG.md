@@ -4,6 +4,8 @@
 
 ### Added
 
+- `sensors.lidar.keyframe_voxel` (`auto` or m, from 0.02 to 1): the cell each keyframe's cloud is kept at, the density
+  of the LiDAR's map (ADR-0203).
 - Overloaded, the node keeps its pose on time: once a scan has waited half a second the older ones are thinned and loops
   are searched only as they fit, where up to 100 scans waited and the pose came 10 s late. `/diagnostics` says so, and
   has the pose's delay and what each stage takes (ADR-0199).

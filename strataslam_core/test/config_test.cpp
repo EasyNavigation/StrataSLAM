@@ -295,6 +295,31 @@ TEST(Rules, TheGravityPriorsAndTheLidarTiltBoundAreAutoOrGiven) {
   EXPECT_FALSE(load("ground", "", ", gyro_deskew: maybe").ok());
 }
 
+// The cell a LiDAR keyframe's cloud is kept at (ADR-0203): the scanner's own, or given.
+TEST(Rules, TheLidarKeyframesCellIsAutoOrGiven) {
+  const auto load = [](const std::string& lidar) {
+    return load_profile_string(
+        "strataslam: {version: 1}\nrobot: {platform: ground}\nsensors: {lidar: {enabled: true, "
+        "topic: /points" +
+        lidar + "}}\n");
+  };
+  const auto cell = [&](const std::string& lidar) {
+    const auto r = load(lidar);
+    EXPECT_TRUE(r.ok()) << lidar;
+    return r.ok() ? resolve_modes(*r.config).lidar_keyframe_voxel : -1.0;
+  };
+  EXPECT_EQ(cell(""), 0.3);
+  EXPECT_EQ(cell(", keyframe_voxel: auto"), 0.3);
+  EXPECT_EQ(cell(", type: 2d"), 0.05);
+  EXPECT_EQ(cell(", keyframe_voxel: 0.1"), 0.1);
+  EXPECT_EQ(cell(", type: 2d, keyframe_voxel: 0.02"), 0.02);
+  EXPECT_EQ(cell(", keyframe_voxel: 1"), 1.0);
+  for (const char* bad : {"0", "0.01", "-0.3", "1.5", "fine"})
+    EXPECT_TRUE(has_error(load(std::string(", keyframe_voxel: ") + bad),
+                          "config error: sensors.lidar.keyframe_voxel: auto or m, from 0.02 to 1"))
+        << bad;
+}
+
 TEST(Rules, ExternalOdometryIsAPriorOfTheTrackingNotAnOdometry) {
   auto r = load_profile_string(with(
       "  external_odometry: {enabled: true, topic: /odom}\nfusion: {odometry_from: external}\n"));
@@ -853,7 +878,7 @@ Config unusual_config() {
   c.robot = {Platform::Ground, "true", "odom: x", "map \"quoted\""};
   auto& s = c.sensors;
   s.camera = {true, "/rgb", "/depth", "/info", 0.25, 7.5, FeatureType::Xfeat, 600, 0.03};
-  s.lidar = {true, "/scan", LidarType::Planar, 0.1, 30.0, DeskewMode::False, -0.05, 3.5, {}};
+  s.lidar = {true, "/scan", LidarType::Planar, 0.1, 30.0, DeskewMode::False, -0.05, 3.5, 0.12, {}};
   s.imu.enabled = true;
   s.imu.topic = "/imu/data";
   s.imu.floor_changes = false;
@@ -913,6 +938,7 @@ TEST(ProfileWriter, ReadsBackAsTheSameConfiguration) {
   EXPECT_EQ(b.sensors.imu.gravity_priors, GravityPriors::False);
   EXPECT_EQ(b.sensors.imu.gyro_deskew, DeskewMode::True);
   EXPECT_EQ(b.sensors.lidar.max_tilt_deg, 3.5);
+  EXPECT_EQ(b.sensors.lidar.keyframe_voxel, 0.12);
   EXPECT_EQ(b.sensors.barometer.time_offset, 0.4);
   EXPECT_EQ(b.sensors.barometer.max_vertical_speed, 7.5);
   EXPECT_EQ(b.sensors.barometer.jump_margin_m, 0.8);
@@ -1030,6 +1056,8 @@ TEST(ProfileWriter, WritesEveryChoiceAsTheLoaderSpellsIt) {
   }
   c.sensors.lidar.max_tilt_deg.reset();
   EXPECT_FALSE(reads_back(c).sensors.lidar.max_tilt_deg.has_value());
+  c.sensors.lidar.keyframe_voxel.reset();
+  EXPECT_FALSE(reads_back(c).sensors.lidar.keyframe_voxel.has_value());
   for (const auto p : {OdometryPrior::Auto, OdometryPrior::True, OdometryPrior::False}) {
     c.sensors.external_odometry.prior = p;
     EXPECT_EQ(reads_back(c).sensors.external_odometry.prior, p);

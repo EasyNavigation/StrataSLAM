@@ -35,6 +35,7 @@ sensors:
     max_range: 50.0  # m
     deskew: auto  # auto | true | false (auto: when the points carry their time)
     # max_tilt_deg: auto  # auto | deg in (0, 90]: how far the LiDAR's roll and pitch may stray from the IMU's gravity (auto: 1, 4 aerial; ADR-0189)
+    # keyframe_voxel: auto  # auto | m in [0.02, 1]: the cell each keyframe's cloud is kept at, the density of the map (auto: 0.3, 0.05 with a 2d scanner; ADR-0203)
     # extra_topics: []  # more 3D LiDARs (PointCloud2), each placed by its TF: merged into this one's sweeps, leading while it is silent (ADR-0195)
   imu:
     enabled: true

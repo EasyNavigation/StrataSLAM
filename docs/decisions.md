@@ -5572,3 +5572,32 @@ ground.
 
 **Tests.** `FloorRevisit.ASaveMadeInAnotherThreadIsTheMapAsItStood` (the run walks on while the task runs),
 `test_save_queue.cpp`; `test_autosave.py` and `test_live_input.py` save during a live run.
+
+## ADR-0203 · The profile takes the LiDAR's own settings, and not the registration's
+
+A comparison on NTU VIRAL's flights asked why the LiDAR's cells, neighbours and local map could not be set in the
+profile. They were tried there, each away from its default (ATE, m, LiDAR alone):
+
+| | default | 0.2 m cells | 20 neighbours | 80 m map |
+|---|---|---|---|---|
+| eee_01 | .095 | .106 | .093 | .094 |
+| nya_02 | .126 | .130 | .128 | .126 |
+| rtp_01 | .183 | 6.83 | .186 | .183 |
+
+**Decision.** What the sensor or its mounting decides is in the profile: its range, clock, deskewing, the bound to the
+IMU's gravity (`max_tilt_deg`), the other LiDARs, and now `sensors.lidar.keyframe_voxel`, the cell each keyframe's cloud
+is kept at. That one is the density of the map, a choice of who uses it, and was fixed at 0.3 m (0.05 m with a planar
+scanner, still the `auto`). The registration's cell, neighbours and local map stay internal: none of them improved a
+flight that tracks, and thresholds counted in points (what a scan observes, ADR-0103 and ADR-0131) go with its cell. A
+key added to the profile later breaks no profile.
+
+A Summit XL's E1 at two cells, one thread:
+
+| | rides, m | loops | global cloud | a scan (99 % under) | memory at its peak |
+|---|---|---|---|---|---|
+| `auto` (0.3 m) | +3.87, -3.84 | 188 | 73 MB | 10.4 ms (100 ms) | 1.1 GB |
+| 0.1 m | +3.87, -3.84 | 178 | 129 MB | 12.0 ms (119 ms) | 2.2 GB |
+
+With `auto` the map is the same byte for byte as before.
+
+**Tests.** `Rules.TheLidarKeyframesCellIsAutoOrGiven`, `LidarFrontend.TheKeyframesKeepTheirCloudsAtTheProfilesCell`.

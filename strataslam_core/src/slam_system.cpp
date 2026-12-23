@@ -570,6 +570,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     lc.deskew = cfg.sensors.lidar.deskew != DeskewMode::False;
     lc.ground_contact = cfg.robot.platform == Platform::Ground;
     lc.max_tilt_error_deg = modes.lidar_max_tilt_deg;
+    lc.keyframe_cloud_voxel = modes.lidar_keyframe_voxel;
     if (cfg.sensors.lidar.type == LidarType::Planar) {
       // A planar scanner (ADR-0066): a few hundred points a sweep, a few metres to the walls, all
       // of them in one plane. Its sampling is that of an indoor map (5 cm, the scanner's own
@@ -578,7 +579,6 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       lc.planar_scan = true;
       lc.scan_voxel = 0.05;
       lc.map_voxel = 0.05;
-      lc.keyframe_cloud_voxel = 0.05;
       lc.max_correspondence = 0.5;
       lc.min_points = 30;  // 1.5 m of wall: what a sweep keeps at arm's length of an obstacle
       lc.map_radius = std::min(lc.map_radius, 2.0 * cfg.sensors.lidar.max_range);
