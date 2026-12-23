@@ -24,3 +24,16 @@
 [data-md-color-scheme="slate"] .md-typeset .md-button--primary {
   background-color: #005ac8; border-color: #005ac8;
 }
+
+/* Tables that fit the page: the theme gives every column 5rem and wide cells, and the results' seven ran off it. */
+.md-typeset table:not([class]) th,
+.md-typeset table:not([class]) td {
+  min-width: 0;
+  padding: 0.55em 0.8em;
+}
+.md-typeset table:not([class]) td {
+  overflow-wrap: break-word;
+}
+.md-grid {
+  max-width: 66rem;
+}
