@@ -102,14 +102,16 @@ def test_the_written_profile_maps_the_bag(tmp_path: Path) -> None:
 
 def test_a_profile_that_fuses_on_save_leaves_the_fused_building_beside_the_map(tmp_path: Path) -> None:
     """output.fuse_on_save: the saved map gets `fused/` as `strataslam fuse` writes it, and the node says so; the map
-    itself is the same as without it (ADR-0087)."""
+    itself is the same as without it (ADR-0087). output.traversability: and `traversability/`, as the command makes it
+    with the same limits (ADR-0219)."""
     out = tmp_path / "sim"
     bag = export_bag(out, seconds=8.0, scenario="S14")
     text = (out / "profile.yaml").read_text()
     map_dir = tmp_path / "map"
     text = re.sub(r'  map_dir: ".*"\n', f'  map_dir: "{map_dir}"\n', text)
     text = text.replace("  threads: 0\n", "  threads: 1\n").replace("  fuse_on_save: false\n", "  fuse_on_save: true\n")
-    assert "  fuse_on_save: true\n" in text
+    text, n = re.subn(r"  traversability:\n    enabled: false\n    max_step: [^\n]*\n", "  traversability:\n    enabled: true\n    max_step: 0.03\n", text)
+    assert "  fuse_on_save: true\n" in text and n == 1
     (out / "profile.yaml").write_text(text)
     header = next(ln for ln in text.splitlines() if "ros2 launch" in ln)
     command = shlex.split(header.lstrip("# "))
@@ -132,4 +134,10 @@ def test_a_profile_that_fuses_on_save_leaves_the_fused_building_beside_the_map(t
         assert saved.read_bytes() == (map_dir / "export" / f"{f['dir']}.pgm").read_bytes(), f
         a, b = (yaml.safe_load(p.read_text()) for p in (saved.with_suffix(".yaml"), map_dir / "export" / f"{f['dir']}.yaml"))
         assert a["origin"] == b["origin"] and a["resolution"] == b["resolution"] and a["image"] == "occupancy.pgm"
+    # The traversability, after the grids it reads and with the profile's limits.
+    assert "save_map: traversability " in log.read_text(), log.read_text()[-3000:]
+    written = {p.relative_to(map_dir): p.read_bytes() for p in (map_dir / "traversability").rglob("*") if p.is_file()}
+    assert {p.name for p in written} >= {"costmap.pgm", "costmap.yaml", "layers.yaml", "transitions.yaml"}
+    assert cli.main(["traversability", str(map_dir), "--max-step", "0.03"]) == 0
+    assert written == {p.relative_to(map_dir): p.read_bytes() for p in (map_dir / "traversability").rglob("*") if p.is_file()}
 

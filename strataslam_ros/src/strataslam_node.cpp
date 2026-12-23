@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <ament_index_cpp/get_package_prefix.hpp>
 #include <ament_index_cpp/get_package_share_path.hpp>
 #include <array>
 #include <atomic>
@@ -64,6 +65,7 @@
 #include <visualization_msgs/msg/marker_array.hpp>
 
 #include "load_policy.hpp"
+#include "run_command.hpp"
 #include "save_queue.hpp"
 #include "standard_views.hpp"
 #include "strataslam/common/logging.hpp"
@@ -3509,8 +3511,8 @@ class StrataslamNode : public rclcpp::Node {
 
   /// What goes beside a map saved in `dir`: the jumps of the published robot (ADR-0137) and, after
   /// the answer and after any other save, each floor's occupancy grid for nav2's map_server
-  /// (ADR-0193; a building of 2700 keyframes takes half a minute), unless the folder has been
-  /// written again by then.
+  /// (ADR-0193; a building of 2700 keyframes takes half a minute) and its traversability
+  /// (output.traversability), unless the folder has been written again by then.
   void write_beside(const std::string& dir, const std::shared_ptr<const strataslam::MapData>& map,
                     const std::string& jumps_csv) {
     std::ofstream jumps(std::filesystem::path(dir) / "output_jumps.csv");
@@ -3518,12 +3520,11 @@ class StrataslamNode : public rclcpp::Node {
     jumps.close();
     if (!jumps)
       RCLCPP_WARN(get_logger(), "save_map: could not write %s/output_jumps.csv", dir.c_str());
-    if (!cfg_.output.grid) return;
     const size_t written = ++map_written_[dir];
     strataslam::GridOptions options;
     options.max_bytes = 1ull << 30;  // beside the run
     options.coarsen = true;
-    for (size_t i = 0; i < map->floors.size(); ++i)
+    for (size_t i = 0; cfg_.output.grid && i < map->floors.size(); ++i)
       saves_.push_after([this, map, dir, options, written, i] {
         if (map_written_[dir] != written) return;
         guard("save_map", [&] {
@@ -3531,6 +3532,40 @@ class StrataslamNode : public rclcpp::Node {
                       strataslam::write_floor_grid(dir, map->floors[i], options).c_str());
         });
       });
+    if (cfg_.output.traversability.enabled)
+      saves_.push_after([this, dir, written] {
+        if (map_written_[dir] == written) guard("save_map", [&] { write_traversability(dir); });
+      });
+  }
+
+  /// output.traversability: `strataslam traversability` run on the map saved in `dir`, whose grids
+  /// it reads, with the profile's limits (ADR-0219). What it says goes to the node's own output.
+  void write_traversability(const std::string& dir) {
+    const auto& t = cfg_.output.traversability;
+    std::vector<std::string> command;
+    try {
+      // <prefix>/share/strataslam_tools
+      const auto share = ament_index_cpp::get_package_share_path("strataslam_tools");
+      command.push_back((share.parent_path().parent_path() / "bin" / "strataslam").string());
+    } catch (const ament_index_cpp::PackageNotFoundError&) {
+      command.push_back("strataslam");
+    }
+    command.insert(command.end(), {"traversability", dir});
+    for (const auto& [option, value] :
+         {std::pair{"--max-step", t.max_step}, std::pair{"--max-slope", t.max_slope_deg},
+          std::pair{"--max-roughness", t.max_roughness}, std::pair{"--height", t.height}})
+      command.insert(command.end(), {option, strataslam::strprintf("%.9g", value)});
+    const int status = strataslam_ros::run_command(command);
+    if (status == 0)
+      RCLCPP_INFO(get_logger(), "save_map: traversability %s/traversability", dir.c_str());
+    else
+      RCLCPP_WARN(get_logger(),
+                  "save_map: the map is saved, its traversability is not (%s: %s); by hand: "
+                  "strataslam traversability %s",
+                  command.front().c_str(),
+                  status < 0 ? std::strerror(-status)
+                             : strataslam::strprintf("exit status %d", status).c_str(),
+                  dir.c_str());
   }
 
   /// Writes `made` in `dir`, with what goes beside it, and says so. In the saves' thread during a
