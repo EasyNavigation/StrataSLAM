@@ -269,6 +269,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::optional<gtsam::Pose3> last_pose;
   std::optional<gtsam::Pose3> last_kf_pose;
   Timestamp lost_since = 0;
+  double speed_at_loss =
+      0.0;  // m/s, how fast the scans moved when the tracking was lost (scan_speed)
   // Last pose the frontend tracked as Good: a loss is usually preceded by a few Degraded frames
   // whose pose (in particular the attitude) is the least reliable one to restart from.
   std::optional<std::pair<Timestamp, gtsam::Pose3>> last_good;
@@ -419,6 +421,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     /// there were (ADR-0170).
     std::optional<gtsam::Pose3> blind_at;
     double blind_reach = 0.0;  ///< m, how far the body may have gone from it (blind_reach_from)
+    double scan_speed = 0.0;   ///< m/s, the fastest its scans moved at before a loss (scan_speed)
     int blind_turns = 0;
     /// The run's first session on a loaded map (ADR-0146): placed on its level when relocalized.
     bool on_loaded_map = false;
@@ -2602,6 +2605,18 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
             pending.blind_s < tuning.min_floor_change_s);
   }
 
+  /// m/s, how fast the scans of the last second moved; 0 with less than half a second of them.
+  double scan_speed() const {
+    if (scan_poses.size() < 2) return 0.0;
+    const double dt =
+        static_cast<double>(scan_poses.back().first - scan_poses.front().first) * 1e-9;
+    return dt > 0.5
+               ? (scan_poses.back().second.translation() - scan_poses.front().second.translation())
+                         .norm() /
+                     dt
+               : 0.0;
+  }
+
   /// m, how far the body may have gone while the pending session was blind: `blind_speed_factor`
   /// times the faster of its speeds before the loss (its last 3 s of keyframes) and since (the
   /// session's keyframes), over all the time it was blind, plus `blind_reach_margin` and 5 % of the
@@ -2630,6 +2645,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         --first;
       v = speed(*first, *last);
     }
+    // A route driven again adds no keyframes (ADR-0135): its last ones do not say how fast.
+    if (v == 0.0) v = pending.scan_speed;
     double way = 0.0;
     const auto from = at(pending.kfs.front());
     if (from != kfs.end()) {
@@ -3324,11 +3341,14 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
 
   void handle_lost(Timestamp stamp) {
-    add_skipped();       // ADR-0135
-    last_fe_stamp = 0;   // the next rotation for the IMU mounting starts at the next valid pose
-    vel_stamp = 0;       // and the next turn for the gravity tracker
+    add_skipped();      // ADR-0135
+    last_fe_stamp = 0;  // the next rotation for the IMU mounting starts at the next valid pose
+    vel_stamp = 0;      // and the next turn for the gravity tracker
+    if (lost_since == 0) {
+      lost_since = stamp;
+      speed_at_loss = scan_speed();
+    }
     scan_poses.clear();  // the motion while lost is not known
-    if (lost_since == 0) lost_since = stamp;
     const double lost_s = (stamp - lost_since) * 1e-9;
     if (mgr.in_unobserved_transition()) {
       // The lift explains the loss; the frontend restarts when it ends. Not once out of the cabin
@@ -3350,6 +3370,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       // New session, restarting at the last known pose; its floor is decided by relocalization. A
       // further loss while a session is already pending restarts the frontend but keeps the list.
       if (!pending.active) start_pending(mgr.last_floor());
+      pending.scan_speed = std::max(pending.scan_speed, speed_at_loss);
       // Restart from the last Good pose (the degraded frames before a loss drift, mostly in
       // attitude).
       Timestamp blind_since = lost_since;
