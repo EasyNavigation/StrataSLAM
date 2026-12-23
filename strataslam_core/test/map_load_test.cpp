@@ -441,7 +441,9 @@ TEST(MapLoad, AfterARestartTheCorrectionIsTheFloorsOwn) {
     none.stamp = 120'000'000'000LL + 100'000'000LL * i;
     slam.add_lidar(none);
   }
-  slam.add_lidar(w.scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(20.0, 0, 0)), 123'000'000'000LL));
+  // Found again where nothing it has seen verifies: it joins no floor yet.
+  slam.add_lidar(
+      corridor(2.0).scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0, 0, 0)), 123'000'000'000LL));
   EXPECT_EQ(slam.odometry_restarts(), 1u);
   const auto own = slam.floor_anchor_from_odom();
   const auto now = slam.floor_from_odom();

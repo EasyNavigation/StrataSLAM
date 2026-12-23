@@ -316,8 +316,20 @@ TEST(LoopAmbiguity, ASessionLostInOneOfTwoRoomsBuiltAlikeIsPlacedInNeither) {
     t += 0.2;
   }
   for (double x = 2.5; x < 4.0; x += 0.1) at(x);  // found again in room A, slowly
+  const size_t lost_kf = slam.keyframes().size();
+  for (double x = 4.0; x < 20.0; x += 0.2) at(x);  // and on through its door, towards room B
   slam.finalize();
   EXPECT_FALSE(messages->said("relocalized: session placed on its floor"));
   EXPECT_TRUE(messages->said("relocalization ambiguous: the place verifies at two places"));
   EXPECT_GT(slam.ambiguous_relocalizations(), 0u);
+  // Its loops place it no sooner: in the room, the first that verified put it in room B, and every
+  // loop after was refused against that (ADR-0204). Between the rooms, where nothing is alike, they
+  // do, where it is.
+  EXPECT_TRUE(messages->said("it places a session not relocalized"));
+  const auto path = slam.floor_path(0);
+  ASSERT_GT(path.size(), lost_kf);
+  const auto x_of = [&](const gtsam::Pose3 &T) {
+    return 29.0 + (T.translation() - path.front().second.translation()).x();
+  };
+  EXPECT_NEAR(x_of(path.back().second), 19.8, 0.5);
 }

@@ -78,6 +78,10 @@
 
 ### Fixed
 
+- After a tracking loss in one of two rooms built alike, the first loop closure could put the rest of the run in the other
+  one. A session that no relocalization placed is placed by its loops only where they agree (ADR-0204).
+- Lost while driving a route again, a session was looked for no farther than 2 m from there, as if it had been
+  standing: its speed is now that of its scans.
 - A ride whose barometer went silent for a moment read short: what the sensor caught up after the gap was taken out as a
   step of the air pressure (a Summit XL's ride of 3.9 m read 2.4 m, since 0.10.0; ADR-0201).
 - A keyframe's graph update takes the poses it changed, not the whole floor: 1.2 ms for 6.2 at 20000 keyframes on one

@@ -51,8 +51,9 @@ class ScanContextDatabase {
     ScanContextMatch match;
   };
   /// Best candidates (distance below threshold), ranked by distance. The `exclude_recent`
-  /// most recent entries are skipped.
-  std::vector<Candidate> query(const ScanContext& sc) const;
+  /// most recent entries are skipped, those of keyframes before `skip_from` excepted: across a
+  /// blind restart the last places before it are as good candidates as any other.
+  std::vector<Candidate> query(const ScanContext& sc, KeyframeId skip_from = 0) const;
 
   static LidarPayload to_payload(const ScanContext& sc, uint32_t num_points, float max_range);
   static ScanContext from_payload(const LidarPayload& p);
