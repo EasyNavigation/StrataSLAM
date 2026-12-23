@@ -27,10 +27,11 @@ with the transition constraints, the barometer, structural anchors and a weak fl
 
 ![A three-floor building mapped by a ground robot, after `strataslam fuse`, coloured by height in StrataSLAM's Rerun viewer](media/rerun_height.jpg)
 
-![Three floors of a building one above the other over an aerial photo of it, each in its colour, with the robot's path through them and the elevator between them](media/building_aerial.jpg)
+[![Three floors of a building at their real heights inside its outline, over an aerial photo, each in its colour, with the robot's path through them and the elevator between them](media/building_3d.jpg)](media/building_3d/index.html){ .strata-3d }
 
-*Three floors mapped by a ground robot, laid over an aerial photo and drawn further apart than they are. Aerial photo:
-PNOA, CC BY 4.0 [scne.es](https://www.scne.es).*
+*Three floors mapped by a ground robot, at their real heights, over an aerial photo. The outlines and number of floors
+of the building come from the cadastre; its height is approximate. [Open the 3D view on its own page](media/building_3d/index.html).
+Aerial photo: PNOA, CC BY 4.0 [scne.es](https://www.scne.es). Building outlines: Dirección General del Catastro.*
 
 ## What it does
 

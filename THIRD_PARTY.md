@@ -92,6 +92,9 @@ artifacts loads it today.
 | File | Derived from | Licence | Use |
 | --- | --- | --- | --- |
 | `strataslam_ros/vocabularies/tum_rgbd.bin` | TUM RGB-D fr1/xyz and fr2/xyz, 892 colour images (ORB cluster centres and word weights; no image) | CC BY 4.0, attribution in `strataslam_ros/vocabularies/README.md` | `fusion.vocabulary: default` (ADR-0054); rebuilt byte for byte by `scripts/train_default_vocabulary.sh` |
+| `docs/media/building_3d/three.*.min.js`, `OrbitControls.js` | three.js r180, unchanged | MIT, `docs/media/building_3d/three.LICENSE.txt` | The 3D view on the home page of the documentation site; not part of any package |
+| `docs/media/building_3d/ground.jpg`, `docs/media/building_3d.jpg`, `docs/media/gnss_aerial.jpg` | PNOA aerial photo, Instituto Geográfico Nacional | CC BY 4.0 scne.es | Pictures of the documentation |
+| `docs/media/building_3d/scene.js` (outlines) | INSPIRE buildings, Dirección General del Catastro | Reuse with attribution, given in the view and under the picture | The building in that 3D view |
 
 ## Datasets (evaluation only, not distributed)
 
