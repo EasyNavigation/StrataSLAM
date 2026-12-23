@@ -5,6 +5,8 @@
 #include <cmath>
 #include <random>
 
+#include "strataslam/sensors/barometer.hpp"
+
 using namespace strataslam;
 using Eigen::Vector3d;
 
@@ -1814,6 +1816,37 @@ TEST(FloorManager, AGroundRobotsVibrationDoesNotKeepARampFromEnding) {
   ASSERT_TRUE(without_imu.has_value());
   ASSERT_TRUE(vibrating.has_value()) << "the ramp ends once the odometry is calm";
   EXPECT_DOUBLE_EQ(*vibrating, *without_imu);
+}
+
+// An accelerometer that reads 1 % of gravity short: at rest it reads -0.09 m/s^2, which the floor
+// manager learns, and once the IMU's mounting and scale are learned, 0.04. Against the rest learned
+// before, that is 0.13, over the IMU's calm: the ride that came 10 s after, on the Summit XL,
+// opened a transition that never settled, and both floors were one. One that reads 2 % short is
+// over that calm from the start, and its rest was never learned: carried to the new scale as if it
+// had been, it failed the same way (ADR-0211).
+TEST(FloorManager, ARideRightAfterTheImusScaleIsLearnedEnds) {
+  const auto ride = [](double rest0, double scale, double told) {
+    FloorManagerConfig c;
+    c.floor_height_prior.reset();
+    c.ground_platform = true;
+    Rig r(c);
+    for (int i = 0; i < 6000; ++i) r.step(r.pos, 0.0, rest0);
+    if (told > 0) r.mgr.imu_rescaled(told);
+    const double rest = scale * (rest0 + kStandardGravity) - kStandardGravity;
+    for (int i = 0; i < 20; ++i) r.step(r.pos, 0.0, rest);
+    double z = 0, v = 0;
+    for (double e = 0; e < 5.9; e += kDt) {  // 1 s of push, the cruise, 1 s of brake
+      const double a = e < 1.0 ? 0.8 : e > 4.9 ? -0.8 : 0.0;
+      v += a * kDt;
+      z += v * kDt;
+      r.step(r.pos, z, rest + a, true, /*confined=*/true);
+    }
+    for (int i = 0; i < 300; ++i) r.step(r.pos, z, rest);
+    return r.ended() ? r.mgr.floor() : -1;
+  };
+  EXPECT_EQ(ride(-0.09, 1.013, 1.013), 1);
+  EXPECT_EQ(ride(-0.09, 1.013, 0.0), -1) << "the case needs the scale told";
+  EXPECT_EQ(ride(-0.18, 1.019, 1.019), 1);
 }
 
 // With the gyroscope holding its rotation in the cabin (ADR-0060) the Summit XL's odometry tracks

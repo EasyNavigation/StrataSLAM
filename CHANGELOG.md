@@ -84,6 +84,8 @@
 - A ride the IMU measured through a gap of its samples, 2.1 m read for 3.9 with 0.6 s lost in the brake, drew its floor
   at that height as if measured. The floor is now one of unknown height, and the ride's uncertainty says how far it may
   be off (ADR-0208).
+- An elevator ride a few seconds after the IMU's mounting was learned could stay open for good, and both floors were
+  mapped as one: with the scale learned, the IMU's rest is measured anew (ADR-0211).
 - An IMU mounted half around from its TF could pass for right when it, or the odometry's frame, leaned a degree or two,
   and the map lost its elevator rides (ADR-0207).
 - At an elevator, the LiDAR odometry followed the doors as they slid open, 0.6 to 1.4 m with the robot parked, and the

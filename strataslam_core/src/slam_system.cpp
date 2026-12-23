@@ -1468,6 +1468,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const Eigen::Matrix3d dR =
         e->R_base_imu.matrix() * ext.T_base_imu.rotation().matrix().transpose();
     ext.T_base_imu = gtsam::Pose3(e->R_base_imu, ext.T_base_imu.translation());
+    mgr.imu_rescaled(keep_gravity ? e->accel_scale / imu_scale : 0.0);
     imu_sign = e->accel_sign;
     imu_scale = e->accel_scale;
     imu_buf.clear();
