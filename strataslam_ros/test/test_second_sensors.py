@@ -5,6 +5,7 @@ A robot stands in a room; the sensors are published as a driver would and stop, 
 
 import math
 import os
+import re
 import struct
 import subprocess
 import time
@@ -209,8 +210,10 @@ def test_an_extra_lidar_on_another_clock_is_said(rig) -> None:  # type: ignore[n
     r.run(6.0, step, a, b)
     text = r.stop()
     late = r.between("extra lidar /points_b", 4.0, 6.0)
-    assert all(s[1] == WARN and "its stamps are 5.0" in s[2] and "ahead of those of /points" in s[2] for s in late), late
-    assert text.count("extra lidar /points_b: not used: its stamps are 5.0") == 1, text[-3000:]
+    # 5 s but for half a period: how much is told between the two sweeps that came around it, whichever came first.
+    said = [re.search(r"its stamps are ([\d.]+) s ahead of those of /points", s[2]) for s in late]
+    assert late and all(s[1] == WARN and m and abs(float(m[1]) - 5.0) < 0.11 for s, m in zip(late, said)), late
+    assert text.count("extra lidar /points_b: not used: its stamps are ") == 1, text[-3000:]
     assert max(r.odom) > 5.0, r.odom[-3:]  # and the primary's scans go on
 
 
