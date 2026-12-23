@@ -37,3 +37,13 @@
 .md-grid {
   max-width: 66rem;
 }
+
+/* A picture that opens its 3D view in place (javascripts/embed_3d.js). */
+.md-typeset a.strata-3d { display: block; position: relative; }
+.md-typeset a.strata-3d img { display: block; width: 100%; }
+.md-typeset a.strata-3d::after {
+  content: "▶ Explore in 3D"; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  padding: 0.6rem 1.2rem; border-radius: 2rem; background: #0a1a40e6; border: 2px solid #00dcff; color: #fff; font-weight: 700;
+}
+.md-typeset a.strata-3d:is(:hover, :focus-visible)::after { background: #005ac8; }
+.md-typeset iframe.strata-3d { display: block; width: 100%; aspect-ratio: 2000 / 1145; min-height: 22rem; border: 0; }

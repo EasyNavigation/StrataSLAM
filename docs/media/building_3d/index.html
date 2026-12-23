@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A building mapped by StrataSLAM</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html, body { margin: 0; height: 100%; }
+body { display: flex; flex-direction: column; background: #0a1a40; color: #f0f4ff; font: 600 15px Roboto, "Noto Sans", sans-serif; }
+#view { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+#view canvas { display: block; touch-action: none; }
+#message { position: absolute; inset: 0; display: grid; place-items: center; padding: 1rem; text-align: center; }
+#bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding: 8px 14px; }
+#bar label { cursor: pointer; }
+#bar label, #bar span { display: flex; align-items: center; gap: 6px; }
+#bar i { width: 16px; height: 16px; }
+#bar input[type=range] { width: 90px; }
+#bar small { margin-left: auto; font-weight: 400; font-size: 12px; color: #a9b7d8; }
+</style>
+<script type="importmap">{"imports": {"three": "./three.module.min.js"}}</script>
+</head>
+<body>
+<div id="view"><div id="message">Loading the building…</div></div>
+<div id="bar">
+<label><input type="checkbox" data-floor="0" checked><i style="background:#00dcff"></i>floor 0</label>
+<label><input type="checkbox" data-floor="1" checked><i style="background:#eb46ff"></i>floor 1</label>
+<label><input type="checkbox" data-floor="2" checked><i style="background:#00ffaa"></i>floor 2</label>
+<span><i style="background:#ffc82e;height:5px;width:32px"></i>robot's path</span>
+<label>roof <input type="range" id="roof" min="0" max="1" step="0.01" value="0.14"></label>
+<small>Aerial photo: PNOA, CC BY 4.0 scne.es · Building outlines: Dirección General del Catastro</small>
+</div>
+<script type="module">
+const message = document.getElementById('message');
+try {
+  const [T, {OrbitControls}, {default: S}, points] = await Promise.all([
+    import('three'), import('./OrbitControls.js'), import('./scene.js'),
+    fetch('points.bin').then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })]);
+  const COLOURS = [0x00dcff, 0xeb46ff, 0x00ffaa], PATH = 0xffc82e, H = S.heights, R = S.R;
+  const view = document.getElementById('view');
+  const renderer = new T.WebGLRenderer({antialias: true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  const scene = new T.Scene();
+  scene.background = new T.Color(0x0a1a40);
+  const camera = new T.PerspectiveCamera(27, 1, 1, 2000);
+  camera.up.set(0, 0, 1);
+  const texture = await new T.TextureLoader().loadAsync('ground.jpg');
+  texture.colorSpace = T.SRGBColorSpace;
+  texture.anisotropy = 8;
+
+  const ground = new T.Mesh(new T.PlaneGeometry(2 * R, 2 * R), new T.MeshBasicMaterial({map: texture, color: 0xd0d0d0}));
+  ground.position.z = -0.3;
+  scene.add(ground);
+
+  // The buildings: outlines and number of floors from the cadastre, about 3.9 m per floor. Part 30 is the bridge.
+  const roofs = [];
+  for (const b of S.build) {
+    const bridge = b.part === '30', low = bridge ? H[1] - 0.4 : 0, high = bridge ? H[2] + 3.2 : b.floors * 3.9 + 0.8;
+    const shape = new T.Shape(b.xy.map(p => new T.Vector2(...p)));
+    if (!bridge) {
+      const base = new T.Mesh(new T.ShapeGeometry(shape),
+        new T.MeshBasicMaterial({color: 0x0d1c42, transparent: true, opacity: 0.82, depthWrite: false}));
+      base.position.z = -0.2;
+      scene.add(base);
+    }
+    const block = new T.ExtrudeGeometry(shape, {depth: high - low, bevelEnabled: false});
+    const walls = new T.Mesh(block, [new T.MeshBasicMaterial({visible: false}),
+      new T.MeshBasicMaterial({color: 0x9fc0ff, transparent: true, opacity: 0.1, side: T.DoubleSide, depthWrite: false})]);
+    const edges = new T.LineSegments(new T.EdgesGeometry(block, 20),
+      new T.LineBasicMaterial({color: 0xdce8ff, transparent: true, opacity: 0.75}));
+    walls.position.z = edges.position.z = low;
+    walls.renderOrder = 3;
+    edges.renderOrder = 4;
+    const top = new T.ShapeGeometry(shape), p = top.attributes.position;
+    for (let i = 0; i < p.count; i++) top.attributes.uv.setXY(i, (p.getX(i) + R) / (2 * R), (p.getY(i) + R) / (2 * R));
+    const roof = new T.Mesh(top,
+      new T.MeshBasicMaterial({map: texture, transparent: true, opacity: 0.14, side: T.DoubleSide, depthWrite: false}));
+    roof.position.z = high + 0.05;
+    roof.renderOrder = 5;
+    roofs.push(roof.material);
+    scene.add(walls, edges, roof);
+  }
+
+  // The floors: centimetres, one floor after the other, darker near the ground.
+  const raw = new Int16Array(points), pathMaterial = new T.MeshBasicMaterial({color: PATH, depthTest: false, transparent: true});
+  let start = 0;
+  const floors = S.counts.map((n, k) => {
+    const xyz = new Float32Array(3 * n), rgb = new Float32Array(3 * n), colour = new T.Color(COLOURS[k]);
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < 3; j++) xyz[3 * i + j] = raw[start + 3 * i + j] / 100;
+      const shade = 0.38 + 0.62 * Math.min(1, Math.max(0, (xyz[3 * i + 2] - H[k]) / 1.9));
+      rgb.set([colour.r * shade, colour.g * shade, colour.b * shade], 3 * i);
+    }
+    start += 3 * n;
+    const cloud = new T.BufferGeometry(), group = new T.Group();
+    cloud.setAttribute('position', new T.BufferAttribute(xyz, 3));
+    cloud.setAttribute('color', new T.BufferAttribute(rgb, 3));
+    group.add(new T.Points(cloud, new T.PointsMaterial({size: 0.42, vertexColors: true})));
+    scene.add(group);
+    return group;
+  });
+  for (const p of S.paths) {
+    const curve = new T.CatmullRomCurve3(p.xyz.map(v => new T.Vector3(...v)));
+    const tube = new T.Mesh(new T.TubeGeometry(curve, p.xyz.length * 2, 0.2, 8), pathMaterial);
+    tube.renderOrder = 9;
+    floors[p.floor].add(tube);
+  }
+  const [ex, ey] = S.paths.find(p => p.floor === 1).xyz[0];
+  const elevator = new T.Mesh(new T.CylinderGeometry(0.2, 0.2, H[2] - H[0], 8), pathMaterial);
+  elevator.rotation.x = Math.PI / 2;
+  elevator.position.set(ex, ey, (H[2] + H[0]) / 2 + 0.4);
+  elevator.renderOrder = 9;
+  scene.add(elevator);
+
+  message.remove();
+  view.append(renderer.domElement);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.target.set(2, -4, 2);
+  controls.maxPolarAngle = 1.5;
+  controls.minDistance = 15;
+  controls.maxDistance = 600;
+  const draw = () => renderer.render(scene, camera);
+  const resize = () => {
+    const w = view.clientWidth, h = view.clientHeight;
+    if (!w || !h) return;
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+    draw();
+  };
+  const az = -40 * Math.PI / 180, el = 26 * Math.PI / 180;
+  // Far enough for the building to fit across a narrow screen too.
+  const far = 228 * Math.min(2.4, Math.max(1, 1.5 / (view.clientWidth / view.clientHeight)));
+  camera.position.set(Math.cos(el) * Math.cos(az), Math.cos(el) * Math.sin(az), Math.sin(el)).multiplyScalar(far).add(controls.target);
+  controls.addEventListener('change', draw);
+  controls.update();
+  new ResizeObserver(resize).observe(view);
+  resize();
+  for (const box of document.querySelectorAll('[data-floor]')) {
+    const show = () => { floors[box.dataset.floor].visible = box.checked; draw(); };
+    box.addEventListener('change', show);
+    show();
+  }
+  const roof = document.getElementById('roof'), fade = () => { for (const m of roofs) m.opacity = +roof.value; draw(); };
+  roof.addEventListener('input', fade);
+  fade();
+} catch (error) {
+  console.error(error);
+  if (!message.isConnected) document.getElementById('view').replaceChildren(message);
+  message.textContent = 'This browser cannot show the 3D view (it needs WebGL 2).';
+}
+</script>
+</body>
+</html>
