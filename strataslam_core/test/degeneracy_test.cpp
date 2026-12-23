@@ -4,10 +4,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <iostream>
 #include <memory>
 #include <optional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ray_world.hpp"
@@ -383,4 +385,223 @@ TEST(LidarDegeneracy, AGroupWalkingWithTheRobotIsSaidByTheWheels) {
 TEST(LidarDegeneracy, WheelsTheLidarLeavesForAMomentAreNotSaid) {
   EXPECT_EQ(walk_with(0, 1.1, 0, 30).disagreements, 0u);
   EXPECT_EQ(walk_with(0, 1.0, 2.0, 30).disagreements, 0u);
+}
+
+// ADR-0206: a robot parked in that corridor while 8 people walk past it went along with them (an
+// elevator's doors sliding open took a parked Summit XL's pose 0.6 to 1.4 m along them). Its wheels
+// and its gyroscope are still: it stays, and the map it moves on against is what it sees by then.
+TEST(LidarDegeneracy, AParkedRobotStaysWhileWhatIsAroundItMoves) {
+  const auto run = [](double still_for_s, double still_refresh_s) {
+    RayWorld w;
+    w.rings = 16;
+    w.azimuths = 1024;
+    w.range = 50;
+    w.ceiling_z = 1.6;
+    w.end_back = -80;
+    LidarFrontendConfig cfg;
+    cfg.max_range = w.range;
+    cfg.deskew = false;
+    cfg.ground_contact = true;
+    cfg.still_for_s = still_for_s;
+    cfg.still_refresh_s = still_refresh_s;
+    LidarFrontend fe(cfg);
+    std::vector<strataslam::test::Box> still;
+    for (double x = -48; x < 50; x += 7.0) {
+      still.push_back({{x, -1.0, -1.0}, {x + 0.4, -0.75, 1.6}});
+      still.push_back({{x, 0.75, -1.0}, {x + 0.4, 1.0, 1.6}});
+    }
+    double parked = 0, driving = 0;
+    for (int k = 0; k <= 130; ++k) {  // 10 s parked, then off at 0.5 m/s, the people stopped
+      const gtsam::Pose3 T(gtsam::Rot3(), gtsam::Point3(0.05 * std::max(0, k - 100), 0, 0));
+      w.boxes = still;
+      for (int i = 0; i < 8; ++i) {
+        const double lane = i % 2 ? 0.7 : -0.7, x0 = -4.0 + 2.0 * (i / 2) + 0.05 * std::min(k, 100);
+        w.boxes.push_back({{x0, lane - 0.2, -1.0}, {x0 + 0.5, lane + 0.2, 0.8}});
+      }
+      LidarScan s = w.scan(T, 1'000'000'000LL + k * 100'000'000LL);
+      SensorFrame f;
+      f.stamp = s.stamp;
+      f.lidar = &s;
+      const OdomMeasurement odom{s.stamp, T};
+      f.odom = &odom;
+      f.gyro_delta = gtsam::Rot3();
+      const FrontendResult r = fe.process(f);
+      EXPECT_TRUE(r.valid) << k;
+      const double off = (r.T_odom_base.translation() - T.translation()).norm();
+      if (k <= 100)
+        parked = std::max(parked, off);
+      else
+        driving = std::max(driving, off);
+    }
+    return std::pair(parked, driving);
+  };
+  const LidarFrontendConfig def;
+  const auto held = run(def.still_for_s, def.still_refresh_s);
+  const auto unheld = run(-1.0, def.still_refresh_s), stale = run(def.still_for_s, 1e9);
+  std::cout << "parked, driving off: held " << held.first << ", " << held.second << "; not held "
+            << unheld.first << ", " << unheld.second << "; the map not refreshed " << stale.first
+            << ", " << stale.second << " m\n";
+  EXPECT_LT(held.first, 0.05);
+  EXPECT_GT(unheld.first, 3.0 * held.first) << "the case needs the hold";
+  EXPECT_LT(held.second, stale.second);  // the corridor's own: only the pilasters hold its axis
+}
+
+// Parked and pushed 0.25 m aside with its wheels still, the robot goes where the scans say, and it
+// is held there against what moves around it afterwards (ADR-0206): refused once, the hold was not
+// asked again until the wheels turned, and the doors took it 1.2 m (a Summit XL's run).
+TEST(LidarDegeneracy, AParkedRobotThatIsPushedIsHeldWhereItStands) {
+  RayWorld w;
+  w.rings = 16;
+  w.azimuths = 1024;
+  w.range = 50;
+  w.ceiling_z = 1.6;
+  w.end_back = -80;
+  LidarFrontendConfig cfg;
+  cfg.max_range = w.range;
+  cfg.deskew = false;
+  cfg.ground_contact = true;
+  LidarFrontend fe(cfg);
+  std::vector<strataslam::test::Box> still;
+  for (double x = -48; x < 50; x += 7.0) {
+    still.push_back({{x, -1.0, -1.0}, {x + 0.4, -0.75, 1.6}});
+    still.push_back({{x, 0.75, -1.0}, {x + 0.4, 1.0, 1.6}});
+  }
+  double pushed = 0, slid = 0;
+  for (int k = 0; k <= 140; ++k) {  // pushed at 1 to 1.5 s, the people walk from 4 s on
+    const gtsam::Pose3 T(gtsam::Rot3(), gtsam::Point3(0, 0.05 * std::clamp(k - 10, 0, 5), 0));
+    w.boxes = still;
+    for (int i = 0; i < 8; ++i) {
+      const double lane = i % 2 ? 0.7 : -0.7,
+                   x0 = -4.0 + 2.0 * (i / 2) + 0.05 * std::max(0, k - 40);
+      w.boxes.push_back({{x0, lane - 0.2, -1.0}, {x0 + 0.5, lane + 0.2, 0.8}});
+    }
+    LidarScan s = w.scan(T, 1'000'000'000LL + k * 100'000'000LL);
+    SensorFrame f;
+    f.stamp = s.stamp;
+    f.lidar = &s;
+    const OdomMeasurement odom{s.stamp, gtsam::Pose3()};
+    f.odom = &odom;
+    f.gyro_delta = gtsam::Rot3();
+    const FrontendResult r = fe.process(f);
+    ASSERT_TRUE(r.valid) << k;
+    const double off = (r.T_odom_base.translation() - T.translation()).norm();
+    if (k == 40) pushed = off;
+    if (k > 40) slid = std::max(slid, off);
+  }
+  std::cout << "pushed: " << pushed << ", then with people walking past " << slid << " m\n";
+  EXPECT_LT(pushed, 0.12);
+  EXPECT_LT(slid, 0.13);
+}
+
+// Crawling in a confined space, as at an elevator's door, the wheels carry it past what moves there
+// (ADR-0206): the scans see nothing further than 2.9 m, and what they see slides along the way.
+TEST(LidarDegeneracy, InAConfinedSpaceTheWheelsCarryPastWhatMoves) {
+  const auto worst = [](double still_for_s) {
+    RayWorld w;
+    w.rings = 16;
+    w.range = 2.9;
+    w.ceiling_z = 1.6;
+    w.end_back = -80;
+    LidarFrontendConfig cfg;
+    cfg.max_range = w.range;
+    cfg.deskew = false;
+    cfg.ground_contact = true;
+    cfg.still_for_s = still_for_s;
+    LidarFrontend fe(cfg);
+    std::vector<strataslam::test::Box> still;
+    for (double x = -7; x < 14; x += 3.5) still.push_back({{x, -1.0, -1.0}, {x + 0.2, -0.9, 1.6}});
+    double off = 0;
+    for (int k = 0; k <= 100; ++k) {  // 10 s at 0.05 m/s, a row of panels sliding at 0.3
+      const gtsam::Pose3 T(gtsam::Rot3(), gtsam::Point3(0.005 * k, 0, 0));
+      w.boxes = still;
+      for (int i = 0; i < 6; ++i) {
+        const double x0 = -5.0 + 1.5 * i + 0.03 * k;
+        w.boxes.push_back({{x0, 0.7, -1.0}, {x0 + 0.5, 1.0, 1.6}});
+      }
+      LidarScan s = w.scan(T, 1'000'000'000LL + k * 100'000'000LL);
+      SensorFrame f;
+      f.stamp = s.stamp;
+      f.lidar = &s;
+      const OdomMeasurement odom{s.stamp, T};
+      f.odom = &odom;
+      f.gyro_delta = gtsam::Rot3();
+      const FrontendResult r = fe.process(f);
+      EXPECT_TRUE(r.valid) << k;
+      EXPECT_TRUE(r.confined) << k;
+      off = std::max(off, (r.T_odom_base.translation() - T.translation()).norm());
+    }
+    return off;
+  };
+  const double by_wheels = worst(LidarFrontendConfig().still_for_s), by_scan = worst(-1.0);
+  std::cout << "crawling, confined: by the wheels " << by_wheels << ", by the scan " << by_scan
+            << " m\n";
+  EXPECT_LT(by_wheels, 0.1);
+  EXPECT_GT(by_scan, 3.0 * by_wheels) << "the case needs the wheels";
+}
+
+// Crawling in a confined space, all the scan tells the motion by moves 0.2 m from one scan to the
+// next (a door's panels, on a recorded run): the scan puts the robot 0.09 m aside at once, on as
+// many points. Farther than a body moves in a scan, that is no motion the wheels missed, over
+// `still_max_m` too: one put a Summit XL 1.005 m aside, over its 1 m, and was believed. Out of the
+// cabin just as well: the third scan past the door put it 0.37 m up, on fewer points (ADR-0206).
+TEST(LidarDegeneracy, AScanThatJumpsFartherThanABodyMovesDoesNotOverruleTheWheels) {
+  const auto worst = [](double max_acceleration, bool pushed, bool confined = true) {
+    RayWorld w;
+    w.rings = 16;
+    w.range = 2.9;
+    w.ceiling_z = 1.6;
+    w.end_back = -80;
+    LidarFrontendConfig cfg;
+    cfg.max_range = w.range;
+    cfg.deskew = false;
+    cfg.ground_contact = true;
+    cfg.still_max_m = 0.05;
+    cfg.max_acceleration = max_acceleration;
+    if (!confined) {
+      cfg.confined_range = 0.5;
+      cfg.min_points = 30;
+    }
+    // Out of a confined space only what faces the motion holds it: panels deeper, and fewer.
+    const double depth = confined ? 0.095 : 0.45, pitch = confined ? 0.6 : 1.2;
+    const double hop = !confined ? 0.15 : pushed ? 0.1 : 0.2;
+    LidarFrontend fe(cfg);
+    double off = 0;
+    for (int k = 0; k <= 60; ++k) {
+      // `pushed`: its wheels still, 0.125 m aside just before, which refused them.
+      const gtsam::Pose3 T =
+          pushed
+              ? gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0, 0.025 * std::clamp(k - 24, 0, 5), 0))
+              : gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0.005 * k, 0, 0));
+      w.boxes.clear();
+      for (double x = -10 + (k <= 30 ? 0.0 : hop); x < 14; x += pitch) {
+        w.boxes.push_back({{x, -1.0, -1.0}, {x + 0.2, -1.0 + depth, 1.6}});
+        w.boxes.push_back({{x, 1.0 - depth, -1.0}, {x + 0.2, 1.0, 1.6}});
+      }
+      LidarScan s = w.scan(T, 1'000'000'000LL + k * 100'000'000LL);
+      SensorFrame f;
+      f.stamp = s.stamp;
+      f.lidar = &s;
+      const OdomMeasurement odom{s.stamp, pushed ? gtsam::Pose3() : T};
+      f.odom = &odom;
+      f.gyro_delta = gtsam::Rot3();
+      const FrontendResult r = fe.process(f);
+      EXPECT_TRUE(r.valid) << k;
+      EXPECT_EQ(r.confined, confined) << k;
+      if (k > 30) off = std::max(off, (r.T_odom_base.translation() - T.translation()).norm());
+    }
+    return off;
+  };
+  // 0.03 m in a scan's 0.1 s against 10 m, which takes any jump for a motion.
+  const double bounded = worst(3.0, false), unbounded = worst(1000.0, false),
+               after = worst(3.0, true), after_unbounded = worst(1000.0, true);
+  std::cout << "a scan that jumps: " << bounded << " m, taken for a motion " << unbounded
+            << " m; pushed before, " << after << " and " << after_unbounded << " m\n";
+  EXPECT_LT(bounded, 0.05);
+  EXPECT_GT(unbounded, 0.15) << "the case needs the bound";
+  const double outside = worst(3.0, false, false), outside_unbounded = worst(1000.0, false, false);
+  std::cout << "out of a confined space " << outside << " and " << outside_unbounded << " m\n";
+  EXPECT_LT(outside, 0.05);
+  EXPECT_GT(outside_unbounded, 0.1) << "the case needs the bound";
+  EXPECT_LT(after, 0.05);
+  EXPECT_GT(after_unbounded, 0.06) << "the case needs the bound";
 }

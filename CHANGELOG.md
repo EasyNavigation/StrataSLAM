@@ -78,6 +78,10 @@
 
 ### Fixed
 
+- At an elevator, the LiDAR odometry followed the doors as they slid open, 0.6 to 1.4 m with the robot parked, and the
+  next floor was placed as much aside. A ground robot stays, or in a confined space goes, as its wheels say, unless the
+  scans clearly show otherwise; and anywhere, a registration that jumps farther than a body moves in one scan is not
+  taken if the wheels' pose fits as well (ADR-0206).
 - A gyroscope that reads the turns wrong but is right between them is no longer said to have a bias that tilts the map:
   a bias has to show in both (ADR-0205).
 - After a tracking loss in one of two rooms built alike, the first loop closure could put the rest of the run in the other

@@ -110,6 +110,24 @@ struct LidarFrontendConfig {
   /// taken for a slide and the odometry carries the scan. A `Good` one is the LiDAR's: wheels slip,
   /// and a skid-steer base's turns are what its wheels measure worst.
   double odom_veto_m = 0.10, odom_veto_ratio = 0.2, odom_veto_deg = 3.0;
+  /// A ground robot whose wheels stand still, and whose gyroscope (when there is one) does not
+  /// turn, for `still_for_s`, does not move: the scan keeps the pose. In a confined space (an
+  /// elevator's cabin or door) one that moves goes where its wheels say. Not so when the pose kept
+  /// lays fewer points on the map's surfaces than the registration's, by more than chance and than
+  /// `1 - still_min_fit` of them (the wheels are stuck, or slip); more than `still_max_m` from the
+  /// registration it has to lay more, unless the registration jumped there faster than
+  /// `max_acceleration` allows. Such a jump is judged so anywhere. At an elevator, the doors
+  /// sliding open took the registration 0.6 to 1.4 m along them (ADR-0206). `still_for_s`
+  /// negative: never.
+  double still_for_s = 0.3;
+  double still_speed = 0.01;      ///< m/s, by the wheels
+  double still_turn = 0.01;       ///< rad/s, by the wheels
+  double still_gyro_turn = 0.05;  ///< rad/s, by the gyroscope (its bias under 0.02)
+  /// s between the scans the local map takes while the pose is held: what is around may have
+  /// changed by the time the robot moves on.
+  double still_refresh_s = 0.5;
+  double still_max_m = 1.0;
+  double still_min_fit = 0.95;
 };
 
 /// Scan-to-local-map LiDAR odometry with GICP (small_gicp).

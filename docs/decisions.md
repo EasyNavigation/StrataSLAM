@@ -5651,3 +5651,45 @@ for (ADR-0173). A gyroscope whose scale is wrong is not said by this warning: it
 
 **Tests.** `ImuMount.AnErrorOfTheTurnsAloneIsNotAGyroscopesBias`,
 `ImuMount.AGyroscopeBiasLeftInIsSaidAndTheMountingNotConfirmed`.
+
+## ADR-0206 · At an elevator's doors a ground robot stays, or goes, as its wheels say
+
+ADR-0190 warned that the LiDAR odometry left the wheels at elevator doors and did not say why. Parked in front of an
+elevator, with the wheels at 0 and the gyroscope still, the pose of the Summit runs moved 0.6 to 1.4 m along the doors
+while they slid open: the registration follows what covers most of the view and fits well, so nothing called it
+degraded and the wheels' veto (ADR-0103) did not look. The floor the ride led to was placed as much aside.
+
+**Decision.** With `ground_contact` and wheel odometry, the pose the wheels say is judged against the registration's by
+how many of the scan's points each lays on the surfaces of the local map (0.1 m from the plane of the nearest point).
+
+- Still for 0.3 s by the wheels and by the gyroscope, the robot keeps its pose. In a confined space (an elevator's cabin
+  or its door) and in motion, its translation is the wheels'; the turn stays the registration's.
+- The registration is taken all the same if it lays more points, by over 5 % of them and over twice the square root of
+  their number (a cabin is seen with a hundred points: a few more are chance): the wheels are stuck, or slip. Further
+  than 1 m from the registration, the wheels' pose has to be the one that lays more. So it has from a refusal while
+  still on, until the scans have the robot standing for 1 s where they put it, or the wheels turn: stuck wheels must not
+  hold a robot that moves.
+- Neither holds for a jump, a registration farther off than a body moves in a scan (30 m/s^2 over it, 0.3 m at 10 Hz):
+  that is no motion the wheels missed. One scan put E1, crawling at a door, 1.005 m aside on as many points; another
+  put E4, refused by one scan's noise two seconds before, 1.24 m aside as the doors opened.
+  It is judged so on any scan, not only standing or in a confined space: the third scan out of E1's cabin fell 0.5 m
+  aside and up, on 116 points of the map where the wheels' pose lays 278. The step up opened a ramp that was not there,
+  whose keyframes look for no loop, and 140 s later the output jumped 4.2 m.
+- While the pose is kept, the local map takes the present scan twice a second in place of the one before. With the
+  doors closed in it, the first scan in motion slid as far as the ones before had not.
+
+**Consequences.** The Summit's two runs with elevator rides where the operator pressed at marks one above the other,
+processed without the barometer, before and after:
+
+| Run | Marks one above the other: apart by (m) | After fusion (m) | Largest jump of the output (m) |
+|---|---|---|---|
+| E1 | 1.21 -> 0.22 | 0.25 -> 0.17 | 2.89 -> 0.55 |
+| E2 | 1.12 -> 0.11 | 1.08 -> 0.18 | 3.99 -> 0.30 |
+
+A robot without wheel odometry, or without `ground_contact`, is as before.
+
+**Tests.** `LidarDegeneracy.AParkedRobotStaysWhileWhatIsAroundItMoves`,
+`LidarDegeneracy.AParkedRobotThatIsPushedIsHeldWhereItStands`,
+`LidarDegeneracy.InAConfinedSpaceTheWheelsCarryPastWhatMoves`,
+`LidarDegeneracy.AScanThatJumpsFartherThanABodyMovesDoesNotOverruleTheWheels`,
+`LidarFrontend.WheelsStuckDoNotHoldARobotThatMoves`.
