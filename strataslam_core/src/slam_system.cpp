@@ -104,6 +104,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool imu_checked = false;             // the start-up check of gravity against the TF has run
   bool imu_trusted = false;  // its samples are used: the TF agreed, or the mounting was learned
   bool imu_learned = false;  // the mounting was learned from the motion (no more checks)
+  FrameLean frame_lean;      // the odometry frame's, until then (ADR-0218)
   bool provisional_up_said = false;  // rides measured on a provisional vertical (ADR-0157)
   bool gyro_bias_said = false;       // a gyroscope bias left in the integration was said (ADR-0156)
   // Height sensors still sending: a sample since the last frame, and the frame time (the frontend's
@@ -3501,6 +3502,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const gtsam::Pose3 restart(corrected.rotation(),
                                corrected.translation() + gtsam::Point3(0, 0, climb_dz + rebase));
     odom_fe->reset(restart);
+    frame_lean.restart();
     ++restarts;
     if (imu_mount) imu_mount->new_frame();
     // The frame changed: a transition's poses from before follow it. The turn the gyroscope
@@ -4035,6 +4037,12 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // slope may carry that vertical's error.
     if (!gravity.up() && gravity.up_provisional() && provisional_bounds())
       fs.attitude_slope_error = std::tan(GravityTracker::kProvisionalTiltDeg * M_PI / 180.0);
+    // Until the IMU's heading is learned only the tilt's size is bounded, and the frame may lean:
+    // what the IMU does not see of the odometry's tilt is no slope (ADR-0218).
+    if (const auto up = gravity.up();
+        up && r.valid && cfg.robot.platform == Platform::Ground && !imu_learned)
+      fs.attitude_slope_error = frame_lean.add(
+          stamp, *up, r.T_odom_base.rotation().matrix().transpose() * Eigen::Vector3d::UnitZ());
     if (bridge_to(fs)) {
       // The frame's pose is from before what the steps decided (a ride ended, the frontend
       // restarted): fed now it would be a jump. The next frame goes on, not bridged from here.

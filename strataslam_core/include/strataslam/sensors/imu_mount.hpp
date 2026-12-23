@@ -369,6 +369,28 @@ class TiltOffset {
   Eigen::Vector3d offset_ = Eigen::Vector3d::Zero();
 };
 
+/// How much of a ground robot's tilt in the odometry the IMU does not see: the lean the frame took
+/// on since it was levelled (a start where the LiDAR sees little). A robot driving on in a leaned
+/// frame climbs or descends at a constant slope, and a long corridor passed for a ramp. A real ramp
+/// tilts the IMU as much. Only the tilts' sizes since the frame's start are compared, so the
+/// IMU's heading on the base need not be known, nor its own fixed tilt (ADR-0218).
+class FrameLean {
+ public:
+  static constexpr double kMaxDeg =
+      2.0;  ///< more is no lean of the frame but a tilt the IMU missed
+  static constexpr double kSmoothS = 2.0;  ///< s: a bump tilts the two at slightly different times
+  /// The odometry's frame was levelled anew (a restart).
+  void restart() { *this = FrameLean(); }
+  /// Up in the base frame by the IMU and by the odometry's attitude, at `stamp`. The slope (m/m)
+  /// the lean explains, 0 to tan(kMaxDeg).
+  double add(Timestamp stamp, const Eigen::Vector3d& up_imu, const Eigen::Vector3d& up_odom);
+
+ private:
+  std::optional<Eigen::Vector3d> imu0_, odom0_;  // when the frame started
+  Timestamp last_ = 0;
+  double lean_ = 0;  // m/m, smoothed
+};
+
 /// The accelerometer's noise along up, measured on the data: the spread of the gravity-free
 /// vertical specific force within each short run of samples (between two scans, where the body's
 /// own acceleration barely changes) gives its noise density, vibration included. A ride measured

@@ -86,6 +86,9 @@
 
 ### Fixed
 
+- A ground robot whose LiDAR odometry leaned by a degree or two as it drove off, before its IMU's heading was learned,
+  drew a flat corridor as a ramp to another floor. What the IMU does not see of the odometry's tilt is no
+  longer taken for a slope (ADR-0218).
 - A map saved with the disk full could take the place of the one before, cut short, and say it had gone well. Every file
   is now checked, and the map before stays. A `map_dir` that is a link or a mount point (a container's volume) is saved
   into (ADR-0214).

@@ -490,6 +490,24 @@ std::optional<Eigen::Vector3d> GravityTracker::up_provisional() const {
   return up_;
 }
 
+double FrameLean::add(Timestamp stamp, const Eigen::Vector3d& up_imu,
+                      const Eigen::Vector3d& up_odom) {
+  if (!imu0_ || !odom0_) {
+    imu0_ = up_imu;
+    odom0_ = up_odom;
+    last_ = stamp;
+    return 0.0;
+  }
+  const auto tilt = [](const Eigen::Vector3d& a, const Eigen::Vector3d& b) {
+    return std::atan2(a.cross(b).norm(), a.dot(b));
+  };
+  const double dt = std::max(0.0, (stamp - last_) * 1e-9);
+  last_ = stamp;
+  const double unseen = tilt(up_odom, *odom0_) - tilt(up_imu, *imu0_);
+  lean_ += (unseen - lean_) * std::min(1.0, dt / kSmoothS);
+  return std::tan(std::clamp(lean_, 0.0, kMaxDeg * M_PI / 180.0));
+}
+
 bool TiltOffset::add(const Eigen::Vector3d& d, double yaw) {
   samples_.push_back({d.x(), d.y(), yaw});
   while (samples_.size() > keep_) samples_.pop_front();
