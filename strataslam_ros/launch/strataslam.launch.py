@@ -166,9 +166,10 @@ def _launch_setup(context, *args, **kwargs):
         ],
         output="screen",
         arguments=["--ros-args", "--log-level", f"{node_logger}:={log_level}"],
-        # With a bag, Ctrl+C saves the map of what was processed: the final optimization of a large map can
-        # take longer than the 5 s that launch waits before escalating to SIGTERM and SIGKILL.
-        sigterm_timeout="60",
+        # Ctrl+C saves the map, and then what goes beside it: three floors 100 m long take a minute for the grids and the
+        # traversability on a desktop, several on a robot's computer. The 5 s that launch waits before a SIGTERM, which
+        # ends the node at once, would leave them out without a word.
+        sigterm_timeout="600",
         sigkill_timeout="60",
     )
     # The launch ends with its container, whatever ended it (a bag processed, a node that could not start or
