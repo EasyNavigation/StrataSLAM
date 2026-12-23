@@ -14,8 +14,8 @@ hooks:
   - site_hooks/repo_links.py
 theme:
   name: material
-  logo: media/logo.png
-  favicon: media/logo.png
+  logo: media/icon.svg
+  favicon: media/icon.png
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
