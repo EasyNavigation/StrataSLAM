@@ -11,6 +11,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "strataslam/common/logging.hpp"
@@ -371,6 +372,34 @@ TEST(FloorRevisit, TheFloorsArePlacedOnlineByTheirTransitions) {
   EXPECT_NE(back.version, two.version) << "the way back is fused too";
   ASSERT_TRUE(back.map_from_floor.count(1));
   EXPECT_NEAR(back.map_from_floor.at(1).z(), 3.0, 0.3);
+}
+
+// Re-audit PERF-04 (ADR-0202): a save during the run takes what the map is made of and makes it in
+// another thread, the run going on. It is the map as it stood, whatever the run did meanwhile.
+TEST(FloorRevisit, ASaveMadeInAnotherThreadIsTheMapAsItStood) {
+  Walk w;
+  w.noise = 0.03;
+  const auto lap = [&] {
+    w.walk_to(-7);
+    w.turn_round();
+    w.walk_to(-0.5);
+    w.turn_round();
+  };
+  w.stand(2);
+  lap();
+  const MapData stood = w.slam->snapshot("profile");
+  const auto task = w.slam->snapshot_task("profile");
+  MapData made;
+  std::thread saver([&] {
+    for (int i = 0; i < 3; ++i) made = task();
+  });
+  lap();
+  w.to_the_foot_of_ramp_b();
+  saver.join();
+  ASSERT_EQ(stood.floors.size(), 1u);
+  EXPECT_FALSE(stood.floors[0].clouds.empty());
+  EXPECT_TRUE(made == stood);
+  EXPECT_FALSE(w.slam->snapshot("profile") == stood) << "the run went on";
 }
 
 // Re-audit PERF-01 (ADR-0199): a caller that cannot keep up sheds the loops and the revisits that

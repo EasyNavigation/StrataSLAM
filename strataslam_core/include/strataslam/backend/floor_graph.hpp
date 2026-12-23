@@ -126,6 +126,9 @@ class FloorGraph {
   /// The poses optimize_batch would leave, the graph left as it is: for a map saved during the run
   /// (ADR-0101). Where the solver fails, the incremental estimate (as optimize_batch keeps it).
   std::map<KeyframeId, gtsam::Pose3> batch_poses() const;
+  /// This floor as it is, without its solver: to read (`batch_poses` included) in another thread
+  /// while this one goes on (ADR-0202). Not to be added to.
+  std::shared_ptr<const FloorGraph> frozen() const;
   /// ISAM2's whole estimate, computed again: what `pose` gives, kept by what each update changed
   /// (ADR-0200). A measurement, for the tests.
   std::map<KeyframeId, gtsam::Pose3> solver_poses() const;

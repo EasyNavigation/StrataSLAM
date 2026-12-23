@@ -31,6 +31,7 @@
 #include <mutex>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <rclcpp/rclcpp.hpp>
@@ -63,6 +64,7 @@
 #include <visualization_msgs/msg/marker_array.hpp>
 
 #include "load_policy.hpp"
+#include "save_queue.hpp"
 #include "standard_views.hpp"
 #include "strataslam/common/logging.hpp"
 #include "strataslam/config/config_loader.hpp"
@@ -403,11 +405,18 @@ class StrataslamNode : public rclcpp::Node {
     use_sim_time_ = get_parameter("use_sim_time").as_bool();
     if (bag_path_.empty()) start_ingest();
     save_srv_ = create_service<std_srvs::srv::Trigger>(
-        "~/save_map", [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>,
-                             std::shared_ptr<std_srvs::srv::Trigger::Response> res) {
-          if (!guard("save_map", [&] { on_save_map(res, /*end_of_run=*/false); })) {
+        "~/save_map", [this](const std::shared_ptr<rclcpp::Service<std_srvs::srv::Trigger>> service,
+                             const std::shared_ptr<rmw_request_id_t> request,
+                             const std::shared_ptr<std_srvs::srv::Trigger::Request>) {
+          // Answered once the map is written, by the thread that writes it (ADR-0202).
+          auto res = std::make_shared<std_srvs::srv::Trigger::Response>();
+          const auto answer = [this, service, request, res] {
+            guard("save_map", [&] { service->send_response(*request, *res); });
+          };
+          if (!guard("save_map", [&] { on_save_map(res, /*end_of_run=*/false, answer); })) {
             res->success = false;
             res->message = "internal error (see the node log)";
+            answer();
           }
         });
     // The live view's "stop without saving": the node will not save the map when it stops (Ctrl+C,
@@ -481,7 +490,7 @@ class StrataslamNode : public rclcpp::Node {
   ~StrataslamNode() override {
     stop_ingest();
     if (autosave_timer_) autosave_timer_->cancel();
-    if (autosave_writer_.joinable()) autosave_writer_.join();
+    saves_.wait();
     if (bag_path_.empty() && slam_ && cfg_.output.localization_only) say_localization();
     if (!bag_path_.empty() || !slam_ || cfg_.output.localization_only) return;
     const size_t kfs = slam_->keyframes().size();
@@ -2311,7 +2320,7 @@ class StrataslamNode : public rclcpp::Node {
   /// `rgb`: the colour image the keypoints come from (null with feature-frame input), for the live
   /// view.
   void process_rgbd(const strataslam::RgbdFrame& f, const sm::Image* rgb) {
-    slam_->add_rgbd(f);
+    timed([&] { slam_->add_rgbd(f); });
     publish_state(f.stamp);
     publish_camera_view(f, rgb);
     if (depth_cloud_pub_->get_subscription_count() > 0 &&
@@ -2530,7 +2539,7 @@ class StrataslamNode : public rclcpp::Node {
   }
 
   void process_scan(const strataslam::LidarScan& scan) {
-    slam_->add_lidar(scan);
+    timed([&] { slam_->add_lidar(scan); });
     publish_state(scan.stamp);
     publish_live(*scan_pub_, scan.points, ext_.T_base_lidar, scan.stamp, next_scan_pub_);
   }
@@ -2666,7 +2675,7 @@ class StrataslamNode : public rclcpp::Node {
       const double t0 = *std::min_element(times.begin(), times.end());
       for (double t : times) scan.time_offsets_s.push_back(static_cast<float>(t - t0));
     }
-    slam_->add_lidar(scan);
+    timed([&] { slam_->add_lidar(scan); });
     publish_state(scan.stamp);
     publish_live(*scan_pub_, scan.points, ext_.T_base_lidar, scan.stamp, next_scan_pub_);
   }
@@ -3287,23 +3296,19 @@ class StrataslamNode : public rclcpp::Node {
 
   // ---------------- services ----------------
 
-  /// output.autosave_period_s: the map as it stands (`snapshot`, the run untouched), written by a
-  /// thread of its own so that the processing only waits for the copy. Nothing when nothing was
-  /// mapped since the last one, while the previous one is still being written, or once the map was
-  /// discarded. Always to the same folder, replaced whole (ADR-0120).
+  /// output.autosave_period_s: the map as it stands (`snapshot_task`, the run untouched), made and
+  /// written by the saves' thread. Nothing when nothing was mapped since the last one, while a save
+  /// is still being written, or once the map was discarded. Always to the same folder, replaced
+  /// whole (ADR-0120).
   void autosave() {
-    if (!slam_ || discard_on_stop_ || autosave_busy_) return;
+    if (!slam_ || discard_on_stop_ || saves_.busy()) return;
     const size_t kfs = slam_->keyframes().size();
     if (kfs == 0 || kfs == keyframes_at_autosave_) return;
     if (autosave_dir_.empty()) autosave_dir_ = expand_map_dir(cfg_.output.map_dir);
-    if (autosave_writer_.joinable()) autosave_writer_.join();
-    grid_writer_.join();  // the same folder: the grids of the last save first
-    auto map = std::make_shared<const strataslam::MapData>(slam_->snapshot(profile_text_));
     keyframes_at_autosave_ = kfs;
-    autosave_busy_ = true;
-    autosave_writer_ = std::thread([this, map, dir = autosave_dir_, kfs] {
+    saves_.push([this, make = take_snapshot("autosave"), dir = autosave_dir_, kfs] {
       try {
-        const auto w = strataslam::write_map(dir, *map);
+        const auto w = strataslam::write_map(dir, make());
         if (w)
           RCLCPP_INFO(get_logger(), "autosave: %s (%zu keyframes)", dir.c_str(), kfs);
         else
@@ -3311,54 +3316,125 @@ class StrataslamNode : public rclcpp::Node {
       } catch (const std::exception& e) {
         RCLCPP_ERROR(get_logger(), "autosave failed: %s", e.what());
       }
-      autosave_busy_ = false;
     });
   }
 
+  /// The map as it stands, to be made by the saves' thread; how long the processing waited for it
+  /// is said.
+  std::function<strataslam::MapData()> take_snapshot(const char* what) {
+    const auto t0 = std::chrono::steady_clock::now();
+    auto task = slam_->snapshot_task(profile_text_);
+    RCLCPP_INFO(
+        get_logger(), "%s: %zu keyframes taken in %.1f ms; the run goes on", what,
+        slam_->keyframes().size(),
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    return task;
+  }
+
+  /// A scan or an image given to the SLAM: how long it took is kept for the summary of the run.
+  void timed(const std::function<void()>& process) {
+    const auto t0 = std::chrono::steady_clock::now();
+    process();
+    frame_ms_.push_back(
+        std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count());
+  }
+  /// "15296 scans or images, 9.1 ms each (99 % under 95 ms, the longest 240 ms)".
+  std::string time_summary() const {
+    if (frame_ms_.empty()) return "nothing processed";
+    std::vector<float> t = frame_ms_;
+    std::sort(t.begin(), t.end());
+    const double mean = std::accumulate(t.begin(), t.end(), 0.0) / static_cast<double>(t.size());
+    return strataslam::strprintf(
+        "%zu scans or images, %.1f ms each (99 %% under %.0f ms, the longest %.0f ms)", t.size(),
+        mean, static_cast<double>(t[(t.size() - 1) * 99 / 100]), static_cast<double>(t.back()));
+  }
+
+  /// What a save says of the run, as it stood when the save was asked for.
+  struct SaveFacts {
+    size_t keyframes = 0, loops = 0, undecided = 0, scans = 0;
+    std::string jumps_csv, input;
+  };
+
   /// `end_of_run`: the run is over (Ctrl+C, the end of a bag), what is still open is decided and
-  /// the map closed (`finalize`). Otherwise (~/save_map during the run) the map as it stands is
-  /// saved and the run goes on untouched (ADR-0101): an open transition stays open.
-  void on_save_map(std::shared_ptr<std_srvs::srv::Trigger::Response> res, bool end_of_run) {
+  /// the map closed (`finalize`), here. Otherwise (~/save_map during the run) the map as it stands
+  /// is saved by the saves' thread and the run goes on untouched (ADR-0101, ADR-0202): an open
+  /// transition stays open. `answered`: called once `res` is filled in.
+  void on_save_map(
+      std::shared_ptr<std_srvs::srv::Trigger::Response> res, bool end_of_run,
+      const std::function<void()>& answered = [] {}) {
     if (cfg_.output.localization_only) {
       res->success = false;
       res->message = "localization only (output.localization_only): the map is frozen, not saved";
-      return;
+      return answered();
     }
     if (!slam_) {
       res->success = false;
       res->message = "the pipeline has not started yet";
-      return;
+      return answered();
     }
     // The map of the run's end goes where the autosaves went: one folder per run, not a stale
-    // autosave beside it. Never two writers of one folder at once (map_dir without {time}).
-    if (autosave_writer_.joinable()) autosave_writer_.join();
-    grid_writer_.join();
+    // autosave beside it. Never two writers of one folder at once (map_dir without {time}): the
+    // saves are made one after the other.
+    if (end_of_run) saves_.wait();
     const std::string dir =
         end_of_run && !autosave_dir_.empty() ? autosave_dir_ : expand_map_dir(cfg_.output.map_dir);
-    const auto saved = std::make_shared<const strataslam::MapData>(
-        end_of_run ? slam_->finalize(profile_text_) : slam_->snapshot(profile_text_));
+    std::function<strataslam::MapData()> make;
+    if (end_of_run)
+      make = [this] { return slam_->finalize(profile_text_); };
+    else
+      make = take_snapshot("save_map");
+    SaveFacts facts;
+    facts.undecided = end_of_run ? 0 : slam_->undecided_keyframes();
+    // The jumps of the robot as published in map (ADR-0137): beside the map, for a scorer.
+    facts.jumps_csv = continuity_.csv();
+    facts.scans = lidar_received_;
+    if (bag_path_.empty()) facts.input = input_summary();
+    if (!end_of_run) {
+      facts.keyframes = slam_->keyframes().size();
+      facts.loops = slam_->loops().size();
+      saves_.push([this, res, dir, make, facts, answered] {
+        if (!guard("save_map", [&] { save_map(*res, dir, make(), facts, false); })) {
+          res->success = false;
+          res->message = "internal error (see the node log)";
+        }
+        answered();
+      });
+      return;
+    }
+    strataslam::MapData map = make();
+    facts.keyframes = slam_->keyframes().size();
+    facts.loops = slam_->loops().size();
+    save_map(*res, dir, std::move(map), facts, true);
+    answered();
+  }
+
+  /// Writes `made` in `dir`, with what goes beside it, and says so. In the saves' thread during a
+  /// run: nothing of the run's state is read here but at its end.
+  void save_map(std_srvs::srv::Trigger::Response& res, const std::string& dir,
+                strataslam::MapData made, const SaveFacts& facts, bool end_of_run) {
+    const auto saved = std::make_shared<const strataslam::MapData>(std::move(made));
     const strataslam::MapData& map = *saved;
-    const size_t undecided = end_of_run ? 0 : slam_->undecided_keyframes();
-    if (undecided > 0)
+    if (facts.undecided > 0)
       RCLCPP_WARN(get_logger(),
                   "save_map: %zu keyframe(s) of a floor change still open are not in this map; "
                   "the map saved at the end of the run will have them",
-                  undecided);
+                  facts.undecided);
     const auto w = strataslam::write_map(dir, map);
-    res->success = static_cast<bool>(w);
-    res->message = w ? dir : w.error().message;
-    if (w) keyframes_at_last_save_ = slam_->keyframes().size();
-    // Each floor's occupancy grid beside it, for nav2's map_server (ADR-0193): by a thread of its
-    // own, the run going on (a building of 2700 keyframes takes half a minute).
+    res.success = static_cast<bool>(w);
+    res.message = w ? dir : w.error().message;
+    if (w) keyframes_at_last_save_ = facts.keyframes;
+    // Each floor's occupancy grid beside it, for nav2's map_server (ADR-0193): after the answer (a
+    // building of 2700 keyframes takes half a minute).
     if (w && cfg_.output.grid)
-      grid_writer_.start([this, saved, dir] {
-        for (const std::string& line : strataslam::write_floor_grids(dir, *saved))
-          RCLCPP_INFO(get_logger(), "save_map: grid %s", line.c_str());
+      saves_.push([this, saved, dir] {
+        guard("save_map", [&] {
+          for (const std::string& line : strataslam::write_floor_grids(dir, *saved))
+            RCLCPP_INFO(get_logger(), "save_map: grid %s", line.c_str());
+        });
       });
-    // The jumps of the robot as published in map (ADR-0137): beside the map, for a scorer.
     if (w) {
       std::ofstream jumps(std::filesystem::path(dir) / "output_jumps.csv");
-      jumps << continuity_.csv();
+      jumps << facts.jumps_csv;
       if (!jumps)
         RCLCPP_WARN(get_logger(), "save_map: could not write %s/output_jumps.csv", dir.c_str());
     }
@@ -3375,18 +3451,20 @@ class StrataslamNode : public rclcpp::Node {
     RCLCPP_INFO(
         get_logger(),
         "save_map: %s (%zu keyframes, %zu loop closures accepted, lidar scans received: %zu)",
-        res->message.c_str(), slam_->keyframes().size(), slam_->loops().size(), lidar_received_);
-    if (bag_path_.empty()) RCLCPP_INFO(get_logger(), "input: %s", input_summary().c_str());
+        res.message.c_str(), facts.keyframes, facts.loops, facts.scans);
+    if (!facts.input.empty()) RCLCPP_INFO(get_logger(), "input: %s", facts.input.c_str());
+    if (end_of_run) RCLCPP_INFO(get_logger(), "processing: %s", time_summary().c_str());
     // At the end of a bag, with a viewer drawing the building: its floors as the fusion places
     // them, so that the viewer ends on the building aligned (the map's files keep the odometry's
     // placement, ADR-0064; output.fuse_on_save also writes the fusion).
-    const bool fused_view = !bag_path_.empty() && building_view_listens() && map.floors.size() > 1;
+    const bool fused_view =
+        end_of_run && !bag_path_.empty() && building_view_listens() && map.floors.size() > 1;
     if ((w && cfg_.output.fuse_on_save) || fused_view)
       fuse_saved_map(dir, map, /*write=*/w && cfg_.output.fuse_on_save, fused_view);
     if (w) {
-      std_msgs::msg::String saved;
-      saved.data = dir;
-      map_saved_pub_->publish(saved);
+      std_msgs::msg::String where;
+      where.data = dir;
+      map_saved_pub_->publish(where);
     }
     // Said again at the end: the warning at start-up scrolls away, and a map without loops looks
     // like a failed SLAM.
@@ -3550,9 +3628,7 @@ class StrataslamNode : public rclcpp::Node {
   strataslam::OutputContinuity continuity_;  ///< the published robot's jumps (ADR-0137)
   size_t camera_pairs_apart_ = 0;            ///< live colour/depth pairs dropped (ADR-0138)
   bool tf_mode_logged_ = false, odom_conflict_warned_ = false;
-  size_t keyframes_at_last_save_ =
-      0;  ///< keyframes of the pipeline when the map was last saved  ///< the robot publishes odom
-          ///< -> base itself (decided once)
+  std::atomic<size_t> keyframes_at_last_save_{0};  ///< of the pipeline, when a map was last saved
   rclcpp::TimerBase::SharedPtr startup_failed_timer_;
   std::string profile_path_, vocabulary_path_, features_topic_, profile_text_;
   bool visual_loops_off_ = false;  ///< loops would come from the camera, but there is no vocabulary
@@ -3712,24 +3788,10 @@ class StrataslamNode : public rclcpp::Node {
   rclcpp::TimerBase::SharedPtr autosave_timer_;
   std::string autosave_dir_;  ///< where this run autosaves, named by the first autosave
   size_t keyframes_at_autosave_ = 0;
-  std::thread autosave_writer_;
-  std::atomic<bool> autosave_busy_{false};
-  /// A thread joined before it starts again and when the node is destroyed (after the map saved
-  /// by the destructor): the occupancy grids of the last save still being written.
-  struct JoinedThread {
-    std::thread t;
-    void join() {
-      if (t.joinable()) t.join();
-    }
-    void start(std::function<void()> f) {
-      join();
-      t = std::thread(std::move(f));
-    }
-    ~JoinedThread() { join(); }
-  };
-  JoinedThread grid_writer_;
+  std::vector<float> frame_ms_;  ///< each frame's processing, for time_summary
   rclcpp::Service<strataslam_msgs::srv::MarkFloorChange>::SharedPtr mark_srv_;
   rclcpp::TimerBase::SharedPtr cloud_timer_;
+  strataslam_ros::SaveQueue saves_;  ///< the last member: its saves end before the rest goes
 };
 
 }  // namespace strataslam_ros

@@ -2303,51 +2303,6 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
   }
 
-  /// The colours of keyframe `id`'s cloud in the saved map: its own image's, and for the points it
-  /// did not see, the images of up to 8 other keyframes of its floor within 6 m, nearest first,
-  /// where the point lies on the surface the image measured (ADR-0069). Empty without any.
-  /// `pose_of`: where each keyframe of the floor stands in the map being written.
-  std::vector<std::array<uint8_t, 3>> map_colors(
-      const FloorGraph& g, const std::function<gtsam::Pose3(KeyframeId)>& pose_of, KeyframeId id,
-      const std::vector<Eigen::Vector3f>& cloud) const {
-    const size_t kViews = static_cast<size_t>(std::max(0, cfg.fusion.colorize_views));
-    constexpr double kRadius = 6.0;  // m
-    KfColors k;
-    const auto own = keyframe_colors.find(id);
-    if (own != keyframe_colors.end() && own->second.rgb.size() == cloud.size() &&
-        own->second.seen.size() == cloud.size()) {
-      k = own->second;
-    } else if (keyframe_images.empty()) {
-      return {};
-    } else {
-      k.rgb.assign(cloud.size(), {128, 128, 128});
-      k.seen.assign(cloud.size(), false);
-    }
-    if (!keyframe_images.empty() &&
-        std::find(k.seen.begin(), k.seen.end(), false) != k.seen.end()) {
-      const gtsam::Pose3 Xi = pose_of(id) * backend.keyframe(id).T_base_sensor;
-      std::vector<std::pair<double, KeyframeId>> near;
-      for (KeyframeId j : g.keyframe_ids()) {
-        if (j == id || !keyframe_images.find(j)) continue;
-        const double d = (pose_of(j).translation() - pose_of(id).translation()).norm();
-        if (d <= kRadius) near.push_back({d, j});
-      }
-      std::sort(near.begin(), near.end());
-      if (near.size() > kViews) near.resize(kViews);
-      std::vector<ColorView> views;
-      views.reserve(near.size());
-      for (const auto& [d, j] : near) {
-        const auto v = visual_kf.find(j);
-        const gtsam::Pose3& T_base_cam =
-            v != visual_kf.end() ? v->second.T_base_cam : ext.T_base_camera;
-        views.push_back({(pose_of(j) * T_base_cam).inverse() * Xi, keyframe_images.find(j)});
-      }
-      colorize_from_views(cloud, views, cfg.sensors.camera.depth_max, 0.3, &k.rgb, &k.seen);
-    }
-    if (std::find(k.seen.begin(), k.seen.end(), true) == k.seen.end()) return {};
-    return std::move(k.rgb);
-  }
-
   // ---------------- place recognition ----------------
 
   /// PnP verification of a visual candidate: relative base pose T_cand_cur, or nullopt.
@@ -3860,10 +3815,84 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     on_floor_event(mgr.update(fs));
   }
 
-  /// The map in the on-disk model, from the live state as it is. `batch`: the poses of a batch
-  /// optimization of each floor run on copies (a save during the run, ADR-0101); otherwise the
-  /// floors' estimates as they are (after `finalize`'s own optimization).
-  MapData build_map(const std::string& profile_yaml, bool batch) const;
+  /// All a map is made of, taken at one moment in a few milliseconds: `build` may run in another
+  /// thread while the system goes on (ADR-0202). What changes later is copied: the graphs without
+  /// their solvers, the transitions, the calibration. What a keyframe of a floor was made with (its
+  /// cloud, its colours, its descriptors) never changes nor goes away while the system lives, and
+  /// is pointed at: copying it is most of a save's time and memory.
+  struct MapSource {
+    struct Floor {
+      FloorMetadata metadata;
+      std::shared_ptr<const FloorGraph> graph;
+    };
+    struct Keyframe {
+      const KeyframeInput* in = nullptr;
+      const KfColors* colors = nullptr;
+      const std::vector<float>* intensity = nullptr;
+      const VisualKf* visual = nullptr;
+      const ScanContext* sc = nullptr;
+      const PointCloud* depth = nullptr;
+    };
+    Config cfg;
+    Extrinsics ext;
+    ResolvedModes modes;
+    double sc_max_range = 0.0;
+    std::string profile_yaml, calibration_yaml;
+    std::vector<TransitionRecord> transitions;
+    std::vector<Revisit> revisits;
+    std::vector<GnssFix> gnss;
+    std::vector<Floor> floors;
+    std::unordered_map<KeyframeId, Keyframe> keyframes;  ///< the floors'
+    ColorImageStore images{0};                           ///< the images are shared
+    bool batch = false;
+
+    const Keyframe& kf(KeyframeId id) const { return keyframes.at(id); }
+    MapData build() const;
+    /// The colours of keyframe `id`'s cloud in the saved map: its own image's, and for the points
+    /// it did not see, the images of up to 8 other keyframes of its floor within 6 m, nearest
+    /// first, where the point lies on the surface the image measured (ADR-0069). Empty without any.
+    /// `pose_of`: where each keyframe of the floor stands in the map being written.
+    std::vector<std::array<uint8_t, 3>> map_colors(
+        const FloorGraph& g, const std::function<gtsam::Pose3(KeyframeId)>& pose_of, KeyframeId id,
+        const std::vector<Eigen::Vector3f>& cloud) const {
+      const size_t kViews = static_cast<size_t>(std::max(0, cfg.fusion.colorize_views));
+      constexpr double kRadius = 6.0;  // m
+      KfColors k;
+      const KfColors* own = kf(id).colors;
+      if (own && own->rgb.size() == cloud.size() && own->seen.size() == cloud.size()) {
+        k = *own;
+      } else if (images.empty()) {
+        return {};
+      } else {
+        k.rgb.assign(cloud.size(), {128, 128, 128});
+        k.seen.assign(cloud.size(), false);
+      }
+      if (!images.empty() && std::find(k.seen.begin(), k.seen.end(), false) != k.seen.end()) {
+        const gtsam::Pose3 Xi = pose_of(id) * kf(id).in->T_base_sensor;
+        std::vector<std::pair<double, KeyframeId>> near;
+        for (KeyframeId j : g.keyframe_ids()) {
+          if (j == id || !images.find(j)) continue;
+          const double d = (pose_of(j).translation() - pose_of(id).translation()).norm();
+          if (d <= kRadius) near.push_back({d, j});
+        }
+        std::sort(near.begin(), near.end());
+        if (near.size() > kViews) near.resize(kViews);
+        std::vector<ColorView> views;
+        views.reserve(near.size());
+        for (const auto& [d, j] : near) {
+          const VisualKf* v = kf(j).visual;
+          const gtsam::Pose3& T_base_cam = v ? v->T_base_cam : ext.T_base_camera;
+          views.push_back({(pose_of(j) * T_base_cam).inverse() * Xi, images.find(j)});
+        }
+        colorize_from_views(cloud, views, cfg.sensors.camera.depth_max, 0.3, &k.rgb, &k.seen);
+      }
+      if (std::find(k.seen.begin(), k.seen.end(), true) == k.seen.end()) return {};
+      return std::move(k.rgb);
+    }
+  };
+  /// `batch`: the poses of a batch optimization of each floor run on copies (a save during the run,
+  /// ADR-0101); otherwise the floors' estimates as they are (after `finalize`'s own optimization).
+  std::shared_ptr<const MapSource> map_source(const std::string& profile_yaml, bool batch) const;
   /// A floor's metadata as the map saves it: its id, its level's altitude and where the odometry
   /// left it against the lowest floor (`root_origin`, ADR-0064).
   FloorMetadata floor_metadata(FloorId f, const Pose4& root_origin) const;
@@ -4573,11 +4602,15 @@ MapData SlamSystem::finalize(const std::string& profile_yaml) {
   auto& s = *impl_;
   s.resolve_at_end();
   s.backend.optimize_all();
-  return s.build_map(profile_yaml, /*batch=*/false);
+  return s.map_source(profile_yaml, /*batch=*/false)->build();
 }
 
 MapData SlamSystem::snapshot(const std::string& profile_yaml) const {
-  return impl_->build_map(profile_yaml, /*batch=*/true);
+  return snapshot_task(profile_yaml)();
+}
+
+std::function<MapData()> SlamSystem::snapshot_task(const std::string& profile_yaml) const {
+  return [src = impl_->map_source(profile_yaml, /*batch=*/true)] { return src->build(); };
 }
 
 SlamSystem::OnlinePlacement SlamSystem::online_placement() const {
@@ -4816,37 +4849,66 @@ MapData SlamSystem::Impl::placement_map() const {
   return m;
 }
 
-MapData SlamSystem::Impl::build_map(const std::string& profile_yaml, bool batch) const {
-  const Impl& s = *this;
-  MapData m;
-  m.strataslam_version = kVersion;
+std::shared_ptr<const SlamSystem::Impl::MapSource> SlamSystem::Impl::map_source(
+    const std::string& profile_yaml, bool batch) const {
+  auto src = std::make_shared<MapSource>();
+  MapSource& m = *src;
+  m.cfg = cfg;
+  m.ext = ext;
+  m.modes = modes;
+  m.sc_max_range = tuning.scan_context.max_range;
   m.profile_yaml = profile_yaml;
-  m.calibration_yaml = s.calibration_yaml();
-  m.transitions = s.transitions;
+  m.calibration_yaml = calibration_yaml();
+  m.transitions = transitions;
+  m.revisits = revisits;
+  m.gnss = gnss;
+  m.images = keyframe_images;
+  m.batch = batch;
   // A transition's keyframes on the way that a floor kept (one forgotten since is no place to
   // draw).
   for (TransitionRecord& t : m.transitions)
     t.transit.erase(std::remove_if(t.transit.begin(), t.transit.end(),
                                    [&](KeyframeId id) {
-                                     return !s.backend.has_keyframe(id) ||
-                                            s.backend.keyframe(id).floor < 0;
+                                     return !backend.has_keyframe(id) ||
+                                            backend.keyframe(id).floor < 0;
                                    }),
                     t.transit.end());
   // Every floor where the odometry left it, in the frame of the lowest one: the building as the
   // live view draws it (ADR-0064).
-  const auto floors = s.backend.floors();
+  const auto floors = backend.floors();
   Pose4 root_origin;  // read only inside the loop below, which has a floor
   if (!floors.empty())
-    root_origin = s.backend.floor(*std::min_element(floors.begin(), floors.end())).origin();
+    root_origin = backend.floor(*std::min_element(floors.begin(), floors.end())).origin();
+  const auto in = [](const auto& map, KeyframeId id) {
+    const auto it = map.find(id);
+    return it == map.end() ? nullptr : &it->second;
+  };
   for (FloorId f : floors) {
-    const FloorGraph& g = s.backend.floor(f);
+    m.floors.push_back({floor_metadata(f, root_origin), backend.floor(f).frozen()});
+    for (KeyframeId id : backend.floor(f).keyframe_ids())
+      m.keyframes[id] = {&backend.keyframe(id), in(keyframe_colors, id), in(keyframe_intensity, id),
+                         in(visual_kf, id),     in(sc_of, id),           in(depth_clouds, id)};
+  }
+  return src;
+}
+
+MapData SlamSystem::Impl::MapSource::build() const {
+  const MapSource& s = *this;
+  MapData m;
+  m.strataslam_version = kVersion;
+  m.profile_yaml = profile_yaml;
+  m.calibration_yaml = calibration_yaml;
+  m.transitions = transitions;
+  for (const Floor& floor : floors) {
+    const FloorId f = floor.metadata.id;
+    const FloorGraph& g = *floor.graph;
     const std::map<KeyframeId, gtsam::Pose3> batched =
         batch ? g.batch_poses() : std::map<KeyframeId, gtsam::Pose3>();
     const std::function<gtsam::Pose3(KeyframeId)> pose_of = [&](KeyframeId id) {
       return batch ? batched.at(id) : g.pose(id);
     };
     FloorData fd;
-    fd.metadata = s.floor_metadata(f, root_origin);
+    fd.metadata = floor.metadata;
     // Every sensor the run used, the odometry's first (audit A6-05: only the odometry sensor was
     // listed).
     fd.metadata.sensors = {s.modes.odometry == OdometrySource::Lidar ? "lidar" : "camera"};
@@ -4881,6 +4943,7 @@ MapData SlamSystem::Impl::build_map(const std::string& profile_yaml, bool batch)
     const std::array<uint8_t, 3> grey{128, 128, 128};
     for (KeyframeId id : g.keyframe_ids()) {
       const FloorGraph::Node& node = g.node(id);
+      const Keyframe& k = s.kf(id);
       const gtsam::Pose3 X = pose_of(id);
       KeyframeRecord kr;
       kr.id = id;
@@ -4890,26 +4953,24 @@ MapData SlamSystem::Impl::build_map(const std::string& profile_yaml, bool batch)
       kr.q = Eigen::Quaterniond(X.rotation().matrix());
       fd.keyframes.push_back(kr);
       // A keyframe the odometry did not track well: where the map is less sure (ADR-0193).
-      if (const TrackingState st = s.backend.keyframe(id).tracking; st != TrackingState::Good)
+      if (const TrackingState st = k.in->tracking; st != TrackingState::Good)
         fd.unreliable[id] = st == TrackingState::Lost ? "lost" : "degraded";
       if (std::find(fd.metadata.sessions.begin(), fd.metadata.sessions.end(), node.session) ==
           fd.metadata.sessions.end()) {
         fd.metadata.sessions.push_back(node.session);
       }
-      const auto* cloud = s.backend.cloud(id);
-      if (cloud && !cloud->empty()) {
+      const auto* cloud = &k.in->cloud;
+      if (!cloud->empty()) {
         // Saved in the keyframe's base frame (`cloud_frame: base`): placed by its pose alone.
         PointCloud pc;
-        pc.points = transform_points(*cloud, s.backend.keyframe(id).T_base_sensor.matrix());
+        pc.points = transform_points(*cloud, k.in->T_base_sensor.matrix());
         // Its colours: a LiDAR's points from the camera image taken at the same time and from
         // the images around it, a camera's from their own pixels (ADR-0068, ADR-0069); kept with
         // the keyframe's cloud as well.
         std::vector<std::array<uint8_t, 3>> c = s.map_colors(g, pose_of, id, *cloud);
         // And the LiDAR's intensities, which the floor's voxels average (ADR-0193).
-        const auto lit = s.keyframe_intensity.find(id);
-        if (lit != s.keyframe_intensity.end() && lit->second.size() == cloud->size())
-          pc.intensity = lit->second;
-        floor_acc.add(*cloud, (X * s.backend.keyframe(id).T_base_sensor).matrix(), c, grey,
+        if (k.intensity && k.intensity->size() == cloud->size()) pc.intensity = *k.intensity;
+        floor_acc.add(*cloud, (X * k.in->T_base_sensor).matrix(), c, grey,
                       {static_cast<uint32_t>(id), Eigen::Vector3f::Zero(),
                        pc.intensity.empty() ? nullptr : &pc.intensity});
         if (!c.empty()) {
@@ -4918,35 +4979,30 @@ MapData SlamSystem::Impl::build_map(const std::string& profile_yaml, bool batch)
           pc.colors = std::move(c);
         }
         fd.clouds[id] = std::move(pc);
-        const auto vk = s.visual_kf.find(id);
-        if (vk != s.visual_kf.end()) {
+        if (k.visual) {
           VisualPayload vp;
           vp.descriptor_cols = static_cast<uint32_t>(kDescriptorBytes);
-          for (size_t i = 0; i < vk->second.keypoints.size(); ++i) {
-            const auto& k = vk->second.keypoints[i];
-            const auto& p_cam = vk->second.p_cam[i];
+          for (size_t i = 0; i < k.visual->keypoints.size(); ++i) {
+            const auto& p = k.visual->keypoints[i];
+            const auto& p_cam = k.visual->p_cam[i];
             vp.keypoints.push_back(
-                {k.u, k.v, k.response, p_cam ? static_cast<float>(p_cam->z()) : 0.f});
-            vp.descriptors.insert(vp.descriptors.end(), k.descriptor.begin(), k.descriptor.end());
+                {p.u, p.v, p.response, p_cam ? static_cast<float>(p_cam->z()) : 0.f});
+            vp.descriptors.insert(vp.descriptors.end(), p.descriptor.begin(), p.descriptor.end());
           }
           fd.visual[id] = std::move(vp);
         }
-        const auto it = s.sc_of.find(id);
-        if (it != s.sc_of.end()) {
-          fd.lidar[id] =
-              ScanContextDatabase::to_payload(it->second, static_cast<uint32_t>(cloud->size()),
-                                              static_cast<float>(s.tuning.scan_context.max_range));
-        }
+        if (k.sc)
+          fd.lidar[id] = ScanContextDatabase::to_payload(
+              *k.sc, static_cast<uint32_t>(cloud->size()), static_cast<float>(s.sc_max_range));
       }
       // A planar scanner's keyframe: the camera's depth, the 3D of the floor cloud (ADR-0068).
-      const auto dc = s.depth_clouds.find(id);
-      if (dc != s.depth_clouds.end() && !dc->second.points.empty()) {
-        const bool own = dc->second.colors.size() == dc->second.points.size();
-        floor_acc.add(dc->second.points, X.matrix(),
-                      own ? dc->second.colors : std::vector<std::array<uint8_t, 3>>(), grey,
+      if (k.depth && !k.depth->points.empty()) {
+        const bool own = k.depth->colors.size() == k.depth->points.size();
+        floor_acc.add(k.depth->points, X.matrix(),
+                      own ? k.depth->colors : std::vector<std::array<uint8_t, 3>>(), grey,
                       {static_cast<uint32_t>(id), s.ext.T_base_camera.translation().cast<float>()});
         colored = colored || own;
-        fd.depth_clouds[id] = dc->second;
+        fd.depth_clouds[id] = *k.depth;
         fd.metadata.depth_origin = s.ext.T_base_camera.translation();
       }
     }
