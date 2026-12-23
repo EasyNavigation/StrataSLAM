@@ -323,6 +323,10 @@ class SlamSystem {
   /// stays open in the run: the keyframes of a transition not finished and of a session not
   /// relocalized yet (their number is `undecided_keyframes()`).
   MapData snapshot(const std::string& profile_yaml = "") const;
+  /// The same map in two steps (ADR-0202): this call takes what it is made of, in milliseconds, and
+  /// the task returned makes it, in another thread if wished while the system goes on. The system
+  /// must outlive the task.
+  std::function<MapData()> snapshot_task(const std::string& profile_yaml = "") const;
   /// Before the first sample: the run continues the saved map `map` (ADR-0146). Its floors, their
   /// keyframes and clouds, its transitions and its levels are the run's from the start, the
   /// keyframes held at their saved poses: the map loaded is the reference. The run's first session

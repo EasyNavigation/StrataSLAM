@@ -464,6 +464,17 @@ Result<void> FloorGraph::optimize_batch() {
                          what.c_str())};
 }
 
+std::shared_ptr<const FloorGraph> FloorGraph::frozen() const {
+  auto f = std::make_shared<FloorGraph>(id_, T_odom_floor_, cfg_);
+  f->isam_.reset();
+  f->graph_ = graph_;  // the factors are shared, and never change
+  f->estimate_ = estimate_;
+  f->nodes_ = nodes_;
+  f->order_ = order_;
+  f->edges_ = edges_;
+  return f;
+}
+
 std::map<KeyframeId, gtsam::Pose3> FloorGraph::solver_poses() const {
   std::map<KeyframeId, gtsam::Pose3> out;
   const gtsam::Values estimate = isam_->calculateEstimate();

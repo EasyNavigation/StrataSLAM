@@ -5550,3 +5550,25 @@ The six Summit XL recordings with the barometer, m:
 
 **Tests.** `BarometerGate.WhatASensorMissedInAGapIsNoStepOfThePressure` (a gap in a ride, with 0, 1 and 3 old readings
 after it: the height of a filter with no gate; a step long after a gap or too large for it is still taken out).
+
+## ADR-0202 · A save during the run is made in a thread of its own
+
+`~/save_map` and the autosave made the map in the executor: every floor optimized in batch and every keyframe's cloud
+placed and copied, 0.8 s with 3000 keyframes, the pose late by as much (re-audit PERF-04); `~/save_map` wrote it there
+too, and waited for the grids of the save before.
+
+**Decision.** `SlamSystem::snapshot_task` takes what a map is made of and returns the task that makes it. What changes
+later is copied: the graphs without their solvers, the transitions, the calibration. What a keyframe on a floor was made
+with (its cloud, colours, descriptors) never changes nor goes away while the system lives, and is pointed at. The node
+runs the task and writes the map in one thread, one save after the other (`SaveQueue`); `~/save_map` is answered by it
+once the map is written. The map of the run's end is made where it was, once the saves before it are done.
+
+Taking it is 2.1 ms with 2700 keyframes of a Summit XL's E4 (0.7 s before, by the re-audit's 0.27 ms each). The map
+of a run is the same byte for byte.
+
+**What it leaves.** The map made is a copy: while it is written the node takes about twice its memory, as before (0.4 GB
+for 2500 keyframes without images). And the run's map lives in memory, some 50 KB a keyframe, 0.5 GB an hour of new
+ground.
+
+**Tests.** `FloorRevisit.ASaveMadeInAnotherThreadIsTheMapAsItStood` (the run walks on while the task runs),
+`test_save_queue.cpp`; `test_autosave.py` and `test_live_input.py` save during a live run.

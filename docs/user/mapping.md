@@ -157,9 +157,9 @@ and nothing starts.
   would lose all of it. With `output.autosave_period_s: 300` in the profile the map as it stands is also saved every
   5 minutes (as `~/save_map` does: what is still undecided, a floor change under way, is not in it), so that such a
   stop loses at most that much. The autosaves go to one folder, named by `output.map_dir` when the first one is
-  written, and the map saved when the node stops replaces the last of them there. Each one pauses the processing
-  while the map is copied, as `~/save_map` does; on a large map, a few seconds. 0 (the default) never autosaves;
-  with `bag:=` there is no autosave (ADR-0122).
+  written, and the map saved when the node stops replaces the last of them there. It is made and written in a thread
+  of its own, as `~/save_map` is during the run: the processing goes on, and meanwhile the node takes about twice its
+  memory. 0 (the default) never autosaves; with `bag:=` there is no autosave (ADR-0122, ADR-0202).
 
 ## Processing a rosbag offline
 

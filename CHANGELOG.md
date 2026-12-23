@@ -68,6 +68,9 @@
 
 ### Changed
 
+- A save during the run (`~/save_map`, the autosave) no longer pauses the processing: the map is made and written in a
+  thread of its own, and the service answers once it is written (0.8 s of pause with 3000 keyframes before, 2 ms now;
+  ADR-0202). The end of a run says how long its scans or images took.
 - The Rerun viewer's `height` layer is coloured as StrataSLAM's videos and logo are, blue low through cyan and aqua
   green to magenta high, instead of the Turbo colour map's blue to red.
 
