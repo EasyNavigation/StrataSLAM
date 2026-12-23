@@ -315,7 +315,8 @@ class FloorManager {
   bool base_still(const FloorSample& s) const;
   FloorSample last_sample_;
   double median_slope() const;
-  FloorId assign_level(double altitude, double tol_override, FloorId from, double sigma);
+  FloorId assign_level(double altitude, double tol_override, FloorId from, double sigma,
+                       double gap_sigma);
   /// m^2, the variance of the difference of two levels' heights: of the transitions between them.
   double level_var_between(FloorId a, FloorId b) const;
 

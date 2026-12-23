@@ -82,6 +82,8 @@
 
 - One corrupt stamp, a clock set back or a second sensor on another clock could silence the primary LiDAR or both IMUs
   for the rest of the run; two healthy IMUs a few hundredths of a second apart changed hands once a second (ADR-0212).
+- A ride through a gap of the IMU could end on the wrong one of several floors built alike, and on a frozen map lose
+  the robot for good (ADR-0213).
 - Back on a floor by elevator, the first loop could be closed from inside the cabin, which looks alike everywhere: the
   pose jumped 2.7 m and back. Loops now wait until the robot is out of it (ADR-0209), and the first one has to agree
   with where the ride left the robot, or with two others (ADR-0210).

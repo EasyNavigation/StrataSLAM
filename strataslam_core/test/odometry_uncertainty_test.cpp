@@ -205,3 +205,15 @@ TEST(OdometryUncertainty, TheVelocityIsTheBases) {
   EXPECT_NEAR(v->linear.y(), 0.0, 0.05);
   EXPECT_NEAR(v->angular.norm(), 0.0, 0.05);
 }
+
+// A ride through the IMU's gaps: the height it leaves is known no better than its bound says.
+TEST(OdometryUncertainty, ARideThroughGapsLoosensTheHeightAlone) {
+  OdometryUncertainty u(BackendConfig{}, kStep, kTurn);
+  straight(u, 4, kStep);
+  const Matrix6 before = u.covariance();
+  u.loosen_height(0.9);
+  Matrix6 added = u.covariance() - before;
+  EXPECT_NEAR(added(2, 2), 0.81, 1e-12);
+  added(2, 2) = 0.0;
+  EXPECT_TRUE(added.isZero());
+}

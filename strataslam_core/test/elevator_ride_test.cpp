@@ -389,6 +389,72 @@ TEST(ElevatorRide, ARideMeasuredThroughAGapOfTheImuLeavesItsFloorsHeightUnknown)
   }
 }
 
+// Three floors built alike. A ride down two storeys through a gap of the IMU read 3.6 m: the floor
+// one storey down, by its height alone, whose loops then closed on it (audit NUC-01). Its height
+// known to metres, it could be either: a floor of its own, its height unknown. A ride back that was
+// measured whole tells the floor it left from the others, whatever that one's height.
+TEST(ElevatorRide, ARideThroughAGapOfTheImuIsNotPutOnTheWrongFloor) {
+  using Gap = std::optional<std::pair<double, double>>;
+  const Gap push{{0.0, 0.6}}, brake{{4.0, 4.6}}, long_brake{{7.9, 8.5}};
+  struct Case {
+    const char* name;
+    std::vector<std::pair<double, Gap>> rides;
+    std::vector<int> floors;  ///< after each ride
+  };
+  for (const Case& c :
+       {Case{"down two, the push cut",
+             {{kStorey, {}}, {kStorey, {}}, {-2 * kStorey, push}},
+             {1, 2, 3}},
+        Case{"down two, the brake cut",
+             {{kStorey, {}}, {kStorey, {}}, {-2 * kStorey, long_brake}},
+             {1, 2, 3}},
+        Case{"up, the brake cut, and down whole", {{kStorey, brake}, {-kStorey, {}}}, {1, 0}}}) {
+    SCOPED_TRACE(c.name);
+    Ride r(/*with_baro=*/false, kStorey, 1);
+    std::mt19937 rng(8);
+    hall(r.halls, rng, 2 * kStorey, false);
+    r.stand(2);
+    for (size_t i = 0; i < c.rides.size(); ++i) {
+      r.imu_gap = c.rides[i].second;
+      r.elevator(c.rides[i].first);
+      r.lap();
+      const auto st = r.slam->floor_status();
+      EXPECT_EQ(st.floor, c.floors[i]) << "ride " << i;
+      if (c.rides[i].second) {
+        EXPECT_FALSE(st.height_known) << "ride " << i;
+      }
+    }
+  }
+}
+
+// On a frozen map, a ride read 2.1 m for 3.9 by a gap of the IMU: the floor within what it may be
+// off by, and the robot is localized there and back on the first (audit NUC-04: it was a level the
+// map does not have, and the robot was localized no more, on any floor).
+TEST(ElevatorRide, AFrozenMapIsLocalizedOnAfterARideThroughAGapOfTheImu) {
+  Ride made(/*with_baro=*/false, kStorey, 1);
+  made.stand(2);
+  made.lap();
+  made.elevator(kStorey);
+  made.lap();
+  const MapData map = made.slam->finalize("");
+  ASSERT_EQ(map.floors.size(), 2u);
+  Ride r(/*with_baro=*/false, kStorey, 1);
+  ASSERT_TRUE(r.slam->load_map(map, 0, true).ok());
+  r.stand(2);
+  r.lap();
+  ASSERT_TRUE(r.slam->floor_status().localized);
+  for (const auto& [dz, gap] : {std::pair{kStorey, std::optional(std::pair{4.0, 4.6})},
+                                std::pair{-kStorey, std::optional<std::pair<double, double>>{}}}) {
+    r.imu_gap = gap;
+    r.elevator(dz);
+    r.lap();
+    r.lap();
+    const auto st = r.slam->floor_status();
+    EXPECT_TRUE(st.localized) << dz;
+    EXPECT_EQ(st.floor, dz > 0 ? 1 : 0);
+  }
+}
+
 // The ride over, the robot is still in the cabin, its doors opening: a cabin looks the same on
 // every floor and its scan fits many places. A Summit XL back on a floor closed its first loop from
 // there, 2.9 m and 28 deg off, and the pose jumped 2.7 m and back. Until the scans come out, the
