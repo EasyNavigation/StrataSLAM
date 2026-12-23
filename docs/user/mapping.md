@@ -215,6 +215,11 @@ one takes as much memory as the run that made it.
 
 ## Placing the map on the Earth (GNSS)
 
+![The walls of a building, the cars parked beside it and the robot's path, from a StrataSLAM map, over an aerial photo of the place](../media/gnss_aerial.jpg)
+
+*A ground robot's map over an aerial photo: placed by the robot's GPS, then moved 1.8 m onto the photo. Aerial photo:
+PNOA, CC BY 4.0 [scne.es](https://www.scne.es).*
+
 With a GNSS receiver on the robot, enable it in the profile:
 
 ```yaml
@@ -240,6 +245,10 @@ others' fit are not used, and `residuals` tells how well the rest agree. With un
 robot within a few metres of where it started (the heading is not fixed), `georeferenced: false` says why. Only
 floors placed in the map frame take part; `strataslam fuse` writes `fused/georef.yaml` with the floors as it fused
 them.
+
+The map is as well placed as your receiver: without corrections it can be a few metres off for a whole run, which its
+fixes, agreeing with each other, do not show, nor do `sigma` and `residuals`. With RTK this is centimetres. Aerial
+photos and official maps may use another datum: in Europe ETRS89, now about a metre from the receiver's WGS84.
 
 ## Localizing on a saved map
 

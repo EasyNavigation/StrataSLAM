@@ -128,7 +128,7 @@ fitted to the fixes of the placed floors: RANSAC on pairs of fixes at least 10 m
 on those within 2 m horizontally and 4 m vertically of it. The receiver's covariance weighs the fixes against each
 other; the residuals give the covariance of the result, widened by how alike one fix's residual is to the one before
 (a receiver's errors last minutes: m fixes whose residuals correlate by rho count as m (1 - rho) / (1 + rho), at
-least 3).
+least 3). An error shared by all the fixes of a run is not in it: the residuals do not see it.
 
 `georef.yaml`:
 
