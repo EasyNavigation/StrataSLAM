@@ -4,6 +4,11 @@ A robot that works in a building needs its place on the map made before, not a n
 [the previous tutorial](real-building.md) comes back to the same floors in another recording, starting it does not know
 where.
 
+![The robot, a yellow dot, on the saved plans of the three floors: it is not placed at first, then it drives on floor 1, rides to floor 2 and returns to floor 1](../media/tutorial_localize.webp)
+
+*The run of this page on the saved map. While it says "not localized yet" there is no dot: the robot does not know
+where it is, and says so.*
+
 ## 1. Another recording
 
 ```bash
@@ -30,7 +35,7 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=$HOME/summit/summit_loc
 ```
 
 ```text
-map loaded (frozen: localization only): 3 floor(s), 3134 keyframes; the run is placed on it by relocalization
+map loaded (frozen: localization only): 3 floor(s), 3135 keyframes; the run is placed on it by relocalization
 frozen map: not localized yet; still trying
 relocalized: session placed on its floor
 floor transition ended: elevator 1->2 dz=3.864207
@@ -38,7 +43,7 @@ frozen map: on floor 2, not localized until a place of it is found
 relocalized: session placed on its floor
 floor transition ended: elevator 2->1 dz=-3.745268
 relocalized: session placed on its floor
-on the map loaded: placed 27.0 s after the run's first output; localized at 88.4 % of 7052 outputs; ...
+on the map loaded: placed 20.6 s after the run's first output; localized at 86.1 % of 7052 outputs; ...
 localization only: the map was not changed, nothing saved
 ```
 

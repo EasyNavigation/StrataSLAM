@@ -5,6 +5,13 @@ changes floor by elevator. In the cabin the LiDAR sees four walls that do not mo
 the barometer. The recording is public
 ([10.5281/zenodo.24899584](https://doi.org/10.5281/zenodo.24899584), CC BY 4.0) and has no images.
 
+This is what you will have at the end, 19 minutes of driving in 14 seconds:
+
+![The three floors of the building appear one above the other as the robot, a yellow dot, drives through each and rides the elevator between them](../media/tutorial_mapping.webp)
+
+*Each floor is a map of its own (blue, orange, green), placed at the height the elevator rides measured. Ceilings cut
+away, heights drawn ×2.2.*
+
 You need StrataSLAM [built](../user/install.md), 13 GB of disk and about 4 GB of free memory.
 
 ## 1. The recording
@@ -76,21 +83,21 @@ strataslam fuse ~/strataslam_maps/summit   # again by hand: prints the floors' h
 ```text
 floors:
   - floor: 0
-    theta: -1.38734708809e-23
-    t: [3.37272816378e-22, 2.74930251708e-23, 3.07351891365e-26]
+    theta: 3.03463424091e-23
+    t: [9.01708286997e-23, -1.83894151993e-23, 2.57108178976e-26]
   - floor: 1
-    theta: -3.13459815419
-    t: [-1.59253327243, -0.0609410711067, 3.96167586727]
+    theta: -3.13461177033
+    t: [-1.63128638354, 0.00876467793917, 3.96267542443]
   - floor: 2
-    theta: -2.98733995078
-    t: [-1.6548144019, -0.16526605562, 7.70867028966]
+    theta: -3.08898542685
+    t: [-1.76943761987, 0.0308492240982, 7.68672319154]
 ```
 
 Each floor's place in the building: its turn (rad) and `x, y, z` (m). A floor's own frame starts where the robot first
 stood on it, so here the upper two are turned around.
 
 The first two floors are 3.92 m apart, measured on the stairs, and the third is as many steps above: 3.92 and 7.84 m,
-against 3.96 and 7.71 m here.
+against 3.96 and 7.69 m here.
 
 | File | What it is |
 |---|---|
