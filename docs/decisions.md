@@ -3034,7 +3034,7 @@ written. The processing waits for the copy of the map, not for its writing, whic
 autosave is skipped when nothing was mapped since the last one or the last one is still being written. The map
 saved when the node stops goes to the same folder (ADR-0120 replaces it whole), so a run leaves one map. After
 `~/discard_map` nothing more is autosaved, and the node says where the last autosave stays. With `bag:=` there is no
-autosave: the bag is saved at its end and can be run again. It is 0 (never) by default: each autosave pauses the
+autosave: the bag is saved at its end and can be run again. It was 0 (never) by default (300 since ADR-0217): each autosave pauses the
 processing as `~/save_map` does (a batch optimization of every floor and the global cloud), which on a large map
 can last long enough to drop scans from the subscription queues until the ingest no longer blocks (audit C-14).
 Values outside [10 s, 1 day] are refused.
@@ -5936,3 +5936,22 @@ lower than the window the ground is taken from (0.3 m) had no walls.
 be sent under a table 0.35 m high: the layers do not tell its top from a wall's foot.
 
 **Tests.** `OccupancyGrid.*`, `test_grid.py`, `test_traversability.py`.
+
+## ADR-0217 · A live run autosaves unless told not to
+
+ADR-0122 left the autosave off because each one paused the processing. Since ADR-0202 none does, and what is lost
+without it is the whole run, by those who did not know the option was there.
+
+**Decision.** `output.autosave_period_s` is 300 by default. With `localization_only`, which saves nothing, there is
+none: another period than the default is said not to be used. It was an error, which would refuse the profile a map is
+saved with, the default written out in it.
+
+What a profile asks for and is not used is a warning: `imu.gyro_deskew` without the IMU or the LiDAR's deskew (the node
+held every sweep for it), `imu.backup_topic` and `imu.gravity_priors: true` without the IMU, `fuse_on_save` with
+`localization_only`. `load_map` with the camera's odometry is refused by the loader, not by the node once data comes.
+
+**Consequences.** A run that is stopped well writes its map as before, in the folder of its first autosave. During a
+save the node takes about twice its memory. The time to write goes on the disk every five minutes: 0 turns it off.
+
+**Tests.** `Rules.WhatIsNotUsedIsSaid`, `config_test.cpp` (the default), `MapLoad.TheProfileAsksForLocalizationOnly`,
+`test_autosave.py`.

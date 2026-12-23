@@ -447,6 +447,35 @@ TEST(Rules, AerialWithoutImuWarns) {
   EXPECT_TRUE(found);
 }
 
+// What a profile asks for and is not used is said, and what cannot run is refused at the start, not
+// once the data comes (audit NODO-16).
+TEST(Rules, WhatIsNotUsedIsSaid) {
+  const std::string head = "strataslam: {version: 1}\n";
+  const auto warned = [](const ConfigResult& r, const char* path) {
+    EXPECT_TRUE(r.ok()) << path;
+    return std::any_of(r.warnings.begin(), r.warnings.end(),
+                       [&](const Diagnostic& d) { return d.path == path; });
+  };
+  auto r = load_profile_string(
+      head + "sensors:\n  lidar: {enabled: true, deskew: false}\n  imu: {gyro_deskew: true}\n");
+  EXPECT_TRUE(warned(r, "sensors.imu.gyro_deskew"));
+  EXPECT_FALSE(resolve_modes(*r.config).gyro_deskew);
+  r = load_profile_string(
+      head +
+      "sensors:\n  lidar: {enabled: true}\n  imu: {enabled: false, backup_topic: /b, "
+      "gravity_priors: true}\n");
+  EXPECT_TRUE(warned(r, "sensors.imu.backup_topic"));
+  EXPECT_TRUE(warned(r, "sensors.imu.gravity_priors"));
+  r = load_profile_string(head +
+                          "sensors:\n  lidar: {enabled: true}\noutput: {load_map: m, "
+                          "localization_only: true, fuse_on_save: true}\n");
+  EXPECT_TRUE(warned(r, "output.fuse_on_save"));
+  r = load_profile_string(head + "sensors: {camera: {enabled: true}}\noutput: {load_map: m}\n");
+  EXPECT_TRUE(has_error(r,
+                        "config error: output.load_map: needs the LiDAR's odometry "
+                        "(fusion.odometry_from: auto or lidar)"));
+}
+
 TEST(Rules, NumericRanges) {
   auto r = load_profile_string(with("output: {voxel_size: 2.0}\n"));
   EXPECT_TRUE(has_error(r, "config error: output.voxel_size: must be in [0.005, 1.0]"));
@@ -459,6 +488,7 @@ TEST(Rules, NumericRanges) {
         r, "config error: output.autosave_period_s: must be 0 (never) or in [10, 86400] s"))
         << v;
   }
+  EXPECT_EQ(load_profile_string(with("")).config->output.autosave_period_s, 300.0);  // ADR-0217
   for (const char* v : {"0", "10", "300"})
     EXPECT_TRUE(
         load_profile_string(with(std::string("output: {autosave_period_s: ") + v + "}\n")).ok())

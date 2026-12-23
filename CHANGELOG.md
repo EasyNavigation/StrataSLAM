@@ -70,10 +70,14 @@
 
 ### Changed
 
+- A live run is autosaved every 5 minutes: `output.autosave_period_s` is 300 by default, it was 0 (never). 0 turns it
+  off; bags and `localization_only` runs have none (ADR-0217).
 - `/diagnostics` has a status for each extra LiDAR (`extra lidar <topic>`), and warns of an IMU whose place its backup
   takes, of a second sensor on another clock, which is not used, and of a SLAM no scan or image reaches (ADR-0212).
 - The saved grids' `free_thresh` is 0.196, it was 0.25: nav2 read what was never seen as free. In the YAML of a grid
   written before, change it by hand (ADR-0216).
+- A profile's options that are not used are said when it is loaded, and `load_map` with a camera's odometry is refused
+  there (ADR-0217).
 - A save during the run (`~/save_map`, the autosave) no longer pauses the processing: the map is made and written in a
   thread of its own, and the service answers once it is written (0.8 s of pause with 3000 keyframes before, 2 ms now;
   ADR-0202). The end of a run says how long its scans or images took.
