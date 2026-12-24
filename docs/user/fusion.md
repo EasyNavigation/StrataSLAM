@@ -37,7 +37,7 @@ neither IMU nor barometer, a floor opened after a tracking loss) is placed where
 constraint of all, and the report says so (`odometry_placement`): give anchors to place it better. It writes `<map_dir>/fused/`: `floor_transforms.yaml`,
 `global_cloud.pcd` and `fusion_report.yaml` (accepted/rejected constraints, residuals, each floor's
 sigma as yaw in rad and x, y, z in m, warnings such as "floor 2 has no usable rotation constraint"). An elevator's height is an
-`elevator_height` (`baro_height` before 1.0.1); its `source` says what measured it, `barometer` or `imu`.
+`elevator_height` (`baro_height` before 1.1.0); its `source` says what measured it, `barometer` or `imu`.
 
 The structure of every pair of floors (their walls, between 0.4 and 3 m above the floor) is registered too, and laid
 on each other when the fit is unambiguous (ADR-0027): identical floors along a long corridor also fit slid by a
