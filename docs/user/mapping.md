@@ -17,12 +17,12 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=$P vocabulary:=$HOME/st
     features_topic:=/strataslam/features &
 ros2 bag play ~/strataslam_demo/bag
 ros2 service call /strataslam_node/save_map std_srvs/srv/Trigger   # prints the map folder
-# 4. Clouds (PCD), the fusion of the two floors into one building, and the error against the ground truth.
+# 4. The fusion of the two floors into one building, the clouds (PCD), and the error against the ground truth.
 MAP=$(ls -dt ~/strataslam_maps/*/ | head -1)   # the most recent map (the path save_map printed)
-strataslam export $MAP      # -> $MAP/export/global_cloud.pcd (the building as saved), floor_000.pcd, floor_001.pcd
+strataslam fuse $MAP        # -> $MAP/fused/global_cloud.pcd, floor_transforms.yaml, fusion_report.yaml
+strataslam export $MAP      # -> $MAP/export/global_cloud.pcd (the building, its floors aligned by fuse), floor_000.pcd, floor_001.pcd
 strataslam export $MAP --format grid   # -> $MAP/export/floor_000.pgm/.yaml, ... (occupancy grids for nav2; the
                                        #    node saved them with the defaults as $MAP/floor_000/occupancy.pgm)
-strataslam fuse $MAP        # -> $MAP/fused/global_cloud.pcd, floor_transforms.yaml, fusion_report.yaml
 strataslam traversability $MAP   # -> $MAP/traversability/floor_000/*.tif, costmap.pgm/.yaml, ... (the ground's
                                  #    layers and a robot's costmap for nav2)
 strataslam eval $MAP --gt ~/strataslam_demo   # ATE against trajectory.tum
@@ -94,8 +94,7 @@ and nothing starts.
   (heading and position), so it changes with each (ADR-0075). A floor reached blind across a turn nothing measured
   (a camera lost in a ramp's turn, no IMU) has no `map -> floor_<k>` until the fusion or anchors place it: the log
   says so, and `floor_<k> -> odom` is still published (ADR-0168). If nothing else
-  publishes `odom -> base_frame`, the node does, from its odometry; if the robot does (wheel odometry, as the Summit and
-  the Tiago), the node publishes `floor_<k> -> odom` as the correction on top of it, and its own odometry
+  publishes `odom -> base_frame`, the node does, from its odometry; if the robot does (wheel odometry), the node publishes `floor_<k> -> odom` as the correction on top of it, and its own odometry
   (`/strataslam/odometry`) is in a sibling frame `strataslam_odom`. The start-up log says which. A robot's odometry
   that starts after the node decided (live) is seen on `/tf`: the node leaves `odom -> base_frame` to it from then on,
   publishes the correction on top of it, and says so (ADR-0124).
@@ -137,7 +136,7 @@ and nothing starts.
   a barometer or an IMU) and vertical flight are detected and recorded. With neither an IMU nor a
   barometer an elevator ride is unobservable: a new floor is opened when the session cannot relocalize and the
   transition is recorded as `unknown`; give anchors when fusing (see [fusion](fusion.md)). So is a floor change
-  during a tracking loss of 6 s or more (`min_floor_change_s`) while no height sensor sent all along (none in the
+  during a tracking loss of 6 s or more while no height sensor sent all along (none in the
   profile, or one silent at any time of the loss): the session is placed on another floor whose place alone
   verifies, but never put back on the floor it left by its place alone, as floors built alike look the same; it
   gets a floor of its own, and the log says so (ADR-0165).
@@ -174,7 +173,7 @@ With `bag:=` the node reads the rosbag2 and feeds the pipeline every message in 
 map to the profile's `output.map_dir` and exits. Ctrl+C stops it early and saves the map of what was processed so
 far. Playing a bag with `ros2 bag play` instead goes through the
 subscriptions' queues: when processing is slower than the sensor, scans are dropped and the result changes from run to
-run (on one recording two single-thread runs received 2179 and 2376 of 5038 scans, and the climbs came out different).
+run.
 If you must play the bag (to watch it in another tool), `ros2 bag play -r 0.5` halves the rate and gives the node
 time for every scan; the node logs how many scans it received when it saves the map. A bag played with `--clock` for
 other nodes that need its time (a `robot_localization` filter fed by it) needs `use_sim_time:=true` in the launch

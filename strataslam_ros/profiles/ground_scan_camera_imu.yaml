@@ -2,7 +2,7 @@
 # verified and refined by the scans, the 3D of the map, its depth placed by the scan's poses, and its colours; an
 # Intel RealSense D435i here) and the robot's IMU (gravity). One level: a planar scan sees no height (ADR-0066,
 # ADR-0068). A template: every option of a profile is here, active when this example uses it, commented with its
-# default otherwise. Reference: docs/user/profiles.md.
+# default otherwise. Reference: docs/user/profile-options.md.
 strataslam:
   version: 1
 
@@ -83,8 +83,7 @@ fusion:
   #   scans verify and refine
   colorize_cloud: true
   colorize_views: 0  # the camera's depth carries its own colours: the images around add none to a planar
-  #   scanner's map (a Tiago recording: 97.1 % coloured either way), and with 0 no keyframe image is kept (231 MB
-  #   instead of 343). With a 3D LiDAR they colour what the camera missed: see ground_lidar_camera_imu.yaml
+  #   scanner's map, and with 0 no keyframe image is kept, which saves memory. With a 3D LiDAR they colour what the camera missed: see ground_lidar_camera_imu.yaml
   # colorize_image_scale: 1.0  # scale of the keyframes' images kept for that: 0.5 takes a quarter of the memory
   # colorize_memory_mb: 1024  # memory for those images: over it, an image a newer one repeats goes first,
   #   then the oldest
@@ -125,4 +124,4 @@ output:
 
 runtime:
   # seed: 42
-  # threads: 0  # 0: automatic; 1: bit-exact runs
+  # threads: 0  # 0: automatic (half of the machine's)

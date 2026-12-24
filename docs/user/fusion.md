@@ -31,12 +31,13 @@ before `cloud_frame` (ADR-0062) keeps its clouds in a sensor frame whose pose it
 
 `fuse` puts every floor in the frame of the lowest floor, optimizing one `Pose4 = SE(2)×R` per floor (yaw
 about gravity + 3D translation). Constraints, most to least reliable: transitions with continuous tracking,
-barometric height, verified cross-floor matches, structural anchors, the floor height prior. A wrong
+the height of an elevator's ride (by the barometer or the IMU), verified cross-floor matches, structural anchors, the floor height prior. A wrong
 constraint is rejected (graduated non-convexity). A floor that no measurement links to the others (an elevator with
 neither IMU nor barometer, a floor opened after a tracking loss) is placed where the odometry left it, the weakest
 constraint of all, and the report says so (`odometry_placement`): give anchors to place it better. It writes `<map_dir>/fused/`: `floor_transforms.yaml`,
-`global_cloud.pcd` and `fusion_report.yaml` (accepted/rejected constraints, residuals, marginal sigma of
-every floor, warnings such as "floor 2 has no usable rotation constraint").
+`global_cloud.pcd` and `fusion_report.yaml` (accepted/rejected constraints, residuals, each floor's
+sigma as yaw in rad and x, y, z in m, warnings such as "floor 2 has no usable rotation constraint"). An elevator's height is an
+`elevator_height` (`baro_height` before 1.0.1); its `source` says what measured it, `barometer` or `imu`.
 
 The structure of every pair of floors (their walls, between 0.4 and 3 m above the floor) is registered too, and laid
 on each other when the fit is unambiguous (ADR-0027): identical floors along a long corridor also fit slid by a
@@ -96,7 +97,7 @@ floors 2 and 3 could be the same level: compatible structure (score 0.51), heigh
 ```
 
 A candidate needs compatible structure (the structure of the two floors overlaps) and a height difference below
-`same_level_max_dz` (2 m by default; floors a whole storey apart are never listed). To confirm one:
+2 m (floors a whole storey apart are never listed). To confirm one:
 
 ```bash
 strataslam fuse <map_dir> --same-level 2,3          # several pairs: --same-level "2,3;0,4"
