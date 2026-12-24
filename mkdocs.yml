@@ -62,6 +62,7 @@ nav:
       - Overview: user/README.md
       - Install and build: user/install.md
       - Write a profile: user/profiles.md
+      - Every option of the profile: user/profile-options.md
       - Check your setup: user/doctor.md
       - Map a building: user/mapping.md
       - Fuse, export and evaluate: user/fusion.md

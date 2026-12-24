@@ -1,6 +1,6 @@
 # Drone with a RealSense D435i (RGB-D + IMU) and a 3D LiDAR, set for flying inside a building; without a camera, or
 # outdoors, start from aerial_lidar_imu.yaml. A template: every option of a profile is here, active when this example
-# uses it, commented with its default otherwise. Reference: docs/user/profiles.md.
+# uses it, commented with its default otherwise. Reference: docs/user/profile-options.md.
 strataslam:
   version: 1
 
@@ -121,4 +121,4 @@ output:
 
 runtime:
   # seed: 42
-  # threads: 0  # 0: automatic; 1: bit-exact runs
+  # threads: 0  # 0: automatic (half of the machine's)

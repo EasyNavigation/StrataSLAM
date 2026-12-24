@@ -27,7 +27,7 @@ ros2 bag info summit_20261203_113920_E4
 
 A profile tells StrataSLAM which sensors the robot has and on which topics. This is the whole of this robot's
 ([summit.yaml](summit.yaml), to save as `~/summit/summit.yaml`); everything it does not say keeps its default
-([every option](../user/profiles.md)):
+([every option](../user/profile-options.md)):
 
 ```yaml
 strataslam: {version: 1}
@@ -38,7 +38,7 @@ sensors:
   barometer: {enabled: true, topic: /zed2/zed_node/atm_press}
   external_odometry: {enabled: true, topic: /robotnik_base_control/odom, prior: true}
 fusion: {odometry_from: auto, loop_closure_from: lidar}
-multifloor: {mode: floors}
+multifloor: {mode: floors, floor_height_prior: null}   # null: the storeys' height is not known
 output: {map_dir: "~/strataslam_maps/summit", fuse_on_save: true}
 runtime: {threads: 1}
 ```
@@ -61,10 +61,10 @@ With `bag:=` every message is processed in order and none is lost, so the map is
 is optional. The log says each floor change as it is measured:
 
 ```text
-IMU: mounting learned from 912 deg of turning and the accelerations: 168.4 deg from the TF, gravity scaled by 1.019; used from now on
-floor transition ended: elevator 0->1 dz=3.848872
-floor transition ended: elevator 1->0 dz=-4.087440
-floor transition ended: elevator 0->2 dz=7.905943
+IMU: mounting learned from 911 deg of turning and the accelerations: 165.8 deg from the TF, gravity scaled by 1.019; used from now on
+floor transition ended: elevator 0->1 dz=3.812029
+floor transition ended: elevator 1->0 dz=-4.221056
+floor transition ended: elevator 0->2 dz=7.954263
 floor transition ended: elevator 2->0 dz=-7.486419
 save_map: 3 floor(s) fused into /home/you/strataslam_maps/summit/fused
 ```
@@ -83,21 +83,21 @@ strataslam fuse ~/strataslam_maps/summit   # again by hand: prints the floors' h
 ```text
 floors:
   - floor: 0
-    theta: 3.03463424091e-23
-    t: [9.01708286997e-23, -1.83894151993e-23, 2.57108178976e-26]
+    theta: -2.34992701801e-22
+    t: [3.13763644553e-22, 5.75965203824e-23, 1.3397361687e-26]
   - floor: 1
-    theta: -3.13461177033
-    t: [-1.63128638354, 0.00876467793917, 3.96267542443]
+    theta: -3.137182445
+    t: [-1.09569153397, 0.0268014502603, 4.04524944285]
   - floor: 2
-    theta: -3.08898542685
-    t: [-1.76943761987, 0.0308492240982, 7.68672319154]
+    theta: -3.1203978158
+    t: [-1.6768183091, 0.252329229354, 7.73147008082]
 ```
 
 Each floor's place in the building: its turn (rad) and `x, y, z` (m). A floor's own frame starts where the robot first
 stood on it, so here the upper two are turned around.
 
 The first two floors are 3.92 m apart, measured on the stairs, and the third is as many steps above: 3.92 and 7.84 m,
-against 3.96 and 7.69 m here.
+against 4.05 and 7.73 m here.
 
 | File | What it is |
 |---|---|

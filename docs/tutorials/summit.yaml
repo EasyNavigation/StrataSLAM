@@ -8,6 +8,6 @@ sensors:
   barometer: {enabled: true, topic: /zed2/zed_node/atm_press}
   external_odometry: {enabled: true, topic: /robotnik_base_control/odom, prior: true}
 fusion: {odometry_from: auto, loop_closure_from: lidar}
-multifloor: {mode: floors}
+multifloor: {mode: floors, floor_height_prior: null}   # null: the storeys' height is not known
 output: {map_dir: "~/strataslam_maps/summit", fuse_on_save: true}
 runtime: {threads: 1}

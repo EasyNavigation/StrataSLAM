@@ -153,6 +153,76 @@ TEST(Profiles, TheTemplatesHoldEveryOption) {
   }
 }
 
+// The reference page has every option the loader knows, once and under its section, with its
+// default; and no other.
+TEST(Profiles, TheReferencePageHasEveryOptionWithItsDefault) {
+  Config defaults;
+  defaults.fusion.colorize_cloud_explicit = true;  // written only when set
+  std::map<std::string, std::string> written;
+  const std::regex line(R"(^( *)([a-z_]+): (.+)$)"), section(R"(^( *)([a-z_]+):$)");
+  std::vector<std::string> stack;
+  std::istringstream yaml(profile_to_yaml(defaults));
+  for (std::string l; std::getline(yaml, l);) {
+    std::smatch m;
+    const bool value = std::regex_match(l, m, line);
+    if (!value && !std::regex_match(l, m, section)) continue;
+    stack.resize(m[1].length() / 2);
+    stack.push_back(m[2]);
+    std::string path;
+    for (const auto& k : stack) path += (path.empty() ? "" : ".") + k;
+    if (value) written[path] = m[3];
+  }
+
+  std::map<std::string, std::string> documented;
+  const std::regex heading(R"(^##+ `([a-z_.]+)`$)"), any_heading(R"(^##+ .*)");
+  const std::regex row(R"(^\| `([a-z_]+)` \|[^|]*\|[^|]*\|([^|]*)\|.*)");
+  std::string at;
+  for (const auto& l :
+       read_lines(std::string(STRATASLAM_PROFILE_DIR) + "/../../docs/user/profile-options.md")) {
+    std::smatch m;
+    if (std::regex_match(l, m, heading)) {
+      at = m[1];
+    } else if (std::regex_match(l, any_heading)) {
+      at.clear();
+    } else if (std::regex_match(l, m, row)) {
+      ASSERT_FALSE(at.empty()) << "a row outside the section of an option: " << l;
+      const std::string path = at + "." + m[1].str();
+      EXPECT_EQ(documented.count(path), 0u) << path << " is there twice";
+      documented[path] = m[2];
+    }
+  }
+
+  std::set<std::string> keys, sections;
+  for (const auto& k : profile_keys()) {
+    keys.insert(k);
+    if (const auto dot = k.rfind('.'); dot != std::string::npos) sections.insert(k.substr(0, dot));
+  }
+  for (const auto& k : keys) {
+    // A section is a heading; one inside another sensor's or output's table is a row of it too.
+    if (sections.count(k)) continue;
+    EXPECT_EQ(documented.count(k), 1u) << k << " is not in the page";
+  }
+  const std::regex quoted(R"(.*`([^`]*)`.*)");
+  for (const auto& [path, cell] : documented) {
+    EXPECT_TRUE(keys.count(path)) << path << " is not an option";
+    std::smatch m;
+    if (sections.count(path)) continue;
+    ASSERT_TRUE(std::regex_match(cell, m, quoted)) << path << " has no default: " << cell;
+    if (cell.find("with the section") != std::string::npos || path == "multifloor.enabled")
+      continue;  // a sensor's section turns it on; the old spelling of `mode` is not written
+    ASSERT_TRUE(written.count(path)) << path;
+    std::string want = written[path], got = m[1];
+    if (want.size() >= 2 && want.front() == '"' && got != "\"\"")
+      want = want.substr(1, want.size() - 2);
+    char *a = nullptr, *b = nullptr;
+    const double x = std::strtod(want.c_str(), &a), y = std::strtod(got.c_str(), &b);
+    if (a != want.c_str() && *a == '\0' && b != got.c_str() && *b == '\0')
+      EXPECT_DOUBLE_EQ(x, y) << path;
+    else
+      EXPECT_EQ(want, got) << path;
+  }
+}
+
 // Options that replace one another: uncommenting one comments out the other where it is active, as
 // the template says ("give a topic or a frame, not both").
 const std::map<std::string, std::string> kAlternatives = {

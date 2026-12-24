@@ -1,6 +1,6 @@
 # Ground robot with an RGB-D camera (an Intel RealSense D435i here) as its only mapping sensor, and the robot's wheel
 # odometry as the motion prior of the camera tracking; no LiDAR, no IMU. A template: every option of a profile is
-# here, active when this example uses it, commented with its default otherwise. Reference: docs/user/profiles.md.
+# here, active when this example uses it, commented with its default otherwise. Reference: docs/user/profile-options.md.
 strataslam:
   version: 1
 
@@ -121,4 +121,4 @@ output:
 
 runtime:
   # seed: 42
-  # threads: 0  # 0: automatic; 1: bit-exact runs
+  # threads: 0  # 0: automatic (half of the machine's)
