@@ -1,0 +1,29 @@
+strataslam:
+  version: 1
+
+robot:
+  platform: ground
+  base_frame: base_link
+
+sensors:
+  camera:
+    rgb_topic: /camera/color/image_raw
+    # aligned to the colour image
+    depth_topic: /camera/aligned_depth_to_color/image_raw
+    info_topic: /camera/color/camera_info
+    # m: where the camera is accurate
+    depth_min: 0.3
+    depth_max: 6
+  external_odometry:
+    topic: /odom
+
+fusion:
+  # without it the camera does not recognise places
+  vocabulary: default
+  colorize_cloud: true
+
+multifloor:
+  mode: planar
+
+output:
+  map_dir: "~/strataslam_maps/{date}_{time}"

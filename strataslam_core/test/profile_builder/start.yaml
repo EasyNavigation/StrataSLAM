@@ -1,0 +1,29 @@
+strataslam:
+  version: 1
+
+robot:
+  platform: ground
+  base_frame: base_link
+
+sensors:
+  lidar:
+    topic: /points
+    # m: far enough to leave the robot's body out
+    min_range: 0.5
+    max_range: 50
+  imu:
+    topic: /imu
+  external_odometry:
+    topic: /odom
+    # the LiDAR uses it too
+    prior: true
+
+multifloor:
+  mode: floors
+  # m between floors; null: not known
+  floor_height_prior: null
+
+output:
+  map_dir: "~/strataslam_maps/{date}_{time}"
+  # puts the floors together at the end
+  fuse_on_save: true

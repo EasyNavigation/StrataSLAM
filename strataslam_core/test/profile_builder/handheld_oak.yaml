@@ -1,0 +1,37 @@
+strataslam:
+  version: 1
+
+robot:
+  platform: handheld
+  base_frame: oak_base_frame
+
+sensors:
+  camera:
+    rgb_topic: /oak/color/image
+    # aligned to the colour image
+    depth_topic: /oak/stereo/depth
+    info_topic: /oak/color/camera_info
+    # m: where the camera is accurate
+    depth_min: 0.4
+    depth_max: 6
+  imu:
+    topic: /oak/imu
+    # from its datasheet
+    noise:
+      accel_noise_density: 1.57e-3
+      gyro_noise_density: 1.22e-4
+
+fusion:
+  # without it the camera does not recognise places
+  vocabulary: default
+  colorize_cloud: true
+
+multifloor:
+  mode: floors
+  # m between floors; null: not known
+  floor_height_prior: 3.2
+
+output:
+  map_dir: "~/strataslam_maps/{date}_{time}"
+  # puts the floors together at the end
+  fuse_on_save: true
