@@ -41,6 +41,7 @@ extra_css:
   - stylesheets/strataslam.css
 extra_javascript:
   - javascripts/embed_3d.js
+  - javascripts/profile_builder.mjs
 markdown_extensions:
   - admonition
   - attr_list
@@ -62,6 +63,7 @@ nav:
       - Overview: user/README.md
       - Install and build: user/install.md
       - Write a profile: user/profiles.md
+      - "Make your profile: a form": user/profile-builder.md
       - Every option of the profile: user/profile-options.md
       - How a run works: user/mapping.md
       - Watch a run: user/viewers.md

@@ -102,6 +102,10 @@ stood on it, so here the upper two are turned around.
 The first two floors are 3.92 m apart, measured on the stairs, and the third is as many steps above: 3.92 and 7.84 m,
 against 4.05 and 7.73 m here.
 
+[![The three floors of the building, one above the other, each in its colour, with the path of the robot through them](../media/maps_3d/building.jpg)](../media/maps_3d/index.html?map=building){ .strata-3d }
+
+*The building you get. Move the floors apart to see each one, and compare how the odometry left them with how `fuse` does.*
+
 | File | What it is |
 |---|---|
 | `floor_<k>/floor_cloud.pcd` | the floor's cloud; each point says which keyframe saw it, how many did and from how far |

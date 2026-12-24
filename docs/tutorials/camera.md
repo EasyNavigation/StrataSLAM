@@ -3,10 +3,10 @@
 An RGB-D camera is enough to make a 3D map in colour. With a 2D laser scanner beside it, as many indoor robots have, the
 laser follows the motion with precision and the camera puts the third dimension and the colours.
 
-![The same office twice: flat outlines of the walls and the legs of the furniture on the left; the whole room in colour, with its tables, chairs, shelves and door, on the right](../media/docs_office.jpg)
+[![The same office twice: flat outlines of the walls and the legs of the furniture on the left; the whole room in colour, with its tables, chairs, shelves and door, on the right](../media/docs_office.jpg)](../media/maps_3d/index.html?map=office){ .strata-3d }
 
 *The same two-minute recording of a Tiago robot in an office, mapped without its camera and with it. The ceiling is left
-out to see inside.*
+out to see inside. Open it in 3D to walk around the room and change from one to the other.*
 
 ## Which one is yours?
 

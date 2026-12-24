@@ -90,6 +90,10 @@ floors:
     t: [22.497972206, -0.0665911594948, 2.88751460273]
 ```
 
+[![The two floors of the simulated building, one above the other, with the path walked on both and up the stairs](../media/maps_3d/simulation.jpg)](../media/maps_3d/index.html?map=simulation){ .strata-3d }
+
+*The result. Hide a floor, or move them apart, to see the other.*
+
 Each command has [a page of its own](../user/tools.md).
 
 ## The recording as if it were live

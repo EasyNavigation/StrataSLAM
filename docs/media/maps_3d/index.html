@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A map made by StrataSLAM</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html, body { margin: 0; height: 100%; }
+body { display: flex; flex-direction: column; background: #0a1a40; color: #f0f4ff; font: 600 14px Roboto, "Noto Sans", sans-serif; }
+#view { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+#view canvas { display: block; touch-action: none; }
+#message { position: absolute; inset: 0; display: grid; place-items: center; padding: 1rem; text-align: center; }
+#bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding: 8px 14px; }
+#bar label, #bar span { display: flex; align-items: center; gap: 6px; }
+#bar label { cursor: pointer; }
+#bar i { width: 16px; height: 16px; }
+#bar i.line { height: 5px; width: 28px; }
+#bar input[type=range] { width: 90px; }
+#views { display: flex; flex-wrap: wrap; border: 2px solid #00dcff; border-radius: 6px; overflow: hidden; }
+#views:empty { display: none; }
+#views button { flex: auto; font: inherit; color: inherit; background: none; border: 0; padding: 7px 12px; cursor: pointer; }
+#views button[aria-pressed=true] { background: #00dcff; color: #0a1a40; }
+#views button:focus-visible { outline: 2px solid #ffc82e; outline-offset: -4px; }
+</style>
+<script type="importmap">{"imports": {"three": "../building_3d/three.module.min.js"}}</script>
+</head>
+<body>
+<div id="view"><div id="message">Loading the map…</div></div>
+<div id="bar"><div id="views" role="group" aria-label="What is shown"></div></div>
+<script type="module">
+// index.html?map=<name>[&view=<n>] shows <name>.js, what the map has, and <name>.bin, its points.
+const message = document.getElementById('message');
+const query = new URLSearchParams(location.search), name = query.get('map') || '';
+try {
+  if (!/^[a-z]+$/.test(name)) throw new Error('no such map');
+  const [T, {OrbitControls}, {default: M}, data] = await Promise.all([
+    import('three'), import('../building_3d/OrbitControls.js'), import(`./${name}.js`),
+    fetch(`${name}.bin`).then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })]);
+  document.title = `${M.title} · StrataSLAM`;
+  const PATH = '#ffc82e', view = document.getElementById('view'), bar = document.getElementById('bar');
+  const renderer = new T.WebGLRenderer({antialias: true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  const scene = new T.Scene();
+  scene.background = new T.Color('#0a1a40');
+  const camera = new T.PerspectiveCamera(30, 1, 0.1, 3000);
+  camera.up.set(0, 0, 1);
+  const draw = () => renderer.render(scene, camera);
+  const line = (points, radius) => new T.Mesh(
+    new T.TubeGeometry(new T.CatmullRomCurve3(points.map(p => new T.Vector3(...p))), points.length * 2, radius, 6),
+    new T.MeshBasicMaterial({color: PATH, depthTest: false, transparent: true}));
+  const palette = (M.palette || []).map(c => new T.Color(c));
+
+  const paths = [], layers = M.layers.map(l => {
+    const raw = new Int16Array(data, l.at, 3 * l.count), group = new T.Group(), shape = new T.BufferGeometry();
+    let xyz = Float32Array.from(raw, v => v / M.scale), rgb = null;
+    if (l.faces) {
+      const corners = new Uint32Array(data, l.faces[0], 3 * l.faces[1]), flat = new Float32Array(3 * corners.length);
+      corners.forEach((c, i) => flat.set(xyz.subarray(3 * c, 3 * c + 3), 3 * i));
+      xyz = flat;
+      rgb = new Float32Array(xyz.length);
+    } else if (l.rgb !== undefined) {
+      const c = new T.Color(), bytes = new Uint8Array(data, l.rgb, 3 * l.count);
+      rgb = new Float32Array(3 * l.count);
+      for (let i = 0; i < rgb.length; i += 3) c.setRGB(bytes[i] / 255, bytes[i + 1] / 255, bytes[i + 2] / 255, T.SRGBColorSpace).toArray(rgb, i);
+    } else if (M.shade) {  // darker near the ground
+      const c = new T.Color(l.colour), [low, high] = M.shade;
+      rgb = new Float32Array(3 * l.count);
+      for (let i = 0; i < rgb.length; i += 3) {
+        const s = 0.3 + 0.7 * Math.min(1, Math.max(0, (xyz[i + 2] - low) / (high - low)));
+        rgb.set([c.r * s, c.g * s, c.b * s], i);
+      }
+    }
+    shape.setAttribute('position', new T.BufferAttribute(xyz, 3));
+    if (rgb) shape.setAttribute('color', new T.BufferAttribute(rgb, 3));
+    const colour = rgb ? {vertexColors: true} : {color: l.colour};
+    group.add(l.faces ? new T.Mesh(shape, new T.MeshBasicMaterial({...colour, side: T.DoubleSide}))
+      : new T.Points(shape, new T.PointsMaterial({...colour, size: l.size || M.size})));
+    for (const p of l.path || []) { const tube = line(p, 0.12); paths.push(tube); group.add(tube); }
+    scene.add(group);
+    return {...l, group, shape, wanted: true};
+  });
+  const links = (M.links || []).map(l => { const tube = line(l.ends, 0.2); paths.push(tube); scene.add(tube); return {...l, tube}; });
+
+  // The views: other places for the layers (they glide there), other layers or other colours.
+  let current = null, gliding = 0, spread = 0;
+  const place = layers.map(() => [0, 0, 0, 0]), apart = floor => spread * (M.spread || 0) * floor;
+  const pose = () => layers.forEach((l, i) => {
+    const [turn, x, y, z] = place[i];
+    l.group.rotation.z = turn;
+    l.group.position.set(x, y, z + apart(l.floor || 0));
+  });
+  const visible = () => layers.forEach((l, i) => { l.group.visible = l.wanted && (!current.show || current.show.includes(i)); });
+  const keys = [];
+  const show = (v, at_once) => {
+    const from = place.map(p => [...p]);
+    current = v;
+    visible();
+    [...document.querySelectorAll('#views button')].forEach((b, i) => b.setAttribute('aria-pressed', M.views[i] === v));
+    keys.splice(0).forEach(k => k.remove());
+    for (const [colour, text] of v.key || []) keys.push(entry('span', colour, text));
+    if (v.paint !== undefined) for (const l of layers) {
+      const paint = new Uint8Array(data, l.paint[v.paint], l.faces[1]), a = l.shape.attributes.color;
+      paint.forEach((p, i) => { for (let j = 0; j < 3; j++) palette[p].toArray(a.array, 9 * i + 3 * j); });
+      a.needsUpdate = true;
+    }
+    cancelAnimationFrame(gliding);
+    if (v.poses) {
+      const began = performance.now(), still = at_once || matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const step = now => {
+        const u = still ? 1 : Math.min(1, Math.max(0, now - began) / 1200), s = u * u * (3 - 2 * u);
+        v.poses.forEach((to, i) => {
+          place[i] = to.map((b, j) => {
+            const d = b - from[i][j];  // a turn, the short way round
+            return from[i][j] + s * (j ? d : u < 1 ? Math.atan2(Math.sin(d), Math.cos(d)) : d);
+          });
+        });
+        pose();
+        draw();
+        if (u < 1) gliding = requestAnimationFrame(step);
+      };
+      step(began);
+    }
+    draw();
+  };
+  const entry = (tag, colour, text, line) => {
+    const e = document.createElement(tag);
+    if (colour) { const i = document.createElement('i'); i.style.background = colour; if (line) i.className = 'line'; e.append(i); }
+    e.append(text);
+    bar.append(e);
+    return e;
+  };
+  const box = (colour, text, change, line) => {
+    const e = entry('label', colour, text, line), b = document.createElement('input');
+    b.type = 'checkbox';
+    b.checked = true;
+    b.addEventListener('change', () => { change(b.checked); draw(); });
+    e.prepend(b);
+  };
+  if (M.views.length > 1) for (const v of M.views) {
+    const b = document.createElement('button');
+    b.textContent = v.label;
+    b.addEventListener('click', () => show(v));
+    document.getElementById('views').append(b);
+  }
+  if (!M.views[0].show) for (const text of new Set(layers.map(l => l.label))) {
+    const same = layers.filter(l => l.label === text);
+    box(same[0].colour, text, on => { same.forEach(l => { l.wanted = on; }); visible(); });
+  }
+  if (paths.length) box(PATH, M.linksLabel || M.pathLabel || "robot's path", on => paths.forEach(p => { p.visible = on; }), true);
+  if (M.spread) {
+    const range = document.createElement('input');
+    Object.assign(range, {type: 'range', min: 0, max: 1, step: 0.01, value: 0});
+    entry('label', null, 'floors apart').append(range);
+    range.addEventListener('input', () => {
+      spread = +range.value;
+      pose();
+      for (const l of links) {
+        l.tube.geometry.dispose();
+        l.tube.geometry = line(l.ends.map(([x, y, z], i) => [x, y, z + apart(l.floors[i])]), 0.2).geometry;
+      }
+      draw();
+    });
+  }
+  show(M.views[query.get('view') ?? M.start ?? 0] || M.views[0], true);
+
+  message.remove();
+  view.append(renderer.domElement);
+  const bounds = new T.Box3().setFromObject(scene), size = bounds.getSize(new T.Vector3());
+  const controls = new OrbitControls(camera, renderer.domElement);
+  bounds.getCenter(controls.target);
+  const resize = () => {
+    const w = view.clientWidth, h = view.clientHeight;
+    if (!w || !h) return;
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+    draw();
+  };
+  const az = M.az * Math.PI / 180, el = M.el * Math.PI / 180;
+  // From where every corner of the map fits in the picture.
+  const out = new T.Vector3(Math.cos(el) * Math.cos(az), Math.cos(el) * Math.sin(az), Math.sin(el));
+  const right = new T.Vector3(-Math.sin(az), Math.cos(az), 0), up = new T.Vector3().crossVectors(out, right);
+  const tall = Math.tan(15 * Math.PI / 180), wide = tall * view.clientWidth / view.clientHeight;
+  let far = 0;
+  for (let i = 0; i < 8; i++) {
+    const p = new T.Vector3(i & 1 ? 0.5 : -0.5, i & 2 ? 0.5 : -0.5, i & 4 ? 0.5 : -0.5).multiply(size);
+    far = Math.max(far, p.dot(out) + Math.max(Math.abs(p.dot(right)) / wide, Math.abs(p.dot(up)) / tall));
+  }
+  camera.position.copy(out).multiplyScalar(far * (M.zoom || 1)).add(controls.target);
+  controls.minDistance = far / 40;
+  controls.maxDistance = far * 3;
+  controls.addEventListener('change', draw);
+  controls.update();
+  new ResizeObserver(resize).observe(view);
+  resize();
+} catch (error) {
+  console.error(error);
+  if (!message.isConnected) document.getElementById('view').replaceChildren(message);
+  message.textContent = 'This browser cannot show the 3D view (it needs WebGL 2).';
+}
+</script>
+</body>
+</html>

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- The documentation site makes your profile from a form, and its tutorials' maps open in 3D: hide or move the floors apart,
+  compare before and after `strataslam fuse`, a 2D laser with and without a camera.
+
 ## [1.1.0] - 2026-12-24
 
 ### Added

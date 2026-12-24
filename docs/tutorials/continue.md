@@ -67,6 +67,10 @@ loop closure accepted: it places a session not relocalized
 
 ## 5. Check the result
 
+[![The three floors in grey, as the first recording mapped them, and in orange what the second one added, with its route](../media/maps_3d/continue.jpg)](../media/maps_3d/index.html?map=continue){ .strata-3d }
+
+*Both recordings in one map. In orange, what the second one added.*
+
 Open each floor's cloud, `~/strataslam_maps/summit_continued/floor_001/floor_cloud.pcd` for floor 1, in CloudCompare or
 MeshLab, and look at it from above. The walls of both runs must be on top of each other. If they are double, or the second run
 is turned, the second run was placed wrong: repeat it from another starting point. The first map is still in its folder,

@@ -1,0 +1,1 @@
+export default {"size":0.035,"views":[{"label":"2D laser alone","show":[0]},{"label":"2D laser and camera","show":[1]}],"title":"An office, mapped by a Tiago robot","az":125,"el":42,"start":1,"zoom":0.92,"scale":1000,"layers":[{"label":"2D laser alone","colour":"#78beff","size":0.07,"count":5392,"at":0},{"label":"2D laser and camera","count":190000,"at":32352,"rgb":1172352}]};
