@@ -615,6 +615,36 @@ TEST(MapIo, AFloorNotPlacedAndTheBlindPointAreSavedAndOlderMapsHaveNeither) {
   EXPECT_NE(r.error().message.find("blind_point"), std::string::npos) << r.error().message;
 }
 
+// What measured an elevator's height is saved with it; a map without it, or with a source this
+// version does not know, says nothing.
+TEST(MapIo, WhatMeasuredAnElevatorsHeightIsSavedAndIsOptional) {
+  TempDir dir;
+  MapData m = make_map(2);
+  const fs::path file = dir.path() / "transitions.yaml";
+  const auto text = [&] {
+    std::ifstream in(file);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  };
+  ASSERT_TRUE(write_map(dir.str(), m).ok());
+  EXPECT_EQ(text().find("height_source"), std::string::npos);
+  for (HeightSource s : {HeightSource::Imu, HeightSource::Barometer}) {
+    m.transitions[0].height_source = s;
+    ASSERT_TRUE(write_map(dir.str(), m).ok());
+    const auto r = read_map(dir.str());
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_TRUE(r.value() == m);
+    EXPECT_EQ(r.value().transitions[0].height_source, s);
+  }
+  std::string later = text();
+  const std::string known = "height_source: barometer";
+  ASSERT_NE(later.find(known), std::string::npos);
+  later.replace(later.find(known), known.size(), "height_source: sonar");
+  std::ofstream(file) << later;
+  const auto r = read_map(dir.str());
+  ASSERT_TRUE(r.ok()) << r.error().message;
+  EXPECT_EQ(r.value().transitions[0].height_source, HeightSource::Unknown);
+}
+
 // A floor whose height nothing measured (ADR-0174) is saved so; a map written before the field has
 // every floor's height measured.
 // Keyframes that are no place (a cabin's, a climb's) are saved so, and a map without the field has

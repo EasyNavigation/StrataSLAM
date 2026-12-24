@@ -388,8 +388,35 @@ struct LidarFrontend::Impl {
   int lost_count = 0;
   Timestamp unobserved_since = 0;  // first scan of an unobserved direction carried by nothing else
   bool force_kf = false;
-  bool confined = false;        // the last scan saw a confined space (kept across restarts)
-  Timestamp left_confined = 0;  // when the scans last came out of a confined space
+  bool confined = false;  // the last scan saw a confined space (kept across restarts)
+  // When and where (in plan) the scans last came out of a confined space; 0 once the base is away.
+  Timestamp left_confined = 0;
+  Eigen::Vector2d left_confined_at = Eigen::Vector2d::Zero();
+  // How far the scans' heading has gone from the gyroscope's about the vertical (rad, from an
+  // arbitrary start), and its value at the scans of the last seconds in which the body hardly
+  // turned (ADR-0222).
+  double heading_off = 0.0;
+  std::deque<std::pair<Timestamp, double>> settled_off;
+  /// What the last scan's heading is off the one the scans had settled at, by the gyroscope since.
+  std::optional<double> heading_swing(Timestamp now) const {
+    constexpr Timestamp kWindow = 5'000'000'000;  // ns
+    constexpr size_t kMinScans = 5;
+    std::vector<double> v;
+    for (const auto& [t, off] : settled_off)
+      if (now - t <= kWindow) v.push_back(off);
+    if (v.size() < kMinScans) return std::nullopt;
+    std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2), v.end());
+    return heading_off - v[v.size() / 2];
+  }
+  void note_heading(Timestamp now, const gtsam::Rot3& by_gyro, const gtsam::Rot3& R, double turn,
+                    double dt) {
+    constexpr Timestamp kKeep = 5'000'000'000;            // ns
+    constexpr double kHardlyTurning = 10.0 * M_PI / 180;  // rad/s
+    heading_off += gtsam::Rot3::Logmap(R * by_gyro.inverse()).z();
+    if (dt > 0.0 && std::abs(turn) < kHardlyTurning * dt)
+      settled_off.emplace_back(now, heading_off);
+    while (!settled_off.empty() && now - settled_off.front().first > kKeep) settled_off.pop_front();
+  }
   std::optional<OdomMeasurement> last_ext;  // the robot's odometry at the previous scan
   std::optional<Timestamp> still_since;     // the wheels and the gyroscope still since (ADR-0206)
   // The scans saw it move all the same: where they put it since, and since when it is there.
@@ -460,6 +487,7 @@ struct LidarFrontend::Impl {
     pose_stamp = stamp;
     lost_count = 0;
     vwin.clear();  // a pose the registration did not give
+    settled_off.clear();
     if (restart_pts) {
       const gtsam::Pose3 T_ol = new_base * T_base_lidar;
       const gtsam::Pose3 rel = last_keyframe_pose.between(T_ol);
@@ -952,9 +980,25 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
   // turns wrong there) is sampled twice as finely: a cabin of 1.5 m is about a hundred cells of
   // 0.4 m, and below that the scan is not tracked at all.
   res.confined = confined_scan(pts, s.confined ? 2.0 * s.cfg.confined_range : s.cfg.confined_range);
-  if (s.confined && !res.confined) s.left_confined = frame.stamp;
+  if (s.confined && !res.confined) {
+    s.left_confined = frame.stamp;
+    s.left_confined_at = s.T_odom_base.translation().head<2>();
+  }
+  const bool entering = !s.confined && res.confined;
   s.confined = res.confined;
   const bool gyro_led = res.confined && frame.gyro_delta;
+  // The turn since the last scan by the gyroscope. Into a confined space, from the heading the
+  // scans had settled at, not from the last one's: in a manoeuvre a registration's swings a degree
+  // or two and comes back, and in there nothing would bring it back (ADR-0222).
+  gtsam::Rot3 gyro_turn = frame.gyro_delta.value_or(gtsam::Rot3());
+  const auto swing = frame.gyro_delta ? s.heading_swing(frame.stamp) : std::nullopt;
+  const auto turn_from_settled = [&] {
+    if (!swing) return;
+    const gtsam::Rot3& R = s.T_odom_base.rotation();
+    gyro_turn =
+        gtsam::Rot3::ClosestTo((R.inverse() * gtsam::Rot3::Yaw(-*swing) * R * gyro_turn).matrix());
+  };
+  if (entering && gyro_led) turn_from_settled();
   const auto cloud = voxel_downsample(pts, gyro_led ? 0.5 * s.cfg.scan_voxel : s.cfg.scan_voxel);
   const gtsam::Pose3 T_lidar_base = s.T_base_lidar.inverse();
   // Where the robot's odometry puts the base, its attitude bounded by the IMU's gravity when there
@@ -1000,7 +1044,7 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     if (ext_delta)
       s.T_odom_base = odometry_pose();
     else if (gyro_led)
-      s.T_odom_base = s.T_odom_base * gtsam::Pose3(*frame.gyro_delta, gtsam::Point3(0, 0, 0));
+      s.T_odom_base = s.T_odom_base * gtsam::Pose3(gyro_turn, gtsam::Point3(0, 0, 0));
     const gtsam::Pose3 T_ol = s.T_odom_base * s.T_base_lidar;
     Impl::Keyframe kf{T_ol, s.keyframe_cloud(pts)};
     s.keyframes.push_back(kf);
@@ -1032,7 +1076,7 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
                                 : dt_scan;
   const gtsam::Pose3 motion = ext_delta ? *ext_delta : s.motion_over(since_pose);
   const auto gyro_pred = [&] {
-    return s.T_odom_base * gtsam::Pose3(*frame.gyro_delta, motion.translation()) * s.T_base_lidar;
+    return s.T_odom_base * gtsam::Pose3(gyro_turn, motion.translation()) * s.T_base_lidar;
   };
   const gtsam::Pose3 pred_lidar = gyro_led ? gyro_pred() : s.T_odom_base * motion * s.T_base_lidar;
   const auto h = registration_points(cloud, s.cfg);
@@ -1056,8 +1100,12 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
   bool rotation_from_gyro = gyro_led;
   constexpr Timestamp kAfterConfined = 10'000'000'000;  // ns
   if (!gyro_led && frame.gyro_delta) {
-    const bool after_confined =
-        s.left_confined > 0 && frame.stamp - s.left_confined < kAfterConfined;
+    // By the door the local map stays the cabin's however long the base waits there: a robot that
+    // waited 14 s turned 7.6 deg in one scan. Once away, for good: that map is the floor's.
+    if (frame.stamp - s.left_confined >= kAfterConfined &&
+        (s.T_odom_base.translation().head<2>() - s.left_confined_at).norm() > s.cfg.gyro_gate_m)
+      s.left_confined = 0;
+    const bool after_confined = s.left_confined > 0;
     const gtsam::Rot3 turn = s.T_odom_base.rotation().between(
         (from_iso(r.T_target_source) * s.T_base_lidar.inverse()).rotation());
     const double gyro_yaw = frame.gyro_delta->yaw();
@@ -1069,6 +1117,14 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     if (!off && after_confined)
       off = gtsam::Rot3::Logmap(frame.gyro_delta->between(turn)).norm() >
             10.0 * M_PI / 180.0 + 0.5 * gtsam::Rot3::Logmap(*frame.gyro_delta).norm();
+    // And what the scans' turns add up to, from where they had settled (ADR-0222).
+    if (!off && after_confined && swing && s.cfg.gyro_settled_deg > 0.0) {
+      const gtsam::Rot3& R = s.T_odom_base.rotation();
+      const double step = gtsam::Rot3::Logmap(R * turn * (R * *frame.gyro_delta).inverse()).z();
+      off = std::abs(*swing + step) >
+            s.cfg.gyro_settled_deg * M_PI / 180.0 + fraction * std::abs(gyro_yaw);
+    }
+    if (off && after_confined) turn_from_settled();
     if (off) {
       r = align_gicp_translation(*s.map_cloud, *sp.first, *s.map_tree, to_iso(gyro_pred()),
                                  s.cfg.max_correspondence, s.cfg.max_iterations, s.cfg.threads,
@@ -1319,6 +1375,11 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     }
   }
   s.imu_stamp = frame.vertical_accel ? frame.stamp : 0;
+  if (!frame.gyro_delta)
+    s.settled_off.clear();
+  else
+    s.note_heading(frame.stamp, s.T_odom_base.rotation() * *frame.gyro_delta, new_base.rotation(),
+                   frame.gyro_delta->yaw(), since_pose);
   res.delta = s.T_odom_base.between(new_base);
   s.recent.push_back({frame.stamp, new_base});
   if (s.recent.size() > 4) s.recent.pop_front();

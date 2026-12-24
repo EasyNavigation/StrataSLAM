@@ -2,9 +2,37 @@
 
 ## [Unreleased]
 
+### Added
+
+- `fusion_report.yaml` (`source`) and `transitions.yaml` (`height_source`) say what measured an elevator's height,
+  `barometer` or `imu`.
+
 ### Changed
 
+- **`fusion_report.yaml`: the constraint `baro_height` is now `elevator_height`**, as the IMU can measure it too. A script
+  that looks for the old name has to be changed; maps of 1.0.0 are read as before.
+- The profile's documentation is two pages: how to write one, and every option with whether it is required, the values it
+  takes and its default (a test keeps it complete).
+- Several floors saved without fusing them: the node, and `strataslam export`, say that `global_cloud.pcd` has them where
+  the odometry left them, and that `strataslam fuse` aligns them.
+- Clearer messages: a rejected elevator's height names its sensor, and a ride that does not fit `floor_height_prior` says
+  what to set. The troubleshooting page no longer cites the project's internal audits.
+- The user guide says that a profile without `floor_height_prior` has 3.0 m (write `null` for none), and no longer names
+  internal thresholds as if a profile could set them.
 - The CI skips the builds, the tests and the C++ checks of a pull request that only changes documentation.
+
+### Fixed
+
+- With `floor_height_prior: null`, an elevator ride measured by the barometer could close late, with the robot already
+  metres down the corridor, and those metres were missing from the floor's map. It closes as soon as with a storey height
+  (ADR-0221).
+- The floor reached by an elevator could come out turned by 2 to 4 degrees in the live map: the LiDAR's heading swings
+  while the robot manoeuvres, and the swing of the moment it entered the cabin stayed; by the door on the way out, small
+  steps added up. Both start now from the heading the scans had settled at (ADR-0222).
+- The error of a profile that cannot be opened was in Spanish.
+- A robot that waited by an elevator's door after leaving it could have that whole floor turned by several degrees in the
+  live map (10 deg on a recorded ride; `strataslam fuse` corrected it). The gyroscope's tight bound on each scan's turn
+  now holds until the robot is away from the door, not for 10 s (ADR-0220).
 
 ## [1.0.0] - 2026-12-24
 

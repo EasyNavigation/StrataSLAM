@@ -88,10 +88,16 @@ struct LidarFrontendConfig {
   /// turn of a hand-held rig, which a smaller bound locked in). 0: never.
   double gyro_snap_deg = 10.0;
   double gyro_snap_fraction = 0.5;
-  /// The same, in the 10 s after a confined space, whose local map is still mostly the cabin: a
+  /// The same after a confined space, for 10 s and until the base is `gyro_gate_m` (in plan) from
+  /// where the scans came out of it, while its local map is still mostly the cabin: a
   /// registration turned 3-4 deg a scan at the door, with the gyroscope still.
   double gyro_gate_deg = 2.0;
   double gyro_gate_fraction = 0.2;
+  double gyro_gate_m = 5.0;
+  /// deg. There, the same bound on what the scans' turns add up to off the gyroscope's, from the
+  /// heading they had settled at in the last seconds: steps under `gyro_gate_deg` turned a floor by
+  /// 2-3 deg (ADR-0222).
+  double gyro_settled_deg = 1.0;
   /// The scans come from a planar scanner (`lidar.type: 2d`, ADR-0066): the registration solves the
   /// sensor's x, y and heading only (the motion in its plane), its height, roll and pitch kept at
   /// the prediction. A sweep is one line of points in that plane, whose covariances cannot tell the

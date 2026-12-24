@@ -1008,7 +1008,7 @@ TEST(FloorRevisit, AHandHeldRigWithoutABarometerIsToldOfTheDriftLimitation) {
     cfg.sensors.barometer.enabled = baro;
     auto m = std::make_shared<Messages>();
     SlamSystem slam(cfg, Extrinsics(), SystemTuning(), m);
-    return m->said("known limitation B-4");
+    return m->said("a known limitation");
   };
   EXPECT_TRUE(said(Platform::Handheld, false));
   EXPECT_FALSE(said(Platform::Handheld, true));

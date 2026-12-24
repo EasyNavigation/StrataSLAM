@@ -125,6 +125,8 @@ def test_a_map_saved_during_a_floor_change_is_saved_again_at_the_end(tmp_path: P
     assert mapio.validate_map(map_dir) == []
     floors = mapio.read_manifest(map_dir)["floors"]
     assert len(floors) == 2, node.log_path.read_text()[-3000:]
+    # Saved without fuse_on_save: said which building it is, and how to align its floors.
+    assert "fuse" not in text and f"`strataslam fuse {map_dir}` aligns them" in node.log_path.read_text()
     for f in floors:
         assert (map_dir / f["dir"] / "occupancy.yaml").exists(), f
 

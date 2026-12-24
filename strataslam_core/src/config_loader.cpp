@@ -833,7 +833,7 @@ ConfigResult load_profile_file(const std::string& path) {
   std::ifstream in(path);
   if (!in) {
     ConfigResult r;
-    r.errors.push_back({"", "no se pudo abrir el perfil: " + path});
+    r.errors.push_back({"", "cannot open the profile: " + path});
     return r;
   }
   std::stringstream ss;

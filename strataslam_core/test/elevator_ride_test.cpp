@@ -282,6 +282,7 @@ TEST(ElevatorRide, AGroundRobotsRideIsMeasuredInOneFrameAndItsFloorIsNotRaisedBy
     EXPECT_EQ(tr[i].type, TransitionType::Elevator);
     ASSERT_TRUE(tr[i].delta_z.has_value());
     EXPECT_NEAR(*tr[i].delta_z, i == 0 ? kStorey : -kStorey, 0.1);
+    EXPECT_NE(tr[i].height_source, HeightSource::Unknown);
     // The relative pose is the body's own motion from the keyframe before the ride to the first
     // one after it, in one frame.
     ASSERT_TRUE(tr[i].relative.has_value());

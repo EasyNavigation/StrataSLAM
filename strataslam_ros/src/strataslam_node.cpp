@@ -3612,6 +3612,11 @@ class StrataslamNode : public rclcpp::Node {
         end_of_run && !bag_path_.empty() && building_view_listens() && map.floors.size() > 1;
     if ((w && cfg_.output.fuse_on_save) || fused_view)
       fuse_saved_map(dir, map, /*write=*/w && cfg_.output.fuse_on_save, fused_view);
+    if (w && end_of_run && !cfg_.output.fuse_on_save && map.floors.size() > 1)
+      RCLCPP_INFO(get_logger(),
+                  "save_map: global_cloud.pcd has the floors where the odometry left them; "
+                  "`strataslam fuse %s` aligns them into fused/global_cloud.pcd",
+                  dir.c_str());
     if (w) {
       std_msgs::msg::String where;
       where.data = dir;

@@ -190,21 +190,45 @@ TEST(Fusion, RecoversTheFloorTransformsFromTransitions) {
   EXPECT_LE(r.value().optimize_seconds, r.value().seconds);
 }
 
-TEST(Fusion, ElevatorHeightComesFromTheBarometerFactor) {
+TEST(Fusion, AnElevatorsHeightIsAConstraintOfItsOwn) {
   const Synthetic s;
   FusionOptions opt;
   const auto r = fuse(s.map, opt);
   ASSERT_TRUE(r.ok());
-  bool saw_baro = false, saw_transition = false;
+  bool saw_height = false, saw_transition = false;
   for (const auto& c : r.value().constraints) {
-    saw_baro = saw_baro || c.kind == "baro_height";
+    saw_height = saw_height || c.kind == "elevator_height";
     saw_transition = saw_transition || c.kind == "transition";
     EXPECT_TRUE(c.accepted);
   }
-  EXPECT_TRUE(saw_baro);
+  EXPECT_TRUE(saw_height);
   EXPECT_TRUE(saw_transition);
   EXPECT_NEAR(r.value().floor_to_map.at(2).translation().z(), s.truth.at(2).translation().z(),
               2e-3);
+}
+
+// The barometer or the IMU measures an elevator's height: the report says which, and says nothing
+// of a map that does not (written before 1.0.1).
+TEST(Fusion, TheReportSaysWhatMeasuredAnElevatorsHeight) {
+  for (const auto& [source, name] :
+       {std::pair{HeightSource::Imu, "imu"}, std::pair{HeightSource::Barometer, "barometer"},
+        std::pair{HeightSource::Unknown, ""}}) {
+    SCOPED_TRACE(name);
+    Synthetic s;
+    s.map.transitions.back().height_source = source;
+    const auto r = fuse(s.map, FusionOptions{});
+    ASSERT_TRUE(r.ok());
+    int heights = 0;
+    for (const auto& c : r.value().constraints) {
+      const bool height = c.kind == "elevator_height";
+      heights += height;
+      EXPECT_EQ(c.source, height ? name : "") << c.kind;
+    }
+    EXPECT_EQ(heights, 1);
+    const std::string yaml = r.value().report_yaml();
+    const std::string line = std::string("source: ") + name;
+    EXPECT_EQ(yaml.find(line) != std::string::npos, *name != 0) << yaml;
+  }
 }
 
 // The elevator's departure keyframe 1.6 m and its arrival keyframe 0.4 m above their floor frames:
@@ -878,7 +902,7 @@ TEST(Fusion, AFloorAnotherMeasurementPlacesIsNotPlacedByThePriorAlone) {
     c.accepted = accepted;
     return c;
   };
-  r.constraints = {report("transition", 0, 1, false), report("baro_height", 0, 1, true),
+  r.constraints = {report("transition", 0, 1, false), report("elevator_height", 0, 1, true),
                    report("transition", 1, 2, false), report("floor_height_prior", 1, 2, true),
                    report("odometry_placement", 2, 2, true)};
   // Floor 1: its transitions rejected, the barometer measured it. Floor 2: the prior alone.

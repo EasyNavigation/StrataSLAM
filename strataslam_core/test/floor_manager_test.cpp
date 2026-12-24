@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <random>
 
@@ -136,6 +137,7 @@ TEST(FloorManager, ElevatorIsDetectedFromTheBarometerWhileOdometryIsStatic) {
   EXPECT_NEAR(e->delta_z, 3.0, 0.05);
   EXPECT_TRUE(e->needs_frontend_reset);
   EXPECT_NEAR(e->reset_dz, 3.0, 0.05);
+  EXPECT_EQ(e->height_source, HeightSource::Barometer);
   EXPECT_NEAR(r.mgr.altitude(), 3.0, 0.1);
 }
 
@@ -143,6 +145,35 @@ TEST(FloorManager, ElevatorIsDetectedFromTheBarometerWhileOdometryIsStatic) {
 // stops, its odometry drifting down 0.2 m/s (a LiDAR without an IMU's gravity), so the ride stays
 // open until max_transition_s. The odometry's 24 m are drift: still an elevator, at the barometer's
 // height, and the frontend is moved to that height, its drift taken out.
+// A cabin stops at no landing half-way: without a prior its ride ends as soon as with one, before
+// the robot has driven off (a Summit XL's ended 18 m down the corridor, which its floor's map
+// lost).
+TEST(FloorManager, WithoutAPriorARideEndsWhenItSettlesAsWithOne) {
+  for (const auto prior : {std::optional<double>(3.7), std::optional<double>()}) {
+    SCOPED_TRACE(prior ? "prior" : "no prior");
+    FloorManagerConfig c;
+    c.floor_height_prior = prior;
+    Rig r(c);
+    r.use_baro = true;
+    r.stand(5);
+    for (int i = 1; i <= 100; ++i) {  // 3.7 m in 10 s, the odometry still
+      r.baro = 0.037 * i;
+      r.step(r.pos, r.baro);
+    }
+    r.stand(3.5);  // the doors open
+    // Out along a corridor, the odometry's height bobbing: never calm for 5 s.
+    for (int i = 0; i < 200; ++i)
+      r.step({r.pos.x() + 0.1, 0, 1.2 + 0.08 * std::sin(0.35 * i)}, r.baro);
+    const FloorEvent* e = r.ended();
+    ASSERT_NE(e, nullptr);
+    EXPECT_EQ(e->type, TransitionType::Elevator);
+    EXPECT_NEAR(e->delta_z, 3.7, 0.15);
+    const auto arrived = std::find(r.floors.begin(), r.floors.end(), 1);
+    ASSERT_NE(arrived, r.floors.end());
+    EXPECT_LT((arrived - r.floors.begin()) * kDt, 5.0 + 10.0 + 3.5 + 0.5);
+  }
+}
+
 TEST(FloorManager, ARideTheOdometryDriftedThroughIsStillAnElevatorAtTheBarometersHeight) {
   Rig r;
   r.use_baro = true;
@@ -1259,6 +1290,7 @@ TEST(FloorManager, ALongElevatorRideIsIntegratedFromItsStart) {
   ASSERT_NE(e, nullptr);
   EXPECT_EQ(e->type, TransitionType::Elevator);
   EXPECT_NEAR(e->delta_z, 14.0, 0.3);
+  EXPECT_EQ(e->height_source, HeightSource::Imu);
 }
 
 // The run ends during a ride the IMU measures, before its brake (ADR-0152): its height is the
