@@ -6071,3 +6071,22 @@ and 47 for the worse (p = 0.92), the mean error of the height 0.69 m before and 
 gain the most; Office4, Station3 and Residential3 lose 0.4-0.6 m.
 
 **Tests.** `LidarFrontend.ACabinIsEnteredAtTheHeadingTheScansHadSettledAt`.
+
+## ADR-0223 · A run that continues a map is placed where several of its keyframes agree
+
+A run that continues a saved map (ADR-0146) and is not relocalized where it starts is kept on the floor given, linked to
+its last saved keyframe, until a loop places it. ADR-0204 asks for three keyframes that agree only once two places have
+fitted; until then one loop places the session. After a short loss that is enough: the robot is near where it was. A new
+run starts anywhere on the floor. A Summit's recording on the map of another one of the same building, with
+`start_floor: 1`, was placed by its first loop, beside the elevator and turned by some 70 deg: every loop after was
+judged against that, and the floor was saved with the second run across the first, up to y = 215 m in a building that
+ends at 107 m. ADR-0146 had been checked in simulation only.
+
+**Decision.** The first session of a run on a loaded map is ambiguous from its start: its loops place it where
+`frozen_confirmations` (3) keyframes agree, twice as many as anywhere else, as on a frozen map (ADR-0192).
+
+**Consequences.** The same recording is placed 2 s later and both runs lie on each other on floors 1 and 2; 283 loops,
+81 before. A run that starts where little of the map is seen waits for three keyframes that verify. A place that the
+relocalization itself verifies, looked for on every floor or the one given, places the run with one keyframe as before.
+
+**Tests.** `MapLoad.AContinuedRunIsPlacedWhereKeyframesAgree`.

@@ -3269,8 +3269,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       const std::optional<KeyframeId> before =
           last_kf_on_floor.count(f) ? std::optional<KeyframeId>(last_kf_on_floor[f]) : std::nullopt;
       if (before) {
+        // A run's first session on a loaded map may start anywhere on the floor, and one place that
+        // verifies does not say where (ADR-0223): it is placed where several keyframes agree.
+        const bool anywhere = pending.on_loaded_map && !pending.kf_before;
         const bool ambiguous =
-            pending.ambiguous || ambiguous_session(backend.keyframe(*before).session);
+            pending.ambiguous || anywhere || ambiguous_session(backend.keyframe(*before).session);
         for (KeyframeId id : pending.kfs)
           unplaced_sessions[backend.keyframe(id).session] =
               Unplaced{ambiguous, {}, 0, pending.kfs.front()};

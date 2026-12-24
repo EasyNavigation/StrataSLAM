@@ -572,6 +572,45 @@ TEST(MapLoad, AFrozenMapPlacesTheRobotWhereKeyframesAgree) {
   EXPECT_EQ(SystemTuning().frozen_confirmations, 3);
 }
 
+// ADR-0223: a run that continues a map starts anywhere on the floor given. Not relocalized where it
+// starts, it is placed by its loops where `frozen_confirmations` keyframes agree, not by the first
+// one that verifies: by a Summit's elevator that one was turned 68 deg, and the whole run with it.
+TEST(MapLoad, AContinuedRunIsPlacedWhereKeyframesAgree) {
+  strataslam::test::RayWorld w = corridor(-3.0);
+  w.end_back = -35.0;
+  w.boxes.clear();  // no two places alike
+  double x = -33.0;
+  for (int i = 0; x < 30.0; ++i, x += 1.5 + 0.7 * ((i * i) % 5)) {
+    const double wide = 0.4 + 0.3 * ((i * 3) % 4), deep = 0.5 + 0.4 * ((i * i + i) % 3);
+    if (i % 3)
+      w.boxes.push_back({{x, 3.0 - deep, -1.0}, {x + wide, 3.0, 0.5}});
+    else
+      w.boxes.push_back({{x, -3.0, -1.0}, {x + wide, deep - 3.0, 1.0}});
+  }
+  MapData map;
+  map.floors.push_back(as_floor(mapped_floor(w), 0, 0, 0.0));
+  // The scan that placed the run, driving into the mapped part from 20 m before it, and back in it.
+  const auto placed_at = [&](int confirmations) {
+    SystemTuning tuning;
+    tuning.frozen_confirmations = confirmations;
+    auto said = std::make_shared<Messages>();
+    SlamSystem slam(lidar_config(), Extrinsics(), tuning, said);
+    EXPECT_TRUE(slam.load_map(map, 0));
+    auto world = w;  // the same noise in each run
+    for (int i = 0; i < 520; ++i) {
+      const double at = i < 320 ? -20.0 + 0.1 * i : 12.0 - 0.1 * (i - 320);
+      slam.add_lidar(world.scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(at, 0, 0)),
+                                200'000'000'000LL + 100'000'000LL * i));
+      EXPECT_FALSE(said->said("relocalized: session placed on its floor"));
+      if (said->said("it places a session not relocalized")) return i;
+    }
+    return -1;
+  };
+  const int one = placed_at(1), three = placed_at(SystemTuning().frozen_confirmations);
+  EXPECT_GE(one, 0);
+  EXPECT_GT(three, one);  // two keyframes more
+}
+
 TEST(MapLoad, TheProfileAsksForLocalizationOnly) {
   const std::string base = "strataslam: {version: 1}\nsensors:\n  lidar: {enabled: true}\n";
   const auto r =
