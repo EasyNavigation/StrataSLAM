@@ -70,4 +70,22 @@ std::optional<StackingMatch> match_floor_structure(
     const PointCloud& a, const PointCloud& b, const Pose4& initial_a_to_b,
     const StackingOptions& options = StackingOptions(), std::string* why = nullptr);
 
+/// The direction of a floor's walls (ADR-0225), in its frame and modulo a quarter turn: most
+/// buildings are laid out on two axes, the same on every floor.
+struct WallDirection {
+  double yaw = 0;        ///< rad, in [0, pi/2)
+  double share = 0;      ///< fraction of the straight stretches within 3 deg of it
+  double elsewhere = 0;  ///< the same about the best direction 8 deg or more away
+  /// Whether the walls say it: a round building's, or one of several wings, do not.
+  bool clear() const { return share >= 0.45 && share >= 2.5 * elsewhere; }
+};
+/// None with too few straight stretches.
+std::optional<WallDirection> wall_direction(const PointCloud& cloud,
+                                            const StackingOptions& options = StackingOptions());
+
+/// The best score of floor b's structure on floor a's over the translations around `a_to_b`, at its
+/// heading and up to a yaw step either side; 0 with too little structure.
+double heading_score(const PointCloud& a, const PointCloud& b, const Pose4& a_to_b,
+                     const StackingOptions& options = StackingOptions());
+
 }  // namespace strataslam

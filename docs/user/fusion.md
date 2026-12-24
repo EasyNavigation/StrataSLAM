@@ -77,7 +77,8 @@ Then look at the walls from above, as in the picture. A building seen twice is a
 `fuse` puts every floor in the frame of the lowest floor, optimizing one `Pose4 = SE(2)×R` per floor (yaw
 about gravity + 3D translation). Constraints, most to least reliable: transitions with continuous tracking,
 the height of an elevator's ride (by the barometer or the IMU), verified cross-floor matches, structural anchors, the floor height prior. A wrong
-constraint is rejected (graduated non-convexity). A floor that no measurement links to the others (an elevator with
+constraint is rejected (graduated non-convexity). When an elevator or a stairwell turned a floor off the
+direction of the walls and the floors fit clearly better along them, the walls' heading is taken, with a warning. A floor that no measurement links to the others (an elevator with
 neither IMU nor barometer, a floor opened after a tracking loss) is placed where the odometry left it, the weakest
 constraint of all, and the report says so (`odometry_placement`): give anchors to place it better. It writes `<map_dir>/fused/`: `floor_transforms.yaml`,
 `global_cloud.pcd` and `fusion_report.yaml` (accepted/rejected constraints, residuals, each floor's

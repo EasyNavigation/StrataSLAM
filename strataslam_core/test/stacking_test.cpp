@@ -284,3 +284,23 @@ TEST(FloorStacking, TheBlindPointTellsApartTheHeadingsASymmetricBuildingFits) {
   EXPECT_FALSE(match_floor_structure(a, b, start, o, &why).has_value());
   EXPECT_NE(why.find("blind point"), std::string::npos) << why;
 }
+
+// The walls' direction (ADR-0225): the building's axes, wherever its floor's frame is turned; none
+// that is clear for a round building.
+TEST(FloorStacking, TheWallsTellTheBuildingsAxesUnlessItIsRound) {
+  for (const double yaw : {0.2, -0.3, 0.01}) {
+    const auto w = wall_direction(moved(building(), Pose4(yaw, Eigen::Vector3d(3, -2, 0))));
+    ASSERT_TRUE(w.has_value());
+    EXPECT_TRUE(w->clear()) << w->share << " " << w->elsewhere;
+    EXPECT_NEAR(std::remainder(w->yaw + yaw, M_PI / 2) * 180 / M_PI, 0.0, 0.5);
+  }
+  PointCloud round;
+  for (int k = 0; k < 72; ++k) {
+    const double a = k * M_PI / 36, b = (k + 1) * M_PI / 36;
+    wall(round, 15 * std::cos(a), 15 * std::sin(a), 15 * std::cos(b), 15 * std::sin(b));
+  }
+  const auto r = wall_direction(round);
+  ASSERT_TRUE(r.has_value());
+  EXPECT_FALSE(r->clear()) << r->share << " " << r->elsewhere;
+  EXPECT_FALSE(wall_direction(PointCloud()).has_value());
+}
