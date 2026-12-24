@@ -14,6 +14,18 @@
 .md-typeset .strata-hero { text-align: center; margin: 1.5rem 0 1rem; }
 .md-typeset .strata-hero img { width: 180px; }
 .md-typeset .strata-tagline { font-size: 1.25rem; margin: 0.5rem auto 1.5rem; max-width: 42rem; }
+/* The page's edit icon and the title's link take no room, or they push the logo and the title off the centre. */
+.md-content__inner:has(> .strata-hero) { position: relative; }
+.md-content__inner:has(> .strata-hero) > .md-content__button { position: absolute; right: 0; float: none; }
+.md-typeset .strata-hero h1 .headerlink { position: absolute; }
+/* The buttons: in a row, and on a phone two by two, all the same size. */
+.md-typeset .strata-hero p:has(> .md-button) {
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem;
+}
+@media screen and (max-width: 37.4375em) {
+  .md-typeset .strata-hero p:has(> .md-button) { display: grid; grid-template-columns: 1fr 1fr; }
+  .md-typeset .strata-hero .md-button { padding-left: 0.5em; padding-right: 0.5em; }
+}
 .md-typeset .strata-band {
   height: 6px; border-radius: 3px; margin: 1rem 0 2rem;
   background: linear-gradient(90deg, #005ac8, #00dcff, #00ffaa, #eb46ff);
