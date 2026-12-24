@@ -4,6 +4,7 @@
 
 ### Added
 
+- The scenarios' page shows each one in 3D: the building, the path walked and the one StrataSLAM found.
 - The documentation site makes your profile from a form, and its tutorials' maps open in 3D: hide or move the floors apart,
   compare before and after `strataslam fuse`, a 2D laser with and without a camera.
 

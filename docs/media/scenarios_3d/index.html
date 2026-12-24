@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The scenarios StrataSLAM is tested in</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html, body { margin: 0; height: 100%; }
+body { display: flex; flex-direction: column; background: #0a1a40; color: #f0f4ff; font: 500 14px/1.4 Roboto, "Noto Sans", sans-serif; }
+#top { display: flex; gap: 8px; padding: 10px 14px 0; }
+#top select { flex: 1; min-width: 0; }
+#top select, #top button, #bar button { font: 600 15px Roboto, "Noto Sans", sans-serif; color: inherit; background: #0a1a40; border: 2px solid #00dcff; border-radius: 6px; padding: 7px 10px; cursor: pointer; }
+#top button { width: 44px; }
+:is(select, button, a, input):focus-visible { outline: 2px solid #ffc82e; outline-offset: 2px; }
+#text { padding: 8px 14px; min-height: 3.6em; }
+#text p { margin: 0; max-width: 75em; }
+#text .result { color: #c8d6ff; }
+#text a { color: #00dcff; }
+#view { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+#view canvas { display: block; touch-action: none; }
+#message { position: absolute; inset: 0; display: grid; place-items: center; padding: 1rem; text-align: center; }
+#bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding: 8px 14px; font-weight: 600; }
+#bar label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+#bar i { width: 28px; height: 5px; }
+#bar input[type=range] { width: 90px; }
+#bar button { padding: 4px 12px; font-size: 14px; }
+</style>
+<script type="importmap">{"imports": {"three": "../building_3d/three.module.min.js"}}</script>
+</head>
+<body>
+<div id="top">
+  <button id="previous" aria-label="Previous scenario">‹</button>
+  <select id="which" aria-label="Scenario"></select>
+  <button id="next" aria-label="Next scenario">›</button>
+</div>
+<div id="text" aria-live="polite"><p id="hard"></p><p class="result" id="result"></p></div>
+<div id="view"><div id="message">Loading the scenarios…</div></div>
+<div id="bar">
+  <button id="play">Walk it</button>
+  <label><input type="checkbox" id="truth" checked><i style="background:#f0f4ff"></i>where the robot went</label>
+  <label><input type="checkbox" id="estimate" checked><i style="background:#ffc82e"></i>where StrataSLAM says</label>
+  <label id="apartLabel">floors apart<input type="range" id="apart" min="0" max="1" step="0.01" value="0.5"></label>
+</div>
+<script type="module">
+// index.html[?scenario=S03]: the simulated buildings of the scenario tests (scenarios.js), each with its walk.
+const message = document.getElementById('message'), $ = id => document.getElementById(id);
+try {
+  const [T, {OrbitControls}, {default: all}] = await Promise.all([
+    import('three'), import('../building_3d/OrbitControls.js'), import('./scenarios.js')]);
+  const FLOORS = ['#00dcff', '#eb46ff', '#00ffaa', '#ff8c5a'], HEIGHT = 3, APART = 6;
+  const view = $('view'), which = $('which');
+  const renderer = new T.WebGLRenderer({antialias: true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  const scene = new T.Scene(), camera = new T.PerspectiveCamera(30, 1, 0.5, 2000);
+  scene.background = new T.Color('#0a1a40');
+  camera.up.set(0, 0, 1);
+  scene.add(new T.HemisphereLight('#ffffff', '#5060a0', 2.2));
+  const sun = new T.DirectionalLight('#ffffff', 1.6);
+  sun.position.set(-3, -5, 8);
+  scene.add(sun);
+  const draw = () => renderer.render(scene, camera);
+  for (const s of all) which.add(new Option(`${s.id} · ${s.title}`, s.id));
+
+  const cube = new T.BoxGeometry(2, 2, 2), edges = new T.EdgesGeometry(cube);
+  let now = null, building = null, lines = [], walking = 0;
+  const robot = new T.Mesh(new T.SphereGeometry(0.55, 24, 16), new T.MeshBasicMaterial({color: '#ffffff', depthTest: false}));
+  robot.renderOrder = 3;
+  robot.visible = false;
+  scene.add(robot);
+
+  // The floors slid apart: a point keeps its place between the two floors it is between.
+  const lift = z => +$('apart').value * APART * z / HEIGHT;
+  const at = ([x, y, z]) => new T.Vector3(x, y, z + (now.top > 1 || now.floors > 1 ? lift(Math.max(0, z)) : 0));
+  const tube = (points, colour, radius, order) => {
+    const path = new T.CurvePath(), p = points.map(at);
+    for (let i = 1; i < p.length; i++) if (p[i].distanceTo(p[i - 1]) > 1e-3) path.add(new T.LineCurve3(p[i - 1], p[i]));
+    const m = new T.Mesh(new T.TubeGeometry(path, Math.min(3000, 3 * points.length), radius, 6),
+      new T.MeshBasicMaterial({color: colour, depthTest: false, transparent: true, opacity: 0.95}));
+    m.renderOrder = order;
+    return m;
+  };
+  const build = () => {
+    for (const o of [building, ...lines]) if (o) {
+      scene.remove(o);
+      o.traverse(c => { if (c.geometry && c.geometry !== cube && c.geometry !== edges) c.geometry.dispose(); });
+    }
+    building = new T.Group();
+    for (const [level, x, y, z, hx, hy, hz, kind, turn] of now.boxes) {
+      const slab = hz < 0.12 && hx * hy > 1, step = hz < 0.12 && !slab;
+      if (level >= now.levels) continue;  // the roof
+      const colour = FLOORS[level % FLOORS.length], free = kind || step || (slab && z - level * HEIGHT > 0.5);
+      const solid = new T.Mesh(cube, new T.MeshLambertMaterial({color: kind === 'cabin' ? '#ffffff' : colour,
+        transparent: true, opacity: kind === 'cabin' ? 0.18 : slab || step || kind ? 0.5 : 0.22, depthWrite: false}));
+      const rim = new T.LineSegments(edges, new T.LineBasicMaterial({color: kind === 'cabin' ? '#ffffff' : colour, transparent: true, opacity: 0.55}));
+      for (const o of [solid, rim]) {
+        o.scale.set(hx, hy, hz);
+        o.position.set(x, y, z + (now.levels < 2 ? 0 : free && kind !== 'cabin' ? lift(z) : lift(level * HEIGHT)));
+        if (kind === 'ramp') o.rotation.y = now.levels < 2 ? turn : -Math.atan(Math.tan(-turn) * (1 + +$('apart').value * APART / HEIGHT));
+        building.add(o);
+      }
+    }
+    lines = [tube(now.truth, '#f0f4ff', 0.13, 1), tube(now.est, '#ffc82e', 0.09, 2)];
+    lines[0].visible = $('truth').checked;
+    lines[1].visible = $('estimate').checked;
+    scene.add(building, ...lines);
+  };
+  const controls = new OrbitControls(camera, renderer.domElement);
+  const frame = () => {
+    const box = new T.Box3().setFromObject(building), size = box.getSize(new T.Vector3());
+    box.getCenter(controls.target);
+    const az = -62 * Math.PI / 180, el = 34 * Math.PI / 180;
+    const out = new T.Vector3(Math.cos(el) * Math.cos(az), Math.cos(el) * Math.sin(az), Math.sin(el));
+    const right = new T.Vector3(-Math.sin(az), Math.cos(az), 0), up = new T.Vector3().crossVectors(out, right);
+    const tall = Math.tan(15 * Math.PI / 180), wide = tall * view.clientWidth / Math.max(1, view.clientHeight);
+    let far = 0;
+    for (let i = 0; i < 8; i++) {
+      const p = new T.Vector3(i & 1 ? 0.5 : -0.5, i & 2 ? 0.5 : -0.5, i & 4 ? 0.5 : -0.5).multiply(size);
+      far = Math.max(far, p.dot(out) + Math.max(Math.abs(p.dot(right)) / wide, Math.abs(p.dot(up)) / tall));
+    }
+    camera.position.copy(out).multiplyScalar(far * 1.1).add(controls.target);
+    controls.minDistance = far / 20;
+    controls.maxDistance = far * 3;
+    controls.update();
+  };
+  const stop = () => {
+    cancelAnimationFrame(walking);
+    walking = 0;
+    robot.visible = false;
+    $('play').textContent = 'Walk it';
+  };
+  const show = id => {
+    stop();
+    now = all.find(s => s.id === id) || all[0];
+    now.levels = Math.max(1, now.top);
+    which.value = now.id;
+    $('hard').textContent = now.hard;
+    const link = document.createElement('a');
+    link.textContent = 'all its figures';
+    link.href = `../../scenarios/#${now.anchor}`;
+    link.target = '_top';
+    $('result').replaceChildren(`${now.floors === 1 ? '1 floor' : `${now.floors} floors`} visited, as many found; path off by ${(100 * now.ate).toFixed(1)} cm (RMS, floor by floor) · `, link);
+    $('apartLabel').style.display = now.levels > 1 ? '' : 'none';
+    build();
+    frame();
+    draw();
+  };
+  const step = d => show(all[(all.indexOf(now) + d + all.length) % all.length].id);
+  which.addEventListener('change', () => show(which.value));
+  $('previous').addEventListener('click', () => step(-1));
+  $('next').addEventListener('click', () => step(1));
+  $('truth').addEventListener('change', () => { lines[0].visible = $('truth').checked; draw(); });
+  $('estimate').addEventListener('change', () => { lines[1].visible = $('estimate').checked; draw(); });
+  $('apart').addEventListener('input', () => { build(); draw(); });
+  $('play').addEventListener('click', () => {
+    if (walking) { stop(); draw(); return; }
+    $('play').textContent = 'Stop';
+    robot.visible = true;
+    const began = performance.now(), along = [0];
+    for (let i = 1; i < now.truth.length; i++) along.push(along[i - 1] + Math.max(0.02, Math.hypot(...now.truth[i].map((v, j) => v - now.truth[i - 1][j]))));
+    const total = along.at(-1), seconds = Math.min(40, Math.max(12, total / 12));
+    const go = t => {
+      const s = (t - began) / 1000 / seconds * total;
+      if (s >= total) { stop(); draw(); return; }
+      let i = 1;
+      while (along[i] < s) i++;
+      const u = Math.max(0, (s - along[i - 1]) / (along[i] - along[i - 1]));
+      robot.position.copy(at(now.truth[i - 1].map((v, j) => v + u * (now.truth[i][j] - v))));
+      draw();
+      walking = requestAnimationFrame(go);
+    };
+    walking = requestAnimationFrame(go);
+  });
+
+  message.remove();
+  view.append(renderer.domElement);
+  const resize = () => {
+    const w = view.clientWidth, h = view.clientHeight;
+    if (!w || !h) return;
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+    draw();
+  };
+  resize();
+  show(new URLSearchParams(location.search).get('scenario') || 'S03');
+  controls.addEventListener('change', draw);
+  new ResizeObserver(resize).observe(view);
+} catch (error) {
+  console.error(error);
+  if (!message.isConnected) $('view').replaceChildren(message);
+  message.textContent = 'This browser cannot show the 3D view (it needs WebGL 2).';
+}
+</script>
+</body>
+</html>
