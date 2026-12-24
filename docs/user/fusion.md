@@ -8,6 +8,10 @@ Each floor is mapped in its own frame, and placed where the robot entered it. Th
 *The three floors of [the elevator tutorial](../tutorials/real-building.md), from above. Before, each floor's walls are where
 the odometry left them; after, they coincide.*
 
+[![The three floors of the building, one above the other, each in its colour, with the path of the robot through them](../media/maps_3d/building.jpg)](../media/maps_3d/index.html?map=building&view=0){ .strata-3d }
+
+*The same in 3D: change from one to the other and the floors move to their place.*
+
 ```bash
 strataslam fuse <map_dir>
 ```

@@ -6,6 +6,9 @@ whole configuration: what it says is what runs, and every saved map keeps a copy
 This page helps you write yours. For what each option does, whether it is required, the values it takes and its default,
 see [every option of the profile](profile-options.md).
 
+!!! tip "In a hurry?"
+    [Make your profile](profile-builder.md): say what your robot has and copy the result.
+
 ## 1. Copy the closest template
 
 They are in `strataslam_ros/profiles/`. Each one has every option: active when that robot uses it, and otherwise

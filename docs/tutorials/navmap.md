@@ -95,6 +95,10 @@ making, `elevation` (the height in `map`) and `support` (how much data the trian
 
 *Four layers of floor 2. Grey: not measured.*
 
+[![The three floors of the building as one mesh, coloured by whether the robot can cross each piece of ground](../media/maps_3d/navmap.jpg)](../media/maps_3d/index.html?map=navmap){ .strata-3d }
+
+*The whole NavMap: choose what its colours say, the cost, the clearance or the distance to where the robot drove.*
+
 Two things a value per NavCel cannot say are kept apart:
 
 - **The links**: each elevator ride, stairs or ramp of the map joins the NavCel where it leaves with the one where it
