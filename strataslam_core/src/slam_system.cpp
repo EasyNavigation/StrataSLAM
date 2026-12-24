@@ -18,6 +18,7 @@
 
 #include "strataslam/backend/odometry_uncertainty.hpp"
 #include "strataslam/common/version.hpp"
+#include "strataslam/floors/ride_heading.hpp"
 #include "strataslam/floors/transition_frame.hpp"
 #include "strataslam/fusion/fusion.hpp"
 #include "strataslam/geo/georeference.hpp"
@@ -314,6 +315,30 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // The odometry's attitude over the last minute of tracking out of confined spaces, in the
   // frontend's current frame (cleared at its restarts): the gyroscope's heading drift against it.
   std::deque<std::pair<Timestamp, gtsam::Rot3>> heading_obs;
+  // The turn across an elevator's ride by the gyroscope, taken once the robot is
+  // RideHeading::kWindowS away from it in time (ADR-0224): the last ride's, until then.
+  RideHeading ride_heading;
+  struct RideToTurn {
+    size_t transition = 0;  // in `transitions`
+    bool new_floor = false;
+    double moving_s = 0.0;  // since the arrival
+  };
+  std::optional<RideToTurn> ride_to_turn;
+  /// The body's heading from its last keyframe's at the scans taken in motion on a floor, over
+  /// places mapped before too, where no keyframe is taken.
+  struct HeadingMark {
+    Timestamp stamp = 0;
+    FloorId floor = 0;
+    KeyframeId kf = 0;
+    gtsam::Rot3 from_kf;
+    double moving_s = 0.0;  // since the mark before
+  };
+  std::deque<HeadingMark> heading_marks;
+  gtsam::Pose3 marked_pose;
+  size_t rides_turned = 0;
+  // What a floor's place in the odometry frame is turned by since, about its arrival.
+  std::map<FloorId, Pose4> floor_turned;
+  std::optional<OdomMeasurement> still_from;  // the wheels at the last scan
   double held_drift = 0.0;      // rad/s: heading_drift() when the odometry's frame last changed
   Timestamp last_confined = 0;  // of the last scan that saw a confined space
   /// From the end of a ride until the scans come out of the cabin and its door: the keyframes are
@@ -908,6 +933,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   void integrate_gyro(Timestamp stamp, const Eigen::Vector3d& gyro_base) {
     if (stamp <= gyro_last) return;
+    ride_heading.gyro(stamp, gyro_base.z());
     if (gyro_last != 0) {
       const double dt = std::min((stamp - gyro_last) * 1e-9, 0.1);
       const Eigen::Vector3d w = (gyro_base - gravity.gyro_bias()) * dt;
@@ -1209,6 +1235,18 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
           "offset, more likely than a TF",
           *turns_off_deg);
     return "An accelerometer offset or a TF off (the LiDAR's or the IMU's) does that";
+  }
+
+  /// The wheels between two scans: the gyroscope's rate while they stand still is its error.
+  void note_still(const std::optional<OdomMeasurement>& odom) {
+    if (odom && still_from && odom->stamp > still_from->stamp) {
+      const double dt = (odom->stamp - still_from->stamp) * 1e-9;
+      const gtsam::Pose3 moved = still_from->pose.between(odom->pose);
+      if (moved.translation().norm() <= tuning.lidar.still_speed * dt &&
+          gtsam::Rot3::Logmap(moved.rotation()).norm() <= tuning.lidar.still_turn * dt)
+        ride_heading.still(still_from->stamp, odom->stamp);
+    }
+    still_from = odom;
   }
 
   void observe_heading(Timestamp stamp, const gtsam::Rot3& R) {
@@ -2030,6 +2068,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     path_end.path_m += (T_odom_base.translation() - path_end.position).norm();
     path_end.position = T_odom_base.translation();
     path_at[in.id] = path_end.path_m;
+    ride_heading.mark(stamp);
     last_kf = in.id;
     last_kf_pose = T_odom_base;
     anchor.reset();
@@ -2305,9 +2344,120 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
           first_on_new_floor.T_odom_base,
           open_tr.dz_from_sensor ? std::optional<double>(open_tr.dz) : std::nullopt);
     }
+    if (ride_to_turn) turn_ride();  // off again before it had moved enough: by what there is
     transitions.push_back(t);
+    if (t.type == TransitionType::Elevator && t.continuous_tracking && t.relative &&
+        !turn_unknown && cfg.robot.platform == Platform::Ground)
+      ride_to_turn = RideToTurn{transitions.size() - 1, open_tr.new_floor, 0.0};
     open_tr.active = false;
     open_tr.frame.reset();
+  }
+
+  /// A floor's origin in the odometry frame, turned by what its ride was (ride_heading).
+  Pose4 placed_origin(FloorId f) const {
+    const Pose4 X = backend.floor(f).origin();
+    const auto it = floor_turned.find(f);
+    return it == floor_turned.end() ? X : it->second * X;
+  }
+
+  /// A scan tracked on a floor: its heading is kept when the body moved, and the ride behind takes
+  /// its turn once it has moved for long enough away from it.
+  void mark_heading(Timestamp stamp, const gtsam::Pose3& T_odom_base) {
+    if (cfg.robot.platform != Platform::Ground || leaving_cabin || !last_kf || !last_kf_pose ||
+        open_tr.active || pending.active || !transit_kfs.empty() ||
+        mgr.state() != FloorState::OnFloor)
+      return;
+    const FloorId f = backend.floor_of(*last_kf);
+    if (f < 0) return;
+    constexpr double kMoved = 0.1, kTurned = 5.0 * M_PI / 180.0;
+    const gtsam::Pose3 d = marked_pose.between(T_odom_base);
+    if (d.translation().norm() < kMoved && gtsam::Rot3::Logmap(d.rotation()).norm() < kTurned)
+      return;
+    marked_pose = T_odom_base;
+    const double since = heading_marks.empty() ? 0.0 : (stamp - heading_marks.back().stamp) * 1e-9;
+    heading_marks.push_back({stamp, f, *last_kf,
+                             last_kf_pose->rotation().between(T_odom_base.rotation()),
+                             std::min(since, 1.0)});  // more than that apart, it stood
+    while (heading_marks.front().stamp < stamp - RideHeading::kMemory) heading_marks.pop_front();
+    ride_heading.mark(stamp);
+    if (!ride_to_turn) return;
+    ride_to_turn->moving_s += heading_marks.back().moving_s;
+    if (ride_to_turn->moving_s > RideHeading::kWindowS) turn_ride();
+  }
+
+  /// The ride waiting for it takes the turn the gyroscope gives between the headings either side of
+  /// it (ADR-0224), and a floor it reached first turns about the arrival with it.
+  void turn_ride() {
+    const RideToTurn ride = *ride_to_turn;
+    ride_to_turn.reset();
+    TransitionRecord& t = transitions[ride.transition];
+    if (!t.relative || !backend.has_keyframe(t.kf_before) || !backend.has_keyframe(t.kf_after))
+      return;
+    constexpr Timestamp kApart = 20'000'000'000;  // ns between scans in motion: another stretch
+    const Timestamp arrived = backend.keyframe(t.kf_after).stamp;
+    const auto heading = [&](const HeadingMark& m) -> std::optional<RideHeading::Heading> {
+      if (!backend.has_keyframe(m.kf) || backend.floor_of(m.kf) != m.floor) return std::nullopt;
+      return RideHeading::Heading{m.stamp,
+                                  (backend.floor(m.floor).pose(m.kf).rotation() * m.from_kf).yaw()};
+    };
+    // The stretches inside a floor up to the ride, and the scans either side of it: back from it to
+    // the floor before, and on from it.
+    std::vector<std::vector<RideHeading::Heading>> runs;
+    std::vector<RideHeading::Heading> before, after;
+    std::optional<FloorId> on;
+    double moving = 0.0;
+    for (const HeadingMark& m : heading_marks) {
+      const auto h = heading(m);
+      if (!h) continue;
+      if (m.stamp >= arrived) {
+        if (m.floor != t.to || moving > RideHeading::kWindowS) break;
+        moving += m.moving_s;
+        after.push_back(*h);
+        continue;
+      }
+      if (on != m.floor || h->stamp - runs.back().back().stamp > kApart) runs.emplace_back();
+      on = m.floor;
+      runs.back().push_back(*h);
+    }
+    moving = 0.0;
+    for (auto m = heading_marks.rbegin(); m != heading_marks.rend(); ++m) {
+      if (m->stamp >= arrived) continue;
+      if (m->floor != t.from || moving > RideHeading::kWindowS) break;
+      moving += m->moving_s;
+      if (const auto h = heading(*m)) before.push_back(*h);
+    }
+    std::reverse(before.begin(), before.end());
+    const auto floors_turn = ride_heading.floors_turn(runs, before, after);
+    if (!floors_turn) return;
+    const auto yaw_in_floor = [&](KeyframeId id, FloorId f) {
+      return backend.floor(f).pose(id).rotation().yaw();
+    };
+    const double turn =
+        *floors_turn + yaw_in_floor(t.kf_after, t.to) - yaw_in_floor(t.kf_before, t.from);
+    const double change = std::remainder(turn - (*t.relative)[0], 2.0 * M_PI);
+    // More than the scans can have lost there: one of the two is wrong, and not by a little.
+    constexpr double kMost = 5.0 * M_PI / 180.0;
+    log->log(LogLevel::Info,
+             strprintf("ride from floor %d to floor %d: its turn by the gyroscope is %+.2f deg off "
+                       "the scans'%s",
+                       t.from, t.to, change * 180.0 / M_PI,
+                       std::abs(change) > kMost ? ": the scans' is kept" : ", taken"));
+    if (std::abs(change) > kMost) return;
+    (*t.relative)[0] = std::remainder(turn, 2.0 * M_PI);
+    ++rides_turned;
+    if (!ride.new_floor) return;
+    const auto from = floor_turned.find(t.from);
+    const Pose4 base = from == floor_turned.end() ? Pose4() : from->second;
+    const double off = std::remainder(*floors_turn - (backend.floor(t.to).origin().theta() -
+                                                      backend.floor(t.from).origin().theta()),
+                                      2.0 * M_PI);
+    const Pose4 X = backend.floor(t.to).origin();
+    const auto moved = [](const Pose4& T, const Eigen::Vector3d& p) {
+      return Eigen::Vector3d((T * Pose4(0.0, p)).translation());
+    };
+    const Eigen::Vector3d at = moved(X, backend.floor(t.to).pose(t.kf_after).translation());
+    const Pose4 about(off, at - moved(Pose4(off, Eigen::Vector3d::Zero()), at));
+    floor_turned[t.to] = base * about;
   }
 
   static Eigen::Matrix4d transition_covariance(TransitionType type, bool continuous) {
@@ -4155,7 +4305,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // The floors' placements the fusion found online (SlamSystem::online_placement) and what they
   // were computed from: a new transition, loop or floor computes them again.
   struct OnlinePlacementCache {
-    size_t transitions = 0, loops = 0, floors = 0;
+    size_t transitions = 0, turned = 0, loops = 0, floors = 0;
     bool computed = false;
     SlamSystem::OnlinePlacement result;
   } online;
@@ -4435,6 +4585,7 @@ void SlamSystem::add_lidar(const LidarScan& given) {
   // The robot's own odometry, when the profile makes it the LiDAR's prior (ADR-0071).
   const auto odom = s.modes.odometry_prior ? s.ext_odom_at(scan.stamp) : std::nullopt;
   if (odom) f.odom = &*odom;
+  if (s.cfg.robot.platform == Platform::Ground) s.note_still(odom);
   // A ground robot's turns leave the IMU's heading on the base unobserved, and with it the
   // direction of every tilt the IMU reports: its gravity bounds the LiDAR's attitude once the
   // accelerations have shown that heading (ADR-0058). Before, a TF that has the IMU turned half
@@ -4543,6 +4694,7 @@ void SlamSystem::add_lidar(const LidarScan& given) {
   s.scan_poses.emplace_back(scan.stamp, *s.last_pose);
   constexpr Timestamp kKeepPoses = 1'000'000'000;  // ns
   while (s.scan_poses.front().first < scan.stamp - kKeepPoses) s.scan_poses.pop_front();
+  if (!r.confined) s.mark_heading(scan.stamp, *s.last_pose);
   if (r.is_keyframe && s.anchor_on_revisit(r, s.lidar_fe->last_keyframe_cloud(), scan.stamp))
     return;
   if (r.is_keyframe) {
@@ -4883,10 +5035,12 @@ SlamSystem::OnlinePlacement SlamSystem::online_placement() const {
   Impl::OnlinePlacementCache& c = s.online;
   // A frozen map's floors stay where it placed them (ADR-0192).
   if (s.frozen) return c.result;
-  if (c.computed && c.transitions == transitions && c.loops == loops && c.floors == floors)
+  if (c.computed && c.transitions == transitions && c.turned == s.rides_turned &&
+      c.loops == loops && c.floors == floors)
     return c.result;
   c.computed = true;
   c.transitions = transitions;
+  c.turned = s.rides_turned;
   c.loops = loops;
   c.floors = floors;
   ++c.result.version;
@@ -4921,7 +5075,7 @@ FloorMetadata SlamSystem::Impl::floor_metadata(FloorId f, const Pose4& root_orig
   FloorMetadata md;
   md.id = f;
   if (static_cast<size_t>(f) < mgr.num_floors()) md.altitude_m = mgr.level_altitude(f);
-  const Pose4 X = root_origin.inverse() * backend.floor(f).origin();
+  const Pose4 X = root_origin.inverse() * placed_origin(f);
   md.placement =
       Eigen::Vector4d(X.theta(), X.translation().x(), X.translation().y(), X.translation().z());
   md.placed = !unplaced.count(f);  // ADR-0168: where the odometry left it, not a placement
@@ -5091,7 +5245,7 @@ MapData SlamSystem::Impl::placement_map() const {
   m.transitions = transitions;
   const auto floors = backend.floors();
   if (floors.empty()) return m;
-  const Pose4 root_origin = backend.floor(*std::min_element(floors.begin(), floors.end())).origin();
+  const Pose4 root_origin = placed_origin(*std::min_element(floors.begin(), floors.end()));
   for (FloorId f : floors) {
     const FloorGraph& g = backend.floor(f);
     FloorData fd;
@@ -5140,8 +5294,7 @@ std::shared_ptr<const SlamSystem::Impl::MapSource> SlamSystem::Impl::map_source(
   // live view draws it (ADR-0064).
   const auto floors = backend.floors();
   Pose4 root_origin;  // read only inside the loop below, which has a floor
-  if (!floors.empty())
-    root_origin = backend.floor(*std::min_element(floors.begin(), floors.end())).origin();
+  if (!floors.empty()) root_origin = placed_origin(*std::min_element(floors.begin(), floors.end()));
   const auto in = [](const auto& map, KeyframeId id) {
     const auto it = map.find(id);
     return it == map.end() ? nullptr : &it->second;

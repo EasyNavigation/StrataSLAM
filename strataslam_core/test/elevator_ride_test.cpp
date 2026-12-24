@@ -108,7 +108,10 @@ struct Ride {
   double slid = 0;         ///< m along the wall in the next ride, that nothing sees
   double arrived_s = 3;    ///< s the doors stay closed once the cabin has stopped
   double imu_scale = 1.0;  ///< the accelerometer's scale error on the cabin's acceleration
-  gtsam::Rot3 R_base_imu;  ///< the IMU's mounting, given to the pipeline too
+  double twist = 0;        ///< rad, the scans' heading error (as a sensor turned by it)
+  double gyro_scale = 1.0, gyro_bias = 0;  ///< the gyroscope's about the vertical (bias in rad/s)
+  bool wheels = false;                     ///< the robot's own odometry comes too
+  gtsam::Rot3 R_base_imu;                  ///< the IMU's mounting, given to the pipeline too
   /// > 0: the IMU's samples of this many scans come before the scans (a live node whose threads
   /// take turns, or that keeps the frames for the wheels).
   size_t imu_ahead = 0;
@@ -117,8 +120,9 @@ struct Ride {
 
   /// `threads`: the pipeline's (0: automatic); 1 makes two runs of the same ride bit-identical.
   explicit Ride(bool with_baro = true, double storey = kStorey, int threads = 0,
-                const gtsam::Rot3& imu_mounting = {}, std::shared_ptr<Logger> log = nullptr)
-      : baro(with_baro), R_base_imu(imu_mounting) {
+                const gtsam::Rot3& imu_mounting = {}, std::shared_ptr<Logger> log = nullptr,
+                bool with_wheels = false)
+      : baro(with_baro), wheels(with_wheels), R_base_imu(imu_mounting) {
     std::mt19937 rng(3);
     hall(halls, rng, 0.0, false);
     hall(halls, rng, storey, true);
@@ -128,6 +132,8 @@ struct Ride {
     cfg.sensors.imu.enabled = true;
     cfg.sensors.imu.floor_changes = true;
     cfg.sensors.barometer.enabled = baro;
+    cfg.sensors.external_odometry.enabled = wheels;
+    if (wheels) cfg.sensors.external_odometry.prior = OdometryPrior::True;
     cfg.fusion.odometry_from = OdometryFrom::Lidar;
     cfg.multifloor.floor_height_prior.reset();
     cfg.runtime.threads = threads;
@@ -143,7 +149,8 @@ struct Ride {
       ImuSample m;
       m.stamp = stamp - k * 10'000'000LL;
       m.accel = R_base_imu.unrotate(Vector3d(0, 0, kStandardGravity + imu_scale * az));
-      m.gyro = R_base_imu.unrotate(Vector3d(0, 0, std::remainder(yaw - last_yaw, 2 * M_PI) / 0.2));
+      m.gyro = R_base_imu.unrotate(
+          Vector3d(0, 0, gyro_scale * std::remainder(yaw - last_yaw, 2 * M_PI) / 0.2 + gyro_bias));
       if (!imu_silent) slam->add_imu(m);
     }
     last_yaw = yaw;
@@ -154,7 +161,9 @@ struct Ride {
           {stamp, 101325.0 * std::exp(-h * kStandardGravity / (kDryAirGasConstant * 288.15))});
     const gtsam::Pose3 base(gtsam::Rot3::Yaw(yaw), gtsam::Point3(x, y, floor_z + kSensor));
     truth[stamp] = base;
-    const gtsam::Pose3 sensor(base.rotation(), base.translation() + Vector3d(0, 0, jump));
+    if (wheels) slam->add_odom({stamp, gtsam::Pose3(base.rotation(), gtsam::Point3(x, y, 0))});
+    const gtsam::Pose3 sensor(base.rotation() * gtsam::Rot3::Yaw(twist),
+                              base.translation() + Vector3d(0, 0, jump));
     LidarScan s;
     s.stamp = stamp;
     const auto see = [&](const Vector3d& p) {
@@ -313,6 +322,55 @@ TEST(ElevatorRide, AGroundRobotsRideIsMeasuredInOneFrameAndItsFloorIsNotRaisedBy
   // Each floor's places are looked up in its own database: the halls are alike, and none of one's
   // came up as a candidate on the other (audit TEST-05).
   EXPECT_EQ(r.slam->cross_floor_candidates_seen(), 0u);
+}
+
+// The scans lose 1.5 deg of heading by the cabin's door and the floor reached hangs from there:
+// with the wheels to tell when it rests, the gyroscope gives the ride its turn back, though it
+// reads 1 % short and drifts 0.1 deg/s (ADR-0224).
+TEST(ElevatorRide, TheTurnLostByTheDoorIsTakenFromTheGyroscope) {
+  const auto turn_error_deg = [](bool wheels) {
+    auto log = std::make_shared<Messages>();
+    Ride r(true, kStorey, /*threads=*/1, {}, log, wheels);
+    r.gyro_scale = 0.99;
+    r.gyro_bias = 0.1 * M_PI / 180.0;
+    r.stand(6);
+    for (int k = 0; k < 6; ++k) r.lap();
+    r.turn_round();
+    r.drive_to(5.0, 0.4);
+    r.drive_to(0.6, 0.4);
+    r.twist = 1.5 * M_PI / 180.0;
+    r.drive_to(kCabinX);
+    r.ride(kStorey, false);
+    r.twist = 0;
+    r.stand(2);
+    r.drive_to(1.5, 0.2);
+    for (int k = 0; k < 3; ++k) r.lap();
+    EXPECT_EQ(log->said("its turn by the gyroscope"), wheels);
+    const auto& tr = r.slam->transitions();
+    EXPECT_EQ(tr.size(), 1u);
+    if (tr.empty() || !tr[0].relative) return 1e3;
+    // The floors' headings are the truth's: each graph's keyframes off it by a constant.
+    const auto off = [&](FloorId f) {
+      std::vector<double> d;
+      const auto& g = r.slam->backend().floor(f);
+      for (const KeyframeId id : g.keyframe_ids())
+        d.push_back(std::remainder(
+            g.pose(id).rotation().yaw() - r.truth.at(g.node(id).stamp).rotation().yaw(), 2 * M_PI));
+      std::nth_element(d.begin(), d.begin() + static_cast<std::ptrdiff_t>(d.size() / 2), d.end());
+      return d[d.size() / 2];
+    };
+    const auto placed = r.slam->online_placement().map_from_floor;
+    EXPECT_EQ(placed.size(), 2u);
+    if (placed.size() != 2) return 1e3;
+    const double fused = placed.at(1).rotation().yaw() - placed.at(0).rotation().yaw();
+    const MapData map = r.slam->snapshot();
+    const double saved = (*map.floors[1].metadata.placement)[0];
+    EXPECT_NEAR(std::remainder(fused - saved, 2 * M_PI) * 180 / M_PI, 0.0, wheels ? 0.3 : 180.0);
+    return std::remainder(fused - (off(0) - off(1)), 2 * M_PI) * 180 / M_PI;
+  };
+  const double without = std::abs(turn_error_deg(false)), with = std::abs(turn_error_deg(true));
+  EXPECT_GT(without, 0.8);  // the case is one
+  EXPECT_LT(with, 0.4);
 }
 
 // The IMU mounted on its side and turned (audit TEST-06), so that its mounting and the inverse take

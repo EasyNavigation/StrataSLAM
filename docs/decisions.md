@@ -6090,3 +6090,32 @@ ends at 107 m. ADR-0146 had been checked in simulation only.
 relocalization itself verifies, looked for on every floor or the one given, places the run with one keyframe as before.
 
 **Tests.** `MapLoad.AContinuedRunIsPlacedWhereKeyframesAgree`.
+
+## ADR-0224 · The turn across an elevator's ride is the gyroscope's, once what it errs by is known
+
+The scans lose a degree or two of heading while a robot manoeuvres by a cabin's door (ADR-0222), and the floor reached
+hangs from the keyframe there. The gyroscope does not lose it, but integrated as it comes it is no better: on a Summit
+XL it reads 0.4 to 0.9 % short (0.7 deg in a quarter turn) and its rate in motion is 0.02 deg/s from the one at rest,
+in all five recordings (0.8 deg in 40 s). Its resolution, 0.06 deg/s, asks for the mean of its rate, not the median.
+
+**Decision.** `RideHeading` learns those errors and gives the ride its turn.
+- The rate at rest is measured while the wheels stand still, 5 s of it at least and near the ride.
+- The scale and the rate in motion come from the turns over 20 s inside the floors, against the headings of the graph:
+  five of them at least, of the last 15 minutes. The rate starts from the one at rest: a robot that always turns the same
+  way does not tell it from the scale.
+- The turn is taken between the median headings of the 40 s in motion before the ride and after it, not between its two
+  keyframes. The headings are the scans', also where no keyframe is taken because the place was mapped before.
+- It replaces the yaw of the transition, and turns a floor reached for the first time about its arrival. Over 5 deg one
+  of the two is wrong, and the scans' is kept.
+
+Only on a ground robot with LiDAR odometry and the wheels as its prior: without them nothing tells when it rests.
+Without rest, travel or stretches enough the ride stays as it was.
+
+**Evidence.** Five recordings of that robot, the live turn of the seven upper floors against the fused map of 1.1.0: 9.4
+deg in all with the barometer and 6.4 without it before, 4.0 and 4.1 after; the worst 2.7 and 1.7 before, 1.4 after. Of
+the fourteen, eight improve, two stay and four lose up to 0.3 deg. The floors, their keyframes, the rides and their
+heights are the same. The floor left at 1.4 deg is reached by two rides in a row, with too little travel between them.
+Hand-held (Elevator-VIGS, 16 sequences at 6 settings of `min_range`): the 96 results are those of 1.1.0, as it should be.
+One rate for rest and motion was tried first: the errors came out all of one sign, 6.4 and 5.8 deg in all.
+
+**Tests.** `RideHeading.*`, `ElevatorRide.TheTurnLostByTheDoorIsTakenFromTheGyroscope`.
