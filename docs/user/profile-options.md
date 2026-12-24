@@ -50,7 +50,7 @@ settings for another day. Some options are required only while their sensor is o
 | `map_frame` | no | a TF frame | `map` | The frame of the building |
 
 An aerial platform without an IMU works, but gives a strong warning: its attitude is not reliable. How the frames are
-joined is in [Mapping](mapping.md#reference).
+joined is in [Mapping](mapping.md#tf).
 
 ## `sensors.camera`
 
@@ -209,7 +209,7 @@ motions.
 ## `sensors.gnss`
 
 A GPS receiver. It does not move the map: it says where on the Earth it is, when it is saved
-([how to use it](mapping.md#placing-the-map-on-the-earth-gnss)).
+([how to use it](../tutorials/gnss.md)).
 
 | Option | Required | Values | Default | What it does |
 | --- | --- | --- | --- | --- |
@@ -242,7 +242,7 @@ Which sensor does what, and the colours.
 - **`loop_closure_from: both`** suits a robot with a camera and a 360-degree LiDAR. The camera recognises a place only
   when it looks the same way; the LiDAR also does when the robot comes back facing the other way.
 - **`vocabulary: default`** is the one that comes with StrataSLAM, made from images of offices. For another kind of place
-  you can [train your own](mapping.md#reference) and give its path, relative to the profile's folder or absolute.
+  you can [train your own](vocabulary.md) and give its path, relative to the profile's folder or absolute.
   `vocabulary:=` at launch replaces it.
 - The colours never change the shape of the map. Points that no image saw stay grey.
 
@@ -294,8 +294,8 @@ What is saved, where, and what the node publishes.
 | `grid` | no | `true`, `false` | `true` | Saves each floor's occupancy grid, for Nav2 |
 | `traversability` | no | a section | | Your robot's costmap, [below](#outputtraversability) |
 | `autosave_period_s` | no | s: 0, or from 10 to 86400 | `300` | In a live run, saves the map every so often, in case it is cut short. `0`: never |
-| `load_map` | no | a map's folder, or empty | `""` | [Continues a saved map](mapping.md#continuing-a-saved-map). It needs the LiDAR's odometry |
-| `localization_only` | no | `true`, `false` | `false` | With `load_map`, only [finds the robot on the map](mapping.md#localizing-on-a-saved-map): the map does not change and nothing is saved |
+| `load_map` | no | a map's folder, or empty | `""` | [Continues a saved map](saved-maps.md#continuing-a-saved-map). It needs the LiDAR's odometry |
+| `localization_only` | no | `true`, `false` | `false` | With `load_map`, only [finds the robot on the map](saved-maps.md#localizing-on-a-saved-map): the map does not change and nothing is saved |
 | `start_floor` | no | `-1`, or a floor's number | `-1` | With `load_map`, the floor the run starts on. `-1`: it finds out |
 
 `localization_only: true` and a `start_floor` are errors without `load_map`.

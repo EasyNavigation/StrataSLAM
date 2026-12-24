@@ -62,4 +62,6 @@ the controller are not touched.
 
 Which elevator, stairs or ramp joins two floors, and where it is on each plan, is in the map's `transitions.yaml`
 (`at_from`, `at_to`): the goal of the first half of the trip and the start of the second.
+To have the whole building in one map, with its floors linked, [turn it into a NavMap](navmap.md).
+
 StrataSLAM does not call the elevator nor choose the route between floors: that is the navigation's.

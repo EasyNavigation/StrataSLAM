@@ -32,7 +32,7 @@ on how fast the computer is. Record a bag of your first runs: you can map it aga
 
 **What if the computer loses power?** A live run is saved every 5 minutes (`output.autosave_period_s`).
 
-**Can I go on with a map another day?** Yes: `output.load_map` [continues it](user/mapping.md#continuing-a-saved-map).
+**Can I go on with a map another day?** Yes: `output.load_map` [continues it](user/saved-maps.md#continuing-a-saved-map).
 With `output.localization_only` the robot [finds itself on it](tutorials/localize.md) and the map does not change.
 
 **The map is wrong. Where do I start?** With `strataslam doctor`: most bad maps are a transform, a clock or a topic that
@@ -49,7 +49,7 @@ format](data_format.md).
 the elevator nor plan a route across floors.
 
 **Can I place the map on the Earth?** With a GNSS receiver and some of the route outdoors:
-[georeferencing](user/mapping.md#placing-the-map-on-the-earth-gnss).
+[georeferencing](tutorials/gnss.md).
 
 **Does it know where my robot can go?** Yes: with your robot's limits (the step it climbs, the slope, its height) each
 floor gets a costmap for Nav2, made when the map is saved or later from any map. See

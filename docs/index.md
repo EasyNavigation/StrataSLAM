@@ -59,7 +59,8 @@ Aerial photo: PNOA, CC BY 4.0 [scne.es](https://www.scne.es). Building outlines:
 -   **For navigation**
 
     `map -> floor_<k> -> odom` (REP-105) for Nav2 or EasyNav while it maps, and an occupancy grid per floor saved
-    with the map: [navigate with it](tutorials/navigate.md).
+    with the map: [navigate with it](tutorials/navigate.md). Or the whole building as one
+    [NavMap](tutorials/navmap.md).
 
 -   **Where your robot can go**
 
@@ -69,7 +70,7 @@ Aerial photo: PNOA, CC BY 4.0 [scne.es](https://www.scne.es). Building outlines:
 -   **Live views**
 
     Its own Rerun viewer, or RViz2 and PlotJuggler with the layouts that come with it:
-    [mapping](user/mapping.md).
+    [watching a run](user/viewers.md).
 
 </div>
 
@@ -86,16 +87,19 @@ source install/setup.bash
 strataslam --help
 ```
 
-No sensor at hand? [A first map, start to finish](user/mapping.md#a-first-map-start-to-finish-simulated-building)
+No sensor at hand? [A first map, start to finish](tutorials/simulation.md)
 maps a simulated two-storey building from a rosbag the simulator writes. Or
 [map a real one](tutorials/real-building.md), three floors and an elevator, from a public recording.
 
-With a robot, or a recorded rosbag:
+With a robot ([step by step](tutorials/live.md)), or a recorded rosbag:
 
 ```bash
-strataslam doctor ~/my_robot.yaml                       # --bag my_run for a recorded bag
-ros2 launch strataslam_ros strataslam.launch.py profile:=$HOME/my_robot.yaml viewer:=true   # bag:=my_run
-strataslam fuse ~/strataslam_maps/<run>                 # the floors into one building
+# --bag my_run for a recorded bag
+strataslam doctor ~/my_robot.yaml
+# bag:=my_run
+ros2 launch strataslam_ros strataslam.launch.py profile:=$HOME/my_robot.yaml viewer:=true
+# the floors into one building
+strataslam fuse ~/strataslam_maps/<run>
 ```
 
 ![The Rerun viewer during a run, on the second floor of a building: the 3D map, the top view, the level line, the IMU, the log, and the camera's image with its depth](media/rerun_live.jpg)

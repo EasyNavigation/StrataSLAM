@@ -30,7 +30,8 @@ or add it to `~/.bashrc` once:
 
 ```bash
 source ~/strataslam_ws/install/setup.bash
-echo "source ~/strataslam_ws/install/setup.bash" >> ~/.bashrc     # optional: every new terminal does it
+# optional: every new terminal does it
+echo "source ~/strataslam_ws/install/setup.bash" >> ~/.bashrc
 ```
 
 Without it the shell answers `strataslam: command not found`, and `ros2` does not know `strataslam_ros`. Sourcing only
@@ -40,7 +41,7 @@ colcon builds five packages: `strataslam_core`, `strataslam_sim`, `strataslam_ms
 `strataslam_tools` (four without the simulator, see below). If it reports fewer, check that you cloned into
 `src/` (the `superbuild/` folder carries a `COLCON_IGNORE` on purpose).
 
-The simulator (`strataslam_sim`) is only needed for the demo of [mapping.md](mapping.md), the ROS 2 tests and
+The simulator (`strataslam_sim`) is only needed for [the tutorial in simulation](../tutorials/simulation.md), the ROS 2 tests and
 the synthetic scenarios. To map with your own robot you can leave it out:
 `colcon build --symlink-install --packages-ignore strataslam_sim --cmake-args -DCMAKE_BUILD_TYPE=Release` builds
 the other four packages, without `strataslam_sim_export_bag`.

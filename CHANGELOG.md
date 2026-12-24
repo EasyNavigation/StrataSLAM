@@ -460,7 +460,7 @@
   message per transition the map records, and `/strataslam/markers` (`MarkerArray`, latched) draws every floor's path
   and the transitions. `/strataslam/camera/keypoints_image` and `/strataslam/camera/depth_used` are the camera view as
   plain images. An RViz2 configuration comes with the package (`config/strataslam.rviz`), and the user guide has a
-  section on [other viewers](docs/user/mapping.md#other-viewers-rviz2-foxglove-plotjuggler). Until now RViz2, Foxglove
+  section on [other viewers](docs/user/viewers.md). Until now RViz2, Foxglove
   or PlotJuggler showed the current floor and its path only.
 - RViz2 and PlotJuggler show what the live view shows (ADR-0097). `rviz:=true` opens RViz2 with the package's
   configuration; `config/strataslam.pj4.xml` is a PlotJuggler 4 layout that starts its ROS 2 subscriber when opened,

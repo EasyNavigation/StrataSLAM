@@ -7,8 +7,37 @@ strataslam doctor profile.yaml                 # listens for ~6 s
 strataslam doctor profile.yaml --bag my_bag --json
 ```
 
+## Reading it
+
+When all is well:
+
+```text
+✔ profile         valid
+✔ topics          6 topic(s) publishing
+✔ lidar_rate      /front_laser/points: 10.0 Hz
+✔ imu_rate        /imu/data: 100.0 Hz
+✔ imu_rest        |a| = 9.64 m/s^2, up = [-0.05, 0.01, 1.0]
+✔ time            stamps monotonic
+```
+
+When something is not, the line below says what to do. Here a topic is misspelt in the profile and the base frame is not
+the robot's:
+
+```text
+✘ topics            no data on: /camera/colour/camera_info
+                    -> check the driver and the topic names in the profile
+✘ camera_info       camera_info is missing
+                    -> the driver must publish camera_info with a valid K
+✘ tf_chain          base_footprint -> camera_color_optical_frame (camera) is missing; base_footprint -> imu_link (imu) is missing
+                    -> publish the sensor mounting transforms (robot_state_publisher / static_transform_publisher)
+```
+
+Fix the first ✘ and run it again: one cause often gives several.
+
 Every check prints ✔ (correct), ⚠ (warning) or ✘ (error) and, when not correct, how to fix it. Exit code:
 0 all ✔, 1 some ⚠, 2 some ✘, 3 the doctor itself could not run (no profile, no bag, unreadable bag).
+
+## The checks
 
 | Check | ✔ | ⚠ | ✘ |
 | --- | --- | --- | --- |
@@ -31,6 +60,29 @@ Every check prints ✔ (correct), ⚠ (warning) or ✘ (error) and, when not cor
 | barometer | 80-110 kPa, low noise | high noise | out of range |
 | time | monotonic stamps | | zero stamps / going backwards |
 | disk in `map_dir` | >= 10 GB | 2-10 | < 2 |
+
+## How to fix the usual ones
+
+| Row | Usual cause | What to do |
+| --- | --- | --- |
+| `topics` | A name in the profile, or a driver that is not running | Compare it with `ros2 topic list` |
+| `lidar_rate`, `camera_rate`, `imu_rate` | The network, or a driver set to a low rate | Run it on the robot's computer, raise the rate in the driver |
+| `depth_registered` | The depth is in its own frame | Turn on the alignment to colour in the driver (`align_depth.enable:=true` in a RealSense) |
+| `tf_chain` | No transform from the base to the sensor | `ros2 run tf2_ros static_transform_publisher --x 0.2 --z 0.5 --frame-id base_link --child-frame-id lidar` |
+| `imu_rest` | The robot was moving, or the IMU's frame is turned | Repeat it with the robot still; then check the IMU's transform |
+| `time`, the offsets | Two computers with different clocks | Synchronise them (chrony, PTP), or give the sensor's `time_offset` |
+
+## The options
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `--bag <folder>` | live | Checks a recording instead of the robot |
+| `--seconds` | `6` | How long it listens, live |
+| `--json` | off | Prints the result for a program to read |
+
+A long recording takes a while: 1 minute for one of 19 minutes and 6 GB.
+
+## How the offsets are measured
 
 Streams of the same rate are paired by index for the offsets (matching to the nearest stamp would hide an offset of
 one whole period). If one has a frame or two more (dropped by the driver or not recorded), every shift up to that

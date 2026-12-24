@@ -1,33 +1,74 @@
-# Fusing floors, export, evaluation
+# Put the floors together: `strataslam fuse`
+
+Each floor is mapped in its own frame, and placed where the robot entered it. That place has the drift of the odometry.
+`fuse` finds the best place for each one with everything it knows: the rides, the stairs, and the walls the floors share.
+
+![Two plans of a building's three floors on top of each other: before, their walls are a few metres apart; after, they coincide](../media/docs_fuse_before_after.png)
+
+*The three floors of [the elevator tutorial](../tutorials/real-building.md), from above. Before, each floor's walls are where
+the odometry left them; after, they coincide.*
 
 ```bash
-strataslam fuse <map_dir> [--anchors anchors.yaml] [--floor-height-prior 3.0]
-strataslam export <map_dir> [--format pcd|ply]       # default: pcd
-strataslam export <map_dir> --format grid [--resolution 0.05] [--min-height 0.05] [--max-height 2.0]
-strataslam traversability <map_dir> [--max-step 0.08] [--max-slope 15] [--max-roughness 0.05] [--height 0.5]
-strataslam eval <map_dir> --gt <ground_truth_dir> [--json]
+strataslam fuse <map_dir>
 ```
+
+```text
+floors:
+  - floor: 0
+    theta: -2.34992701801e-22
+    t: [3.13763644553e-22, 5.75965203824e-23, 1.3397361687e-26]
+  - floor: 1
+    theta: -3.137182445
+    t: [-1.09569153397, 0.0268014502603, 4.04524944285]
+  - floor: 2
+    theta: -3.1203978158
+    t: [-1.6768183091, 0.252329229354, 7.73147008082]
+# written to summit/fused
+```
+
+For each floor, its turn (`theta`, rad) and its place (`t`: x, y, z in metres) in the building. `<map_dir>/fused/` has:
+
+| File | What it is |
+| --- | --- |
+| `global_cloud.pcd` | the building in one cloud |
+| `floor_transforms.yaml` | the places printed above |
+| `fusion_report.yaml` | what it used, what it rejected, how sure it is and its warnings |
+
+The map itself does not change, so you can repeat it as often as you like.
 
 With `output.fuse_on_save: true` in the profile the node runs the first command itself, with its defaults, each time
 it saves the map, and the live view shows the result (ADR-0087). Run it again by hand for its options (anchors, a
 floor height prior, `--same-level`): it rewrites `fused/`.
 
-`export --format grid` writes an occupancy grid per floor, `export/floor_<k>.pgm` and `.yaml` as nav2's map_server
-loads them (trinary); the node already saves the same grid with the defaults beside each floor,
-`floor_<k>/occupancy.pgm` (`output.grid`, ADR-0193), so this is for another band or resolution; in the frame of that
-floor's cloud. A cell is occupied where the keyframes' points (and, with a planar scanner and a camera, their depth
-clouds) lie between `--min-height` and `--max-height` above the robot's base
-(the obstacles a ground robot meets: the floor and a ceiling lamp are not), free where the rays from the sensor to
-the points cross it, and unknown where nothing was seen. The band is counted in layers of 0.1 m and a ray clears, at
-each step, the layer it is at: the scan passing under a table and the camera's rays passing over it to the wall do
-not erase the table top the camera saw. In each layer a cell is as dark as the fraction of its observations that hit
-it (a person who walked by leaves it free), and the cell is the darkest of its layers. The sensors' positions come
-from the map (`cloud_origin`, `depth_origin`); a map written before them has its rays start at the base, horizontal. Any map of a ground robot gives one: a planar scanner's (its sweep
-is the band), a 3D LiDAR's or a camera's. A map written
-before `cloud_frame` (ADR-0062) keeps its clouds in a sensor frame whose pose it does not know, and is refused (ADR-0067).
+## The options
 
-`traversability` says what each floor's ground is like and makes the costmap of a robot's limits: it has
-[a page of its own](traversability.md). `output.traversability` in the profile makes it with every map (ADR-0219).
+| Option | Default | When to use it |
+| --- | --- | --- |
+| `--anchors <file>` | none | A floor is badly placed, or nothing measured the way to it: [anchors](#anchors) |
+| `--floor-height-prior <m>` | none | You know the height of a storey and there is no barometer |
+| `--same-level 2,3` | none | Two floors are really one: [below](#floors-that-are-really-one-level) |
+| `--stacking off` | `on` | The floors are so different that matching their walls misleads it |
+
+## Is it right?
+
+Open `fusion_report.yaml` and look at three things:
+
+```yaml
+constraints:
+  - kind: elevator_height        # what tied two floors...
+    source: barometer            # ...and what measured it
+    label: elevator 0->1
+    accepted: true               # false: it contradicted the rest and was left out
+    residual: 0.96               # up to about 3 is normal
+floors:
+  - floor: 1
+    sigma: [0.009, 0.089, 0.089, 0.141]   # how sure: heading (rad), x, y, z (m)
+warnings: []                     # read them all: each says what to do
+```
+
+Then look at the walls from above, as in the picture. A building seen twice is a floor in the wrong place: give anchors.
+
+## How it works
 
 `fuse` puts every floor in the frame of the lowest floor, optimizing one `Pose4 = SE(2)×R` per floor (yaw
 about gravity + 3D translation). Constraints, most to least reliable: transitions with continuous tracking,
@@ -67,23 +108,29 @@ each floor's frame (click them in each floor's cloud). Entry *i* of every floor 
 ```yaml
 anchors:
   - name: elevator_shaft
-    use_z: false        # a structure repeated on every floor is at a different height on each
-    sigma: 0.03         # marking noise, m
+    # a structure repeated on every floor is at a different height on each
+    use_z: false
+    # marking noise, m
+    sigma: 0.05
     points:
-      0: [[20.4, -3.3, 0.0], [22.8, -3.3, 0.0], [20.4, -0.2, 0.0], [22.8, -0.2, 0.0]]
-      1: [[0.2, -3.1, 0.0], [2.6, -3.0, 0.0], [0.1, 0.0, 0.0], [2.5, 0.1, 0.0]]
+      0: [[-0.50, 1.40, 0.0], [1.45, 1.40, 0.0], [1.45, -0.95, 0.0], [-0.40, -0.95, 0.0]]
+      1: [[-0.60, -1.40, 0.0], [-2.55, -1.40, 0.0], [-2.55, 0.95, 0.0], [-0.70, 0.95, 0.0]]
 ```
 
+![The elevator shaft in the plans of floors 0 and 1, with its four corners numbered in the same order on both](../media/docs_anchors.png)
+
+*The same four corners on two floors, each in its floor's frame. The order is what matters: 1 is the same corner on both.*
+
+To get them:
+
+1. Open `floor_000/floor_cloud.pcd` in CloudCompare and look at it from above (*Top view*). Find something that goes
+   through all the floors: the elevator shaft, a stairwell, the corners of the building.
+2. Pick its points (*Point picking*) and copy x and y. Do not copy the height: `use_z: false` leaves it out.
+3. Do the same, in the same order, with `floor_001/floor_cloud.pcd`.
+4. Run `strataslam fuse <map_dir> --anchors anchors.yaml`, and check that the report says `kind: anchor` with
+   `accepted: true`.
+
 Wide features (shaft corners 2-3 m apart) constrain the rotation far better than a door frame alone.
-
-## Evaluation
-
-`eval` expects `trajectory.tum` (building-frame ground truth) and optionally `floors.csv`
-(`stamp_ns,floor`, the true floor at each instant, -1 in transit). It places each floor's keyframes by the fused
-transforms, or, in a map with several floors that was not fused, where the odometry left the floor (`placement`, with
-its drift); a floor with neither is an error. It reports ATE (4-DoF aligned when the map has several floors or is
-fused, SE(3) for one floor alone) and, with `floors.csv`, the collapse rate (accepted loops between keyframes of
-different true floors / all accepted loops).
 
 ## Floors that are really one level
 
@@ -100,7 +147,8 @@ A candidate needs compatible structure (the structure of the two floors overlaps
 2 m (floors a whole storey apart are never listed). To confirm one:
 
 ```bash
-strataslam fuse <map_dir> --same-level 2,3          # several pairs: --same-level "2,3;0,4"
+# several pairs: --same-level "2,3;0,4"
+strataslam fuse <map_dir> --same-level 2,3
 ```
 
 The frames of the two floors are constrained to the same height and the height of the transition between them

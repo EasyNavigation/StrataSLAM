@@ -13,7 +13,8 @@ where it is, and says so.*
 
 ```bash
 cd ~/summit
-wget https://zenodo.org/records/24899584/files/summit_20261203_120119_E3.tar   # 3.7 GB
+# 3.7 GB
+wget https://zenodo.org/records/24899584/files/summit_20261203_120119_E3.tar
 tar xf summit_20261203_120119_E3.tar
 ```
 
@@ -64,5 +65,5 @@ apart, it says so: give the floor with `output.start_floor`, or while it runs wi
 | A floor the map does not have | not localized there | a new floor |
 | For | a robot at work | finishing or extending a map |
 
-Details: [localizing on a saved map](../user/mapping.md#localizing-on-a-saved-map) and
-[continuing a saved map](../user/mapping.md#continuing-a-saved-map).
+Details: [localizing on a saved map](../user/saved-maps.md#localizing-on-a-saved-map) and
+[continuing a saved map](../user/saved-maps.md#continuing-a-saved-map).
