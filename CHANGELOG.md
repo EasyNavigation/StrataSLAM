@@ -25,6 +25,8 @@
 
 ### Fixed
 
+- A run that continued a saved map (`output.load_map`) could be placed on it by a single false loop, and the whole second
+  run was then saved turned over the first. It is placed now where three of its keyframes agree (ADR-0223).
 - With `floor_height_prior: null`, an elevator ride measured by the barometer could close late, with the robot already
   metres down the corridor, and those metres were missing from the floor's map. It closes as soon as with a storey height
   (ADR-0221).
