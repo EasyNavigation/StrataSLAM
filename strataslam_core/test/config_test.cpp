@@ -47,6 +47,20 @@ TEST(Profiles, EveryShippedProfileValidates) {
   }
 }
 
+// What the documentation's page that writes profiles gives for its samples
+// (scripts/check_profile_builder.mjs) is valid, without a warning.
+TEST(Profiles, WhatTheProfileBuilderWritesIsValid) {
+  int seen = 0;
+  for (const auto& f : std::filesystem::directory_iterator(
+           std::string(STRATASLAM_PROFILE_DIR) + "/../../strataslam_core/test/profile_builder")) {
+    const auto r = load_profile_file(f.path().string());
+    EXPECT_TRUE(r.ok()) << f.path() << ": " << (r.errors.empty() ? "" : r.errors[0].format());
+    EXPECT_TRUE(r.warnings.empty()) << f.path() << ": " << r.warnings[0].format();
+    ++seen;
+  }
+  EXPECT_GE(seen, 10);
+}
+
 TEST(Profiles, ExampleValuesParsed) {
   const auto r =
       load_profile_file(std::string(STRATASLAM_PROFILE_DIR) + "/handheld_camera_imu.yaml");

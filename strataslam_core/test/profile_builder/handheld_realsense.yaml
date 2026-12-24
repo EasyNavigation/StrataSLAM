@@ -1,0 +1,33 @@
+strataslam:
+  version: 1
+
+robot:
+  platform: handheld
+  base_frame: camera_link
+
+sensors:
+  camera:
+    rgb_topic: /camera/color/image_raw
+    # aligned to the colour image
+    depth_topic: /camera/aligned_depth_to_color/image_raw
+    info_topic: /camera/color/camera_info
+    # m: where the camera is accurate
+    depth_min: 0.3
+    depth_max: 6
+  imu:
+    topic: /camera/imu
+
+fusion:
+  # without it the camera does not recognise places
+  vocabulary: default
+  colorize_cloud: true
+
+multifloor:
+  mode: floors
+  # m between floors; null: not known
+  floor_height_prior: null
+
+output:
+  map_dir: "~/strataslam_maps/{date}_{time}"
+  # puts the floors together at the end
+  fuse_on_save: true

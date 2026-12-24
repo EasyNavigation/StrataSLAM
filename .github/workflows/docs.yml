@@ -28,6 +28,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r docs/requirements.txt
+      # What the page that makes profiles writes, against the samples the core's tests load.
+      - run: node scripts/check_profile_builder.mjs
       - run: mkdocs build --strict -d site
         env:
           NO_MKDOCS_2_WARNING: "1"

@@ -1,0 +1,23 @@
+strataslam:
+  version: 1
+
+robot:
+  platform: aerial
+  base_frame: base_link
+
+sensors:
+  lidar:
+    topic: /points
+    # m: far enough to leave the robot's body out
+    min_range: 0.5
+    max_range: 50
+  imu:
+    topic: /imu
+  gnss:
+    topic: /gps/fix
+
+multifloor:
+  mode: single
+
+output:
+  map_dir: "~/strataslam_maps/{date}_{time}"

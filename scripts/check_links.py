@@ -16,7 +16,7 @@ def main() -> int:
         for target in (a or b for a, b in LINK.findall(md.read_text(encoding="utf-8"))):
             if target.startswith(("http://", "https://", "mailto:", "#")):
                 continue
-            path = target.split("#", 1)[0]
+            path = re.split("[#?]", target, maxsplit=1)[0]
             if path and not (md.parent / path).exists():
                 bad.append(f"{md.relative_to(ROOT)}: broken link {target}")
     for line in bad:
