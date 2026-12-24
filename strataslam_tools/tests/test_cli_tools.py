@@ -1,5 +1,6 @@
 """Map reading, export and the CLI parser."""
 
+import shutil
 import struct
 from pathlib import Path
 
@@ -211,6 +212,24 @@ def test_export_takes_the_fused_building_or_else_the_one_saved_with_the_map(tmp_
     assert cli.main(["export", str(root), "--format", "ply"]) == 0
     pts, _ = mapio.read_ply(root / "export" / "global_cloud.ply")
     assert pts.shape == (2, 3)
+
+
+def test_export_says_when_the_building_is_not_fused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = make_map(tmp_path / "map")
+    cloud = np.zeros((4, 3), dtype=np.float32)
+    mapio.write_pcd(root / "global_cloud.pcd", cloud, None)
+    assert cli.main(["export", str(root)]) == 0
+    assert "strataslam fuse" not in capsys.readouterr().out  # one floor: nothing to align
+    shutil.copytree(root / "floor_000", root / "floor_001")
+    (root / "floor_001" / "metadata.yaml").write_text("floor_id: 1\n")
+    manifest = root / "manifest.yaml"
+    manifest.write_text(manifest.read_text() + "  - {id: 1, dir: floor_001, keyframes: 2}\n")
+    assert cli.main(["export", str(root)]) == 0
+    assert f"strataslam fuse {root}" in capsys.readouterr().out
+    (root / "fused").mkdir()
+    mapio.write_pcd(root / "fused" / "global_cloud.pcd", cloud, None)
+    assert cli.main(["export", str(root)]) == 0
+    assert "strataslam fuse" not in capsys.readouterr().out
 
 
 def test_eval_on_a_tiny_map(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

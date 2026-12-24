@@ -548,6 +548,112 @@ TEST(LidarFrontend, OutOfConfinedSpacesASnapTheGyroscopeDidNotSeeIsTheGyroscopes
   EXPECT_TRUE(r.translation().allFinite());
 }
 
+// Out of a cabin the local map is mostly the cabin for as long as the base stays by its door, not
+// for some seconds: a robot that waited 14 s there turned 7.6 deg in one scan with the gyroscope
+// still, and the whole floor was mapped turned by it.
+TEST(LidarFrontend, ByTheDoorOfACabinTheGyroscopesTightBoundHoldsUntilTheBaseWalksAway) {
+  // Farther than twice `confined_range` all around: out of the confined space at once.
+  const std::vector<Vector3f> hall =
+      sample_room({-9, -7, -1.2}, {8, 8, 2.5}, 12, 5,
+                  {{{3, 2, -1.2}, {4, 4, 1}}, {{-6, -5, -1.2}, {-5, -2, 0.5}}});
+  const double off = 5.0 * M_PI / 180;  // under the bound in the open, over the one by the door
+  const auto turned = [&](double wait_s, double walk_m, bool come_back = false) {
+    LidarFrontendConfig cfg;
+    cfg.min_range = 0.3;
+    cfg.gyro_gate_m = 1.0;
+    LidarFrontend fe{cfg};
+    LidarScan scan;
+    SensorFrame f;
+    f.lidar = &scan;
+    Timestamp t = 1'000'000'000LL;
+    const auto see = [&](const std::vector<Vector3f>& points, const gtsam::Pose3& at,
+                         const gtsam::Rot3& gyro) {
+      scan.points = transform_points(points, at.inverse().matrix());
+      scan.stamp = f.stamp = t;
+      f.gyro_delta = gyro;
+      t += 100'000'000LL;
+      const FrontendResult r = fe.process(f);
+      EXPECT_TRUE(r.valid);
+      return r;
+    };
+    EXPECT_TRUE(see(cabin(), gtsam::Pose3(), gtsam::Rot3()).confined);
+    fe.reset(gtsam::Pose3());  // as the pipeline does when the ride ends
+    EXPECT_FALSE(see(hall, gtsam::Pose3(), gtsam::Rot3()).confined);
+    double x = 0.0;
+    const auto walk = [&](double to) {
+      while (std::abs(to - x) > 1e-9) {
+        x += std::clamp(to - x, -0.1, 0.1);
+        see(hall, gtsam::Pose3(gtsam::Rot3(), Vector3d(x, 0, 0)), gtsam::Rot3());
+      }
+    };
+    walk(walk_m);
+    for (int i = 0; i < static_cast<int>(wait_s * 10); ++i)
+      see(hall, gtsam::Pose3(gtsam::Rot3(), Vector3d(x, 0, 0)), gtsam::Rot3());
+    if (come_back) walk(0.0);
+    return see(hall, gtsam::Pose3(gtsam::Rot3::Yaw(off), Vector3d(x, 0, 0)), gtsam::Rot3())
+        .T_odom_base.rotation()
+        .yaw();
+  };
+  EXPECT_NEAR(turned(2.0, 0.0), 0.0, 0.005) << "just out of it";
+  EXPECT_NEAR(turned(15.0, 0.0), 0.0, 0.005) << "waiting by the door";
+  EXPECT_NEAR(turned(2.0, 1.5), 0.0, 0.005) << "a few seconds after it, wherever it is";
+  EXPECT_NEAR(turned(15.0, 1.5), off, 0.005) << "walked away: the registration's";
+  EXPECT_NEAR(turned(15.0, 1.5, true), off, 0.005) << "and back: its map is the floor's by then";
+}
+
+// A registration's heading swings a degree or two in a manoeuvre and comes back. In a cabin the
+// turn is the gyroscope's: entered on such a swing, it stayed for the whole ride, and the floor
+// reached was mapped turned by it (2.5 deg on a recorded run).
+TEST(LidarFrontend, ACabinIsEnteredAtTheHeadingTheScansHadSettledAt) {
+  const std::vector<Vector3f> hall =
+      sample_room({-9, -7, -1.2}, {8, 8, 2.5}, 12, 5,
+                  {{{3, 2, -1.2}, {4, 4, 1}}, {{-6, -5, -1.2}, {-5, -2, 0.5}}});
+  LidarFrontendConfig cfg;
+  cfg.min_range = 0.3;
+  LidarFrontend fe{cfg};
+  LidarScan scan;
+  SensorFrame f;
+  f.lidar = &scan;
+  Timestamp t = 1'000'000'000LL;
+  // The body turns by `yaw`, as the gyroscope says; the scan shows it `swing` further.
+  double yaw = 0.0, seen = 0.0;
+  const auto see = [&](const std::vector<Vector3f>& points, double to, double swing) {
+    scan.points = transform_points(
+        points, gtsam::Pose3(gtsam::Rot3::Yaw(to + swing), Vector3d(0, 0, 0)).inverse().matrix());
+    scan.stamp = f.stamp = t;
+    f.gyro_delta = gtsam::Rot3::Yaw(to - yaw);
+    yaw = to;
+    t += 100'000'000LL;
+    const FrontendResult r = fe.process(f);
+    EXPECT_TRUE(r.valid);
+    seen = r.T_odom_base.rotation().yaw();
+    return r;
+  };
+  constexpr double kDeg = M_PI / 180;
+  for (int i = 0; i < 30; ++i) EXPECT_FALSE(see(hall, 0.0, 0.0).confined);
+  for (int i = 1; i <= 5; ++i) see(hall, 4.0 * i * kDeg, 0.0);  // 40 deg/s
+  see(hall, 20.0 * kDeg, 2.5 * kDeg);
+  EXPECT_NEAR(seen, 22.5 * kDeg, 0.3 * kDeg) << "in the open the scan's heading stands";
+  const gtsam::Pose3 before(gtsam::Rot3::Yaw(seen), Vector3d(0, 0, 0));
+  const FrontendResult in = see(cabin(), 20.0 * kDeg, 0.0);
+  EXPECT_TRUE(in.confined);
+  EXPECT_NEAR(seen, 20.0 * kDeg, 0.3 * kDeg);
+  EXPECT_NEAR(in.delta.rotation().yaw(), -2.5 * kDeg, 0.3 * kDeg) << "the step carries it";
+  for (int i = 0; i < 10; ++i) see(cabin(), 20.0 * kDeg, 0.0);
+  EXPECT_NEAR(seen, 20.0 * kDeg, 0.3 * kDeg) << "taken out once";
+  // Out by the door, the pipeline restarting the frontend there: three steps under the bound of one
+  // scan (2 deg) with the body still, which added up to 3.6 deg.
+  fe.reset(gtsam::Pose3(gtsam::Rot3::Yaw(20.0 * kDeg), Vector3d(0, 0, 0)));
+  EXPECT_FALSE(see(hall, 20.0 * kDeg, 0.0).confined);
+  for (int i = 0; i < 5; ++i) see(hall, 20.0 * kDeg, 0.0);
+  see(hall, 20.0 * kDeg, 0.7 * kDeg);
+  EXPECT_NEAR(seen, 20.7 * kDeg, 0.3 * kDeg) << "a small swing stands";
+  see(hall, 20.0 * kDeg, 1.8 * kDeg);
+  EXPECT_NEAR(seen, 20.0 * kDeg, 0.3 * kDeg);
+  see(hall, 20.0 * kDeg, 3.6 * kDeg);
+  EXPECT_NEAR(seen, 20.0 * kDeg, 0.3 * kDeg);
+}
+
 // ---------------- Degenerate registration: bounded by a physical acceleration ----------------
 
 namespace {

@@ -185,8 +185,9 @@ the format (version 2); until then, copy maps with a tool that verifies them (`r
 `transitions.yaml` → `transitions:` list of `{type, from, to, kf_before, kf_after, delta_z|null,
 covariance (16 values, row-major 4×4, Pose4 tangent order φ, ρx, ρy, ρz), continuous_tracking,
 relative|null}`. `relative` is `[yaw, x, y, z]`: the base pose at `kf_after` relative to the base at
-`kf_before` in the continuous odometry frame (z from the barometer for elevators). `delta_z` is the
-height of the base at `kf_after` above the base at `kf_before`.
+`kf_before` in the continuous odometry frame (z from the barometer or the IMU for elevators). `delta_z` is the
+height of the base at `kf_after` above the base at `kf_before`; for an elevator, `height_source` says what measured it,
+`barometer` or `imu` (absent for the other types and in maps written before 1.0.1).
 `type` ∈ stairs, ramp, elevator, aerial, unknown. A transition that lost track across a turn nothing measured may
 carry `blind_point: [x, y, z]`, where the body was when the odometry restarted, in the gravity-aligned frame of the
 base at `kf_after` (yaw only), and `blind_reach_m`, how far the body may have gone from it while blind; maps written

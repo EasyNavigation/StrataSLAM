@@ -39,7 +39,7 @@ gtsam::Key key_of(FloorId f) { return gtsam::Symbol('f', static_cast<uint64_t>(f
 struct Constraint {
   enum class Kind {
     Transition,
-    BaroHeight,
+    ElevatorHeight,
     FloorHeightPrior,
     Match,
     Anchor,
@@ -53,16 +53,17 @@ struct Constraint {
   std::vector<Eigen::Vector3d> pa, pb;  // anchors
   bool use_z = false;
   double anchor_sigma = 0.03;
-  bool has_relative = false;  // z is meaningful (propagates initial values)
-  bool declared = false;      // a height constraint the user stated (same level), not the prior
+  bool has_relative = false;                    // z is meaningful (propagates initial values)
+  HeightSource source = HeightSource::Unknown;  // what measured an ElevatorHeight
+  bool declared = false;  // a height constraint the user stated (same level), not the prior
 };
 
 const char* kind_name(Constraint::Kind k) {
   switch (k) {
     case Constraint::Kind::Transition:
       return "transition";
-    case Constraint::Kind::BaroHeight:
-      return "baro_height";
+    case Constraint::Kind::ElevatorHeight:
+      return "elevator_height";
     case Constraint::Kind::FloorHeightPrior:
       return "floor_height_prior";
     case Constraint::Kind::Match:
@@ -238,8 +239,9 @@ void add_transition_constraints(FusionContext& c) {
           // relative pose only constrains x, y and yaw.
           c.cov(3, 3) = 1e4;
           Constraint h;
-          h.kind = Constraint::Kind::BaroHeight;
+          h.kind = Constraint::Kind::ElevatorHeight;
           h.label = label;
+          h.source = t.height_source;
           h.a = t.from;
           h.b = t.to;
           // delta_z is the base at kf_after above the base at kf_before, so between the frame
@@ -550,7 +552,8 @@ void propagate_initial_values(FusionContext& c, bool placement_last = false) {
     }
     // Heights propagate through height constraints for floors without a relative pose.
     for (const auto& c : cons) {
-      if (c.kind != Constraint::Kind::BaroHeight && c.kind != Constraint::Kind::FloorHeightPrior)
+      if (c.kind != Constraint::Kind::ElevatorHeight &&
+          c.kind != Constraint::Kind::FloorHeightPrior)
         continue;
       if (init.count(c.a) && !init.count(c.b)) {
         init[c.b] = Pose4(0, init[c.a].translation() + Eigen::Vector3d(0, 0, c.dz));
@@ -687,9 +690,10 @@ FusionGraph build_graph(FusionContext& c) {
 
   for (const auto& c : cons) {
     factor_of_constraint.push_back(static_cast<int>(graph.size()));
-    if (c.kind == Constraint::Kind::BaroHeight || c.kind == Constraint::Kind::FloorHeightPrior) {
+    if (c.kind == Constraint::Kind::ElevatorHeight ||
+        c.kind == Constraint::Kind::FloorHeightPrior) {
       const auto m = gtsam::noiseModel::Isotropic::Sigma(1, c.sigma);
-      if (c.kind == Constraint::Kind::BaroHeight)
+      if (c.kind == Constraint::Kind::ElevatorHeight)
         graph.add(BaroHeightFactor(key_of(c.a), key_of(c.b), c.dz, m));
       else
         graph.add(FloorHeightPrior(key_of(c.a), key_of(c.b), c.dz, m));
@@ -767,6 +771,7 @@ void collect_results(FusionContext& c, const FusionGraph& g, const gtsam::Values
   for (size_t i = 0; i < cons.size(); ++i) {
     ConstraintReport r;
     r.kind = kind_name(cons[i].kind);
+    if (cons[i].source != HeightSource::Unknown) r.source = to_string(cons[i].source);
     r.label = cons[i].label;
     r.a = cons[i].a;
     r.b = cons[i].b;
@@ -776,7 +781,8 @@ void collect_results(FusionContext& c, const FusionGraph& g, const gtsam::Values
     const auto* nm = dynamic_cast<const gtsam::NoiseModelFactor*>(graph.at(gi).get());
     r.residual = nm ? std::sqrt(2.0 * nm->error(result)) : 0.0;
     if (!r.accepted)
-      res.warnings.push_back("constraint rejected as an outlier: " + r.kind + " " + r.label);
+      res.warnings.push_back("constraint rejected as an outlier: " + r.kind + " " + r.label +
+                             (r.source.empty() ? "" : " (measured by the " + r.source + ")"));
     res.constraints.push_back(r);
   }
   try {
@@ -922,8 +928,8 @@ Result<FusionResult> fuse(const MapData& map, const FusionOptions& opt) {
     switch (k.kind) {
       case Constraint::Kind::Transition:
       case Constraint::Kind::Match:
-        return k.cov(3, 3) < 1e3;  // an elevator's height is its BaroHeight
-      case Constraint::Kind::BaroHeight:
+        return k.cov(3, 3) < 1e3;  // an elevator's height is its ElevatorHeight
+      case Constraint::Kind::ElevatorHeight:
         return k.sigma <= kKnownHeightSigmaM;  // not a ride with the IMU's gaps (ADR-0208)
       case Constraint::Kind::Anchor:
         return k.use_z;
@@ -986,11 +992,12 @@ std::string FusionResult::report_yaml() const {
       << seconds;
   out << YAML::Key << "constraints" << YAML::Value << YAML::BeginSeq;
   for (const auto& c : constraints) {
-    out << YAML::BeginMap << YAML::Key << "kind" << YAML::Value << c.kind << YAML::Key << "label"
-        << YAML::Value << c.label << YAML::Key << "floors" << YAML::Value << YAML::Flow
-        << YAML::BeginSeq << c.a << c.b << YAML::EndSeq << YAML::Key << "accepted" << YAML::Value
-        << c.accepted << YAML::Key << "weight" << YAML::Value << c.weight << YAML::Key << "residual"
-        << YAML::Value << c.residual << YAML::EndMap;
+    out << YAML::BeginMap << YAML::Key << "kind" << YAML::Value << c.kind;
+    if (!c.source.empty()) out << YAML::Key << "source" << YAML::Value << c.source;
+    out << YAML::Key << "label" << YAML::Value << c.label << YAML::Key << "floors" << YAML::Value
+        << YAML::Flow << YAML::BeginSeq << c.a << c.b << YAML::EndSeq << YAML::Key << "accepted"
+        << YAML::Value << c.accepted << YAML::Key << "weight" << YAML::Value << c.weight
+        << YAML::Key << "residual" << YAML::Value << c.residual << YAML::EndMap;
   }
   out << YAML::EndSeq << YAML::Key << "floors" << YAML::Value << YAML::BeginSeq;
   for (const auto& [f, C] : covariance) {

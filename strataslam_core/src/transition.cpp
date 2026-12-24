@@ -35,4 +35,26 @@ bool parse_transition_type(const std::string& name, TransitionType* out) {
   return false;
 }
 
+const char* to_string(HeightSource source) {
+  switch (source) {
+    case HeightSource::Barometer:
+      return "barometer";
+    case HeightSource::Imu:
+      return "imu";
+    case HeightSource::Unknown:
+      return "unknown";
+  }
+  return "unknown";
+}
+
+bool parse_height_source(const std::string& name, HeightSource* out) {
+  for (HeightSource s : {HeightSource::Barometer, HeightSource::Imu, HeightSource::Unknown}) {
+    if (name == to_string(s)) {
+      *out = s;
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace strataslam

@@ -381,6 +381,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     TransitionType type = TransitionType::Unknown;
     FloorId from = 0, to = 0;
     double dz = 0;
+    HeightSource height_source = HeightSource::Unknown;
     double gap_sigma = 0;  ///< m, what the IMU's gaps leave its height unknown by (ADR-0208)
     bool continuous = false;
     bool dz_from_sensor =
@@ -584,7 +585,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
           LogLevel::Warn,
           "floors: a hand-held rig without a barometer: the odometry's height drift (2-5 cm "
           "a metre walked) looks like a gentle ramp, and after a walked climb the floor change "
-          "may stay open or the level reached be misplaced (known limitation B-4, "
+          "may stay open or the level reached be misplaced (a known limitation, "
           "docs/user/troubleshooting.md). A barometer tells them apart");
     keyframe_images =
         ColorImageStore(static_cast<std::size_t>(std::max(1, cfg.fusion.colorize_memory_mb)) << 20);
@@ -2215,6 +2216,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     t.kf_after = first_on_new_floor.id;
     t.transit = transit_kfs;  // the keyframes on the way (ADR-0193)
     t.delta_z = open_tr.dz;
+    t.height_source = open_tr.height_source;
     // A gap in the tracking leaves the climb measured (the frontend restarted at the last pose) but
     // the horizontal motion during the loss unknown: the relative pose is kept, with a wide
     // covariance.
@@ -3818,6 +3820,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     open_tr.from = ev.from;
     open_tr.to = ev.to;
     open_tr.dz = ev.delta_z;
+    open_tr.height_source = ev.height_source;
     open_tr.gap_sigma = ev.gap_sigma;
     open_tr.continuous = ev.continuous_tracking;
     open_tr.dz_from_sensor = ev.needs_frontend_reset;
@@ -4485,9 +4488,11 @@ void SlamSystem::add_lidar(const LidarScan& given) {
   }
   if (debug_channel("GYRO") && r.valid && f.gyro_delta && R_prev)
     s.log->log(LogLevel::Debug,
-               strprintf("gyro t=%.3f confined=%d drift=%.3f deg/s registration off the "
-                         "gyroscope by %.2f deg",
+               strprintf("gyro t=%.3f confined=%d drift=%.3f deg/s turn=%.3f of the gyroscope's "
+                         "%.3f deg, registration off the gyroscope by %.2f deg",
                          scan.stamp * 1e-9, int(r.confined), s.heading_drift() * 180.0 / M_PI,
+                         R_prev->between(r.T_odom_base.rotation()).yaw() * 180.0 / M_PI,
+                         f.gyro_delta->yaw() * 180.0 / M_PI,
                          gtsam::Rot3::Logmap(
                              f.gyro_delta->between(R_prev->between(r.T_odom_base.rotation())))
                                  .norm() *

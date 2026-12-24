@@ -118,6 +118,9 @@ def cmd_export(args: argparse.Namespace) -> int:
             writer(out / f"{name}.{args.format}", pts, colors)
         count += 1
     print(f"exported {count} cloud(s) to {out}")
+    if fused and fused[0].parent == root and len(mapio.read_manifest(root)["floors"]) > 1:
+        print(f"global_cloud.{args.format} has the floors where the odometry left them: run `strataslam fuse {root}` "
+              "to align them, and export again")
     return 0 if count else 1
 
 

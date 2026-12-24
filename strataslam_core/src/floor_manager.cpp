@@ -510,6 +510,7 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
   if (elevator) {
     type = TransitionType::Elevator;
     dz = elevator_baro ? dz_baro : dz_imu;
+    ev.height_source = elevator_baro ? HeightSource::Barometer : HeightSource::Imu;
     if (elevator_imu) {
       last_ride_end_ = acc_.imu_end ? acc_.imu_end : s.stamp;
       last_ride_ref_ = acc_.ride_ref;
@@ -1171,7 +1172,13 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
       drop_ride();
     }
   }
-  const double settle = cfg_.settle_s * (cfg_.floor_height_prior ? 1.0 : 2.5);
+  // Without a prior a stair's landing is as high as a level, and waits longer. A ride's cabin stops
+  // at no landing: waiting on, the robot drove out of it and the odometry was calm again 18 m down
+  // the corridor, which its floor's map lost (ADR-0221). Not while the odometry still sees the
+  // cabin only: restarted there, it had the closed cabin for a map and was lost at the doors.
+  const bool out_of_ride = s.vertical_observed && ride_measured(s, altitude_ - acc_.alt0);
+  const bool landing_wait = !cfg_.floor_height_prior && !out_of_ride;
+  const double settle = cfg_.settle_s * (landing_wait ? 2.5 : 1.0);
   const bool settled = acc_.calm_since != 0 && (s.stamp - acc_.calm_since) * 1e-9 >= settle;
   // The forced close is for a height that never settles. It counted from the start: a wait of two
   // minutes on a landing, or a ramp climbed slowly, closed half a storey up as the floor left, its
@@ -1339,7 +1346,8 @@ FloorEvent FloorManager::decide_transition(const FloorSample& s, bool forced, bo
     if (!forced && !valid_level_change(dz))
       log_->log(LogLevel::Warn,
                 strprintf("floors: a ride of %.2f m, not a whole number of floors of "
-                          "floor_height_prior (%.2f m): taken as measured. Check the prior",
+                          "floor_height_prior (%.2f m): taken as measured. Set "
+                          "multifloor.floor_height_prior to the building's storey height",
                           dz, cfg_.floor_height_prior.value_or(0.0)));
     return close_transition(s);
   }

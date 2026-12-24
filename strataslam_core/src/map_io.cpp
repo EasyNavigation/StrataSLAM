@@ -141,6 +141,8 @@ std::string transitions_to_yaml(const std::vector<TransitionRecord>& list) {
       out << *t.delta_z;
     else
       out << YAML::Null;
+    if (t.height_source != HeightSource::Unknown)
+      out << YAML::Key << "height_source" << YAML::Value << to_string(t.height_source);
     out << YAML::Key << "covariance" << YAML::Value << YAML::Flow << YAML::BeginSeq;
     for (int r = 0; r < 4; ++r)
       for (int c = 0; c < 4; ++c) out << t.covariance(r, c);
@@ -192,6 +194,9 @@ std::vector<TransitionRecord> transitions_from_yaml(const std::string& text) {
     t.kf_before = n["kf_before"].as<KeyframeId>();
     t.kf_after = n["kf_after"].as<KeyframeId>();
     if (!n["delta_z"].IsNull()) t.delta_z = n["delta_z"].as<double>();
+    // Only information: a source of a later version is read as unknown, not refused.
+    if (const YAML::Node h = n["height_source"]; h.IsDefined() && !h.IsNull())
+      parse_height_source(h.as<std::string>(), &t.height_source);
     const YAML::Node cov = n["covariance"];
     if (!cov.IsSequence() || cov.size() != 16)
       throw IoError("transitions.yaml: covariance needs 16 values");

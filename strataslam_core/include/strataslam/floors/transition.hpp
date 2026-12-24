@@ -16,6 +16,14 @@ const char* to_string(TransitionType type);
 /// Returns false if `name` is not a known transition type.
 bool parse_transition_type(const std::string& name, TransitionType* out);
 
+/// What measured the height of an elevator's ride.
+enum class HeightSource { Unknown, Barometer, Imu };
+
+/// "barometer" or "imu"; "unknown" is not written to a file.
+const char* to_string(HeightSource source);
+/// Returns false if `name` is not a known source.
+bool parse_height_source(const std::string& name, HeightSource* out);
+
 /// m: a height known no better than this tells no floor from the next (three sigma, 1.5 m).
 inline constexpr double kKnownHeightSigmaM = 0.5;
 
@@ -25,7 +33,9 @@ struct TransitionRecord {
   FloorId to = 0;
   KeyframeId kf_before = 0;
   KeyframeId kf_after = 0;
-  std::optional<double> delta_z;                         ///< m, if measurable
+  std::optional<double> delta_z;  ///< m, if measurable
+  /// Of an elevator's `delta_z`; Unknown for the other types and in maps written before 1.0.1.
+  HeightSource height_source = HeightSource::Unknown;
   Eigen::Matrix4d covariance = Eigen::Matrix4d::Zero();  ///< tangent space of Pose4
   bool continuous_tracking = false;
   /// Pose4 (yaw, x, y, z) of the base at `kf_after` relative to the base at `kf_before`, when the
@@ -51,10 +61,11 @@ struct TransitionRecord {
 
   bool operator==(const TransitionRecord& o) const {
     return type == o.type && from == o.from && to == o.to && kf_before == o.kf_before &&
-           kf_after == o.kf_after && delta_z == o.delta_z && covariance == o.covariance &&
-           continuous_tracking == o.continuous_tracking && relative == o.relative &&
-           blind_point == o.blind_point && blind_reach_m == o.blind_reach_m &&
-           at_from == o.at_from && at_to == o.at_to && transit == o.transit;
+           kf_after == o.kf_after && delta_z == o.delta_z && height_source == o.height_source &&
+           covariance == o.covariance && continuous_tracking == o.continuous_tracking &&
+           relative == o.relative && blind_point == o.blind_point &&
+           blind_reach_m == o.blind_reach_m && at_from == o.at_from && at_to == o.at_to &&
+           transit == o.transit;
   }
 };
 

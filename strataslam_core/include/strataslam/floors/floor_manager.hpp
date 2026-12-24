@@ -27,7 +27,8 @@ struct FloorManagerConfig {
   double level_tolerance_factor = 0.4;  ///< a level matches within this x prior (or x min change)
   double depart_dz = 0.30;              ///< m of odometry height change that opens a transition
   double baro_depart = 0.50;            ///< m of barometric height change that opens a transition
-  double settle_s = 2.0;     ///< s of calm before a transition may close (x2.5 without prior)
+  double settle_s =
+      2.0;  ///< s of calm before a transition may close (x2.5 without prior, but for a ride)
   double calm_vz = 0.06;     ///< m/s
   double calm_slope = 0.04;  ///< climb per metre travelled (2.3 deg) above which the robot is not
                              ///< calm: a gentle ramp is slower than calm_vz
@@ -103,7 +104,8 @@ struct FloorEvent {
   enum class Kind { None, TransitionStarted, TransitionEnded, TrackingLost } kind = Kind::None;
   TransitionType type = TransitionType::Unknown;  ///< for TransitionEnded
   FloorId from = 0, to = 0;
-  double delta_z = 0;  ///< m (barometric for elevators, odometric otherwise)
+  double delta_z = 0;  ///< m (the barometer's or the IMU's for elevators, odometric otherwise)
+  HeightSource height_source = HeightSource::Unknown;  ///< which of the two, for an elevator
   bool continuous_tracking = false;
   /// Elevator or manual change: the odometry saw no vertical motion. The manager's altitude already
   /// includes `reset_dz`; the frontend should only restart (empty map), without shifting its z.

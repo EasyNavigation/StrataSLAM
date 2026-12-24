@@ -6004,3 +6004,70 @@ of the passes' mean. An older map, without the points' `keyframe` and `range`, i
 
 **Tests.** `test_traversability.py` (passes that disagree, the ground seen from near), `RunCommand.*`, `Rules.*`,
 `ProfileWriter.*`, `test_profiles.py`, `test_sim_export.py` (the map saved with it, the same as by hand).
+
+## ADR-0220 · By the door of a cabin the gyroscope's tight bound holds until the base walks away
+
+For 10 s after a confined space a scan may turn away from the gyroscope by 2 deg and a fifth of its turn, no more: the
+local map is still mostly the cabin (ADR-0080). But it stays so for as long as the base stays there. A Summit XL that
+left an elevator and waited in front of it turned 7.6 deg in one scan 14.3 s after, the gyroscope still and the wheels
+with it: under the 10 deg bound of the open, and the live map had the whole floor turned by it. The fusion squared it
+again, from the walls the floors share.
+
+**Decision.** The tight bound holds for 10 s and until the base is 5 m away in plan (`gyro_gate_m`) from where the
+scans came out of the confined space; once away, for good: the local map is then the floor's.
+
+**Evidence.** That recording (three floors, four rides), the live turn of floor 2 against the fused map: 10.1 deg
+before and 0.9 after without the barometer, 2.4 and 0.2 with it. Floor 1, where nothing turned, stays within 0.7.
+Ten runs in all, five recordings of that robot with and without the barometer: the same floors, rides and heights before
+and after. One more turn goes from 3.9 deg to 1.0; two change by 0.2-0.4 the other way (1.1 to 1.5 the most); and the
+recording whose floors were turned 2 to 4 deg keeps them so: there the scans lose the heading in steps of under 2 deg, which the
+bound allows, while the robot manoeuvres in front of the door (ADR-0222). The fusion squares them.
+Hand-held (Elevator-VIGS, 16 sequences at 6 settings of `min_range`): 79 of the 96 runs identical, 7 better, 10 worse, no
+difference to tell from chance (p = 0.63).
+
+**Tests.** `LidarFrontend.ByTheDoorOfACabinTheGyroscopesTightBoundHoldsUntilTheBaseWalksAway`.
+
+## ADR-0221 · A measured ride ends as soon without a storey height as with one
+
+Without `floor_height_prior` a transition closes after 5 s of calm, not 2 (ADR-0136): a stair's landing is as high as a
+level. That held for elevators too, and a robot that drives out sooner keeps its odometry from being calm: a Summit XL's
+ride closed 18 m down the corridor, and the keyframes of those metres were on no floor. The profile's templates have no
+storey height.
+
+**Decision.** A height that the barometer or the IMU measured and the odometry did not follow is a cabin's, which stops at
+no landing half-way: 2 s are enough, with a prior or without, once the odometry sees out of the cabin. While it sees the
+cabin only, the 5 s stay: restarted behind closed doors, the odometry had the cabin for a map and was lost for 2.4 s when
+they opened. Stairs and ramps keep the 5 s.
+
+**Evidence.** Five recordings of that robot without a storey height, with and without the barometer (ten runs): the same
+floors and rides as before. In the one that closed late the floor's map starts three keyframes after the ride instead of
+91, and the live turn of its third floor goes from 4.1 deg to 0.6.
+
+**Tests.** `FloorManager.WithoutAPriorARideEndsWhenItSettlesAsWithOne`; the closed doors,
+`ElevatorRide.AGroundRobotsRideIsMeasuredInOneFrameAndItsFloorIsNotRaisedByTheDoors`.
+
+## ADR-0222 · Around a cabin the heading is the one the scans had settled at
+
+A registration's heading swings by a degree or two while the base manoeuvres and comes back with the next scans. In a
+cabin the turn is the gyroscope's: entered on such a swing, nothing brought it back, and the floor reached was mapped
+turned by it (2.5 deg on a Summit XL turning to face the cabin). Out by the door the opposite: each scan's turn was held
+to 2 deg off the gyroscope's (ADR-0080, ADR-0220), and steps under it added up to 2-3 deg in a few seconds, some of them
+with the base still.
+
+**Decision.** The frontend keeps how far the scans' heading has gone from the gyroscope's and takes the median of the last
+5 s over the scans in which the body hardly turned (under 10 deg/s; at least five): the heading they had settled at.
+- Into a confined space the turn starts from it, not from the last scan's.
+- By the door (10 s and 5 m, ADR-0220) a scan that ends more than 1 deg (`gyro_settled_deg`) plus a fifth of its turn away
+  from it takes it, carried by the gyroscope, and registers the translation only. A slow drift moves the median with it.
+
+Elsewhere nothing changes: away from cabins the registration corrects itself against its map.
+
+**Evidence.** Five recordings of that robot without the barometer, the live turn of the seven upper floors against the
+fused map: 11.7 deg in all before and 6.3 after, the worst 4.1 and 1.7. Two of them move the other way, by 0.4 and 0.5
+deg. With the barometer, and ADR-0221, the seven go from 10.0 deg in all to 9.3 and the worst from 4.2 to 2.7. The floors, the rides and their heights are the same. The first part alone was not enough: the turn lost by the
+door stayed, and one floor went from 0.9 to 2.8 deg.
+Hand-held (Elevator-VIGS, 16 sequences at 6 settings of `min_range`), against 1.0.0: every run changes, 49 for the better
+and 47 for the worse (p = 0.92), the mean error of the height 0.69 m before and 0.54 after. Station1, Office3 and Office2
+gain the most; Office4, Station3 and Residential3 lose 0.4-0.6 m.
+
+**Tests.** `LidarFrontend.ACabinIsEnteredAtTheHeadingTheScansHadSettledAt`.

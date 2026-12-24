@@ -81,8 +81,11 @@ struct FusionOptions {
 };
 
 struct ConstraintReport {
-  std::string kind;  ///< transition, baro_height, floor_height_prior, cross_floor_match, anchor,
-                     ///< odometry_placement
+  std::string kind;  ///< transition, elevator_height, floor_height_prior, cross_floor_match,
+                     ///< anchor, odometry_placement
+  /// An elevator_height's: "barometer" or "imu", what measured the ride; empty for the other
+  /// kinds and for a map that does not say.
+  std::string source;
   std::string label;
   FloorId a = 0, b = 0;
   bool accepted = true;
