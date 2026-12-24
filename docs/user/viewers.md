@@ -8,6 +8,11 @@
 
 All three work live and with `bag:=`. The map is the same with or without one.
 
+**During the run and at its end.** While the robot maps, each floor is where the odometry left it, so the floors may look
+turned or moved from one another: aligning them needs the whole run. At the end of a bag the node does what
+[`strataslam fuse`](fusion.md) does, and the viewers show the building with its floors aligned. In RViz2 and PlotJuggler
+the map itself moves to its place; in Rerun it opens in a tab beside the live map, with `output.fuse_on_save: true`.
+
 ## The live view (Rerun)
 
 ```bash
@@ -17,6 +22,12 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=tr
 ```
 
 ![The Rerun viewer during a run: the building in 3D, the top view, the level line, the IMU, the log and the camera](../media/rerun_live.jpg)
+
+*During the run, on the second floor.*
+
+![The Rerun viewer at the end of a run: the tab Fused building has the three floors aligned, and the live map is in the tab beside it](../media/rerun_fused.jpg)
+
+*At the end, with the floors put together by `fuse`.*
 
 `viewer:=true` opens a [Rerun](https://rerun.io) window, live or offline, with:
 
@@ -120,7 +131,10 @@ saved map's fusion), and the map's own files keep where the odometry entered eac
 
 ## RViz2
 
-![RViz2 with StrataSLAM's configuration: the three floors of a building, each in its colour, the robot's paths and the elevator rides](../media/rviz2.jpg)
+![RViz2 with StrataSLAM's configuration: the three floors of a building, each in its colour, and on the left the camera's image with its keypoints and the depth it uses](../media/rviz2.jpg)
+
+*At the end of a bag: the floors aligned, with the view turned to see the whole building. The two panels of the camera say
+"No Image" if the profile has no camera.*
 
 With the SLAM:
 
@@ -142,6 +156,8 @@ RViz2 draws no plot nor log: the level line, the IMU and the log are in the Plot
 ## PlotJuggler
 
 ![PlotJuggler with StrataSLAM's layout: the building, the top view, the level line, the IMU, the log and the camera](../media/plotjuggler.jpg)
+
+*At the end of a bag: the floors aligned, with the views turned to see the whole building.*
 
 PlotJuggler 4 with the package's layout, in a shell with ROS 2 and StrataSLAM sourced, on the node's
 `ROS_DOMAIN_ID`:
