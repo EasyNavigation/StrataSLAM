@@ -32,7 +32,7 @@ map, and an offline tool fuses the floors, even without any visual overlap, in a
   <img src="docs/media/floors.png" width="100%" alt="The same recording of a building with three floors that look the same, in one map (the floors collapse into one) and by StrataSLAM (each floor in its own map, at its height)">
 </p>
 
-Status: **v1.0.0**. Licensed under Apache-2.0; third-party dependencies are in [THIRD_PARTY.md](THIRD_PARTY.md).
+Status: **v1.1.0**. Licensed under Apache-2.0; third-party dependencies are in [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## Why
 

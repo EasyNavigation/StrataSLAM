@@ -34,7 +34,7 @@ struct TransitionRecord {
   KeyframeId kf_before = 0;
   KeyframeId kf_after = 0;
   std::optional<double> delta_z;  ///< m, if measurable
-  /// Of an elevator's `delta_z`; Unknown for the other types and in maps written before 1.0.1.
+  /// Of an elevator's `delta_z`; Unknown for the other types and in maps written before 1.1.0.
   HeightSource height_source = HeightSource::Unknown;
   Eigen::Matrix4d covariance = Eigen::Matrix4d::Zero();  ///< tangent space of Pose4
   bool continuous_tracking = false;

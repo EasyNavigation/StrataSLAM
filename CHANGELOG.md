@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-24
+
 ### Added
 
 - `fusion_report.yaml` (`source`) and `transitions.yaml` (`height_source`) say what measured an elevator's height,
