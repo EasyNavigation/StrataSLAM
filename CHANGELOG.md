@@ -8,6 +8,12 @@
 - The documentation site makes your profile from a form, and its tutorials' maps open in 3D: hide or move the floors apart,
   compare before and after `strataslam fuse`, a 2D laser with and without a camera.
 
+### Changed
+
+- A ground robot with a LiDAR, an IMU and its own odometry (`external_odometry.prior: true`) takes the turn between two
+  floors of an elevator from the gyroscope, whose errors it learns on the way: the floors are up to a degree or so
+  better turned in the live view, before `strataslam fuse`. A map's floors, heights and `fuse` are as before (ADR-0224).
+
 ## [1.1.0] - 2026-12-24
 
 ### Added
