@@ -18,7 +18,8 @@ You need StrataSLAM [built](../user/install.md), 13 GB of disk and about 4 GB of
 
 ```bash
 mkdir -p ~/summit && cd ~/summit
-wget https://zenodo.org/records/24899584/files/summit_20261203_113920_E4.tar   # 6 GB, 19 minutes of driving
+# 6 GB, 19 minutes of driving
+wget https://zenodo.org/records/24899584/files/summit_20261203_113920_E4.tar
 tar xf summit_20261203_113920_E4.tar
 ros2 bag info summit_20261203_113920_E4
 ```
@@ -38,7 +39,8 @@ sensors:
   barometer: {enabled: true, topic: /zed2/zed_node/atm_press}
   external_odometry: {enabled: true, topic: /robotnik_base_control/odom, prior: true}
 fusion: {odometry_from: auto, loop_closure_from: lidar}
-multifloor: {mode: floors, floor_height_prior: null}   # null: the storeys' height is not known
+# null: the storeys' height is not known
+multifloor: {mode: floors, floor_height_prior: null}
 output: {map_dir: "~/strataslam_maps/summit", fuse_on_save: true}
 runtime: {threads: 1}
 ```
@@ -77,7 +79,8 @@ found out by driving, and corrected it.
 `~/strataslam_maps/summit` has a folder per floor and the building fused from them (`fuse_on_save`):
 
 ```bash
-strataslam fuse ~/strataslam_maps/summit   # again by hand: prints the floors' heights and the constraints it used
+# again by hand: prints the floors' heights and the constraints it used
+strataslam fuse ~/strataslam_maps/summit
 ```
 
 ```text
@@ -112,7 +115,7 @@ another day's recording.
 
 ## With your own robot
 
-Copy the [template](https://github.com/EasyNavigation/StrataSLAM/tree/main/strataslam_ros/profiles) closest to it,
+This is a short version of [Map live, with your robot](live.md). Copy the [template](https://github.com/EasyNavigation/StrataSLAM/tree/main/strataslam_ros/profiles) closest to it,
 change the topics and frames, and run `doctor` until every row is right. What matters most for floors:
 
 - **An elevator** needs an IMU or a barometer; with both, each covers the other. Stand still in the cabin.

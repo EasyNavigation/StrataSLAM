@@ -63,17 +63,30 @@ nav:
       - Install and build: user/install.md
       - Write a profile: user/profiles.md
       - Every option of the profile: user/profile-options.md
-      - Check your setup: user/doctor.md
-      - Map a building: user/mapping.md
-      - Fuse, export and evaluate: user/fusion.md
-      - Traversability: user/traversability.md
-      - Measure an IMU's noise: user/imu-noise.md
+      - How a run works: user/mapping.md
+      - Watch a run: user/viewers.md
+      - Use a saved map again: user/saved-maps.md
       - Troubleshooting: user/troubleshooting.md
+  - Tools:
+      - Overview: user/tools.md
+      - "doctor: check your setup": user/doctor.md
+      - "fuse: put the floors together": user/fusion.md
+      - "export: clouds and grids": user/export.md
+      - "traversability: where it can go": user/traversability.md
+      - "eval: measure the error": user/eval.md
+      - "imu-noise: an IMU's noise": user/imu-noise.md
+      - "vocab: train a vocabulary": user/vocabulary.md
   - Tutorials:
       - Overview: tutorials/README.md
+      - In simulation: tutorials/simulation.md
       - Map a real building: tutorials/real-building.md
-      - Come back to it: tutorials/localize.md
+      - Map live, with your robot: tutorials/live.md
+      - With a camera: tutorials/camera.md
+      - Come back to a building: tutorials/localize.md
+      - Go on with a map: tutorials/continue.md
+      - Place it on the Earth (GNSS): tutorials/gnss.md
       - Navigate with the map: tutorials/navigate.md
+      - Turn it into a NavMap: tutorials/navmap.md
   - FAQ: faq.md
   - Results:
       - Results: results.md

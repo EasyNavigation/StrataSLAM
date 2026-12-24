@@ -73,7 +73,7 @@ strataslam --help                                   # the command line: doctor, 
 source ~/strataslam_ws/install/setup.bash          # or once: echo "source ~/strataslam_ws/install/setup.bash" >> ~/.bashrc
 ```
 
-No sensor at hand? [A first map, start to finish](docs/user/mapping.md#a-first-map-start-to-finish-simulated-building)
+No sensor at hand? [A first map, start to finish](docs/tutorials/simulation.md)
 maps a simulated two-storey building from a rosbag the simulator writes.
 
 ## Running with ROS 2
@@ -110,16 +110,16 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=$HOME/my_robot.yaml bag
 **With a navigation stack.** StrataSLAM publishes `map -> floor_<k> -> odom` (REP-105), so [Nav2](https://nav2.org) or
 [EasyNav](https://github.com/EasyNavigation/EasyNavigation) and RViz see the robot in `map` while it maps. If
 another localizer owns `map -> odom` (AMCL), set `output.publish_tf: false` in the profile
-([TF](docs/user/mapping.md#reference)).
+([TF](docs/user/mapping.md#tf)).
 
 What the node publishes: `/strataslam/odometry`, `/strataslam/path`, `/strataslam/floor_state` (current floor and
 transitions), `/strataslam/floor_cloud` (the current floor's cloud), `/strataslam/map_cloud`,
 `/strataslam/transitions`, `/strataslam/markers`, `/strataslam/robot` and `/strataslam/level` (the whole building,
 for RViz2, Foxglove or PlotJuggler: `rviz:=true` opens RViz2 with the package's configuration, and a PlotJuggler 4
-layout comes with it: [other viewers](docs/user/mapping.md#other-viewers-rviz2-foxglove-plotjuggler)) and
+layout comes with it: [other viewers](docs/user/viewers.md)) and
 `/strataslam/map_saved` (where the last map was saved); services `~/save_map`,
 `~/new_session` and `~/mark_floor_change`. `viewer:=true` needs `rerun-sdk`
-([live view](docs/user/mapping.md)). Each run is saved under `~/strataslam_maps/<date>_<time>/`; afterwards:
+([live view](docs/user/viewers.md)). Each run is saved under `~/strataslam_maps/<date>_<time>/`; afterwards:
 
 ```bash
 strataslam fuse   ~/strataslam_maps/<run>        # the floors into one building (--anchors anchors.yaml if needed)
@@ -130,7 +130,7 @@ strataslam traversability ~/strataslam_maps/<run>         # where your robot can
 
 The documentation, with tutorials on a public recording and answers to common questions, is at
 **[easynavigation.github.io/StrataSLAM](https://easynavigation.github.io/StrataSLAM/)**. The same user guide is in
-[docs/user/](docs/user/README.md), the on-disk map format in [docs/data_format.md](docs/data_format.md) and the design
+[docs/user/](docs/user/README.md), step-by-step tutorials in [docs/tutorials/](docs/tutorials/README.md), the on-disk map format in [docs/data_format.md](docs/data_format.md) and the design
 decisions (and the deviations from the plan, each with its reason) in [docs/decisions.md](docs/decisions.md).
 
 ## Layout
