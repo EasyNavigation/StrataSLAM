@@ -6,6 +6,7 @@
 #include <limits>
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
+#include <unordered_map>
 #include <vector>
 
 namespace strataslam {
@@ -386,6 +387,107 @@ std::optional<StackingMatch> match_floor_structure(const PointCloud& a_cloud,
   const double sxy = std::max(0.25, o.cell), syaw = 0.75 * M_PI / 180.0;
   m.covariance = Eigen::Vector4d(syaw * syaw, sxy * sxy, sxy * sxy, 1e4).asDiagonal();
   return m;
+}
+
+std::optional<WallDirection> wall_direction(const PointCloud& cloud, const StackingOptions& o) {
+  constexpr double kCell = 0.1, kReach = 0.5;     // m
+  constexpr double kLong = 0.03, kThin = 0.06;    // m^2 along it; of that, across
+  constexpr size_t kNear = 6, kEnough = 100;      // cells of a stretch; stretches
+  constexpr size_t kMost = 30000;                 // cells whose stretch is looked at
+  constexpr int kBins = 900;                      // of 0.1 deg
+  constexpr double kPerBin = 0.5 * M_PI / kBins;  // rad
+  constexpr double kWithin = 3.0 * M_PI / 180.0;  // rad
+  constexpr double kQuarter = 0.5 * M_PI;
+  // One point a cell, their mean: a wall's direction, not how many times it was seen.
+  struct Cell {
+    Eigen::Vector2d sum = Eigen::Vector2d::Zero();
+    double n = 0;
+  };
+  const auto key = [](int64_t u, int64_t v) { return (u << 32) ^ (v & 0xffffffffLL); };
+  std::unordered_map<int64_t, size_t> index;
+  std::vector<Cell> cells;
+  for (const auto& p : structure_points(cloud, o)) {
+    const auto u = static_cast<int64_t>(std::floor(p.x() / kCell)),
+               v = static_cast<int64_t>(std::floor(p.y() / kCell));
+    const auto [it, added] = index.try_emplace(key(u, v), cells.size());
+    if (added) cells.emplace_back();
+    cells[it->second].sum += p;
+    cells[it->second].n += 1;
+  }
+  std::vector<double> angles;  // of the straight stretches about the cells, modulo a quarter turn
+  const size_t step = cells.size() / kMost + 1;
+  const int reach = static_cast<int>(std::lround(kReach / kCell));
+  for (size_t i = 0; i < cells.size(); i += step) {
+    const Eigen::Vector2d at = cells[i].sum / cells[i].n;
+    const auto u = static_cast<int64_t>(std::floor(at.x() / kCell)),
+               v = static_cast<int64_t>(std::floor(at.y() / kCell));
+    size_t n = 0;
+    Eigen::Vector2d sum = Eigen::Vector2d::Zero();
+    Eigen::Matrix2d sq = Eigen::Matrix2d::Zero();
+    for (int dv = -reach; dv <= reach; ++dv)
+      for (int du = -reach; du <= reach; ++du) {
+        const auto it = index.find(key(u + du, v + dv));
+        if (it == index.end()) continue;
+        const Eigen::Vector2d d = cells[it->second].sum / cells[it->second].n - at;
+        if (d.norm() > kReach) continue;
+        ++n;
+        sum += d;
+        sq += d * d.transpose();
+      }
+    if (n < kNear) continue;
+    const Eigen::Vector2d mean = sum / static_cast<double>(n);
+    const Eigen::Matrix2d cov = sq / static_cast<double>(n) - mean * mean.transpose();
+    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> es(cov);
+    if (es.eigenvalues()(1) < kLong || es.eigenvalues()(0) > kThin * es.eigenvalues()(1)) continue;
+    const Eigen::Vector2d along = es.eigenvectors().col(1);
+    const double a = std::fmod(std::atan2(along.y(), along.x()) + 2.0 * kQuarter, kQuarter);
+    angles.push_back(a);
+  }
+  if (angles.size() < kEnough) return std::nullopt;
+  const auto off = [&](double a, double from) { return std::remainder(a - from, kQuarter); };
+  std::array<double, kBins> hist{};
+  for (const double a : angles) hist[std::min(kBins - 1, static_cast<int>(a / kPerBin))] += 1;
+  int top = 0;
+  double most = -1;
+  for (int i = 0; i < kBins; ++i) {
+    double w = 0;
+    for (int d = -30; d <= 30; ++d)  // a degree of blur
+      w += hist[(i + d + kBins) % kBins] * std::exp(-0.005 * d * d);
+    if (w > most) {
+      most = w;
+      top = i;
+    }
+  }
+  WallDirection w;
+  w.yaw = (top + 0.5) * kPerBin;
+  std::vector<double> close;
+  for (const double a : angles)
+    if (std::abs(off(a, w.yaw)) < kWithin) close.push_back(off(a, w.yaw));
+  const auto mid = close.begin() + static_cast<std::ptrdiff_t>(close.size() / 2);
+  std::nth_element(close.begin(), mid, close.end());
+  if (!close.empty()) w.yaw = std::fmod(w.yaw + *mid + kQuarter, kQuarter);
+  const auto share = [&](double about) {
+    return static_cast<double>(
+               std::count_if(angles.begin(), angles.end(),
+                             [&](double a) { return std::abs(off(a, about)) < kWithin; })) /
+           static_cast<double>(angles.size());
+  };
+  w.share = share(w.yaw);
+  for (int d = 8; d <= 82; d += 2)
+    w.elsewhere = std::max(w.elsewhere, share(w.yaw + d * M_PI / 180));
+  return w;
+}
+
+double heading_score(const PointCloud& a_cloud, const PointCloud& b_cloud, const Pose4& a_to_b,
+                     const StackingOptions& o) {
+  const Pts a = structure_points(a_cloud, o), b = structure_points(b_cloud, o);
+  const int ca = count_cells(a, o.cell), cb = count_cells(b, o.cell);
+  if (ca < o.min_cells || cb < o.min_cells) return 0.0;
+  const Pose4 pose = cb > ca ? a_to_b.inverse() : a_to_b;
+  const double step = o.yaw_step_deg * M_PI / 180.0;
+  const Search s = search(cb > ca ? b : a, cb > ca ? a : b, o.cell, pose.theta(), step, step,
+                          pose.translation().head<2>(), o.search_radius, 1.0);
+  return std::max(0.0, s.best.score);
 }
 
 }  // namespace strataslam

@@ -56,6 +56,9 @@ struct Constraint {
   bool has_relative = false;                    // z is meaningful (propagates initial values)
   HeightSource source = HeightSource::Unknown;  // what measured an ElevatorHeight
   bool declared = false;  // a height constraint the user stated (same level), not the prior
+  // A Transition's: where the body arrived, in b's frame, and how far it had moved (m).
+  Eigen::Vector3d body_in_b = Eigen::Vector3d::Zero();
+  double travelled = 0;
 };
 
 const char* kind_name(Constraint::Kind k) {
@@ -234,6 +237,8 @@ void add_transition_constraints(FusionContext& c) {
           c.cov = Ad * c.cov * Ad.transpose();
         }
         c.has_relative = true;
+        c.body_in_b = kb->t;
+        c.travelled = rel.translation().norm();
         if (t.type == TransitionType::Elevator && t.delta_z) {
           // The height of an elevator comes from the barometer/IMU: its own factor, and the
           // relative pose only constrains x, y and yaw.
@@ -278,6 +283,61 @@ void add_transition_constraints(FusionContext& c) {
           c.pivots[{t.to, t.from}] = {in_b.head<2>(), in_a.head<2>(), t.blind_reach_m};
       }
     }
+  }
+}
+
+/// 1a'. The scans lose heading by a cabin's door or in a stairwell, up to 20 deg carried by hand,
+/// and every transition through there agrees on it. The walls of a building laid out on two axes
+/// tell (ADR-0225): a transition whose heading is off them takes theirs, about where the body
+/// arrived, when the floors' structures lie on each other clearly better so. A floor that is really
+/// turned, or whose walls have no common direction, keeps its transition's.
+void turn_transitions_to_walls(FusionContext& c) {
+  constexpr double kDeg = M_PI / 180.0;
+  constexpr double kOff = 3.0 * kDeg;    // floors well placed are within some 2 deg
+  constexpr double kSigma = 1.5 * kDeg;  // of the direction between two floors' walls
+  constexpr double kBetter = 1.1;        // the score at the walls' heading over the transition's
+  std::map<FloorId, const PointCloud*> clouds;
+  for (const auto& f : c.map.floors)
+    if (f.floor_cloud) clouds[f.metadata.id] = &*f.floor_cloud;
+  std::map<FloorId, std::optional<WallDirection>> walls;
+  const auto clear_walls = [&](FloorId f) -> const WallDirection* {
+    const auto cloud = clouds.find(f);
+    if (cloud == clouds.end()) return nullptr;
+    const auto [it, added] = walls.try_emplace(f);
+    if (added) it->second = wall_direction(*cloud->second, c.opt.stacking);
+    return it->second && it->second->clear() ? &*it->second : nullptr;
+  };
+  for (Constraint& k : c.cons) {
+    if (k.kind != Constraint::Kind::Transition) continue;
+    const WallDirection *wa = clear_walls(k.a), *wb = clear_walls(k.b);
+    if (!wa || !wb) continue;
+    const double turn = std::remainder(wa->yaw - wb->yaw - k.z.theta(), 0.5 * M_PI);
+    if (std::abs(turn) <= kOff || std::abs(turn) > c.opt.stacking.yaw_window_deg * kDeg) continue;
+    const Eigen::Vector3d arrived = k.z.act(k.body_in_b);
+    const Pose4 turned(k.z.theta() + turn, Eigen::Vector3d::Zero());
+    const Pose4 z(turned.theta(), arrived - turned.act(k.body_in_b));
+    const double before = heading_score(*clouds[k.a], *clouds[k.b], k.z, c.opt.stacking),
+                 after = heading_score(*clouds[k.a], *clouds[k.b], z, c.opt.stacking);
+    if (after < c.opt.stacking.min_score || after < kBetter * before) continue;
+    c.res.warnings.push_back(
+        strprintf("transition %s: its heading is %.1f deg off the walls of floors %d and %d, whose "
+                  "structures "
+                  "fit better along them (score %.2f against %.2f): the walls' heading taken",
+                  k.label.c_str(), std::abs(turn) / kDeg, static_cast<int>(k.a),
+                  static_cast<int>(k.b), after, before));
+    // The heading is the walls'; where the body arrived, as uncertain as the turn lost on the way
+    // may have moved it.
+    const Eigen::Matrix4d to_body = Pose4(0.0, k.body_in_b).inverse().AdjointMap();
+    Eigen::Matrix4d cov = to_body * k.cov * to_body.transpose();
+    cov.row(0).setZero();
+    cov.col(0).setZero();
+    cov(0, 0) = kSigma * kSigma;
+    const double moved = std::abs(turn) * k.travelled;
+    cov(1, 1) += moved * moved;
+    cov(2, 2) += moved * moved;
+    const Eigen::Matrix4d back = Pose4(0.0, k.body_in_b).AdjointMap();
+    k.z = z;
+    k.cov = back * cov * back.transpose();
   }
 }
 
@@ -869,6 +929,7 @@ Result<FusionResult> fuse(const MapData& map, const FusionOptions& opt) {
 
   // 1. constraints, common to every formulation
   add_transition_constraints(c);
+  if (opt.auto_stacking) turn_transitions_to_walls(c);
   add_match_and_anchor_constraints(c);
   add_height_constraints(c);
   add_placement_constraints(c);

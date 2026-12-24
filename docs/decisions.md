@@ -6119,3 +6119,33 @@ Hand-held (Elevator-VIGS, 16 sequences at 6 settings of `min_range`): the 96 res
 One rate for rest and motion was tried first: the errors came out all of one sign, 6.4 and 5.8 deg in all.
 
 **Tests.** `RideHeading.*`, `ElevatorRide.TheTurnLostByTheDoorIsTakenFromTheGyroscope`.
+
+## ADR-0225 · A heading lost between two floors is taken from their walls
+
+Carried by hand, the scans lose far more heading by a cabin's door than on a robot (ADR-0222): 17 deg in a recording of a
+building of four levels. The gyroscope sees no turn in the cabin and explains less than half of it. When the way down by
+elevator and the way back up by the stairs agree on the wrong heading, both as sure as ever, the fusion believed them
+against the structure: a basement and a ground floor were left 9 deg turned from the two floors above.
+
+**Decision.** Before the graph is built, `fuse` looks at the direction of each floor's walls: that of the straight
+stretches of its structure, modulo a quarter turn. It is clear when 45 % of them or more lie within 3 deg of it, and 2.5
+times as many as about any other. A transition between two floors whose walls are clear, 3 to 30 deg off them, takes
+their heading about where the body arrived, when the floors' structures lie on each other at least a tenth better so.
+Its place is then as uncertain as that turn over the distance travelled. It is said as a warning. `--stacking off` leaves
+it out, as it does the rest of the structure.
+
+**Evidence.** Fused floors of buildings with straight corridors agree on their walls within some 3 deg. 58 saved maps
+fused before and after, Summit, hand-held, car parks, a round building (ISEC), GNSS runs and simulated ones:
+- the recording above, given its storey height: 8.7 and 7.8 deg off the walls before, 0.7 and 1.5 after, all six
+  transitions and all four stackings accepted (two of three before);
+- the same recording without it: the basement goes from 1.8 to 0.7 deg, moved 3.8 m, and the elevator is no longer
+  rejected;
+- five Summit maps have a transition turned by 4 to 13 deg; the fusion already recovered from it, and their floors move
+  by 0.6 deg and 8 cm at most;
+- the other 51 do not change. The round building's walls have no clear direction, and it is left alone.
+
+**Limitation.** Equal floors built turned from each other by 3 to 30 deg would be put straight: the structure cannot tell
+them from a heading lost. Two maps of an older version (0.9.2) with a floor 5 to 7 deg off stay as they were.
+
+**Tests.** `Fusion.TheHeadingEveryTransitionLostIsTheWalls`, `Fusion.AFloorBuiltAtAnotherAngleKeepsItsTransitionsHeading`,
+`FloorStacking.TheWallsTellTheBuildingsAxesUnlessItIsRound`.

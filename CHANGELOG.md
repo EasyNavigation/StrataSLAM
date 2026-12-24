@@ -13,6 +13,9 @@
 - A ground robot with a LiDAR, an IMU and its own odometry (`external_odometry.prior: true`) takes the turn between two
   floors of an elevator from the gyroscope, whose errors it learns on the way: the floors are up to a degree or so
   better turned in the live view, before `strataslam fuse`. A map's floors, heights and `fuse` are as before (ADR-0224).
+- `strataslam fuse` takes the heading of the walls when an elevator or a stairwell turned a floor off them, up to some 20
+  degrees carrying the sensors by hand, and says so. Only when the walls have a clear direction and the floors fit
+  clearly better along it (ADR-0225).
 
 ## [1.1.0] - 2026-12-24
 

@@ -850,6 +850,66 @@ TEST(Fusion, TheStackingCorrectsTheHeadingALooseTransitionGotWrong) {
   EXPECT_NEAR(Pose4::WrapAngle(yaw), kTrueYaw, 0.5 * M_PI / 180) << r.value().report_yaml();
 }
 
+// The heading was lost by the door, 15 deg, and the way up and the way down agree on it, both as
+// sure as ever: the walls of the two floors say it, and where the body arrived stays (ADR-0225).
+TEST(Fusion, TheHeadingEveryTransitionLostIsTheWalls) {
+  MapData map = two_floors(3.0);
+  const Pose4 truth(0.05, Vector3d(2.0, -1.0, 3.0));  // two_floors' relative pose
+  const double lost = 15.0 * M_PI / 180;
+  // Floor 1 is reached 20 m from its frame's origin.
+  map.floors[1].keyframes[0].t = Vector3d(18.0, 8.0, 0.0);
+  const Pose4 arrived = truth * Pose4(0.0, map.floors[1].keyframes[0].t);
+  const Pose4 up(arrived.theta() + lost, arrived.translation());
+  const auto as_array = [](const Pose4& p) {
+    return std::array<double, 4>{p.theta(), p.translation().x(), p.translation().y(),
+                                 p.translation().z()};
+  };
+  map.floors[0].keyframes[0].t = arrived.translation() - Vector3d(0.5, 0.0, 3.0);
+  const Pose4 from(0.0, map.floors[0].keyframes[0].t);
+  TransitionRecord& t = map.transitions.front();
+  t.relative = as_array(from.inverse() * up);
+  TransitionRecord down = t;
+  std::swap(down.from, down.to);
+  std::swap(down.kf_before, down.kf_after);
+  down.relative = as_array(up.inverse() * from);
+  map.transitions.push_back(down);
+  FusionOptions opt;
+  opt.floor_height_prior = std::nullopt;
+  const auto r = fuse(map, opt);
+  ASSERT_TRUE(r.ok());
+  const Pose4 placed = r.value().floor_to_map.at(1);
+  EXPECT_NEAR((placed.theta() - truth.theta()) * 180 / M_PI, 0.0, 1.0) << r.value().report_yaml();
+  EXPECT_LT((placed.translation() - truth.translation()).head<2>().norm(), 0.5);
+  EXPECT_NEAR(placed.translation().z(), 3.0, 0.1);
+  EXPECT_TRUE(has_warning(r.value(), "the walls' heading taken"));
+  opt.auto_stacking = false;  // the floors' structure not used: nothing says it
+  const auto off = fuse(map, opt);
+  ASSERT_TRUE(off.ok());
+  EXPECT_NEAR((off.value().floor_to_map.at(1).theta() - truth.theta() - lost) * 180 / M_PI, 0.0,
+              0.5);
+}
+
+// A floor laid out at another angle, a small wing over the corner of the one below: its walls are
+// 12 deg off, it fits no better along them, and its transition's heading is kept.
+TEST(Fusion, AFloorBuiltAtAnotherAngleKeepsItsTransitionsHeading) {
+  PointCloud wing;
+  wall_pts(wing, 0, 0, 14, 0);
+  wall_pts(wing, 14, 0, 14, 9);
+  wall_pts(wing, 14, 9, 0, 9);
+  wall_pts(wing, 0, 9, 0, 0);
+  wall_pts(wing, 5, 0, 5, 9);
+  MapData map = two_floors(3.0);
+  map.floors[1].floor_cloud = wing;
+  const double built = 12.0 * M_PI / 180;
+  map.transitions.front().relative = std::array<double, 4>{built, 13.0, 4.0, 3.0};
+  FusionOptions opt;
+  opt.floor_height_prior = std::nullopt;
+  const auto r = fuse(map, opt);
+  ASSERT_TRUE(r.ok());
+  EXPECT_FALSE(has_warning(r.value(), "the walls' heading taken")) << r.value().report_yaml();
+  EXPECT_NEAR(r.value().floor_to_map.at(1).theta() * 180 / M_PI, 12.0, 1.0);
+}
+
 TEST(Fusion, AFloorPlacedByTheHeightPriorAloneIsSaid) {
   // A flight whose transition closed at the take-off: floor 1 has the ground and the whole climb
   // (0 to 5.6 m) in its frame, its median a storey low. Its level two storeys up, the prior puts
