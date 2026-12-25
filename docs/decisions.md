@@ -6162,10 +6162,12 @@ on gently to every cell around it (12 deg at most, and never more than the 0.3 m
 followed so far: within 3 m, or up to 8 m away where the slope of the ground before the stretch not seen leads. It is a
 ramp if 40 such cells joined to one another (10 m2) are below the 0.3 m, and never lower than 12 deg from the route would
 leave it. There the ground is expected at its height, interpolated across what was not seen; and an opening is where a ray
-passes under that ground, not where it crosses the height of the route.
+goes well under that ground (0.15 m: some graze it), not where it crosses the height of the route. Past the last ground
+seen, a ramp may go on at 3 deg: only what is lower tells an opening. Its step, slope and roughness are told where it was
+seen from within 15 m: from farther the passes over it disagree by 0.1 to 0.3 m.
 
 **Consequences.** Ramps are free or limited by their own slope. Where no ramp is found the layers do not change by a cell:
 17 of the 19 floors compared, with an atrium, stairs down and drops. Edges, stairs and a drop at the foot of a ramp stay
 `no_ground`. Ramps of less than 10 m2 below the 0.3 m stay lethal, the safe side, and so do those that go up: what rises
-from the ground is still an obstacle. Far down a ramp, where few points tell the ground, its slope may be noise: some
-cells there are lethal that were free. About one second more a floor.
+from the ground is still an obstacle. A drop of less than some 0.6 m in a stretch of ramp that was not seen is not told
+from the ramp. About one second more a floor.

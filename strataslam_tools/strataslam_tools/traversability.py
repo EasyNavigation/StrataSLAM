@@ -57,10 +57,13 @@ NEAREST = 2.0  # times the shortest range (and 1 m) at which a cell's ground was
 FOLLOW_CELL = 0.5  # m: the cells the ground is followed on, away from the route
 FOLLOW_GAP = 3.0  # m: the longest stretch of ground not seen it is followed across
 FOLLOW_FAR = 8.0  # m: and where the ground goes on as its slope before the stretch tells
+FOLLOW_EDGE = 1.0  # m: past the last of it, it is taken to go on as high
+FOLLOW_ON = np.tan(np.radians(3.0))  # how steep a ramp may go on, past the last ground seen of it
 FOLLOW_SLOPE = np.tan(np.radians(12.0))  # the steepest it is followed down: a stair is steeper
 FOLLOW_AROUND = 3  # of the eight cells around one, those its ground has to go on to
 FOLLOW_CELLS = 40  # of ground below the window (10 m2): fewer may be the foot of a stair's wall
 FOLLOW_NOISE = 0.05  # m, between two cells of the same ground
+FOLLOW_SEEN = 15.0  # m: seen only from farther, the passes over a ramp disagree by more than its steps and slope
 STOOD_ON = 0.3  # m: the cells this near the route are ground, whatever was seen there (the robot stood on them)
 
 
@@ -193,7 +196,7 @@ def _follow_down(pts: Array, flat: NDArray[np.int64], expected: Array, dist: Arr
     gx, gy = np.meshgrid((np.arange(cols) + 0.5) * resolution, (np.arange(rows) + 0.5) * resolution)
     at, ground = np.c_[gx.ravel(), gy.ravel()], np.flatnonzero(followed)
     d, i = cKDTree(centre[ground]).query(at)
-    height = np.where(d <= FOLLOW_GAP, low[ground][i], np.nan)
+    height = np.where(d <= FOLLOW_EDGE, low[ground][i], np.nan)
     across = LinearNDInterpolator(centre[ground], low[ground])(at)
     height = np.where(np.isnan(across) | (d > FOLLOW_FAR), height, across)
     return np.where((height < expected - FOLLOW_NOISE) & (height >= lowest), height, expected)
@@ -284,11 +287,18 @@ def floor_layers(floor_dir: Path, resolution: float = 0.1, window: float = 0.5, 
     # LiDAR sees the level below under the floor around it too. Rays that crossed it on ground were bounced by it (a
     # polished floor: the mirror image of the hall) or went through glass. Two rays at least: one is noise.
     below = z < expected[flat] - ground_window
+    lower = (expected < told).reshape(rows, cols)
+    about, lowest = lower.ravel(), expected
+    if lower.any():  # with the metre before the ramp starts; past its last ground it may go on as low as `lowest`
+        off, (ni, nj) = ndimage.distance_transform_edt(~lower, return_indices=True)
+        off, end = off.ravel() * resolution, expected[(ni * cols + nj).ravel()]
+        about = about | ((off <= FOLLOW_EDGE) & (end > told - ground_window / 2))
+        lowest = end - ground_window - FOLLOW_ON * off
     crossings = np.zeros(rows * cols, dtype=np.int64)
     if below.any() and "keyframe" in f and "range" in f:
         c = _crossings(pts[below], f["keyframe"][below], f["range"][below], kf, expected[flat[below]], lo, resolution,
-                       rows, cols, ray_origins(floor_dir), expected, expected < told,
-                       (told - ground_window - FOLLOW_SLOPE * dist)[flat[below]])
+                       rows, cols, ray_origins(floor_dir), expected, about,
+                       lowest[flat[below]], ground_window / 2)
         crossings = np.bincount(c[c >= 0], minlength=rows * cols)
     elif below.any():  # a map saved before 1.0.0 (no keyframe nor range per point): where the points are
         crossings = np.bincount(flat[below], minlength=rows * cols) * 2
@@ -311,6 +321,12 @@ def floor_layers(floor_dir: Path, resolution: float = 0.1, window: float = 0.5, 
                                 "driven": dist.reshape(rows, cols)}
     values["step"] = _step(smooth)
     values["slope"], values["roughness"] = _plane(g2, max(1, round(window / resolution / 2)), resolution)
+    if "range" in f:
+        nearest = np.full(rows * cols, np.inf)
+        np.minimum.at(nearest, flat[in_window], np.asarray(f["range"], dtype=np.float64)[in_window])
+        far = lower & (nearest > FOLLOW_SEEN).reshape(rows, cols)
+        for k in ("step", "slope", "roughness"):
+            values[k][far] = np.nan
     values["no_ground"] = drop.reshape(rows, cols).astype(np.float64)
     free, values["transient"] = _from_occupancy(occupancy, lo, resolution, rows, cols)
     values["observed_free"] = free.astype(np.float64)
@@ -333,13 +349,13 @@ def _rotate(q: Array, v: Array) -> Array:
 
 def _crossings(p: Array, keyframe: NDArray[np.generic], rng: NDArray[np.generic], kf: Array, e: Array, lo: Array,
                resolution: float, rows: int, cols: int, origins: list[Array], ground: Array,
-               lower: NDArray[np.bool_], lowest: Array) -> NDArray[np.int64]:
+               lower: NDArray[np.bool_], lowest: Array, sure: float) -> NDArray[np.int64]:
     """For each point below the ground's height `e`, the cell (flat index) where the ray to it from the sensor of the
     keyframe that saw it crossed that height; -1 off the grid or for an unknown keyframe. The sensor: of `origins`
     (in the base frame), the one as far from the point as its range says; without any, above the keyframe's base, as
     high as the range says (the base's height where it does not fit). Where the ground there is
-    `lower` than the route tells, the cell is the next one where the ray is under `ground`; -1 if it is under it
-    nowhere, or leaves it for a point no lower than a ramp gets from the route (`lowest`)."""
+    `lower` than the route tells, the cell is the next one where the ray goes under `ground` to get `sure` m
+    deep, not a graze; -1 if there is none, or leaves it for a point no lower than the ramp may go on to (`lowest`)."""
     rows_of = {int(i): k for k, i in enumerate(kf[:, 0])}
     at = np.array([rows_of.get(int(k), -1) for k in keyframe], dtype=np.int64)
     s = kf[np.maximum(at, 0), 3:6]
@@ -361,17 +377,20 @@ def _crossings(p: Array, keyframe: NDArray[np.generic], rng: NDArray[np.generic]
     shallow = p[:, 2] >= lowest
     length = np.linalg.norm(p[on, :2] - s[on, :2], axis=1)
     t = t[on]
-    out[on] = -1
+    out[on], first = -1, np.full(len(on), -1)
     while len(on):  # a cell at a time along the ray, down to the point it ended at
         t = t + resolution / np.maximum(length, resolution)
         go = t < 1.0
-        on, length, t = on[go], length[go], t[go]
+        on, length, t, first = on[go], length[go], t[go], first[go]
         ij = _cells(s[on, :2] + t[:, None] * (p[on, :2] - s[on, :2]), lo, resolution)
         c = np.clip(ij[:, 1], 0, rows - 1) * cols + np.clip(ij[:, 0], 0, cols - 1)
-        under = (sz[on] + t * (p[on, 2] - sz[on]) < ground[c]) & (lower[c] | ~shallow[on])
-        out[on[under]] = c[under]
-        stay = ~under & (lower[c] | ~shallow[on])
-        on, length, t = on[stay], length[stay], t[stay]
+        depth = ground[c] - (sz[on] + t * (p[on, 2] - sz[on]))
+        under = (depth > 0.0) & (lower[c] | ~shallow[on])
+        first = np.where(under, np.where(first < 0, c, first), -1)  # where it went under, if it did not come out again
+        deep = under & (depth > sure)
+        out[on[deep]] = first[deep]
+        stay = ~deep & (lower[c] | ~shallow[on])
+        on, length, t, first = on[stay], length[stay], t[stay], first[stay]
     return out
 
 
