@@ -69,8 +69,9 @@ sensors:
     # prior: true  # auto (the camera tracking's prior only) | true | false
   gnss:
     enabled: false
+    # correct_map: true  # the fixes correct the map's drift outdoors; false: they only place it (ADR-0230)
     # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)
-    # topic: /gps/fix  # sensor_msgs/NavSatFix: places the map on the Earth when saved (georef.yaml, ADR-0191)
+    # topic: /gps/fix  # sensor_msgs/NavSatFix: places the map on the Earth (georef.yaml, ADR-0191)
 
 fusion:
   # odometry_from: auto  # auto | camera | lidar (auto: the LiDAR if enabled, else the camera)

@@ -15,6 +15,7 @@
 #include "strataslam/frontend/depth_utils.hpp"
 #include "strataslam/frontend/feature_extractor.hpp"
 #include "strataslam/frontend/visual_tracker.hpp"
+#include "strataslam/geo/geodesy.hpp"
 #include "strataslam/pipeline/slam_system.hpp"
 #include "strataslam/place_recognition/bow.hpp"
 
@@ -644,6 +645,48 @@ TEST(RgbdSystem, AWalkRoundARoomIsTrackedAndClosedByItsVisualLoop) {
   EXPECT_LT((odom->translation() - truth.translation()).norm(), 0.1);
   const MapData map = slam.finalize();
   ASSERT_EQ(map.floors.size(), 1u);
+}
+
+// The camera alone follows the motion and a receiver good to 10 cm holds its map to the Earth as it
+// is made, as with a LiDAR (ADR-0230).
+TEST(RgbdSystem, ACamerasMapIsHeldToTheFixesOfAGoodReceiver) {
+  const Room room;
+  const auto walk = walk_round_the_room();
+  Extrinsics ext;
+  ext.T_base_camera = Extrinsics::ForwardCamera();
+  Config cfg = rgbd_only();
+  cfg.sensors.gnss.enabled = true;
+  SystemTuning tuning = with_vocabulary();
+  tuning.backend.gnss_min_fixes = 4;  // the walk is of half a minute in a room of 8 m
+  tuning.backend.gnss_min_span_m = 3.0;
+  SlamSystem slam(cfg, ext, tuning);
+  constexpr double kHeading = 0.6;  // rad
+  const gtsam::Pose3 T_enu_start(gtsam::Rot3::Yaw(kHeading), gtsam::Point3(0, 0, 0));
+  std::mt19937 rng(26);
+  for (size_t i = 0; i < walk.size(); ++i) {
+    const Timestamp stamp = static_cast<Timestamp>(i) * kFrameNs;
+    if (i % 10 == 5) {
+      const Geodetic at = enu_to_geodetic(
+          {40.28, -3.82, 700.0}, (T_enu_start * walk.front().between(walk[i])).translation());
+      GnssFix fix;
+      fix.stamp = stamp;
+      fix.latitude_deg = at.latitude_deg;
+      fix.longitude_deg = at.longitude_deg;
+      fix.altitude_m = at.altitude_m;
+      fix.status = GnssFix::Status::Fix;
+      fix.covariance = 0.01 * Eigen::Matrix3d::Identity();
+      fix.covariance_known = true;
+      slam.add_gnss(fix);
+    }
+    slam.add_rgbd(room.frame(walk[i] * ext.T_base_camera, stamp, rng));
+  }
+  const std::optional<gtsam::Pose3> T = slam.backend().floor(0).T_enu_floor();
+  if (!T) FAIL() << "the fixes do not hold the floor";
+  EXPECT_NEAR(T->rotation().yaw(), kHeading, 0.05);
+  const gtsam::Pose3 truth = walk.front().between(walk.back());
+  const std::optional<gtsam::Pose3> odom = slam.current_pose_odom();
+  if (!odom) FAIL() << "no odometry pose";
+  EXPECT_LT((odom->translation() - truth.translation()).norm(), 0.15);
 }
 
 // The camera goes blind for 1 s mid-way along the far wall (empty frames, as a covered lens gives):

@@ -36,6 +36,11 @@ struct GeoreferenceTuning {
   double unknown_sigma_horizontal_m = 5.0, unknown_sigma_vertical_m = 10.0;
 };
 
+/// A fix with a position, and how far off it may be (m): as its receiver says, or, when that said
+/// nothing, the tuning's.
+bool usable(const GnssFix& fix);
+double sigma_of(const GnssFix& fix, bool horizontal, const GeoreferenceTuning& tuning = {});
+
 /// A fix and where its antenna was on the map frame.
 struct PlacedFix {
   GnssFix fix;

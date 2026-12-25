@@ -43,6 +43,11 @@ strataslam doctor profile.yaml                 # the row gnss_rate: 1 Hz or more
 ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=true
 ```
 
+From here on the fixes also correct the map's drift outdoors: once a floor has ten of them, 5 s apart and over at least
+20 m (more with a poor receiver), the node says `gnss: floor 0 is held to the receiver's fixes from now on`. How much they
+weigh is the uncertainty your receiver publishes, so check that it is a sensible one: a claim of 1 cm by a receiver that
+is metres off would bend the map. To keep the map as the other sensors made it, add `correct_map: false`.
+
 Begin indoors or outdoors, as you like. To map a recording add `bag:=`, and record the GNSS topic with the rest.
 
 ## 4. What you get
@@ -73,7 +78,7 @@ If it says `georeferenced: false`, the reason is beside it: usually too few fixe
 
 ## 5. Use it
 
-The fixes do not move the map. When the map is saved, each fix is placed on the trajectory at its stamp (the antenna's
+When the map is saved, each fix is placed on the trajectory at its stamp (the antenna's
 place on the robot from TF), and the map frame's origin and heading are fitted to them (ADR-0191): `georef.yaml` in
 the map folder gives the origin's latitude, longitude and height, the heading of the map's x axis (counterclockwise
 from east), their covariance, the UTM zone and the residuals; each floor's `gps.csv` lists its fixes, which were used

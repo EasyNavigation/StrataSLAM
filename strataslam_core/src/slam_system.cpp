@@ -22,6 +22,7 @@
 #include "strataslam/floors/transition_frame.hpp"
 #include "strataslam/fusion/floor_stacking.hpp"
 #include "strataslam/fusion/fusion.hpp"
+#include "strataslam/geo/geodesy.hpp"
 #include "strataslam/geo/georeference.hpp"
 #include "strataslam/geometry/gravity.hpp"
 #include "strataslam/mapping/colorize.hpp"
@@ -106,9 +107,14 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::deque<OdomMeasurement>
       ext_odom;  // the robot's own odometry (wheels), the last seconds of it
   StampWatch odom_stamps;
-  OdomJumpGate odom_gate;     // its jumps (ADR-0185)
-  std::vector<GnssFix> gnss;  // every GNSS fix of the run, placed at each save (ADR-0191)
-  EarlierRuns earlier_gnss;   // and what the loaded map brings of the runs before it
+  OdomJumpGate odom_gate;              // its jumps (ADR-0185)
+  std::vector<GnssFix> gnss;           // every GNSS fix of the run, placed at each save (ADR-0191)
+  EarlierRuns earlier_gnss;            // and what the loaded map brings of the runs before it
+  std::deque<GnssFix> fixes_to_tie;    // until the scans either side of them (ADR-0230)
+  std::optional<Geodetic> enu_origin;  // the first fix tied: what the others are measured from
+  std::set<FloorId> floors_on_earth;   // whose fixes hold them
+  Timestamp fix_tied = 0;              // of the last one tied ...
+  gtsam::Point3 fix_tied_at{0, 0, 0};  // ... and where, in the odometry's frame
   std::optional<double> baro_h;
   std::deque<ImuSample> imu_buf;        // recent IMU samples (last ~3 s), corrected (sign, scale)
   std::unique_ptr<ImuMount> imu_mount;  // learns how the IMU is really mounted
@@ -186,6 +192,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // The LiDAR's poses of the last second, in one odometry frame (cleared when the frontend
   // restarts or is lost): where the base was when a keyframe's image was taken.
   std::deque<std::pair<Timestamp, gtsam::Pose3>> scan_poses;
+  /// The same of a camera that follows the motion: for the fixes between them (ADR-0230).
+  std::deque<std::pair<Timestamp, gtsam::Pose3>> frame_poses;
   // Only when colorizing, within `fusion.colorize_memory_mb` (ADR-0134).
   ColorImageStore keyframe_images{0};
   bool color_budget_said = false;
@@ -604,6 +612,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                          mgr.altitude()));
   }
 
+  static BackendConfig backend_config(const Config& c, const SystemTuning& t) {
+    BackendConfig b = t.backend;
+    b.gnss_holds = c.sensors.gnss.enabled && c.sensors.gnss.correct_map;
+    return b;
+  }
   static FloorManagerConfig floor_config(const Config& c, FloorManagerConfig base) {
     base.floor_height_prior = c.multifloor.floor_height_prior;
     base.min_vertical_change = c.multifloor.min_vertical_change;
@@ -619,7 +632,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         ext(e),
         tuning(t),
         log(std::move(l)),
-        backend(t.backend, log),
+        backend(backend_config(c, t), log),
         uncertainty(t.backend, c.output.keyframe_translation,
                     c.output.keyframe_rotation_deg * M_PI / 180.0),
         mgr(floor_config(c, t.floors)) {
@@ -2601,6 +2614,46 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     floor_turned[t.to] = it == floor_turned.end() ? about : about * it->second;
   }
 
+  /// The fixes between two of the last scans, each at the odometry's pose then, hold the floor's
+  /// graph by its last keyframe (ADR-0230): one every few seconds of motion, its errors lasting.
+  void tie_fixes(const std::deque<std::pair<Timestamp, gtsam::Pose3>>& poses, bool confined) {
+    while (!fixes_to_tie.empty() && !poses.empty() &&
+           fixes_to_tie.front().stamp <= poses.back().first) {
+      const GnssFix f = fixes_to_tie.front();
+      fixes_to_tie.pop_front();
+      if (confined || !last_kf || !last_kf_pose || open_tr.active || pending.active ||
+          mgr.state() != FloorState::OnFloor || f.stamp < poses.front().first)
+        continue;
+      if (fix_tied != 0 &&
+          f.stamp - fix_tied < static_cast<Timestamp>(tuning.backend.gnss_every_s * 1e9))
+        continue;
+      const FloorId floor = backend.floor_of(*last_kf);
+      if (floor < 0) continue;
+      const auto after = std::find_if(poses.begin(), poses.end(),
+                                      [&](const auto& p) { return p.first >= f.stamp; });
+      gtsam::Pose3 T = after->second;
+      if (after != poses.begin()) {
+        const auto& [t0, P0] = *std::prev(after);
+        const double u = static_cast<double>(f.stamp - t0) / static_cast<double>(after->first - t0);
+        T = P0.retract(u * P0.localCoordinates(after->second));
+      }
+      constexpr double kMoved = 1.0;  // m: standing, a receiver says the same again
+      if (fix_tied != 0 && (T.translation() - fix_tied_at).norm() < kMoved) continue;
+      const Geodetic at{f.latitude_deg, f.longitude_deg, f.altitude_m};
+      if (!enu_origin) enu_origin = at;
+      const bool holds = backend.add_gnss(
+          *last_kf, last_kf_pose->between(T).transformFrom(gtsam::Point3(f.antenna)),
+          geodetic_to_enu(*enu_origin, at), sigma_of(f, true), sigma_of(f, false));
+      fix_tied = f.stamp;
+      fix_tied_at = T.translation();
+      if (holds && floors_on_earth.insert(floor).second)
+        log->log(LogLevel::Info,
+                 strprintf("gnss: floor %d is held to the receiver's fixes from now on "
+                           "(sensors.gnss.correct_map)",
+                           floor));
+    }
+  }
+
   static Eigen::Matrix4d transition_covariance(TransitionType type, bool continuous) {
     // (yaw, x, y, z) standard deviations per transition kind.
     double sy = 0.05, sx = 0.10, sz = 0.10;
@@ -3811,6 +3864,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     held_drift = heading_drift();
     heading_obs.clear();  // another frame
     scan_poses.clear();
+    frame_poses.clear();
     vel_stamp = 0;  // the first increment after a restart is not the body's motion
     uncertainty.restarted(*last_pose, restart, (frame_stamp - last_pose_stamp) * 1e-9,
                           turn.has_value(), restart.z() - before.z());
@@ -3853,6 +3907,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       speed_at_loss = scan_speed();
     }
     scan_poses.clear();  // the motion while lost is not known
+    frame_poses.clear();
     const double lost_s = (stamp - lost_since) * 1e-9;
     if (mgr.in_unobserved_transition()) {
       // The lift explains the loss; the frontend restarts when it ends. Not once out of the cabin
@@ -4568,6 +4623,7 @@ void SlamSystem::add_gnss(const GnssFix& given) {
     return s.refuse(s.rejected.gnss_invalid,
                     "gnss: fix, covariance or antenna place not finite, dropped");
   s.gnss.push_back(f);
+  if (s.cfg.sensors.gnss.correct_map && !s.frozen && usable(f)) s.fixes_to_tie.push_back(f);
 }
 
 void SlamSystem::add_odom(const OdomMeasurement& given) {
@@ -4607,6 +4663,10 @@ void SlamSystem::add_odom(const OdomMeasurement& given) {
   for (const auto& k : kept) s.ext_odom.push_back(k);
   constexpr Timestamp kKeep = 10'000'000'000;  // ns
   while (!s.ext_odom.empty() && s.ext_odom.front().stamp < m.stamp - kKeep) s.ext_odom.pop_front();
+}
+
+namespace {
+constexpr Timestamp kKeepPoses = 1'000'000'000;  // ns, of the scans' and the frames'
 }
 
 void SlamSystem::add_rgbd(const RgbdFrame& given) {
@@ -4676,6 +4736,9 @@ void SlamSystem::add_rgbd(const RgbdFrame& given) {
   s.learn_imu_mounting(r, f.stamp);
   s.track_motion(r, f.stamp);
   s.feed_manager(r, f.stamp);
+  s.frame_poses.emplace_back(f.stamp, *s.last_pose);
+  while (s.frame_poses.front().first < f.stamp - kKeepPoses) s.frame_poses.pop_front();
+  s.tie_fixes(s.frame_poses, false);
   if (r.is_keyframe) {
     const VisualKeyframeData& kd = s.visual_fe->last_keyframe();
     // Each point of the keyframe's cloud takes the colour of the pixel it came from (ADR-0068:
@@ -4833,9 +4896,9 @@ void SlamSystem::add_lidar(const LidarScan& given) {
   s.detect_lift(scan, r);
   // The pose the keyframe takes: the restart's when the frontend restarted at this scan.
   s.scan_poses.emplace_back(scan.stamp, *s.last_pose);
-  constexpr Timestamp kKeepPoses = 1'000'000'000;  // ns
   while (s.scan_poses.front().first < scan.stamp - kKeepPoses) s.scan_poses.pop_front();
   if (!r.confined) s.mark_heading(scan.stamp, *s.last_pose);
+  s.tie_fixes(s.scan_poses, r.confined);
   if (r.is_keyframe && s.anchor_on_revisit(r, s.lidar_fe->last_keyframe_cloud(), scan.stamp))
     return;
   if (r.is_keyframe) {

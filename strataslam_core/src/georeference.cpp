@@ -19,12 +19,6 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
 Geodetic geodetic_of(const GnssFix& f) { return {f.latitude_deg, f.longitude_deg, f.altitude_m}; }
 
-bool usable(const GnssFix& f) {
-  return f.status != GnssFix::Status::NoFix && std::isfinite(f.latitude_deg) &&
-         std::isfinite(f.longitude_deg) && std::isfinite(f.altitude_m) &&
-         std::abs(f.latitude_deg) <= 90.0 && std::abs(f.longitude_deg) <= 180.0;
-}
-
 double variance(const GnssFix& f, bool horizontal, const GeoreferenceTuning& tu) {
   if (f.covariance_known && f.covariance.allFinite()) {
     const double v =
@@ -107,6 +101,16 @@ double median(std::vector<double> v) {
 }
 
 }  // namespace
+
+bool usable(const GnssFix& f) {
+  return f.status != GnssFix::Status::NoFix && std::isfinite(f.latitude_deg) &&
+         std::isfinite(f.longitude_deg) && std::isfinite(f.altitude_m) &&
+         std::abs(f.latitude_deg) <= 90.0 && std::abs(f.longitude_deg) <= 180.0;
+}
+
+double sigma_of(const GnssFix& f, bool horizontal, const GeoreferenceTuning& tu) {
+  return std::sqrt(variance(f, horizontal, tu));
+}
 
 Georeference fit_georeference(const std::vector<PlacedFix>& placed, size_t received,
                               std::vector<Eigen::Vector2d>* residuals, std::vector<bool>* used,

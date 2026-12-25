@@ -741,6 +741,7 @@ TEST(Rules, AGnssReceiverNeedsATopic) {
   ASSERT_TRUE(r.ok()) << (r.errors.empty() ? "" : r.errors[0].format());
   EXPECT_TRUE(r.config->sensors.gnss.enabled);
   EXPECT_EQ(r.config->sensors.gnss.topic, "/gps/fix");
+  EXPECT_TRUE(r.config->sensors.gnss.correct_map);
   r = load_profile_string(base + "  gnss: {topic: \"\"}\n");
   EXPECT_TRUE(has_error(r, "config error: sensors.gnss: needs a topic (sensor_msgs/NavSatFix)"));
   EXPECT_FALSE(load_profile_string(base).config->sensors.gnss.enabled);
@@ -1034,7 +1035,7 @@ Config unusual_config() {
   s.imu.gyro_deskew = DeskewMode::True;
   s.barometer = {true, "/baro", "/baro_ref", 290.5, 3.0, 7.5, 0.8, 1.5, 0.4};
   s.external_odometry = {true, "/odom", "", OdometryPrior::True, -1.0};
-  s.gnss = {true, "/rover/fix", 0.25};
+  s.gnss = {true, "/rover/fix", 0.25, false};
   c.fusion.odometry_from = OdometryFrom::Lidar;
   c.fusion.loop_closure_from = LoopClosureFrom::Both;
   c.fusion.colorize_cloud = false;
@@ -1092,6 +1093,7 @@ TEST(ProfileWriter, ReadsBackAsTheSameConfiguration) {
   EXPECT_TRUE(b.sensors.gnss.enabled);
   EXPECT_EQ(b.sensors.gnss.topic, "/rover/fix");
   EXPECT_EQ(b.sensors.gnss.time_offset, 0.25);
+  EXPECT_FALSE(b.sensors.gnss.correct_map);
   EXPECT_EQ(b.fusion.odometry_from, OdometryFrom::Lidar);
   EXPECT_EQ(b.fusion.loop_closure_from, LoopClosureFrom::Both);
   EXPECT_EQ(b.fusion.colorize_memory_mb, 512);

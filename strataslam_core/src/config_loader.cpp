@@ -430,6 +430,7 @@ void parse_gnss(Section s, GnssConfig& g, Diagnostics* d) {
   s.get("enabled", g.enabled);
   s.get("topic", g.topic);
   if (g.enabled && g.topic.empty()) d->error(s.path(), "needs a topic (sensor_msgs/NavSatFix)");
+  s.get("correct_map", g.correct_map);
   s.get("time_offset", g.time_offset);
   check_time_offset(d, s.child_path("time_offset"), g.time_offset);
   s.finish();

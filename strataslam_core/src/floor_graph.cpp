@@ -25,6 +25,8 @@ using gtsam::Symbol;
 
 namespace {
 gtsam::Key key(KeyframeId id) { return gtsam::Symbol('k', id); }
+/// The floor's frame in east, north and up (ADR-0230).
+gtsam::Key earth_key() { return gtsam::Symbol('g', 0); }
 
 bool finite(const gtsam::Pose3& p) { return p.matrix().allFinite(); }
 
@@ -248,6 +250,72 @@ Result<void> FloorGraph::add_gravity(KeyframeId id, const Eigen::Vector3d& up_bo
                                     gtsam::noiseModel::Isotropic::Sigma(2, sigma),
                                     gtsam::Unit3(up_body)));
   return commit(fg, gtsam::Values());
+}
+
+std::optional<gtsam::Pose3> FloorGraph::T_enu_floor() const {
+  if (!estimate_.exists(earth_key())) return std::nullopt;
+  return estimate_.at<gtsam::Pose3>(earth_key());
+}
+
+Result<void> FloorGraph::add_gnss(KeyframeId id, const Eigen::Vector3d& antenna,
+                                  const Eigen::Vector3d& enu, double sigma_h, double sigma_v) {
+  if (!has(id)) return {};
+  if (!antenna.allFinite() || !enu.allFinite() || !std::isfinite(sigma_h) || sigma_h <= 0 ||
+      !std::isfinite(sigma_v) || sigma_v <= 0)
+    return Error{"GNSS fix not usable (not finite, or without an uncertainty)"};
+  // Errors that last tau, seen every dt: each counts as 2 tau / dt times its variance.
+  const double lasts = std::sqrt(std::max(1.0, 2.0 * cfg_.gnss_error_lasts_s / cfg_.gnss_every_s));
+  const auto factor = [&](const Fix& f) {
+    // One reflected on a wall is metres off whatever the receiver says.
+    return GnssFactor(earth_key(), key(f.keyframe), f.antenna, f.enu,
+                      gtsam::noiseModel::Robust::Create(
+                          gtsam::noiseModel::mEstimator::Cauchy::Create(cfg_.gnss_cauchy_k),
+                          gtsam::noiseModel::Diagonal::Sigmas(
+                              lasts * gtsam::Vector3(f.sigma_h, f.sigma_h, f.sigma_v))));
+  };
+  gtsam::NonlinearFactorGraph fg;
+  const Fix fix{id, antenna, enu, sigma_h, sigma_v};
+  if (estimate_.exists(earth_key())) {
+    fg.add(factor(fix));
+    return commit(fg, gtsam::Values());
+  }
+  waiting_fixes_.push_back(fix);
+  if (waiting_fixes_.size() < cfg_.gnss_min_fixes) return {};
+  // Where the floor is by its fixes so far: heading, east and north by weighted least squares.
+  double W = 0.0, sigma = 0.0;
+  Eigen::Vector3d ma = Eigen::Vector3d::Zero(), mb = Eigen::Vector3d::Zero();
+  const auto at = [&](const Fix& f) -> Eigen::Vector3d {
+    return pose(f.keyframe).transformFrom(gtsam::Point3(f.antenna));
+  };
+  for (const Fix& f : waiting_fixes_) {
+    const double w = 1.0 / (f.sigma_h * f.sigma_h);
+    W += w;
+    sigma += w * f.sigma_h;
+    ma += w * at(f);
+    mb += w * f.enu;
+  }
+  ma /= W;
+  mb /= W;
+  sigma /= W;
+  double c = 0.0, s = 0.0, reach = 0.0;
+  for (const Fix& f : waiting_fixes_) {
+    const double w = 1.0 / (f.sigma_h * f.sigma_h);
+    const Eigen::Vector3d a = at(f) - ma, b = f.enu - mb;
+    c += w * (a.x() * b.x() + a.y() * b.y());
+    s += w * (a.x() * b.y() - a.y() * b.x());
+    reach = std::max(reach, a.head<2>().norm());
+  }
+  if (2.0 * reach < std::max(cfg_.gnss_min_span_m, cfg_.gnss_min_span * sigma)) return {};
+  const gtsam::Rot3 R = gtsam::Rot3::Yaw(std::atan2(s, c));
+  const gtsam::Pose3 G(R, gtsam::Point3(mb - R.matrix() * ma));
+  fg.add(gtsam::Pose3AttitudeFactor(earth_key(), gtsam::Unit3(0, 0, 1),
+                                    gtsam::noiseModel::Isotropic::Sigma(2, cfg_.gnss_tilt_sigma),
+                                    gtsam::Unit3(0, 0, 1)));
+  for (const Fix& f : waiting_fixes_) fg.add(factor(f));
+  gtsam::Values vals;
+  vals.insert(earth_key(), G);
+  waiting_fixes_.clear();
+  return commit(fg, vals, 3);
 }
 
 Result<void> FloorGraph::add_plane(KeyframeId id, const Eigen::Vector3d& up_body) {

@@ -38,4 +38,40 @@ class BaroDeltaZFactor : public gtsam::NoiseModelFactor2<gtsam::Pose3, gtsam::Po
   double delta_h_;
 };
 
+/// Where a keyframe's antenna was on the Earth (ADR-0230): error = G * X * antenna - measured, G
+/// the floor's frame in east, north and up, an unknown of the graph like the keyframes.
+class GnssFactor : public gtsam::NoiseModelFactor2<gtsam::Pose3, gtsam::Pose3> {
+ public:
+  GnssFactor(gtsam::Key earth, gtsam::Key keyframe, const gtsam::Point3& antenna,
+             const gtsam::Point3& enu, const gtsam::SharedNoiseModel& model)
+      : gtsam::NoiseModelFactor2<gtsam::Pose3, gtsam::Pose3>(model, earth, keyframe),
+        antenna_(antenna),
+        enu_(enu) {}
+
+  gtsam::Vector evaluateError(const gtsam::Pose3& G, const gtsam::Pose3& X, MaybeJacobian Hg = {},
+                              MaybeJacobian Hx = {}) const override {
+    // X.retract(xi) moves X * a by R_X (rho - a x omega), and G likewise.
+    const gtsam::Point3 in_floor = X.transformFrom(antenna_);
+    const gtsam::Matrix3 Rg = G.rotation().matrix(), Rx = X.rotation().matrix();
+    if (Hg) {
+      *Hg = gtsam::Matrix::Zero(3, 6);
+      Hg->block<3, 3>(0, 0) = -Rg * gtsam::skewSymmetric(in_floor);
+      Hg->block<3, 3>(0, 3) = Rg;
+    }
+    if (Hx) {
+      *Hx = gtsam::Matrix::Zero(3, 6);
+      Hx->block<3, 3>(0, 0) = -Rg * Rx * gtsam::skewSymmetric(antenna_);
+      Hx->block<3, 3>(0, 3) = Rg * Rx;
+    }
+    return G.transformFrom(in_floor) - enu_;
+  }
+
+  gtsam::NonlinearFactor::shared_ptr clone() const override {
+    return gtsam::NonlinearFactor::shared_ptr(new GnssFactor(*this));
+  }
+
+ private:
+  gtsam::Point3 antenna_, enu_;
+};
+
 }  // namespace strataslam
