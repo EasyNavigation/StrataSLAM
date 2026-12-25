@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-25
+
 ### Added
 
 - The scenarios' page shows each one in 3D: the building, the path walked and the one StrataSLAM found.
