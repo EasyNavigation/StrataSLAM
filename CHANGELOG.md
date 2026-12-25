@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The troubleshooting page's known limitations are checked against this version, one by one: a ramp climbed slowly is no
+  longer one, a ground robot's false ramps without a barometer are rare, and what a camera and an IMU do in a corridor is
+  said as it is.
+
+### Fixed
+
+- A robot that stops now and then on a ramp (people by, a door) mapped the two floors as one, at any speed; a hand-held
+  rig could reach the upper floor more than a metre low. It is one floor change now, of the whole ramp on a ground robot
+  (ADR-0228).
+
 ## [1.2.1] - 2026-12-25
 
 ### Fixed
