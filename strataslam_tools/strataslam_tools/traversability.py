@@ -92,6 +92,7 @@ class RobotLimits:
     max_slope: float = 15.0  # deg
     max_roughness: float = 0.05  # m
     height: float = 0.5  # m: the clearance it needs
+    width: float = 0.6  # m: the robot's own; what it stood on is free
     avoid_no_ground: bool = True
 
 
@@ -661,8 +662,8 @@ def costmap(layers: Layers, robot: RobotLimits) -> NDArray[np.uint8]:
     if robot.avoid_no_ground:
         lethal |= v["no_ground"] > 0
     # Free: the ground seen, or the cell crossed by the rays with nothing in it (most of a floor: a LiDAR sees the
-    # ground only near itself).
-    known = ~np.isnan(v["ground_height"]) | (v["observed_free"] > 0)
+    # ground only near itself), or the robot stood there: right under it the LiDAR sees neither.
+    known = ~np.isnan(v["ground_height"]) | (v["observed_free"] > 0) | (v["driven"] <= robot.width / 2 + 1e-6)
     out = np.full(v["ground_height"].shape, UNKNOWN, dtype=np.uint8)
     out[known] = FREE
     out[lethal] = LETHAL

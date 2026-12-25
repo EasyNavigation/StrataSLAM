@@ -117,6 +117,7 @@ output:
   #   max_slope_deg: 15  # the steepest slope
   #   max_roughness: 0.05  # m, the roughest ground
   #   height: 0.5  # m, the clearance it needs
+  #   width: 0.6  # m, its own: the ground it drove over is free
   # autosave_period_s: 300  # live runs: the map as it stands is also saved every so many seconds (10 or
   #   more), so that a crash loses at most that much of the run; 0: never
   # load_map: ""  # a saved map's folder: the run continues it, placed on it by relocalization, and the

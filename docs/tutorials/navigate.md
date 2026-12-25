@@ -22,7 +22,7 @@ An occupancy grid does not know that a 6 cm kerb stops one robot and not another
 and applies your robot's limits:
 
 ```bash
-strataslam traversability ~/strataslam_maps/summit --max-step 0.05 --max-slope 10 --height 0.8
+strataslam traversability ~/strataslam_maps/summit --max-step 0.05 --max-slope 10 --height 0.8 --width 0.6
 ```
 
 ![Floor 1 of the building twice: its occupancy grid, where the round opening of the hall is free, and the robot's costmap, where it is an obstacle](../media/tutorial_grids.png)
@@ -33,6 +33,8 @@ not known.*
 
 Each floor gets `traversability/floor_<k>/costmap.yaml` for `map_server`, and the layers it came from (step, slope,
 roughness, clearance, openings) as TIFF images. For a second robot add `--reuse`: only the limits are applied again.
+The ground the robot drove over is free, also where its LiDAR, which cannot see its own feet, never looked: that is what
+`--width`, the width of the robot that made the map, is for.
 `traversability/transitions.yaml` has the rise, run and slope of the stairs and ramps.
 
 To have it with every map, give the limits in the profile (`output.traversability`): see

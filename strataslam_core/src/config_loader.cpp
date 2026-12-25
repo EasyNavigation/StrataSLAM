@@ -497,11 +497,13 @@ void parse_traversability(Section s, TraversabilityOutput& t, Diagnostics* d) {
   s.get("max_slope_deg", t.max_slope_deg);
   s.get("max_roughness", t.max_roughness);
   s.get("height", t.height);
+  s.get("width", t.width);
   check_positive(d, s.child_path("max_step"), t.max_step);
   if (!(t.max_slope_deg > 0.0 && t.max_slope_deg < 90.0))
     d->error(s.child_path("max_slope_deg"), "must be in (0, 90)");
   check_positive(d, s.child_path("max_roughness"), t.max_roughness);
   check_positive(d, s.child_path("height"), t.height);
+  check_positive(d, s.child_path("width"), t.width);
   s.finish();
 }
 

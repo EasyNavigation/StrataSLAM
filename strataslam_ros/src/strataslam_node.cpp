@@ -3553,7 +3553,8 @@ class StrataslamNode : public rclcpp::Node {
     command.insert(command.end(), {"traversability", dir});
     for (const auto& [option, value] :
          {std::pair{"--max-step", t.max_step}, std::pair{"--max-slope", t.max_slope_deg},
-          std::pair{"--max-roughness", t.max_roughness}, std::pair{"--height", t.height}})
+          std::pair{"--max-roughness", t.max_roughness}, std::pair{"--height", t.height},
+          std::pair{"--width", t.width}})
       command.insert(command.end(), {option, strataslam::strprintf("%.9g", value)});
     const int status = strataslam_ros::run_command(command);
     if (status == 0)

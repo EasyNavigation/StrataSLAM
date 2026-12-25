@@ -593,7 +593,7 @@ TEST(Rules, NumericRanges) {
   }
   EXPECT_EQ(load_profile_string(with("")).config->output.autosave_period_s, 300.0);  // ADR-0217
   EXPECT_FALSE(load_profile_string(with("")).config->output.traversability.enabled);
-  for (const char* v : {"max_step: 0", "max_roughness: -0.1", "height: .nan"}) {
+  for (const char* v : {"max_step: 0", "max_roughness: -0.1", "height: .nan", "width: 0"}) {
     const std::string option = std::string(v).substr(0, std::string(v).find(':'));
     r = load_profile_string(with(std::string("output: {traversability: {") + v + "}}\n"));
     EXPECT_TRUE(

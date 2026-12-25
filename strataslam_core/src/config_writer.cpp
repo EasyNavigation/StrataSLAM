@@ -236,6 +236,7 @@ std::string profile_to_yaml(const Config& c) {
     << "    max_slope_deg: " << num(out.traversability.max_slope_deg) << "\n"
     << "    max_roughness: " << num(out.traversability.max_roughness) << "\n"
     << "    height: " << num(out.traversability.height) << "\n"
+    << "    width: " << num(out.traversability.width) << "\n"
     << "  autosave_period_s: " << num(out.autosave_period_s) << "\n"
     << "  load_map: " << str(out.load_map) << "\n"
     << "  start_floor: " << out.start_floor << "\n"

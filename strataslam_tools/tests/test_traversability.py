@@ -162,6 +162,18 @@ def test_the_costmap_follows_the_robots_limits(layers: tv.Layers) -> None:
     assert climber[cell(layers, 4.0, 1.5)] == tv.UNKNOWN  # no ground: not free either
 
 
+def test_where_the_robot_stood_is_free_though_nothing_was_seen_under_it() -> None:
+    nothing = np.full((1, 4), np.nan)
+    layers = tv.Layers((0.0, 0.0), 0.1, {name: nothing.copy() for name in tv.LAYERS})
+    layers.values["driven"] = np.array([[0.0, 0.25, 0.5, 0.0]])
+    layers.values["step"][0, 3] = 0.3  # an edge is one, stood on or not
+    assert tv.costmap(layers, tv.RobotLimits())[0].tolist() == [tv.FREE, tv.FREE, tv.UNKNOWN, tv.LETHAL]
+    assert tv.costmap(layers, tv.RobotLimits(width=0.4))[0].tolist() == [tv.FREE, tv.UNKNOWN, tv.UNKNOWN, tv.LETHAL]
+    assert tv.costmap(layers, tv.RobotLimits(width=1.1))[0].tolist() == [tv.FREE, tv.FREE, tv.FREE, tv.LETHAL]
+    layers.values["driven"][0, 2] = 3 * 0.1  # 0.30000000000000004: at the very edge, whichever way it is rounded
+    assert tv.costmap(layers, tv.RobotLimits(width=0.6))[0, 2] == tv.FREE
+
+
 def test_the_occupancy_grid_gives_the_free_cells_and_what_moved(tmp_path: Path) -> None:
     d = floor_map(tmp_path) / "floor_000"
     # 10 x 10 cells of 0.1 m from (5, -0.5): free but for one hit always (wall) and one hit 1 time in 4 (moved).
