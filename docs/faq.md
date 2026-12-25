@@ -23,9 +23,9 @@ clock. More than one camera is not supported yet.
 ## Mapping
 
 **My floors look the same. Will they get mixed up?** That is the case StrataSLAM is for. Each floor has its own map, and
-no loop is accepted between two floors it tells apart. What can go wrong is missing the change itself, as on a ramp
-climbed very slowly: see the [known limitations](user/troubleshooting.md), and mark the change by hand with
-`~/mark_floor_change`.
+no loop is accepted between two floors it tells apart. What can go wrong is missing the change itself, as on a very
+gentle ramp climbed with many stops: see the [known limitations](user/troubleshooting.md), and mark the change by hand
+with `~/mark_floor_change`.
 
 **Live or from a rosbag?** Both. With `bag:=` every message is processed and none is dropped, so the map does not depend
 on how fast the computer is. Record a bag of your first runs: you can map it again with another profile.
