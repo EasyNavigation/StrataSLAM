@@ -92,8 +92,8 @@ it has one value in each **layer**:
 | `strataslam_clearance` | the free height above it, up to the first thing | m |
 | `strataslam_no_ground` | an opening seen down into: a stairwell, an atrium | 0 or 1 |
 | `strataslam_driven` | how far it is from where the robot went | m |
-| `strataslam_transient` | how often what was there had moved: people, doors | 0 to 1 |
-| `strataslam_observed_free` | the sensor's rays crossed it and hit nothing | 0 or 1 |
+| `strataslam_transient` | how often it was empty, where something was seen at times: near 1, a person who walked by; 0.35, there two times in three; 0, always the same, free or occupied | 0 to 1 |
+| `strataslam_observed_free` | free space: the sensor saw past it, so nothing stands there. It says nothing of the ground | 0 or 1 |
 | `strataslam_gnss_error` | how far off the GPS receiver is there, in a map [made with one](gnss.md) | m; infinite without signal |
 | `strataslam_gnss_trust` | the probability of the receiver being less than 2 m off there | 0 to 1 |
 | `strataslam_transition` | an elevator, a stairs or a ramp starts or ends here | 0 none, 1 stairs, 2 ramp, 3 elevator, 4 flight, 5 unknown |

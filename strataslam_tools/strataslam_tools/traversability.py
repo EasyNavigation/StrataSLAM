@@ -19,7 +19,7 @@ its occupancy grid (`occupancy.pgm`, ADR-0193):
   ground: a polished floor bounces them (its mirror image of the hall) and glass lets them through. Never within
   0.3 m of the route: the robot stood there.
 - `driven` (m): how far the cell is from where the robot went (its keyframes and the route driven again).
-- `transient` (0-1): in the occupancy grid, the share of hits of a cell seen through more often than hit (something
+- `transient` (0-1): in the occupancy grid, the share of looks that found nothing, in a cell hit at times (something
   that moved: a person, a door); 0 where nothing was or it stayed.
 - `observed_free` (0/1): the occupancy grid's free cells (rays crossed them, nothing hit): most of a floor, whose
   ground a LiDAR sees only near itself.
