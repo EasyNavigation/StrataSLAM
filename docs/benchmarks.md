@@ -1,7 +1,7 @@
 # Benchmarks and sanity runs
 
-The figures of StrataSLAM **1.2.0** (2026-12-25). Those of an earlier version are in this page
-[at its tag](https://github.com/EasyNavigation/StrataSLAM/tags).
+The figures of StrataSLAM **1.2.0** (2026-12-25), and of 1.2.1, which only changes `strataslam traversability`.
+Those of an earlier version are in this page [at its tag](https://github.com/EasyNavigation/StrataSLAM/tags).
 
 TUM RGB-D and KITTI are here as regression checks of the generic pipeline (visual odometry, LiDAR SLAM with loop
 closure): small enough for the nightly, which compares them with `real_data_baseline.json`. They do not evaluate the
