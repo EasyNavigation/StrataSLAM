@@ -6186,7 +6186,7 @@ disagreement of the passes off the other ground, and `slope` is the flight's all
 
 **Consequences.** A wheeled robot's costmap has the whole stair lethal; that of a robot whose limits allow it may climb it.
 On the building with three floors the flights of its stairs are found in five recordings, at 30 to 33 deg (the last tread
-of some is missed), and none where the robot drove; none on two street maps, an office, a drone's flight and the simulated floors. A slanted structure as
+of some was not seen by the LiDAR, and stays unknown), and none where the robot drove; none on two street maps, an office, a drone's flight and the simulated floors. A slanted structure as
 large as a stair may be taken for one (three in a car park, where nothing was known). A stair down is still an opening.
 
 ## ADR-0228 · A stop on a ramp tells nothing of its slope
@@ -6213,3 +6213,28 @@ And a hand-held rig's tilt says nothing, so a stop high enough on the ramp may c
 
 **Tests.** `FloorManager.ARampDrivenWithStopsIsOneFloorChange`, `FloorManager.ADriftingFloorDrivenWithStopsIsNoClimb`,
 `Scenario.ARampWalkedWithStopsIsAFloorChange`.
+
+## ADR-0229 · The walls tell a new floor's heading while it is mapped
+
+**Context.** Carried by hand, the scans lose up to some 18 deg of heading by a cabin's door. `fuse` takes it from the
+floors' walls (ADR-0225), but the map being made kept it: the floor reached, and those reached from there, turned until
+the map was fused. The gyroscope's turn across a ride (ADR-0224) is a ground robot's, and corrects 5 deg at most.
+
+**Decision.** After a floor change of any kind and on any platform, the walls of the two floors are compared by the rule
+of ADR-0225 as the floor reached is mapped: after 15 m of it, then each time half as much again has been walked, up to
+150 m, and when the body leaves it. When they tell another heading, the transition takes it, as `fuse` would, and a floor
+seen for the first time turns with it about where the body arrived. A floor reached for the first time from one that was
+turned is turned with it. On a frozen map, or after a turn nothing measured, nothing is looked at.
+
+**Consequences.** A hand-held recording of a building of four levels, the walls of the floors after the elevator against
+the first floor's, live: 17.0, 19.0 and 22.4 deg before, 2.6, 0.5 and 2.8 now. Given its storey height, 8.0 and 3.4 deg
+before, 0.7 and 5.3 now: the last floor has an error of its own, which the other one hid in part. The maps of ten Summit
+XL runs and sixteen of Elevator-VIGS do not change. Comparing the walls took 0.15 to 0.2 s offline, and is done some six
+times a floor.
+
+The body's place in `map` jumps when the heading is taken, more the farther it has gone: 3.6 and 12.4 m there. The
+odometry's does not. What limits ADR-0225 limits this too: a floor really built turned by 3 to 30 deg would be put
+straight.
+
+**Tests.** `ElevatorRide.TheTurnLostCarriedByHandIsTakenFromTheWalls`,
+`ElevatorRide.ARideThatKeptItsHeadingIsNotTurnedToTheWalls`.

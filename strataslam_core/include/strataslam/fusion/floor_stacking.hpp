@@ -88,4 +88,22 @@ std::optional<WallDirection> wall_direction(const PointCloud& cloud,
 double heading_score(const PointCloud& a, const PointCloud& b, const Pose4& a_to_b,
                      const StackingOptions& options = StackingOptions());
 
+/// The turn a heading lost between two floors needs, as their walls tell it (ADR-0225).
+struct WallTurn {
+  double turn = 0;               ///< rad, to add to the heading of floor b in floor a's frame
+  double before = 0, after = 0;  ///< the structures' score at the heading given and at the walls'
+  /// Adds it to the covariance (yaw, x, y, z) of where the body arrived, `travelled` m from where
+  /// it left: the heading is the walls', the place as uncertain as the turn lost may have moved it.
+  void widen(Eigen::Matrix4d& covariance, double travelled) const;
+};
+/// None when the walls of either floor (`wall_direction`) are not clear, agree with `a_to_b`
+/// within 3 deg or are farther off it than `yaw_window_deg`, or when the structures do not lie on
+/// each other a tenth better along them, the body kept where it arrived (`body_in_b`).
+std::optional<WallTurn> turn_to_walls(const PointCloud& a, const std::optional<WallDirection>& wa,
+                                      const PointCloud& b, const std::optional<WallDirection>& wb,
+                                      const Pose4& a_to_b, const Eigen::Vector3d& body_in_b,
+                                      const StackingOptions& options = StackingOptions());
+/// `a_to_b` turned by `turn` about where the body arrived, which stays where it is.
+Pose4 turned_about(const Pose4& a_to_b, double turn, const Eigen::Vector3d& body_in_b);
+
 }  // namespace strataslam

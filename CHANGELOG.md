@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- A floor reached with its heading lost (a hand-held rig out of an elevator, by up to some 18 degrees) is put straight by
+  the direction of its walls while it is being mapped, not only by `strataslam fuse`. The robot's place in `map` jumps
+  when that happens; the odometry's does not (ADR-0229).
+
 ### Changed
 
 - The troubleshooting page's known limitations are checked against this version, one by one: a ramp climbed slowly is no
