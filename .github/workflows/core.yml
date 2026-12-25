@@ -163,7 +163,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 120  # 39-59 min on 2026-12-21 (PRs #12, #13); cut at 60 with the MapLoad runs of PR #14
+    timeout-minutes: 180  # 88 min on 2026-12-24 and past 120 on a slower runner (PR #45), with one test of 601 left, none failed
     steps:
       - uses: actions/checkout@v5
       - run: scripts/install_deps.sh core
