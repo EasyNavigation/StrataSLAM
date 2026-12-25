@@ -26,6 +26,7 @@ struct Rig {
   std::vector<FloorId> floors;   // floor() after each sample
   std::optional<double> ground;  // the floor seen under a hand-held rig (FloorSample::ground_z)
   double slope_error = 0.0;      // FloorSample::attitude_slope_error
+  std::optional<Vector3d> up;    // FloorSample::up_axis
 
   explicit Rig(FloorManagerConfig c = {}) : mgr(c) {}
 
@@ -41,6 +42,7 @@ struct Rig {
     s.imu_vertical_accel = az;
     s.ground_z = ground;
     s.attitude_slope_error = slope_error;
+    s.up_axis = up;
     const FloorEvent e = mgr.update(s);
     if (e.kind != FloorEvent::Kind::None) events.push_back(e);
     floors.push_back(mgr.floor());
@@ -73,6 +75,18 @@ struct Rig {
       }
       step({x, pos.y(), z}, use_baro ? std::optional<double>(baro) : std::nullopt);
     }
+  }
+  /// Drives `dist` m at `v` m/s up `slope`, the base tilted by it, stopping 5 s every 5 s.
+  void drive_with_stops(double dist, double slope, double v) {
+    const Vector3d p0 = pos;
+    const double a = std::atan(slope);
+    up = Vector3d(-std::sin(a), 0, std::cos(a));
+    double x = 0;
+    for (int i = 0; x < dist; ++i) {
+      if (static_cast<int>(i * kDt) % 10 < 5) x += v * kDt;
+      step(p0 + Vector3d(x, 0, slope * x));
+    }
+    up = Vector3d::UnitZ();
   }
   /// The transition's end (not the end of the odometry's part before a ride the IMU takes over).
   const FloorEvent* ended() const {
@@ -786,6 +800,38 @@ TEST(FloorManager, ASlowWalkOnAFloorIsNoClimb) {
     r.step(p0 + Vector3d(v * kDt * i, 0, 0.03 * std::sin(0.7 * i * kDt)));
   EXPECT_EQ(r.count(FloorEvent::Kind::TransitionStarted), 0);
   EXPECT_EQ(r.mgr.num_floors(), 1u);
+}
+
+// A robot that stops every few metres on a ramp (people by, a door): the stops emptied the slope
+// windows, and the floor's reference followed it up, one floor for two (ADR-0228). A stop with the
+// base tilted is on the ramp, not at its end: one change, of the whole climb.
+TEST(FloorManager, ARampDrivenWithStopsIsOneFloorChange) {
+  for (const bool prior : {true, false})
+    for (const double slope : {0.05, 0.10, 0.18})
+      for (const double v : {0.2, 0.3, 0.6}) {
+        FloorManagerConfig c;
+        c.ground_platform = true;
+        if (!prior) c.floor_height_prior.reset();
+        Rig r(c);
+        r.stand(3);
+        r.drive_with_stops(10.0, 0.0, v);
+        r.drive_with_stops(3.0 / slope, slope, v);
+        r.drive_with_stops(20.0, 0.0, v);
+        SCOPED_TRACE(testing::Message() << "prior " << prior << " slope " << slope << " v " << v);
+        ASSERT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 1);
+        EXPECT_EQ(r.mgr.num_floors(), 2u);
+        EXPECT_NEAR(r.ended()->delta_z, 3.0, 0.3);
+      }
+}
+
+// The same stops on a floor whose odometry drifts 1.5 cm a metre in height: followed, no climb.
+TEST(FloorManager, ADriftingFloorDrivenWithStopsIsNoClimb) {
+  FloorManagerConfig c;
+  c.ground_platform = true;
+  Rig r(c);
+  r.stand(3);
+  r.drive_with_stops(80.0, 0.015, 0.4);
+  EXPECT_EQ(r.count(FloorEvent::Kind::TransitionStarted), 0);
 }
 
 TEST(FloorManager, ALongPlateauAfterAClimbThatIsNotAWholeFloorIsALevel) {

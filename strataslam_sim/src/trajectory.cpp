@@ -239,9 +239,20 @@ void TrajectoryBuilder::walk_path(const std::vector<Vector2d>& points,
   const Vector2d d0 = pts[1] - pts[0];
   if (d0.norm() > 1e-6) turn_in_place(std::atan2(d0.y(), d0.x()));
   PlanarPath path(pts, cfg_.fillet);
-  double dur;
-  trapezoid(0, path.length(), cfg_.walk_speed, cfg_.walk_accel, &dur);
-  const int n = static_cast<int>(std::ceil(dur / cfg_.dt));
+  // Legs from rest to rest: the whole path, or stop_every_m of it with a stop after each.
+  const int legs = cfg_.stop_every_m > 0
+                       ? std::max(1, static_cast<int>(std::ceil(path.length() / cfg_.stop_every_m)))
+                       : 1;
+  const double leg = path.length() / legs;
+  double leg_s;
+  trapezoid(0, leg, cfg_.walk_speed, cfg_.walk_accel, &leg_s);
+  const auto along = [&](double t) {
+    const int k = std::min(legs - 1, static_cast<int>(t / (leg_s + cfg_.stop_s)));
+    double d2;
+    return k * leg + trapezoid(std::min(t - k * (leg_s + cfg_.stop_s), leg_s), leg, cfg_.walk_speed,
+                               cfg_.walk_accel, &d2);
+  };
+  const int n = static_cast<int>(std::ceil((legs * leg_s + (legs - 1) * cfg_.stop_s) / cfg_.dt));
   const double h = aerial_ ? agl_ : cfg_.sensor_height;
   // Walking surface is smoothed over 0.25 s to mimic a body moving over steps.
   const int win = std::max(1, static_cast<int>(0.25 / cfg_.dt));
@@ -249,9 +260,7 @@ void TrajectoryBuilder::walk_path(const std::vector<Vector2d>& points,
   std::vector<Vector2d> xy(n + 1);
   std::vector<double> yaws(n + 1);
   for (int i = 0; i <= n; ++i) {
-    double d2;
-    const double s = trapezoid(i * cfg_.dt, path.length(), cfg_.walk_speed, cfg_.walk_accel, &d2);
-    path.eval(s, &xy[i], &yaws[i]);
+    path.eval(along(i * cfg_.dt), &xy[i], &yaws[i]);
     raw[i] = surface(xy[i].x(), xy[i].y());
   }
   const double base_yaw = yaw_;

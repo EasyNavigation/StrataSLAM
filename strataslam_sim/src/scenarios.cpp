@@ -8,6 +8,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 
 #include "strataslam_sim/rng.hpp"
 
@@ -92,6 +93,7 @@ ScenarioSpec make_scenario(const std::string& id, uint64_t seed,
   TrajectoryConfig tc;
   tc.seed = seed;
   if (variation.walk_speed) tc.walk_speed = *variation.walk_speed;
+  if (variation.stops) std::tie(tc.stop_every_m, tc.stop_s) = *variation.stops;
 
   BuildingConfig bc;
   bc.seed = seed;

@@ -52,6 +52,8 @@ struct TrajectoryConfig {
   double dt = 0.005;
   double walk_speed = 1.0;      ///< m/s
   double walk_accel = 0.8;      ///< m/s^2 when starting/stopping
+  double stop_every_m = 0.0;    ///< m walked between two stops (0: none)
+  double stop_s = 0.0;          ///< s each of those stops lasts
   double turn_rate = 0.8;       ///< rad/s for turns in place
   double sensor_height = 1.2;   ///< base height above the walking surface (handheld)
   double wobble_deg = 0.4;      ///< hand-held roll/pitch oscillation amplitude

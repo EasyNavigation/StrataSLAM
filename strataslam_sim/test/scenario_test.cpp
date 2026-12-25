@@ -1221,6 +1221,16 @@ TEST(Scenario, ARampWalkedSlowlyIsAFloorChange) {
   }
 }
 
+// A gentle ramp walked at 0.5 m/s with a stop of 4 s every 2 m drew one floor for two (ADR-0228).
+TEST(Scenario, ARampWalkedWithStopsIsAFloorChange) {
+  strataslam_sim::ScenarioVariation v;
+  v.walk_speed = 0.5;
+  v.stops = {{2.0, 4.0}};
+  const auto r = strataslam_sim::run_scenario(strataslam_sim::make_scenario("S17", 1, v));
+  EXPECT_EQ(r.map.floors.size(), 2u);
+  EXPECT_EQ(r.transitions.size(), 1u);
+}
+
 // Re-audit C4, MULTI-05 = FUS-04 (ADR-0165): the IMU, S06's only height sensor, silent from 1 s
 // before its ride to 1 s after. The session lost in the cabin was "relocalized" on the floor it
 // left, the only one in the map and built as the one reached: one floor for two, 38 loops between

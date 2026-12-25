@@ -346,7 +346,11 @@ class FloorManager {
   std::deque<std::pair<Timestamp, double>> run_win_;  ///< horizontal run in a transition, last 3 s
   std::deque<std::pair<Timestamp, double>> odom_vz_win_;  ///< tracked vertical speed, last 6 s
   std::deque<std::tuple<Timestamp, double, double>>
-      slope_win_;  ///< (stamp, cumulative horizontal run, altitude)
+      slope_win_;  ///< (walked_ns_, cumulative horizontal run, altitude)
+  std::deque<std::pair<Timestamp, Eigen::Vector2d>> walk_pos_;  ///< the last second's positions
+  Timestamp walked_ns_ = 0;  ///< time walked, stops left out: the clock of slope_win_
+  Timestamp last_walk_ = 0;  ///< the previous tracked sample
+  bool standing_ = false;    ///< the base has not left 5 cm for a second
   double hrun_ = 0;
   /// m, horizontal run out of confined spaces (a degenerate registration in a cabin slides), and
   /// its last seconds: whether a ground robot's base stands still.
