@@ -6188,3 +6188,28 @@ disagreement of the passes off the other ground, and `slope` is the flight's all
 On the building with three floors the flights of its stairs are found in five recordings, at 30 to 33 deg (the last tread
 of some is missed), and none where the robot drove; none on two street maps, an office, a drone's flight and the simulated floors. A slanted structure as
 large as a stair may be taken for one (three in a car park, where nothing was known). A stair down is still an opening.
+
+## ADR-0228 · A stop on a ramp tells nothing of its slope
+
+**Context.** A ramp walked slowly is a floor change since ADR-0162, but the guide still said it was not, below 0.4 m/s.
+Checking it, the speed was not the matter: at a steady pace the change is seen from 0.12 m/s. It is missed when the body
+stops. The slope is judged over the last 2 s and 8 s, which a stop empties; the climb is then none, and the floor's
+reference, which follows the odometry's drift with a time constant of 5 s, goes up to the height of the stop. Simulated,
+a robot that drives 5 s and stops 5 s never left the floor on a ramp of 5 %, at any speed up to 0.6 m/s.
+
+**Decision.** (1) The slope windows are counted in time walked. While the body stands (within 5 cm for 1 s) nothing is
+added to them, and what the last metres said holds: the reference does not follow. (2) In a transition, a stop is an
+arrival as before, also right at the top of the stairs, unless a ground robot's base is tilted by more than the slope
+that makes a climb (2.3 deg): then it is still on the ramp.
+
+**Consequences.** The ramps of 5 to 18 % simulated are one change of the whole height, at 0.2 to 0.6 m/s with those
+stops. A hand-held camera up a ramp of 5 % at 0.5 m/s, stopping 4 s every 2 m, maps two floors (one before). On a Summit
+XL, seven recordings with elevators and ramps, five of them also without the barometer, and GEODE's three stairwells end
+with the same transitions and keyframes. Elevator-VIGS, hand-held, 16 sequences at 6 settings of `min_range`: 42 of the
+96 results change, 19 closer and 23 farther, the mean error 0.54 to 0.52 m, a floor too many in 11 runs (13 before).
+
+Two things stay. A ramp of 3 % with many stops is missed or measured short: its tilt is under what tells it from a floor.
+And a hand-held rig's tilt says nothing, so a stop high enough on the ramp may close the change there, below the floor.
+
+**Tests.** `FloorManager.ARampDrivenWithStopsIsOneFloorChange`, `FloorManager.ADriftingFloorDrivenWithStopsIsNoClimb`,
+`Scenario.ARampWalkedWithStopsIsAFloorChange`.

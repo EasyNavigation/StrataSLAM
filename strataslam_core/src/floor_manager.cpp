@@ -664,32 +664,49 @@ FloorManager::Motion FloorManager::update_odometry(const FloorSample& s) {
     hrun_ += m.dh;
     if (s.vertical_observed) open_run_ += m.dh;
     push(open_win_, s.stamp, open_run_, 3.0);
-    slope_win_.emplace_back(s.stamp, hrun_, altitude_);
+    // Standing (within 5 cm for a second) tells nothing of the slope: the windows are counted in
+    // time walked, and what the last metres said holds through a stop. A robot that stops now and
+    // then on a ramp emptied them, and the floor's reference followed it up (ADR-0228).
+    constexpr double kStandingRun = 0.05;
+    constexpr Timestamp kStandingWindow = 1'000'000'000;
+    walk_pos_.emplace_back(s.stamp, s.position.head<2>());
+    while (walk_pos_.size() > 2 && s.stamp - walk_pos_[1].first >= kStandingWindow)
+      walk_pos_.pop_front();
+    const Eigen::Vector2d here = s.position.head<2>();
+    const bool standing = s.stamp - walk_pos_.front().first >= kStandingWindow &&
+                          std::all_of(walk_pos_.begin(), walk_pos_.end(), [&](const auto& p) {
+                            return (here - p.second).norm() < kStandingRun;
+                          });
+    if (!standing) {
+      if (last_walk_ != 0) walked_ns_ += std::min(s.stamp - last_walk_, kStandingWindow);
+      slope_win_.emplace_back(walked_ns_, hrun_, altitude_);
+    }
+    standing_ = standing;
+    last_walk_ = s.stamp;
+    if (slope_win_.empty()) slope_win_.emplace_back(walked_ns_, hrun_, altitude_);
     // A slow walk fills a window's run late: the history goes back as far as kSlopeLookbackS
-    // (3 m at 0.1 m/s), and a window that moved but too little reaches back for its run (ADR-0162).
-    constexpr double kSlopeLookbackS = 40.0;
-    while (slope_win_.size() > 2 && (s.stamp - std::get<0>(slope_win_.front())) * 1e-9 >
+    // (3 m at 0.05 m/s), and a window with too little run reaches back for it (ADR-0162).
+    constexpr double kSlopeLookbackS = 60.0;
+    while (slope_win_.size() > 2 && (walked_ns_ - std::get<0>(slope_win_.front())) * 1e-9 >
                                         std::max(cfg_.slope_long_window_s, kSlopeLookbackS))
       slope_win_.pop_front();
-    // Where a window of `window_s` starts: its oldest sample, or, while moving (0.1 m/s or more
-    // over it) without `min_run` in it, as far back as that run takes. At 0.25-0.4 m/s up a ramp
-    // the windows of 2 s and 8 s never held their 1 m and 3 m, so the climb was never one, and the
-    // floor reference, which follows drift with a 5 s time constant, took the ramp in (re-audit C7,
-    // MULTI-02): one floor for two. Standing, the window is its time's, as before.
+    // Where a window of `window_s` starts: its oldest sample, or, without `min_run` in it, as far
+    // back as that run takes. At 0.25-0.4 m/s up a ramp the windows of 2 s and 8 s never held their
+    // 1 m and 3 m, so the climb was never one, and the floor reference, which follows drift with a
+    // 5 s time constant, took the ramp in (re-audit C7, MULTI-02): one floor for two.
+    const double run_now = std::get<1>(slope_win_.back()), alt_now = std::get<2>(slope_win_.back());
     auto window_start = [&](double window_s, double min_run) {
       auto it = slope_win_.begin();
-      while (it + 1 != slope_win_.end() && (s.stamp - std::get<0>(*it)) * 1e-9 > window_s) ++it;
-      constexpr double kMovingMps = 0.1;
-      if (hrun_ - std::get<1>(*it) >= kMovingMps * window_s)
-        while (it != slope_win_.begin() && hrun_ - std::get<1>(*it) < min_run) --it;
+      while (it + 1 != slope_win_.end() && (walked_ns_ - std::get<0>(*it)) * 1e-9 > window_s) ++it;
+      while (it != slope_win_.begin() && run_now - std::get<1>(*it) < min_run) --it;
       return it;
     };
     // Short window: is it climbing now. Long window: is it still in the same climb (the odometry z
     // is noisy, a gentle ramp flickers the short one).
     auto slope_over = [&](double window_s, double min_run, double slope) {
       const auto it = window_start(window_s, min_run);
-      const double run = hrun_ - std::get<1>(*it);
-      return run >= min_run && std::abs(altitude_ - std::get<2>(*it)) > slope * run;
+      const double run = run_now - std::get<1>(*it);
+      return run >= min_run && std::abs(alt_now - std::get<2>(*it)) > slope * run;
     };
     const double e = s.attitude_slope_error;
     climbing_ = slope_over(cfg_.calm_slope_window_s, 1.0, cfg_.calm_slope + e);
@@ -697,9 +714,8 @@ FloorManager::Motion FloorManager::update_odometry(const FloorSample& s) {
                      slope_over(cfg_.calm_slope_window_s, 1.0, cfg_.calm_slope_long * 0.5 + e);
     {
       const auto it = window_start(cfg_.slope_long_window_s, 3.0);
-      const double run = hrun_ - std::get<1>(*it);
-      calm_long_ =
-          run >= 3.0 && std::abs(altitude_ - std::get<2>(*it)) <= cfg_.calm_slope_long * run;
+      const double run = run_now - std::get<1>(*it);
+      calm_long_ = run >= 3.0 && std::abs(alt_now - std::get<2>(*it)) <= cfg_.calm_slope_long * run;
     }
     const double run = hrun_ - std::get<1>(slope_win_.front());
     if (debug_channel("ALT") && ++alt_dbg_ % debug_channel("ALT") == 0) {
@@ -859,7 +875,12 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
   bool calm =
       std::abs(m.vz) < cfg_.calm_vz && std::abs(vb) < 0.1 &&
       (!imu_calm_counts || walking || std::abs(az_mean(s.stamp, 1.0)) < cfg_.imu_calm_accel);
-  if (climbing_ || climbing_long_) calm = false;
+  // Standing where a climb ended is an arrival. Standing in the middle of a ramp is not: a ground
+  // robot's base is then tilted by it (ADR-0228).
+  const bool on_slope = cfg_.ground_platform && s.up_axis &&
+                        std::hypot(s.up_axis->x(), s.up_axis->y()) >
+                            (cfg_.calm_slope + s.attitude_slope_error) * std::abs(s.up_axis->z());
+  if ((climbing_ || climbing_long_) && (!standing_ || on_slope)) calm = false;
   // Opened by the odometry, but the IMU accelerates vertically as it does to open a ride while the
   // odometry does not follow: an elevator whose closing doors made the odometry jump before it was
   // lost in the cabin (a recorded ride: 0.33 m at the doors, then the 4.5 m ride unseen and the

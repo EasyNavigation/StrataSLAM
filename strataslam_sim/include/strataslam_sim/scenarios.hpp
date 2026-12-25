@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "strataslam/evaluation/metrics.hpp"
@@ -48,6 +49,8 @@ struct ScenarioVariation {
   std::optional<double> floor_height;
   /// m/s, the walking speed, ramps and stairs included (1 m/s otherwise): a slow climb (MULTI-02).
   std::optional<double> walk_speed;
+  /// m, s: the body stops for so long each time it has walked that far (letting people by).
+  std::optional<std::pair<double, double>> stops;
 };
 
 /// Builds a scenario. Unknown ids throw std::invalid_argument.
