@@ -163,7 +163,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 180  # 88 min on 2026-12-24 and past 120 on a slower runner (PR #45), with one test of 601 left, none failed
+    timeout-minutes: 180  # 88 min on 2026-12-24; past 120 on a slower runner (PR #45)
     steps:
       - uses: actions/checkout@v5
       - run: scripts/install_deps.sh core

@@ -327,50 +327,55 @@ TEST(ElevatorRide, AGroundRobotsRideIsMeasuredInOneFrameAndItsFloorIsNotRaisedBy
 // The scans lose 1.5 deg of heading by the cabin's door and the floor reached hangs from there:
 // with the wheels to tell when it rests, the gyroscope gives the ride its turn back, though it
 // reads 1 % short and drifts 0.1 deg/s (ADR-0224).
-TEST(ElevatorRide, TheTurnLostByTheDoorIsTakenFromTheGyroscope) {
-  const auto turn_error_deg = [](bool wheels) {
-    auto log = std::make_shared<Messages>();
-    Ride r(true, kStorey, /*threads=*/1, {}, log, wheels);
-    r.gyro_scale = 0.99;
-    r.gyro_bias = 0.1 * M_PI / 180.0;
-    r.stand(6);
-    for (int k = 0; k < 6; ++k) r.lap();
-    r.turn_round();
-    r.drive_to(5.0, 0.4);
-    r.drive_to(0.6, 0.4);
-    r.twist = 1.5 * M_PI / 180.0;
-    r.drive_to(kCabinX);
-    r.ride(kStorey, false);
-    r.twist = 0;
-    r.stand(2);
-    r.drive_to(1.5, 0.2);
-    for (int k = 0; k < 3; ++k) r.lap();
-    EXPECT_EQ(log->said("its turn by the gyroscope"), wheels);
-    const auto& tr = r.slam->transitions();
-    EXPECT_EQ(tr.size(), 1u);
-    if (tr.empty() || !tr[0].relative) return 1e3;
-    // The floors' headings are the truth's: each graph's keyframes off it by a constant.
-    const auto off = [&](FloorId f) {
-      std::vector<double> d;
-      const auto& g = r.slam->backend().floor(f);
-      for (const KeyframeId id : g.keyframe_ids())
-        d.push_back(std::remainder(
-            g.pose(id).rotation().yaw() - r.truth.at(g.node(id).stamp).rotation().yaw(), 2 * M_PI));
-      std::nth_element(d.begin(), d.begin() + static_cast<std::ptrdiff_t>(d.size() / 2), d.end());
-      return d[d.size() / 2];
-    };
-    const auto placed = r.slam->online_placement().map_from_floor;
-    EXPECT_EQ(placed.size(), 2u);
-    if (placed.size() != 2) return 1e3;
-    const double fused = placed.at(1).rotation().yaw() - placed.at(0).rotation().yaw();
-    const MapData map = r.slam->snapshot();
-    const double saved = (*map.floors[1].metadata.placement)[0];
-    EXPECT_NEAR(std::remainder(fused - saved, 2 * M_PI) * 180 / M_PI, 0.0, wheels ? 0.3 : 180.0);
-    return std::remainder(fused - (off(0) - off(1)), 2 * M_PI) * 180 / M_PI;
+// How far the turn between two floors is from the truth's, deg, after a ride whose cabin's door
+// loses 1.5 of it.
+static double turn_error_deg(bool wheels) {
+  auto log = std::make_shared<Messages>();
+  Ride r(true, kStorey, /*threads=*/1, {}, log, wheels);
+  r.gyro_scale = 0.99;
+  r.gyro_bias = 0.1 * M_PI / 180.0;
+  r.stand(6);
+  for (int k = 0; k < 6; ++k) r.lap();
+  r.turn_round();
+  r.drive_to(5.0, 0.4);
+  r.drive_to(0.6, 0.4);
+  r.twist = 1.5 * M_PI / 180.0;
+  r.drive_to(kCabinX);
+  r.ride(kStorey, false);
+  r.twist = 0;
+  r.stand(2);
+  r.drive_to(1.5, 0.2);
+  for (int k = 0; k < 3; ++k) r.lap();
+  EXPECT_EQ(log->said("its turn by the gyroscope"), wheels);
+  const auto& tr = r.slam->transitions();
+  EXPECT_EQ(tr.size(), 1u);
+  if (tr.empty() || !tr[0].relative) return 1e3;
+  // The floors' headings are the truth's: each graph's keyframes off it by a constant.
+  const auto off = [&](FloorId f) {
+    std::vector<double> d;
+    const auto& g = r.slam->backend().floor(f);
+    for (const KeyframeId id : g.keyframe_ids())
+      d.push_back(std::remainder(
+          g.pose(id).rotation().yaw() - r.truth.at(g.node(id).stamp).rotation().yaw(), 2 * M_PI));
+    std::nth_element(d.begin(), d.begin() + static_cast<std::ptrdiff_t>(d.size() / 2), d.end());
+    return d[d.size() / 2];
   };
-  const double without = std::abs(turn_error_deg(false)), with = std::abs(turn_error_deg(true));
-  EXPECT_GT(without, 0.8);  // the case is one
-  EXPECT_LT(with, 0.4);
+  const auto placed = r.slam->online_placement().map_from_floor;
+  EXPECT_EQ(placed.size(), 2u);
+  if (placed.size() != 2) return 1e3;
+  const double fused = placed.at(1).rotation().yaw() - placed.at(0).rotation().yaw();
+  const MapData map = r.slam->snapshot();
+  const double saved = (*map.floors[1].metadata.placement)[0];
+  EXPECT_NEAR(std::remainder(fused - saved, 2 * M_PI) * 180 / M_PI, 0.0, wheels ? 0.3 : 180.0);
+  return std::remainder(fused - (off(0) - off(1)), 2 * M_PI) * 180 / M_PI;
+}
+
+TEST(ElevatorRide, TheTurnLostByTheDoorIsLostWithoutWheels) {
+  EXPECT_GT(std::abs(turn_error_deg(false)), 0.8);  // the case is one
+}
+
+TEST(ElevatorRide, TheTurnLostByTheDoorIsTakenFromTheGyroscope) {
+  EXPECT_LT(std::abs(turn_error_deg(true)), 0.4);
 }
 
 // The IMU mounted on its side and turned (audit TEST-06), so that its mounting and the inverse take
