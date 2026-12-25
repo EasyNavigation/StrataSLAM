@@ -23,6 +23,9 @@ its occupancy grid (`occupancy.pgm`, ADR-0193):
   that moved: a person, a door); 0 where nothing was or it stayed.
 - `observed_free` (0/1): the occupancy grid's free cells (rays crossed them, nothing hit): most of a floor, whose
   ground a LiDAR sees only near itself.
+- `gnss_error` (m) and `gnss_trust` (0-1), only in a map with GNSS fixes: how far off a receiver is there, and the
+  probability of it being within 2 m (`gnss_quality`, ADR-0231); inf and 0 where it had no signal, NaN farther than
+  5 m from the route.
 
 `costmap()` turns them into nav2's map for a robot: lethal where its limits are passed (a step, a slope, a rough patch,
 too little clearance, no ground), free where the ground is known and within them, unknown elsewhere.
@@ -39,7 +42,7 @@ import numpy as np
 import yaml
 from numpy.typing import NDArray
 
-from . import mapio
+from . import gnss_quality, mapio
 from .grid import FREE_THRESH, MAX_HEIGHT, MIN_HEIGHT, OCCUPIED_THRESH
 
 Array = NDArray[np.float64]
@@ -48,7 +51,8 @@ Occupancy = tuple[NDArray[np.uint8], dict[str, Any]]  # an occupancy grid's pixe
 LAYERS = ("ground_height", "step", "slope", "roughness", "clearance", "no_ground", "driven", "transient",
           "observed_free")
 UNITS = {"ground_height": "m", "step": "m", "slope": "deg", "roughness": "m", "clearance": "m", "no_ground": "0/1",
-         "driven": "m", "transient": "0-1", "observed_free": "0/1"}
+         "driven": "m", "transient": "0-1", "observed_free": "0/1", "gnss_error": "m", "gnss_trust": "0-1"}
+GNSS_LAYERS = ("gnss_error", "gnss_trust")  # only in a map with fixes
 GROUND_QUANTILE = 0.2  # of a cell's points near where the ground should be
 UNKNOWN, FREE, LETHAL = 205, 254, 0  # nav2's trinary values, as the occupancy grid
 WALL = 0.1  # m: what starts this little above `ground_window` stands on the ground, whatever the robot's height
@@ -641,12 +645,16 @@ def read_tiff(path: Path) -> Array:
 def write_layers(layers: Layers, out: Path) -> Path:
     """`<layer>.tif` each and `layers.yaml`: the grid's origin and resolution, each layer's file and unit."""
     out.mkdir(parents=True, exist_ok=True)
-    for name in LAYERS:
+    names = [n for n in LAYERS + GNSS_LAYERS if n in layers.values]
+    for name in GNSS_LAYERS:
+        if name not in names:
+            (out / f"{name}.tif").unlink(missing_ok=True)  # of an earlier map in this folder
+    for name in names:
         write_tiff(out / f"{name}.tif", layers.values[name])
     meta = {"resolution": layers.resolution, "origin": [layers.origin[0], layers.origin[1], 0.0],
             "rows": layers.shape[0], "cols": layers.shape[1], "base_above_ground": round(layers.base_above_ground, 4),
             "ground_window": layers.ground_window,
-            "layers": {name: {"file": f"{name}.tif", "unit": UNITS[name]} for name in LAYERS}}
+            "layers": {name: {"file": f"{name}.tif", "unit": UNITS[name]} for name in names}}
     y = out / "layers.yaml"
     y.write_text(yaml.safe_dump(meta, sort_keys=False))
     return y
@@ -736,14 +744,16 @@ def transition_profiles(root: Path, steepest_over: float = 1.0) -> list[dict[str
 
 
 def build(root: Path, robot: RobotLimits, resolution: float | None = None, floors: list[int] | None = None,
-          reuse: bool = False) -> list[tuple[int, Path, NDArray[np.uint8], float]]:
+          reuse: bool = False, gnss_within: float = gnss_quality.WITHIN) -> list[tuple[int, Path, NDArray[np.uint8], float]]:
     """The layers and the costmap of each floor of the map at `root` (or of `floors`) into
     `<root>/traversability/floor_<k>/` (`layers.yaml` and a TIFF a layer; `costmap.pgm` and `.yaml`), and the profile
     of its stairs and ramps into `<root>/traversability/transitions.yaml`. `resolution`: of the cells, 0.1 m unless
     given. `reuse`: the layers written before, if any and of that resolution (another robot's costmap); otherwise
-    they are measured again."""
+    they are measured again. `gnss_within`: of a map with GNSS fixes, the error (m) `gnss_trust` is the probability
+    of staying under; its route goes into `gnss_route.csv`."""
     base = root / "traversability"
     done = []
+    routes = gnss_quality.of_map(root, gnss_within)
     for f in mapio.read_manifest(root)["floors"]:
         fid = int(f["id"])
         if floors is not None and fid not in floors:
@@ -753,7 +763,22 @@ def build(root: Path, robot: RobotLimits, resolution: float | None = None, floor
         layers = read_layers(out) if reuse and (out / "layers.yaml").exists() else None
         if layers is None or resolution not in (None, layers.resolution):
             layers = floor_layers(src, resolution or 0.1, occupancy=read_occupancy(src))
+            measured = True
+        else:
+            measured = False
+        had = [layers.values.pop(name) for name in GNSS_LAYERS if name in layers.values]
+        if fid in routes:
+            rows, cols = layers.shape
+            x = layers.origin[0] + (np.arange(cols) + 0.5) * layers.resolution
+            y = layers.origin[1] + (np.arange(rows) + 0.5) * layers.resolution
+            at = gnss_quality.on_cells(routes[fid], np.column_stack([np.tile(x, rows), np.repeat(y, cols)]))
+            for name, v in zip(GNSS_LAYERS, at, strict=True):
+                layers.values[name] = v.reshape(rows, cols)
+        if measured or had or fid in routes:
             write_layers(layers, out)
+        (out / "gnss_route.csv").unlink(missing_ok=True)
+        if fid in routes:
+            gnss_quality.write_route(routes[fid], out / "gnss_route.csv")
         img = costmap(layers, robot)
         write_costmap(img, layers, out / "costmap.pgm")
         done.append((fid, out, img, layers.resolution))

@@ -64,6 +64,12 @@ In `<map_dir>/traversability/floor_<k>/`, in the frame of that floor:
 | `driven` | how far it is from where the robot went (m) |
 | `transient` | how often what was there had moved: people, doors (0 to 1) |
 | `observed_free` | the sensor's rays crossed it and hit nothing |
+| `gnss_error` | with a GPS receiver: how far off it is there (m; infinite without signal) |
+| `gnss_trust` | with a GPS receiver: the probability of it being less than 2 m off (0 to 1) |
+
+The last two are only in a map made with a receiver ([GNSS](../tutorials/gnss.md)), and only within 5 m of the route:
+farther is unknown, not bad. `gnss_route.csv` has the same along the route. `--gnss-within 5` asks for another error than
+2 m.
 
 `traversability/transitions.yaml` gives the rise, the run and the mean and steepest slope of each stairs and ramp.
 

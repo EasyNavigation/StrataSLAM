@@ -6278,3 +6278,24 @@ behaviour. Between floors nothing changes: the transitions place them.
 
 **Tests.** `GnssFactor` and `FloorGraph` tests in `backend_test.cpp`,
 `Georeference.ARunIsHeldToTheFixesOfAGoodReceiver`, `RgbdSystem.ACamerasMapIsHeldToTheFixesOfAGoodReceiver`.
+
+## ADR-0231 · A map says where a GNSS receiver can be trusted
+
+**Context.** A robot that goes in and out of buildings has to choose between its receiver and its LiDAR, and the receiver
+does not say it well. On the Summit XL's four recordings out of a building, the uncertainty it declares orders its errors
+against the map (rank correlation 0.89, 0.96, 0.85 and 0.58) and falls short of them: where it said 2.6 m, one fix in ten
+was over 10.8 m off.
+
+**Decision.** `strataslam traversability` writes, for a map with fixes, the layers `gnss_error` (m, root mean square in
+plan) and `gnss_trust` (the probability of an error under 2 m, or `--gnss-within`), and both along the route in
+`gnss_route.csv`. At each pose, over the fixes within 5 m, the variance is the mean of two kinds of sample: the receiver's
+own, times how much larger the whole map's errors are than it says (never less than one), and the squared residuals of
+each pass, one a pass, as a receiver's errors last about a minute. The probability is Rayleigh's. Without a fix for 5 s
+the trust is 0. Farther than 5 m from the route nothing is said.
+
+**Consequences.** `strataslam_to_navmap` brings them to the NavCels as any other layer. What the quality of a place's
+first pass said of the later ones could be checked on 50 fixes only, none of them in the open: 1 % said and 0 % seen
+under 2 m (22 fixes), 35 % and 27 % (26). A cell takes the nearest pose's value, also through a wall. A map continued
+without the receiver says 0 where that run went alone.
+
+**Tests.** `test_gnss_quality.py`.
