@@ -20,6 +20,7 @@
 #include "strataslam/common/version.hpp"
 #include "strataslam/floors/ride_heading.hpp"
 #include "strataslam/floors/transition_frame.hpp"
+#include "strataslam/fusion/floor_stacking.hpp"
 #include "strataslam/fusion/fusion.hpp"
 #include "strataslam/geo/georeference.hpp"
 #include "strataslam/geometry/gravity.hpp"
@@ -75,6 +76,17 @@ class StageTimer {
   StageTime& stage_;
   std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
 };
+}  // namespace
+
+namespace {
+/// Every k-th element of `v` (k > 1; callers keep `v` itself for k <= 1, without a copy).
+template <class T>
+std::vector<T> every_kth(const std::vector<T>& v, size_t k) {
+  std::vector<T> out;
+  out.reserve(v.size() / k + 1);
+  for (size_t i = 0; i < v.size(); i += k) out.push_back(v[i]);
+  return out;
+}
 }  // namespace
 
 struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
@@ -324,6 +336,19 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     double moving_s = 0.0;  // since the arrival
   };
   std::optional<RideToTurn> ride_to_turn;
+  // The last floor change, whose heading the walls of the floor reached may still tell
+  // (ADR-0229): as they are mapped, until the body has walked `kWallsFar` on it.
+  struct ChangeToWalls {
+    size_t transition = 0;  // in `transitions`
+    bool new_floor = false;
+    double walked = 0.0;  // m on the floor reached
+    double next = 0.0;    // m, of the next look at them
+    double looked = 0.0;  // m, of the last one
+    gtsam::Pose3 last;    // the odometry's pose at the last keyframe on it
+    PointCloud left;      // the floor left, which does not change meanwhile
+    std::optional<WallDirection> left_walls;
+  };
+  std::optional<ChangeToWalls> change_to_walls;
   /// The body's heading from its last keyframe's at the scans taken in motion on a floor, over
   /// places mapped before too, where no keyframe is taken.
   struct HeadingMark {
@@ -2094,6 +2119,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         u.by_ride = true;
         unplaced_sessions.emplace(in.session, std::move(u));
       }
+      walk_to_walls(in);
       if (leaving_cabin) return true;
       if (since_loop >= tuning.loop_cooldown_keyframes && !search_fits()) {
         ++loops_shed;
@@ -2345,10 +2371,24 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
           open_tr.dz_from_sensor ? std::optional<double>(open_tr.dz) : std::nullopt);
     }
     if (ride_to_turn) turn_ride();  // off again before it had moved enough: by what there is
+    look_at_walls(/*last=*/true);
     transitions.push_back(t);
     if (t.type == TransitionType::Elevator && t.continuous_tracking && t.relative &&
         !turn_unknown && cfg.robot.platform == Platform::Ground)
       ride_to_turn = RideToTurn{transitions.size() - 1, open_tr.new_floor, 0.0};
+    if (open_tr.new_floor && !floor_turned.count(t.to)) {
+      // Placed from the floor left, it is turned with it.
+      const auto it = floor_turned.find(t.from);
+      if (it != floor_turned.end()) floor_turned.emplace(t.to, it->second);
+    }
+    if (t.relative && !turn_unknown && !frozen && t.from != t.to) {
+      ChangeToWalls change;
+      change.transition = transitions.size() - 1;
+      change.new_floor = open_tr.new_floor;
+      change.next = kWallsNear;
+      change.last = first_on_new_floor.T_odom_base;
+      change_to_walls = std::move(change);
+    }
     open_tr.active = false;
     open_tr.frame.reset();
   }
@@ -2458,6 +2498,107 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const Eigen::Vector3d at = moved(X, backend.floor(t.to).pose(t.kf_after).translation());
     const Pose4 about(off, at - moved(Pose4(off, Eigen::Vector3d::Zero()), at));
     floor_turned[t.to] = base * about;
+  }
+
+  static constexpr double kWallsNear = 15.0, kWallsFar = 150.0;  // m
+
+  /// A floor's structure as its graph has it now, thinned: what its walls are told from.
+  PointCloud floor_structure(FloorId f) const {
+    constexpr size_t kMost = 2'000'000;  // points looked at
+    const FloorGraph& g = backend.floor(f);
+    const size_t k = thinning(g, kMost);
+    VoxelAccumulator acc(0.1);
+    const auto add = [&](const std::vector<Eigen::Vector3f>& pts, const gtsam::Pose3& T) {
+      acc.add(k > 1 ? every_kth(pts, k) : pts, T.matrix(), {}, {0, 0, 0});
+    };
+    for (const KeyframeId id : g.keyframe_ids()) {
+      if (const auto* cloud = backend.cloud(id))
+        add(*cloud, g.pose(id) * backend.keyframe(id).T_base_sensor);
+      if (const auto d = depth_clouds.find(id); d != depth_clouds.end())
+        add(d->second.points, g.pose(id));
+    }
+    PointCloud c;
+    c.points = acc.points();
+    return c;
+  }
+
+  /// A keyframe on a floor: the walls of the one reached are looked at again once enough more of
+  /// it has been walked.
+  void walk_to_walls(const KeyframeInput& kf) {
+    if (!change_to_walls || transitions[change_to_walls->transition].to != kf.floor) return;
+    ChangeToWalls& c = *change_to_walls;
+    c.walked += (kf.T_odom_base.translation() - c.last.translation()).norm();
+    c.last = kf.T_odom_base;
+    if (c.walked >= c.next) look_at_walls(false);
+  }
+
+  /// The heading of the last floor change against the walls of the two floors (ADR-0229): what
+  /// `fuse` does with the whole map (ADR-0225), while it is being made. `last`: the body is leaving
+  /// the floor.
+  void look_at_walls(bool last) {
+    if (!change_to_walls) return;
+    ChangeToWalls& c = *change_to_walls;
+    TransitionRecord& t = transitions[c.transition];
+    if (c.walked < (last ? 1.1 * c.looked : c.next) || !t.relative ||
+        !backend.has_keyframe(t.kf_before) || !backend.has_keyframe(t.kf_after) ||
+        backend.floor_of(t.kf_before) != t.from || backend.floor_of(t.kf_after) != t.to) {
+      if (last) change_to_walls.reset();
+      return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const StackingOptions opt;
+    if (c.left.points.empty()) {
+      c.left = floor_structure(t.from);
+      c.left_walls = wall_direction(c.left, opt);
+    }
+    const auto place = [&](KeyframeId id, FloorId f) {
+      const gtsam::Pose3 X = backend.floor(f).pose(id);
+      return Pose4(X.rotation().yaw(), X.translation());
+    };
+    const Pose4 left = place(t.kf_before, t.from), arrived = place(t.kf_after, t.to);
+    const auto& r = *t.relative;
+    const Pose4 a_to_b = left * Pose4(r[0], Eigen::Vector3d(r[1], r[2], r[3])) * arrived.inverse();
+    std::optional<WallTurn> w;
+    if (c.left_walls && c.left_walls->clear()) {
+      const PointCloud here = floor_structure(t.to);
+      w = turn_to_walls(c.left, c.left_walls, here, wall_direction(here, opt), a_to_b,
+                        arrived.translation(), opt);
+    }
+    if (debug_channel("WALLS"))
+      log->log(
+          LogLevel::Debug,
+          strprintf("walls %d->%d after %.0f m: %s, %.0f ms", t.from, t.to, c.walked,
+                    w ? strprintf("%.1f deg", w->turn * 180.0 / M_PI).c_str() : "nothing",
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
+                        .count()));
+    if (w) turn_change(t, *w, arrived.translation(), c.new_floor);
+    c.looked = c.walked;
+    c.next = 1.5 * c.walked;
+    if (last || c.next > kWallsFar) change_to_walls.reset();
+  }
+
+  /// A floor change takes the heading the walls gave it, and a floor it reached first turns about
+  /// the arrival with it.
+  void turn_change(TransitionRecord& t, const WallTurn& w, const Eigen::Vector3d& arrived,
+                   bool new_floor) {
+    if (!t.relative) return;
+    log->log(
+        LogLevel::Info,
+        strprintf("%s from floor %d to floor %d: its heading was %.1f deg off the walls of the "
+                  "two, whose structures fit better along them (score %.2f against %.2f): "
+                  "the walls' heading taken",
+                  to_string(t.type), t.from, t.to, std::abs(w.turn) * 180.0 / M_PI, w.after,
+                  w.before));
+    auto& r = *t.relative;
+    r[0] = std::remainder(r[0] + w.turn, 2.0 * M_PI);
+    w.widen(t.covariance, Eigen::Vector3d(r[1], r[2], r[3]).norm());
+    ++rides_turned;
+    if (ride_to_turn && &transitions[ride_to_turn->transition] == &t) ride_to_turn.reset();
+    if (!new_floor) return;
+    const Eigen::Vector3d at = placed_origin(t.to).act(arrived);
+    const Pose4 about(w.turn, at - Pose4(w.turn, Eigen::Vector3d::Zero()).act(at));
+    const auto it = floor_turned.find(t.to);
+    floor_turned[t.to] = it == floor_turned.end() ? about : about * it->second;
   }
 
   static Eigen::Matrix4d transition_covariance(TransitionType type, bool continuous) {
@@ -4825,17 +4966,6 @@ std::vector<std::pair<Timestamp, gtsam::Pose3>> SlamSystem::floor_path(FloorId f
   for (KeyframeId id : g.keyframe_ids()) out.push_back({g.node(id).stamp, g.pose(id)});
   return out;
 }
-
-namespace {
-/// Every k-th element of `v` (k > 1; callers keep `v` itself for k <= 1, without a copy).
-template <class T>
-std::vector<T> every_kth(const std::vector<T>& v, size_t k) {
-  std::vector<T> out;
-  out.reserve(v.size() / k + 1);
-  for (size_t i = 0; i < v.size(); i += k) out.push_back(v[i]);
-  return out;
-}
-}  // namespace
 
 size_t SlamSystem::Impl::thinning(const FloorGraph& g, size_t max_points) const {
   if (max_points == 0) return 1;

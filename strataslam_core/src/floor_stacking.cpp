@@ -492,4 +492,36 @@ double heading_score(const PointCloud& a_cloud, const PointCloud& b_cloud, const
   return std::max(0.0, s.best.score);
 }
 
+void WallTurn::widen(Eigen::Matrix4d& covariance, double travelled) const {
+  constexpr double kSigma = 1.5 * M_PI / 180.0;  // of the direction between two floors' walls
+  covariance.row(0).setZero();
+  covariance.col(0).setZero();
+  covariance(0, 0) = kSigma * kSigma;
+  const double moved = std::abs(turn) * travelled;
+  covariance(1, 1) += moved * moved;
+  covariance(2, 2) += moved * moved;
+}
+
+Pose4 turned_about(const Pose4& a_to_b, double turn, const Eigen::Vector3d& body_in_b) {
+  const Pose4 turned(a_to_b.theta() + turn, Eigen::Vector3d::Zero());
+  return Pose4(turned.theta(), a_to_b.act(body_in_b) - turned.act(body_in_b));
+}
+
+std::optional<WallTurn> turn_to_walls(const PointCloud& a, const std::optional<WallDirection>& wa,
+                                      const PointCloud& b, const std::optional<WallDirection>& wb,
+                                      const Pose4& a_to_b, const Eigen::Vector3d& body_in_b,
+                                      const StackingOptions& o) {
+  constexpr double kDeg = M_PI / 180.0;
+  constexpr double kOff = 3.0 * kDeg;  // floors well placed are within some 2 deg
+  constexpr double kBetter = 1.1;      // the score at the walls' heading over the transition's
+  if (!wa || !wb || !wa->clear() || !wb->clear()) return std::nullopt;
+  WallTurn w;
+  w.turn = std::remainder(wa->yaw - wb->yaw - a_to_b.theta(), 0.5 * M_PI);
+  if (std::abs(w.turn) <= kOff || std::abs(w.turn) > o.yaw_window_deg * kDeg) return std::nullopt;
+  w.before = heading_score(a, b, a_to_b, o);
+  w.after = heading_score(a, b, turned_about(a_to_b, w.turn, body_in_b), o);
+  if (w.after < o.min_score || w.after < kBetter * w.before) return std::nullopt;
+  return w;
+}
+
 }  // namespace strataslam

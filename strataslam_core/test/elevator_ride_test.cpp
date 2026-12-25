@@ -121,13 +121,13 @@ struct Ride {
   /// `threads`: the pipeline's (0: automatic); 1 makes two runs of the same ride bit-identical.
   explicit Ride(bool with_baro = true, double storey = kStorey, int threads = 0,
                 const gtsam::Rot3& imu_mounting = {}, std::shared_ptr<Logger> log = nullptr,
-                bool with_wheels = false)
+                bool with_wheels = false, Platform platform = Platform::Ground)
       : baro(with_baro), wheels(with_wheels), R_base_imu(imu_mounting) {
     std::mt19937 rng(3);
     hall(halls, rng, 0.0, false);
     hall(halls, rng, storey, true);
     Config cfg;
-    cfg.robot.platform = Platform::Ground;
+    cfg.robot.platform = platform;
     cfg.sensors.lidar.enabled = true;
     cfg.sensors.imu.enabled = true;
     cfg.sensors.imu.floor_changes = true;
@@ -376,6 +376,82 @@ TEST(ElevatorRide, TheTurnLostByTheDoorIsLostWithoutWheels) {
 
 TEST(ElevatorRide, TheTurnLostByTheDoorIsTakenFromTheGyroscope) {
   EXPECT_LT(std::abs(turn_error_deg(true)), 0.4);
+}
+
+// How far the heading of floor f is from the truth's against floor 0's, deg: as the run places it
+// live and as it saves it.
+static std::pair<double, double> heading_errors_deg(const Ride& r, FloorId f) {
+  const auto off = [&](FloorId floor) {  // each graph's keyframes are off the truth by a constant
+    std::vector<double> d;
+    const auto& g = r.slam->backend().floor(floor);
+    for (const KeyframeId id : g.keyframe_ids())
+      d.push_back(std::remainder(
+          g.pose(id).rotation().yaw() - r.truth.at(g.node(id).stamp).rotation().yaw(), 2 * M_PI));
+    std::nth_element(d.begin(), d.begin() + static_cast<std::ptrdiff_t>(d.size() / 2), d.end());
+    return d[d.size() / 2];
+  };
+  const double truth = off(0) - off(f);
+  const auto placed = r.slam->online_placement().map_from_floor;
+  if (!placed.count(0) || !placed.count(f)) return {1e3, 1e3};
+  const double live = placed.at(f).rotation().yaw() - placed.at(0).rotation().yaw();
+  const MapData map = r.slam->snapshot();
+  const double saved = (*map.floors.at(static_cast<size_t>(f)).metadata.placement)[0];
+  return {std::remainder(live - truth, 2 * M_PI) * 180 / M_PI,
+          std::remainder(saved - truth, 2 * M_PI) * 180 / M_PI};
+}
+
+// Carried by hand, the scans lose 12 deg of heading on the way into the cabin: the walls of the two
+// halls give it back while the floor reached is being mapped (ADR-0229), and the floor reached from
+// there next is placed with it.
+TEST(ElevatorRide, TheTurnLostCarriedByHandIsTakenFromTheWalls) {
+  auto log = std::make_shared<Messages>();
+  Ride r(true, kStorey, /*threads=*/1, {}, log, /*with_wheels=*/false, Platform::Handheld);
+  std::mt19937 rng(9);
+  hall(r.halls, rng, 2 * kStorey, false);
+  constexpr double kLost = 12.0 * M_PI / 180.0;
+  r.stand(2);
+  r.lap();
+  r.turn_round();
+  r.drive_to(0.6);
+  r.after_scan = [&] { r.twist = std::min(kLost, r.twist + kLost / 60); };
+  r.drive_to(kCabinX, 0.1);
+  r.after_scan = nullptr;
+  ASSERT_NEAR(r.twist, kLost, 1e-9);
+  r.ride(kStorey, /*rise=*/false);
+  r.twist = 0;
+  r.stand(2);
+  r.drive_to(1.5, 0.2);
+  r.stand(3);
+  ASSERT_EQ(r.slam->current_floor(), 1);
+  EXPECT_GT(std::abs(heading_errors_deg(r, 1).first), 8.0);  // the case is one
+  EXPECT_FALSE(log->said("the walls' heading taken"));
+  r.lap();
+  r.turn_round();
+  r.drive_to(9.0, 0.8);  // to the end of the hall: 15 m of it mapped
+  r.turn_round();
+  r.drive_to(1.5, 0.8);
+  EXPECT_TRUE(log->said("the walls' heading taken"));
+  const auto [live, saved] = heading_errors_deg(r, 1);
+  EXPECT_LT(std::abs(live), 2.0);
+  EXPECT_LT(std::abs(saved), 2.0);
+  r.elevator(kStorey);
+  r.lap();
+  ASSERT_EQ(r.slam->current_floor(), 2);
+  const auto [live2, saved2] = heading_errors_deg(r, 2);
+  EXPECT_LT(std::abs(live2), 3.0);
+  EXPECT_LT(std::abs(saved2), 3.0);
+}
+
+// Nothing lost, nothing turned: the walls agree with the ride.
+TEST(ElevatorRide, ARideThatKeptItsHeadingIsNotTurnedToTheWalls) {
+  auto log = std::make_shared<Messages>();
+  Ride r(true, kStorey, /*threads=*/1, {}, log, /*with_wheels=*/false, Platform::Handheld);
+  r.stand(2);
+  r.lap();
+  r.elevator(kStorey);
+  for (int k = 0; k < 2; ++k) r.lap();
+  EXPECT_FALSE(log->said("the walls' heading taken"));
+  EXPECT_LT(std::abs(heading_errors_deg(r, 1).first), 2.0);
 }
 
 // The IMU mounted on its side and turned (audit TEST-06), so that its mounting and the inverse take
