@@ -403,8 +403,10 @@ std::optional<WallDirection> wall_direction(const PointCloud& cloud, const Stack
     Eigen::Vector2d sum = Eigen::Vector2d::Zero();
     double n = 0;
   };
-  const auto key = [](int64_t u, int64_t v) { return (u << 32) ^ (v & 0xffffffffLL); };
-  std::unordered_map<int64_t, size_t> index;
+  const auto key = [](int64_t u, int64_t v) {  // unsigned: shifting a negative number is undefined
+    return (static_cast<uint64_t>(u) << 32) ^ (static_cast<uint64_t>(v) & 0xffffffffULL);
+  };
+  std::unordered_map<uint64_t, size_t> index;
   std::vector<Cell> cells;
   for (const auto& p : structure_points(cloud, o)) {
     const auto u = static_cast<int64_t>(std::floor(p.x() / kCell)),
