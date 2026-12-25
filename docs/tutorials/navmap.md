@@ -94,6 +94,8 @@ it has one value in each **layer**:
 | `strataslam_driven` | how far it is from where the robot went | m |
 | `strataslam_transient` | how often what was there had moved: people, doors | 0 to 1 |
 | `strataslam_observed_free` | the sensor's rays crossed it and hit nothing | 0 or 1 |
+| `strataslam_gnss_error` | how far off the GPS receiver is there, in a map [made with one](gnss.md) | m; infinite without signal |
+| `strataslam_gnss_trust` | the probability of the receiver being less than 2 m off there | 0 to 1 |
 | `strataslam_transition` | an elevator, a stairs or a ramp starts or ends here | 0 none, 1 stairs, 2 ramp, 3 elevator, 4 flight, 5 unknown |
 
 Where StrataSLAM did not measure something, the layers in metres and degrees hold `NaN`. NavMap adds two layers of its own

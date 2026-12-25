@@ -67,7 +67,7 @@ It reads the profile, looks at the topics, their rates, the clocks and the trans
 | Climb stairs with a LiDAR | an IMU; carried by hand, a barometer too |
 | Cross long corridors where every metre looks the same | the wheel odometry, with `prior: true` |
 | Have the map in colour | a camera |
-| Place the map on the Earth | a GPS receiver, with part of the route outdoors |
+| Place the map on the Earth, and keep it from drifting outdoors | a GPS receiver, with part of the route outdoors |
 
 With a camera and a LiDAR, the LiDAR follows the motion and the camera recognises places. `fusion.loop_closure_from:
 both` lets the LiDAR recognise them too, which helps a robot that comes back along a corridor facing the other way.
