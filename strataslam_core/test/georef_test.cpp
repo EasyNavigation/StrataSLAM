@@ -548,6 +548,42 @@ TEST(Georeference, ARunWithAReceiverIsSavedOnTheEarth) {
   EXPECT_FALSE(off.finalize().georef);
 }
 
+// A receiver good to half a metre holds the map as it is made, and one that agrees with it does not
+// bend it; with `correct_map: false` it only places it when it is saved (ADR-0230).
+TEST(Georeference, ARunIsHeldToTheFixesOfAGoodReceiver) {
+  for (const bool correct : {true, false}) {
+    Config cfg;
+    cfg.sensors.lidar.enabled = true;
+    cfg.sensors.lidar.max_range = 15;
+    cfg.sensors.gnss.enabled = true;
+    cfg.sensors.gnss.correct_map = correct;
+    SlamSystem slam(cfg, Extrinsics());
+    test::RayWorld w;
+    for (double px = 0; px < 80; px += 6) w.boxes.push_back({{px, 0.6, -1}, {px + 0.4, 1.0, 1.5}});
+    const Eigen::Vector3d antenna(-0.2, 0.1, 0.3);
+    for (int k = 0; k <= 650; ++k) {
+      const double t = 0.1 * k;
+      const gtsam::Pose3 T(gtsam::Rot3(), gtsam::Point3(t, 0, 0));
+      if (k % 10 == 5) {
+        GnssFix f = fix_at(1.0 + t, T.translation() + antenna, antenna, Eigen::Vector3d::Zero());
+        f.covariance = 0.25 * Eigen::Matrix3d::Identity();
+        f.covariance_known = true;
+        slam.add_gnss(f);
+      }
+      slam.add_lidar(w.scan(T, 1'000'000'000LL + k * 100'000'000LL));
+    }
+    const FloorGraph& g = slam.backend().floor(0);
+    ASSERT_EQ(g.T_enu_floor().has_value(), correct);
+    if (correct) {
+      EXPECT_NEAR(g.T_enu_floor()->rotation().yaw() * 180 / kPi, kHeadingDeg, 1.0);
+    }
+    const MapData map = slam.finalize();
+    ASSERT_TRUE(map.georef && map.georef->georeferenced);
+    EXPECT_NEAR(map.georef->heading_deg, kHeadingDeg, 0.5);
+    EXPECT_NEAR(map.floors[0].keyframes.back().t.x(), 65.0, 0.5);
+  }
+}
+
 // `strataslam fuse` places the map on the Earth again with the floors as it fused them: a floor
 // it moved 5 m off where its fixes put it no longer agrees with the others (ADR-0191).
 TEST(Georeference, TheFusionPlacesTheMapOnTheEarthWithItsFloors) {

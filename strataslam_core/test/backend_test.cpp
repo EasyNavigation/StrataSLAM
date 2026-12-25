@@ -2,17 +2,21 @@
 
 #include <gtest/gtest.h>
 #include <gtsam/inference/Symbol.h>
+#include <gtsam/linear/JacobianFactor.h>
 #include <gtsam/nonlinear/Marginals.h>
 #include <gtsam/slam/BetweenFactor.h>
 #include <gtsam/slam/PriorFactor.h>
 
+#include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
 #include <optional>
 #include <random>
 
+#include "strataslam/backend/factors.hpp"
 #include "strataslam/backend/floor_graph.hpp"
 
 using namespace strataslam;
@@ -585,4 +589,151 @@ TEST(FloorGraphCovariance, TheJointOfTwoPosesIsTheWholeGraphsMarginal) {
     EXPECT_NEAR(g.loop_mahalanobis2(a, b, rel, /*exact=*/true), g.loop_mahalanobis2(a, b, rel),
                 1e-6 * g.loop_mahalanobis2(a, b, rel));
   }
+}
+
+namespace {
+
+/// A straight road of 600 m, a keyframe every 2 m and 1 s, along which the odometry loses 15 % of
+/// the way between 200 and 400 m (weakly observed there, and said so), with a fix every 5 s.
+/// `error`: the receiver's at each fix. The keyframes' places at the end, and the truth's.
+struct Road {
+  FloorGraph graph{0, gtsam::Pose3(), BackendConfig{}};
+  double worst = 0.0;  ///< m, the worst place, against the truth
+  Road(double sigma, const std::function<Vector3d(int)>& error) {
+    const gtsam::Pose3 G(gtsam::Rot3::Yaw(0.7), Vector3d(300, -120, 40));
+    const Vector3d antenna(0.4, 0.0, 1.5);
+    gtsam::Pose3 odom;
+    for (int k = 0; k <= 300; ++k) {
+      const bool weak = k > 100 && k <= 200;
+      const gtsam::Pose3 step(gtsam::Rot3(), Vector3d(weak ? 1.7 : 2.0, 0, 0));
+      if (k > 0) odom = odom * step;
+      EXPECT_TRUE(graph
+                      .add_keyframe(static_cast<KeyframeId>(k), k * 1'000'000'000LL, 0,
+                                    k > 0 ? graph.pose(static_cast<KeyframeId>(k - 1)) * step
+                                          : gtsam::Pose3(),
+                                    k > 0 ? std::optional<KeyframeId>(k - 1) : std::nullopt, step,
+                                    weak ? 10.0 : 1.0, std::nullopt)
+                      .ok());
+      if (k % 5 != 0) continue;
+      const Vector3d at = G.transformFrom(gtsam::Point3(Vector3d(2.0 * k, 0, 0) + antenna));
+      EXPECT_TRUE(
+          graph.add_gnss(static_cast<KeyframeId>(k), antenna, at + error(k), sigma, 2.0 * sigma)
+              .ok());
+    }
+    for (int k = 0; k <= 300; ++k)
+      worst = std::max(
+          worst,
+          (graph.pose(static_cast<KeyframeId>(k)).translation() - Vector3d(2.0 * k, 0, 0)).norm());
+  }
+};
+
+}  // namespace
+
+// The odometry comes 30 m short where the road looks the same all along: a receiver good to half
+// a metre gives the map most of its length back (ADR-0230).
+TEST(FloorGraph, GnssFixesHoldTheMapWhereTheOdometryDrifts) {
+  std::mt19937 rng(3);
+  std::normal_distribution<double> n(0, 0.3);
+  const Road none(1000.0, [](int) { return Vector3d::Zero().eval(); });  // too poor to be of use
+  EXPECT_NEAR(none.worst, 30.0, 0.5);
+  EXPECT_FALSE(none.graph.T_enu_floor());
+  const Road held(0.5, [&](int) { return Vector3d(n(rng), n(rng), n(rng)); });
+  ASSERT_TRUE(held.graph.T_enu_floor());
+  EXPECT_LT(held.worst, 8.0);
+  EXPECT_NEAR(held.graph.T_enu_floor()->rotation().yaw(), 0.7, 0.01);
+  // Its factors stay in the graph: solved again as a whole, the map is the same.
+  const auto again = held.graph.batch_poses();
+  EXPECT_LT((again.at(300).translation() - Vector3d(600, 0, 0)).norm(), 8.0);
+}
+
+// A road whose LiDAR sees half of each step for 200 m and says it doubts it: the fixes make the
+// road longer there. They bent it, in plan and in height, while a doubted step's turn was as loose
+// as its length (ADR-0230).
+TEST(Backend, AFixMakesADoubtedStretchLongerAndDoesNotBendIt) {
+  const auto worst = [](bool holds) {
+    BackendConfig cfg;
+    cfg.gnss_holds = holds;
+    Backend be(cfg);
+    double off = 0.0;
+    gtsam::Pose3 odom, truth;
+    const gtsam::Rot3 turn = gtsam::Rot3::Yaw(0.01);  // a wide bend, as a motorway's
+    for (KeyframeId i = 0; i <= 300; ++i) {
+      const bool doubted = i > 100 && i <= 200;
+      const gtsam::Pose3 seen(turn, gtsam::Point3(doubted ? 1.0 : 2.0, 0, 0));
+      KeyframeInput kf;
+      if (i > 0) {
+        odom = odom * seen;
+        truth = truth * gtsam::Pose3(turn, gtsam::Point3(2, 0, 0));
+      }
+      kf.id = i;
+      kf.stamp = static_cast<Timestamp>(i) * 200'000'000;
+      kf.floor = 0;
+      kf.T_odom_base = odom;
+      if (doubted) kf.tracking = TrackingState::Degraded;
+      const auto r = i > 0 ? be.add_keyframe(kf, i - 1, seen, {}) : be.add_keyframe(kf, {}, {}, {});
+      EXPECT_TRUE(r);
+      if (i % 10 == 0)
+        be.add_gnss(i, Vector3d(0, 0, 1.5), truth * gtsam::Point3(0, 0, 1.5), 0.5, 1);
+    }
+    gtsam::Pose3 at;
+    for (KeyframeId i = 0; i <= 300; ++i) {
+      const gtsam::Point3 d = be.floor(0).pose(i).translation() - at.translation();
+      off = std::max(off, d.norm());
+      at = at * gtsam::Pose3(turn, gtsam::Point3(2, 0, 0));
+    }
+    return off;
+  };
+  const double held = worst(true), bent = worst(false);
+  EXPECT_LT(held, 10.0);
+  EXPECT_GT(bent, 50.0);
+}
+
+// A fix reflected on a wall, 60 m off whatever the receiver says, does not bend the map; nor does a
+// receiver that says it is poor, where the odometry is sure of itself.
+TEST(FloorGraph, AFixFarOffOrPoorDoesNotBendTheMap) {
+  const Road held(0.5, [](int k) {
+    return k == 60 || k == 70 || k == 250 ? Vector3d(0, 60, 0) : Vector3d(0, 0, 0);
+  });
+  EXPECT_LT(held.worst, 8.0);
+  FloorGraph g(0, gtsam::Pose3(), BackendConfig{});
+  std::mt19937 rng(4);
+  std::normal_distribution<double> n(0, 4.0);
+  for (KeyframeId k = 0; k < 200; ++k) {
+    const gtsam::Pose3 step(gtsam::Rot3(), Vector3d(1, 0, 0));
+    ASSERT_TRUE(g.add_keyframe(k, static_cast<Timestamp>(k) * 1'000'000'000LL, 0,
+                               gtsam::Pose3(gtsam::Rot3(), Vector3d(static_cast<double>(k), 0, 0)),
+                               k > 0 ? std::optional<KeyframeId>(k - 1) : std::nullopt, step, 1.0,
+                               std::nullopt)
+                    .ok());
+    if (k % 5 == 0) {
+      ASSERT_TRUE(g.add_gnss(k, Vector3d::Zero(),
+                             Vector3d(static_cast<double>(k) + n(rng), n(rng), n(rng)), 20.0, 40.0)
+                      .ok());
+    }
+  }
+  ASSERT_TRUE(g.T_enu_floor());
+  EXPECT_LT((g.pose(199).translation() - Vector3d(199, 0, 0)).norm(), 0.3);
+  EXPECT_FALSE(g.add_gnss(3, Vector3d::Zero(), Vector3d(NAN, 0, 0), 1.0, 1.0).ok());
+  EXPECT_FALSE(g.add_gnss(3, Vector3d::Zero(), Vector3d::Zero(), 0.0, 1.0).ok());
+}
+
+TEST(FloorGraph, TheGnssFactorsJacobiansAreItsSlopes) {
+  const GnssFactor f(1, 2, gtsam::Point3(0.4, -0.2, 1.5), gtsam::Point3(3, 4, 5),
+                     gtsam::noiseModel::Unit::Create(3));
+  gtsam::Values at;
+  at.insert(1, gtsam::Pose3(gtsam::Rot3::RzRyRx(0.02, -0.01, 2.0), gtsam::Point3(30, -7, 2)));
+  at.insert(2, gtsam::Pose3(gtsam::Rot3::RzRyRx(0.1, 0.2, -1.0), gtsam::Point3(12, 5, -1)));
+  const auto linear = f.linearize(at);
+  const auto* jacobian = dynamic_cast<const gtsam::JacobianFactor*>(linear.get());
+  ASSERT_TRUE(jacobian);
+  constexpr double kStep = 1e-6;
+  for (const gtsam::Key key : {gtsam::Key{1}, gtsam::Key{2}})
+    for (int i = 0; i < 6; ++i) {
+      gtsam::VectorValues d = at.zeroVectors();
+      d.at(key)(i) = kStep;
+      const gtsam::Vector slope =
+          (f.unwhitenedError(at.retract(d)) - f.unwhitenedError(at)) / kStep;
+      EXPECT_LT((slope - jacobian->getA(jacobian->find(key)).col(i)).norm(), 1e-4)
+          << key << " " << i;
+    }
 }

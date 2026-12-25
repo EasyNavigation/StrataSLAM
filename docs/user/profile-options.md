@@ -208,12 +208,13 @@ motions.
 
 ## `sensors.gnss`
 
-A GPS receiver. It does not move the map: it says where on the Earth it is, when it is saved
-([how to use it](../tutorials/gnss.md)).
+A GPS receiver. Outdoors it corrects the map's drift, as far as the receiver says its fixes are good, and it says where
+on the Earth the map is when it is saved ([how to use it](../tutorials/gnss.md)).
 
 | Option | Required | Values | Default | What it does |
 | --- | --- | --- | --- | --- |
 | `enabled` | no | `true`, `false` | `true` with the section | Uses the receiver |
+| `correct_map` | no | `true`, `false` | `true` | Corrects the map's drift with the fixes. `false`: they only say where the map is on the Earth |
 | `topic` | no | a topic | `/gps/fix` | `sensor_msgs/NavSatFix`. Its `header.frame_id` is the antenna's frame, placed by its TF |
 | `time_offset` | no | s, from -1 to 1 | `0.0` | Corrects the receiver's clock: see [clocks](#clocks-time_offset) |
 

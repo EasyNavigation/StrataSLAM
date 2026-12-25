@@ -56,7 +56,7 @@ export function check(c) {
   if (c.place === "floors" && c.lidar === "2d" && !c.baro) advice.push("A 2D laser sees one level: only a barometer can tell it that the floor changed.");
   if (c.platform === "aerial" && !c.imu) advice.push("A drone without an IMU has no reliable attitude.");
   if (c.camera && !c.lidar && c.platform === "ground" && !c.odom) advice.push("With a camera alone, the wheel odometry helps where there is little to see.");
-  if (c.gnss) advice.push("The GPS places the finished map on the Earth. It does not correct it.");
+  if (c.gnss) advice.push("The GPS places the map on the Earth and corrects its drift outdoors. The receiver must publish its covariance.");
   return {errors, advice};
 }
 

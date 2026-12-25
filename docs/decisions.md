@@ -5121,7 +5121,7 @@ The UTM easting, northing and grid heading are pyproj's to the millimetre and th
 fit of the same maps' fixes (Python, its own outlier rule) put the grid heading 0.1-0.4 deg away,
 within one sigma; without the widening the sigmas were 0.06-0.18 deg, a fifth to an eighth of these.
 
-**Consequences.** The fixes do not correct the map's drift outdoors (a GNSS factor in the graph is left open), and a
+**Consequences.** The fixes do not correct the map's drift outdoors (they do since ADR-0230), and a
 floor is not georeferenced on its own: one not placed in the map frame keeps its fixes in `gps.csv` but is not used.
 The heading is about gravity only, the floors being level. The tangent plane is within a centimetre of the ellipsoid a
 kilometre from the origin; a map larger than a few kilometres should be read through `gps.csv` or the UTM grid.
@@ -6238,3 +6238,43 @@ straight.
 
 **Tests.** `ElevatorRide.TheTurnLostCarriedByHandIsTakenFromTheWalls`,
 `ElevatorRide.ARideThatKeptItsHeadingIsNotTurnedToTheWalls`.
+
+## ADR-0230 · The GNSS fixes hold the map to the Earth as it is made
+
+**Context.** ADR-0191 left the fixes out of the graph. In open ground a LiDAR has little around to hold its heading: a
+car's map of a motorway (CARLA's Town04) is bent by tens of metres in its middle, where no loop closes, and no sensor on
+board says so. A receiver does, even one that is a few metres off, as its errors do not grow with the distance.
+
+**Decision.** `sensors.gnss.correct_map`, on by default with the receiver.
+- Each floor's graph has one more unknown, where the floor's frame is on the Earth (east, north and up of the run's first
+  fix). A fix ties it to the last keyframe, by the odometry's motion to the fix's stamp and the antenna's place on the
+  robot.
+- One fix every 5 s, once the robot has moved 1 m. A receiver's errors last about a minute, so each counts with
+  sqrt(2 * 60 / 5) = 4.9 times the uncertainty the receiver publishes: 60 s of fixes say little more than one.
+- They wait until there are 10 over 20 m, or 5 times their uncertainty if that is more: before that they do not say which
+  way the floor looks. Its frame is level within 0.02 rad.
+- A robust kernel (Cauchy, k = 3) leaves out reflections. With k = 1 it also left out the good fixes that showed the
+  drift, as they disagreed with the map by tens of metres.
+- None on a floor change, in a cabin, or on a frozen map (localization only).
+
+**Evidence.** *The motorway* (Town04, 16.6 km in 47 minutes, a LiDAR alone, fixes simulated with errors that last a
+minute and one in fifty 20 to 60 m off). Absolute error of the map against the ground truth, and the jumps of the car's
+place in `map` of over 1 m:
+
+| Receiver | Error (RMS) | At most | Jumps over 1 m | The largest |
+|---|---|---|---|---|
+| none (0.9.2) | 37.4 m | 147 m | 26 | 16.3 m |
+| good to 1.5 m | 2.7 m | 10.8 m | 55 | 9.7 m |
+| good to 0.5 m | 1.0 m | 6.6 m | 34 | 15.2 m |
+
+Without the rule of the doubted steps: 5.8 m (at most 30) and 4.2 m (39), with 72 jumps over 1 m at 0.5 m.
+*The Summit XL's four recordings in and out of a building*, whose receiver says 1 to 5 m in most places: two maps are as
+they were within 1.3 cm; the third moves 1.8 cm in plan and 0.45 m in height; the fourth 0.69 and 0.44 m, and its fixes
+fit it better (median 0.64 m, 0.78 before). No jump is over 0.2 m. There is no ground truth of them.
+
+**Consequences.** A map outdoors is as right as its receiver, and one with a poor receiver is as it was. The weight is
+what the receiver publishes: one that claims less than its error bends the map, and `correct_map: false` keeps the old
+behaviour. Between floors nothing changes: the transitions place them.
+
+**Tests.** `GnssFactor` and `FloorGraph` tests in `backend_test.cpp`,
+`Georeference.ARunIsHeldToTheFixesOfAGoodReceiver`, `RgbdSystem.ACamerasMapIsHeldToTheFixesOfAGoodReceiver`.

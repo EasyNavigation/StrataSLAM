@@ -153,6 +153,9 @@ struct GnssConfig {
   std::string topic = "/gps/fix";
   /// s added to the sensor's stamps: its clock against the others' (audit FUS-15, ADR-0126).
   double time_offset = 0.0;
+  /// The fixes hold the map to the Earth as it is made (ADR-0230), as far as the receiver says they
+  /// are good; false: they only place it there when it is saved (ADR-0191).
+  bool correct_map = true;
 };
 
 struct SensorsConfig {

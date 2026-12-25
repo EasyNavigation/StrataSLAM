@@ -120,8 +120,8 @@ them so (ADR-0179).
 
 ## GNSS: `georef.yaml` and `gps.csv` (ADR-0191)
 
-A run with a GNSS receiver (`sensors.gnss`) places the map on the Earth when it saves it. The fixes do not move the
-map: its shape is the odometry's and the loops'. Each fix is placed on the trajectory of the floor the robot was on
+A run with a GNSS receiver (`sensors.gnss`) places the map on the Earth when it saves it. Before that, unless
+`correct_map` is `false`, the fixes correct its drift as it is made (ADR-0230). Each fix is placed on the trajectory of the floor the robot was on
 (its keyframes and revisits, interpolated at the fix's stamp, at most 10 s apart; a fix in a longer gap, or before
 the first keyframe, is left out), its antenna's place on the robot from TF. The map frame's heading and origin are
 fitted to the fixes of the placed floors: RANSAC on pairs of fixes at least 10 m apart, then weighted least squares

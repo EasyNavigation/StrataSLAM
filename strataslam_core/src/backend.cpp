@@ -104,6 +104,16 @@ Result<void> Backend::insert_into_graph(const KeyframeInput& kf,
     shape = unobserved_inflation(*kf.unobserved, cfg_.degraded_scale);
     if (shape) scale = 1.0;
   }
+  if (cfg_.gnss_holds && !shape && kf.tracking == TrackingState::Degraded) {
+    const double trans =
+        std::max(cfg_.degraded_scale,
+                 cfg_.gnss_degraded_slip * odom_rel.translation().norm() / cfg_.odom_sigma_trans);
+    const double rot = std::min(cfg_.degraded_scale, cfg_.gnss_degraded_rot_scale);
+    Eigen::Matrix<double, 6, 1> s;
+    s << rot, rot, rot, trans, trans, trans;
+    shape = s.cwiseAbs2().asDiagonal();
+    scale = 1.0;
+  }
   // Only link with a keyframe that lives in this graph.
   std::optional<KeyframeId> from = (odom_from && fg.has(*odom_from)) ? odom_from : std::nullopt;
   std::optional<KeyframeId> bridge =
@@ -250,6 +260,17 @@ void Backend::add_gravity(KeyframeId id, const Eigen::Vector3d& up_body, double 
   if (auto r = graphs_.at(f)->add_gravity(id, up_body, sigma_rad); !r)
     log_->log(LogLevel::Warn, strprintf("keyframe %lu: gravity prior dropped: %s",
                                         (unsigned long)id, r.error().message.c_str()));
+}
+
+bool Backend::add_gnss(KeyframeId id, const Eigen::Vector3d& antenna, const Eigen::Vector3d& enu,
+                       double sigma_h, double sigma_v) {
+  const FloorId f = floor_of(id);
+  if (f < 0) return false;
+  FloorGraph& g = *graphs_.at(f);
+  if (auto r = g.add_gnss(id, antenna, enu, sigma_h, sigma_v); !r)
+    log_->log(LogLevel::Warn, strprintf("keyframe %lu: GNSS fix dropped: %s", (unsigned long)id,
+                                        r.error().message.c_str()));
+  return g.T_enu_floor().has_value();
 }
 
 void Backend::correct_session(SessionId session, const gtsam::Pose3& T_odom_session) {

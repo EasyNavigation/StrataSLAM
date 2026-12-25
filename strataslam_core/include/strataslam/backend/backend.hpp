@@ -67,6 +67,9 @@ class Backend {
                           const std::vector<KeyframeInput>& kfs,
                           const std::vector<EdgeRecord>& edges);
   void add_gravity(KeyframeId id, const Eigen::Vector3d& up_body, double sigma_rad);
+  /// FloorGraph::add_gnss on the floor of `id`; true when its fixes hold that floor.
+  bool add_gnss(KeyframeId id, const Eigen::Vector3d& antenna, const Eigen::Vector3d& enu,
+                double sigma_h, double sigma_v);
 
   /// Assigns keyframes that were registered without a floor (a session whose floor was pending) to
   /// `floor`, in order, using the recorded odometry between them. `bridge_from` links the first

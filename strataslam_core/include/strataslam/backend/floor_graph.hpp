@@ -49,6 +49,25 @@ struct BackendConfig {
   /// loaded is the reference the run adds to (ADR-0146).
   double map_sigma_rot = 1e-3;    ///< rad
   double map_sigma_trans = 1e-3;  ///< m
+  /// A receiver's errors last: its fixes `gnss_every_s` apart count as one every two of
+  /// `gnss_error_lasts_s` (ADR-0230).
+  double gnss_error_lasts_s = 60.0;
+  double gnss_every_s = 5.0;
+  /// Robust kernel of the fixes (whitened units): at 1, those that showed 30 m of drift were taken
+  /// for reflections.
+  double gnss_cauchy_k = 3.0;
+  size_t gnss_min_fixes = 10;     ///< before they place the floor on the Earth
+  double gnss_min_span = 5.0;     ///< and the ground they cover, in sigmas of theirs ...
+  double gnss_min_span_m = 20.0;  ///< ... and in m
+  double gnss_tilt_sigma = 0.02;  ///< rad, how far from level a floor's frame may be
+  /// The run's fixes hold its floors. A step the LiDAR doubts may then be short by a good part of
+  /// itself, scan after scan (a motorway: 1.0 m seen of every 2.2, for 20 s), and `degraded_scale`
+  /// is too stiff for that and lets its turn loose: the fixes bent the road instead of making it
+  /// longer, or were left out. It is `gnss_degraded_slip` of its length instead, and its turn
+  /// `gnss_degraded_rot_scale` times the nominal.
+  bool gnss_holds = false;
+  double gnss_degraded_slip = 0.5;
+  double gnss_degraded_rot_scale = 2.0;
 };
 
 /// Pose graph of one floor (submap): keyframe poses in the floor frame, iSAM2 incremental
@@ -98,6 +117,14 @@ class FloorGraph {
   /// Planar mode: the keyframe's base stays on the floor's plane (height 0 in the floor frame) with
   /// `up_body` up.
   Result<void> add_plane(KeyframeId id, const Eigen::Vector3d& up_body);
+  /// A GNSS fix (ADR-0230): the antenna, at `antenna` in the keyframe's frame, was at `enu` (m,
+  /// east, north and up of a point the whole run shares), give or take `sigma_h` and `sigma_v`. The
+  /// fixes wait until they cover enough ground to say where the floor is on the Earth and which way
+  /// it looks; then they, and every one after them, hold the keyframes to it.
+  Result<void> add_gnss(KeyframeId id, const Eigen::Vector3d& antenna, const Eigen::Vector3d& enu,
+                        double sigma_h, double sigma_v);
+  /// The floor's frame in east, north and up, once its fixes have told it.
+  std::optional<gtsam::Pose3> T_enu_floor() const;
   /// Loop closure measurement T_from_to between two keyframes of this floor.
   Result<void> add_loop(KeyframeId from, KeyframeId to, const gtsam::Pose3& T_from_to,
                         bool check_consistency);
@@ -164,6 +191,12 @@ class FloorGraph {
   std::map<KeyframeId, Node> nodes_;
   std::vector<KeyframeId> order_;
   std::vector<EdgeRecord> edges_;
+  struct Fix {
+    KeyframeId keyframe = 0;
+    Eigen::Vector3d antenna, enu;
+    double sigma_h = 0.0, sigma_v = 0.0;
+  };
+  std::vector<Fix> waiting_fixes_;  ///< until they place the floor
 };
 
 }  // namespace strataslam
