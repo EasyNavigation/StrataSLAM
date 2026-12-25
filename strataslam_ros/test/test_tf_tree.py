@@ -71,7 +71,8 @@ def run_node(tmp_path: Path, wheel_odometry: bool, localizer: bool = False, publ
                                 env=dict(os.environ, RCUTILS_COLORIZED_OUTPUT="0"))
     try:
         end = time.monotonic() + 30.0
-        while pub.get_subscription_count() == 0 and time.monotonic() < end:
+        # /tf too (this node hears it as well): wheels sent before the SLAM listens would be a robot odometry that starts late.
+        while (pub.get_subscription_count() == 0 or tf_pub.get_subscription_count() < 2) and time.monotonic() < end:
             rclpy.spin_once(node, timeout_sec=0.1)
         t = 1000.0
         for i in range(30):
