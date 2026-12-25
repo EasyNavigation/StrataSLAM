@@ -14,6 +14,7 @@ body { display: flex; flex-direction: column; background: #0a1a40; color: #f0f4f
 #bar label, #bar span { display: flex; align-items: center; gap: 6px; }
 #bar label { cursor: pointer; }
 #bar i { width: 16px; height: 16px; }
+#bar.keyed label i:not(.line) { display: none; }  /* the ground has the key's colours, not the floors' */
 #bar i.line { height: 5px; width: 28px; }
 #bar input[type=range] { width: 90px; }
 #views { display: flex; flex-wrap: wrap; border: 2px solid #00dcff; border-radius: 6px; overflow: hidden; }
@@ -82,7 +83,7 @@ try {
   const links = (M.links || []).map(l => { const tube = line(l.ends, 0.2); paths.push(tube); scene.add(tube); return {...l, tube}; });
 
   // The views: other places for the layers (they glide there), other layers or other colours.
-  let current = null, gliding = 0, spread = 0;
+  let current = null, gliding = 0, spread = M.apart || 0;  // 0 to 1: the floors apart, of M.spread metres
   const place = layers.map(() => [0, 0, 0, 0]), apart = floor => spread * (M.spread || 0) * floor;
   const pose = () => layers.forEach((l, i) => {
     const [turn, x, y, z] = place[i];
@@ -97,6 +98,7 @@ try {
     visible();
     [...document.querySelectorAll('#views button')].forEach((b, i) => b.setAttribute('aria-pressed', M.views[i] === v));
     keys.splice(0).forEach(k => k.remove());
+    bar.classList.toggle('keyed', !!v.key);
     for (const [colour, text] of v.key || []) keys.push(entry('span', colour, text));
     if (v.paint !== undefined) for (const l of layers) {
       const paint = new Uint8Array(data, l.paint[v.paint], l.faces[1]), a = l.shape.attributes.color;
@@ -147,20 +149,25 @@ try {
     box(same[0].colour, text, on => { same.forEach(l => { l.wanted = on; }); visible(); });
   }
   if (paths.length) box(PATH, M.linksLabel || M.pathLabel || "robot's path", on => paths.forEach(p => { p.visible = on; }), true);
+  const relink = () => {
+    for (const l of links) {
+      l.tube.geometry.dispose();
+      l.tube.geometry = line(l.ends.map(([x, y, z], i) => [x, y, z + apart(l.floors[i])]), 0.2).geometry;
+    }
+  };
   if (M.spread) {
     const range = document.createElement('input');
-    Object.assign(range, {type: 'range', min: 0, max: 1, step: 0.01, value: 0});
+    Object.assign(range, {type: 'range', min: 0, max: 1, step: 0.01, value: spread});
     entry('label', null, 'floors apart').append(range);
     range.addEventListener('input', () => {
       spread = +range.value;
       pose();
-      for (const l of links) {
-        l.tube.geometry.dispose();
-        l.tube.geometry = line(l.ends.map(([x, y, z], i) => [x, y, z + apart(l.floors[i])]), 0.2).geometry;
-      }
+      relink();
       draw();
     });
   }
+  pose();
+  relink();
   show(M.views[query.get('view') ?? M.start ?? 0] || M.views[0], true);
 
   message.remove();

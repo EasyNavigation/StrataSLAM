@@ -5,10 +5,10 @@ floor. Each triangle is a **NavCel**, and carries whatever you want to know of t
 in the same map, and the elevators, stairs and ramps are links between them, so a planner can look for a route that
 changes floor.
 
-![Left: the three floors of the building as one mesh, one above the other, joined by the elevator's links. Right: the triangles beside the elevator, those a robot cannot cross in dark blue](../media/docs_navmap_mesh.png)
+[![The three floors of the building as one mesh, a colour each, joined by the elevator's links](../media/maps_3d/navmap.jpg)](../media/maps_3d/index.html?map=navmap){ .strata-3d }
 
-*The building of [the elevator tutorial](real-building.md) as a NavMap: 109,099 NavCels in 2.4 MB. In pink, the elevator.
-Right: light, the ground the robot can cross; dark, what it cannot.*
+*The building of [the elevator tutorial](real-building.md) as a NavMap: 109,099 NavCels in 2.4 MB, its floors drawn apart. In
+yellow, the elevator. Open it to colour the ground by the cost, the clearance or the distance to where the robot drove.*
 
 ## 1. Install the converter
 
@@ -69,6 +69,11 @@ It takes about 20 seconds. The options you may want:
 
 ## What each NavCel has
 
+![The triangles around the elevator of floor 0, seen from above: the ground a robot can cross in light blue, what it cannot in dark blue](../media/docs_navmap_mesh.png)
+
+*The NavCels around the elevator of floor 0, from above: 22 by 11 m. Each one is half of a 20 cm square, the default; `--resolution`
+changes it.*
+
 A NavCel is a triangle: three vertices in the frame `map`, its normal, its area and its three neighbours. On top of that
 it has one value in each **layer**:
 
@@ -94,10 +99,6 @@ making, `elevation` (the height in `map`) and `support` (how much data the trian
 ![Four plans of floor 2, one per layer: the cost, the clearance, the distance to where the robot drove and the place of the elevator](../media/docs_navmap_layers.png)
 
 *Four layers of floor 2. Grey: not measured.*
-
-[![The three floors of the building as one mesh, coloured by whether the robot can cross each piece of ground](../media/maps_3d/navmap.jpg)](../media/maps_3d/index.html?map=navmap){ .strata-3d }
-
-*The whole NavMap: choose what its colours say, the cost, the clearance or the distance to where the robot drove.*
 
 Two things a value per NavCel cannot say are kept apart:
 
