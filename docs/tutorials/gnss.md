@@ -1,7 +1,8 @@
 # Place the map on the Earth (GNSS)
 
 A map starts at the place where the robot started. With a GNSS receiver on the robot, StrataSLAM also says where that is
-on the Earth and which way it faces, so that the map can be laid on an aerial photo or an official plan.
+on the Earth and which way it faces, so that the map can be laid on an aerial photo or an official plan. Outdoors the
+receiver also keeps the map from drifting, and the map tells you afterwards where the receiver can be trusted.
 
 ![The walls of a building, the cars parked beside it and the robot's path, from a StrataSLAM map, over an aerial photo of the place](../media/gnss_aerial.jpg)
 
@@ -48,6 +49,12 @@ From here on the fixes also correct the map's drift outdoors: once a floor has t
 weigh is the uncertainty your receiver publishes, so check that it is a sensible one: a claim of 1 cm by a receiver that
 is metres off would bend the map. To keep the map as the other sensors made it, add `correct_map: false`.
 
+![A car's map of a motorway against the road it drove, three times: without GPS the map is tens of metres off; with a receiver good to 1.5 m, and with one good to 0.5 m, it follows the road](../media/docs_gnss_motorway.png)
+
+*16.6 km of a simulated motorway with a LiDAR alone, which has little around to hold its heading, and with two
+receivers. Where the LiDAR loses count of the metres, the robot's place in `map` jumps by some metres as the fixes put it
+right; in `odom` it does not.*
+
 Begin indoors or outdoors, as you like. To map a recording add `bag:=`, and record the GNSS topic with the rest.
 
 ## 4. What you get
@@ -78,11 +85,11 @@ If it says `georeferenced: false`, the reason is beside it: usually too few fixe
 
 ## 5. Use it
 
-When the map is saved, each fix is placed on the trajectory at its stamp (the antenna's
-place on the robot from TF), and the map frame's origin and heading are fitted to them (ADR-0191): `georef.yaml` in
-the map folder gives the origin's latitude, longitude and height, the heading of the map's x axis (counterclockwise
-from east), their covariance, the UTM zone and the residuals; each floor's `gps.csv` lists its fixes, which were used
-and how far each was from the fit. A point (x, y, z) of the map is at east, north, up
+When the map is saved, each fix is placed on the trajectory at its stamp (the antenna's place on the robot from TF),
+and the map frame's origin and heading are fitted to them (ADR-0191): `georef.yaml` in the map folder gives the
+origin's latitude, longitude and height, the heading of the map's x axis (counterclockwise from east), their
+covariance, the UTM zone and the residuals; each floor's `gps.csv` lists its fixes, which were used and how far each
+was from the fit. A point (x, y, z) of the map is at east, north, up
 (x cos h - y sin h, x sin h + y cos h, z) of the origin ([data format](../data_format.md)):
 
 ```python
@@ -97,11 +104,27 @@ by.
 
 ## Where can the robot trust it?
 
-`strataslam traversability <map>` says so along the route and on the cells around it: `gnss_error`, how far off the
-receiver is there, and `gnss_trust`, the probability of it being less than 2 m off. They come from what the receiver said
-of itself and from how far its fixes were from the map, as receivers often claim less than their error beside a building.
-One run is a sample of one day's satellites; several on the same map make it better. A NavMap made of the map
-([tutorial](navmap.md)) has both on its triangles.
+A robot that goes in and out of buildings has to know where to leave its receiver and use the LiDAR. The map says so,
+along the route and on the cells around it:
+
+```bash
+strataslam traversability ~/strataslam_maps/20261222_101500
+```
+
+![Two plans of the robot's lap in and out of the building. On the left the cells around the route, red indoors and beside the walls, blue in the open; on the right the route itself, in red where the receiver is 20 m off or more](../media/docs_gnss_quality.png)
+
+*The same run. Indoors, on the left of the plan, the receiver goes on giving fixes, 20 m off or more; it can be
+trusted again some tens of metres after leaving the building.*
+
+- **Reliability** (`gnss_trust`), on the left: the probability of the receiver being less than 2 m off there.
+  `--gnss-within 5` asks for another error.
+- **Expected error** (`gnss_error`), on the right: how far off it is there, in metres.
+
+Both are layers of [the map's traversability](../user/traversability.md), and `gnss_route.csv` has them along the route.
+They come from what the receiver said of itself and from how far its fixes were from the map, as receivers often claim
+less than their error beside a building. One run is a sample of one day's satellites; several on the same map make it
+better. A [NavMap](navmap.md) made from the map has both on its triangles, so a planner can prefer the ground where
+the receiver works.
 
 ## How good is it?
 

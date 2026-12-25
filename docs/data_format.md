@@ -89,14 +89,15 @@ take more than 1 GB to make gets cells twice as large, or more: the YAML says it
 takes 205 as 0.19608 occupied, and with the 0.25 of the grids written before 1.0.0 what was never seen loads as free
 (set it to 0.196 in their YAML, or write the grid again).
 
-Traversability (ADR-0194, ADR-0219): `strataslam traversability` writes `traversability/floor_<k>/`, in the floor's frame:
-`layers.yaml` (`resolution`, `origin` of the lower-left cell's corner, `rows`, `cols`, `base_above_ground` and each
-layer's `file` and `unit`) and one single-band float32 TIFF a layer, the top row at the highest y as in an image:
+Traversability (ADR-0194, ADR-0219): `strataslam traversability` writes `traversability/floor_<k>/`, in the floor's
+frame: `layers.yaml` (`resolution`, `origin` of the lower-left cell's corner, `rows`, `cols`, `base_above_ground` and
+each layer's `file` and `unit`) and one single-band float32 TIFF a layer, the top row at the highest y as in an image:
 `ground_height` (m, NaN where no ground was seen), `step` (m), `slope` (deg), `roughness` (m), `clearance` (m, inf
-where nothing above was seen), `no_ground` (0/1), `driven` (m), `transient` (0-1) and `observed_free` (0/1); in a map with GNSS fixes also `gnss_error` (m, inf where the receiver had no
-signal) and `gnss_trust` (0-1), NaN farther than 5 m from the route, and `gnss_route.csv` with both along it (`stamp_ns`,
-`x`, `y`, `z`, `error_m`, `trust`; empty where not known; ADR-0231); and
-`costmap.pgm` + `.yaml` for nav2's map_server (trinary, as `occupancy.pgm`) of the robot's limits it was given.
+where nothing above was seen), `no_ground` (0/1), `driven` (m), `transient` (0-1) and `observed_free` (0/1); in a map
+with GNSS fixes also `gnss_error` (m, inf where the receiver had no signal) and `gnss_trust` (0-1), NaN farther than 5
+m from the route, and `gnss_route.csv` with both along it (`stamp_ns`, `x`, `y`, `z`, `error_m`, `trust`; empty where
+not known; ADR-0231); and `costmap.pgm` + `.yaml` for nav2's map_server (trinary, as `occupancy.pgm`) of the robot's
+limits it was given.
 
 Per-point fields (ADR-0193): beside `x y z` (float32) and `rgb` (uint32, 0x00RRGGBB), a PCD may carry, by name,
 `floor` (int32: the floor a point of the root or fused `global_cloud.pcd` belongs to), `keyframe` (uint32: in
@@ -123,14 +124,14 @@ them so (ADR-0179).
 ## GNSS: `georef.yaml` and `gps.csv` (ADR-0191)
 
 A run with a GNSS receiver (`sensors.gnss`) places the map on the Earth when it saves it. Before that, unless
-`correct_map` is `false`, the fixes correct its drift as it is made (ADR-0230). Each fix is placed on the trajectory of the floor the robot was on
-(its keyframes and revisits, interpolated at the fix's stamp, at most 10 s apart; a fix in a longer gap, or before
-the first keyframe, is left out), its antenna's place on the robot from TF. The map frame's heading and origin are
-fitted to the fixes of the placed floors: RANSAC on pairs of fixes at least 10 m apart, then weighted least squares
-on those within 2 m horizontally and 4 m vertically of it. The receiver's covariance weighs the fixes against each
-other; the residuals give the covariance of the result, widened by how alike one fix's residual is to the one before
-(a receiver's errors last minutes: m fixes whose residuals correlate by rho count as m (1 - rho) / (1 + rho), at
-least 3). An error shared by all the fixes of a run is not in it: the residuals do not see it.
+`correct_map` is `false`, the fixes correct its drift as it is made (ADR-0230). Each fix is placed on the trajectory
+of the floor the robot was on (its keyframes and revisits, interpolated at the fix's stamp, at most 10 s apart; a fix
+in a longer gap, or before the first keyframe, is left out), its antenna's place on the robot from TF. The map frame's
+heading and origin are fitted to the fixes of the placed floors: RANSAC on pairs of fixes at least 10 m apart, then
+weighted least squares on those within 2 m horizontally and 4 m vertically of it. The receiver's covariance weighs the
+fixes against each other; the residuals give the covariance of the result, widened by how alike one fix's residual is
+to the one before (a receiver's errors last minutes: m fixes whose residuals correlate by rho count as m (1 - rho) /
+(1 + rho), at least 3). An error shared by all the fixes of a run is not in it: the residuals do not see it.
 
 `georef.yaml`:
 

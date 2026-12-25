@@ -6256,6 +6256,10 @@ board says so. A receiver does, even one that is a few metres off, as its errors
 - A robust kernel (Cauchy, k = 3) leaves out reflections. With k = 1 it also left out the good fixes that showed the
   drift, as they disagreed with the map by tens of metres.
 - None on a floor change, in a cabin, or on a frozen map (localization only).
+- While the fixes hold a floor, a step the LiDAR itself doubts (`Degraded`) and whose scans had no shape along the way may
+  be longer or shorter by half of itself, and its turn is twice as uncertain. On the motorway the LiDAR measured 1.0 m of
+  every 2.2 m for some 20 s. With the odometry's usual weights, stiff in length and loose in turn, the graph took the
+  missing metres by bending the road, and the map jumped at every fix.
 
 **Evidence.** *The motorway* (Town04, 16.6 km in 47 minutes, a LiDAR alone, fixes simulated with errors that last a
 minute and one in fifty 20 to 60 m off). Absolute error of the map against the ground truth, and the jumps of the car's
@@ -6277,6 +6281,7 @@ what the receiver publishes: one that claims less than its error bends the map, 
 behaviour. Between floors nothing changes: the transitions place them.
 
 **Tests.** `GnssFactor` and `FloorGraph` tests in `backend_test.cpp`,
+`Backend.AFixMakesADoubtedStretchLongerAndDoesNotBendIt`,
 `Georeference.ARunIsHeldToTheFixesOfAGoodReceiver`, `RgbdSystem.ACamerasMapIsHeldToTheFixesOfAGoodReceiver`.
 
 ## ADR-0231 · A map says where a GNSS receiver can be trusted
