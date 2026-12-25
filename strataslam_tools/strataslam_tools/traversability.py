@@ -7,7 +7,7 @@ its occupancy grid (`occupancy.pgm`, ADR-0193):
 - `ground_height` (m): the ground's height in the cell, the low points near where the robot's base puts the ground
   (the keyframes' heights and how far below the base the ground was under them), as the keyframes that passed nearest
   saw it and at the mean height of the passes over it (they disagree by some cm, up to 0.2 m); NaN where no ground
-  was seen. Beside the route the ground is followed down its ramps (ADR-0226).
+  was seen. Beside the route the ground is followed down its ramps (ADR-0226) and up its stairs (ADR-0227).
 - `step` (m): the largest difference of the ground's height to a neighbouring cell (a kerb, a stair's edge).
 - `slope` (deg) and `roughness` (m): the plane fitted to the ground around the cell (`window` m), its tilt and the
   spread of the ground about it.
@@ -64,6 +64,12 @@ FOLLOW_AROUND = 3  # of the eight cells around one, those its ground has to go o
 FOLLOW_CELLS = 40  # of ground below the window (10 m2): fewer may be the foot of a stair's wall
 FOLLOW_NOISE = 0.05  # m, between two cells of the same ground
 FOLLOW_SEEN = 15.0  # m: seen only from farther, the passes over a ramp disagree by more than its steps and slope
+STAIR_SLOPE = (20.0, 45.0)  # deg: how steep a flight of stairs is
+STAIR_RISE = 0.6  # m: what a flight rises at least, and
+STAIR_AREA = 1.0  # m2: how large it is
+STAIR_FIRST = 0.45  # m: how high the lowest tread seen of a flight may be over the ground or the flight before
+STAIR_LANDING = 2.5  # m: how long a landing between two flights is
+STAIR_FLAT = 0.1  # m: how far its treads are, at most, from a plane
 STOOD_ON = 0.3  # m: the cells this near the route are ground, whatever was seen there (the robot stood on them)
 
 
@@ -121,6 +127,85 @@ def passes_agree(keyframes: Array, window: float) -> Array:
     return out
 
 
+def _lowest_surface(z: Array, flat: NDArray[np.int64], n: int) -> Array:
+    """The height of the lowest thing in each of the `n` cells, if it is flat like a tread (three points at least within
+    0.25 m, nothing in the 0.15 m around); NaN if it is not (a wall) or there is nothing."""
+    order = np.lexsort((z, flat))
+    z, flat = z[order], flat[order]
+    first = np.flatnonzero(np.r_[True, (np.diff(flat) != 0) | (np.diff(z) > 0.15)])
+    count = np.diff(np.r_[first, len(z)])
+    first, count = first[count >= 3], count[count >= 3]
+    cell, at = np.unique(flat[first], return_index=True)
+    first, count = first[at], count[at]
+    out = np.full(n, np.nan)
+    tread = z[first + count - 1] - z[first] <= 0.25
+    out[cell[tread]] = z[first + count // 2][tread]
+    return out
+
+
+def _stairs_up(z: Array, flat: NDArray[np.int64], expected: Array, rows: int, cols: int, resolution: float,
+               window: float) -> tuple[Array, Array]:
+    """The stairs that go up from the ground beside the route (ADR-0227): the height of their treads and landings, and the
+    slope of each flight all over it (deg); NaN elsewhere. A flight is a surface as steep as a stair and near a plane,
+    that starts at the ground, or a landing away from the top of another."""
+    from scipy import ndimage
+
+    surface = _lowest_surface(z, flat, rows * cols)
+    level = expected.reshape(rows, cols)
+    up = surface.reshape(rows, cols) - level
+    up[~(up > -window)] = np.nan
+    height, slope = np.full(up.shape, np.nan), np.full(up.shape, np.nan)
+    tilt, off = _plane(up, max(1, round(0.5 / resolution)), resolution)
+    with np.errstate(invalid="ignore"):
+        steep = (tilt >= STAIR_SLOPE[0]) & (tilt <= STAIR_SLOPE[1]) & (off <= STAIR_FLAT)
+    near = np.ones((3, 3), dtype=bool)
+
+    def fill(m: NDArray[np.bool_]) -> NDArray[np.bool_]:
+        closed: NDArray[np.bool_] = ndimage.binary_closing(np.pad(m, 3), near, iterations=2)[3:-3, 3:-3]
+        return closed
+
+    label = ndimage.label(fill(steep), near)[0]
+    gy, gx = np.mgrid[0:rows, 0:cols] * resolution
+    flights: list[tuple[float, float, NDArray[np.bool_], NDArray[np.bool_]]] = []
+    for k, (by, bx) in enumerate(ndimage.find_objects(label), start=1):
+        seed = (label[by, bx] == k) & steep[by, bx]
+        if seed.sum() * resolution**2 < STAIR_AREA / 4:
+            continue
+        # The flight's plane, and all of the surface on it that joins the seed: up to its sides and its last tread.
+        a = np.c_[gx[by, bx][seed], gy[by, bx][seed], np.ones(int(seed.sum()))]
+        plane = np.linalg.lstsq(a, up[by, bx][seed], rcond=None)[0]
+        m = round(4.0 / resolution)
+        box = np.s_[max(by.start - m, 0):by.stop + m, max(bx.start - m, 0):bx.stop + m]
+        on = plane[0] * gx[box] + plane[1] * gy[box] + plane[2]
+        with np.errstate(invalid="ignore"):
+            part = ndimage.label(fill((np.abs(up[box] - on) <= 2 * STAIR_FLAT) & (on > STAIR_FLAT / 2)), near)[0]
+            hit = np.bincount(part[(label[box] == k) & steep[box]], minlength=2)
+            hit[0] = 0
+            whole = part == np.argmax(hit) if hit.any() else np.zeros(part.shape, dtype=bool)
+            whole = ndimage.binary_fill_holes(ndimage.binary_opening(whole, near, iterations=2))
+            seen = whole & (np.abs(up[box] - on) <= 2 * STAIR_FLAT)
+        if whole.sum() * resolution**2 < STAIR_AREA:
+            continue
+        low, top = np.percentile(up[box][seen], [2, 98])
+        if top - low >= STAIR_RISE / 2 and top >= STAIR_RISE:
+            w, v = np.zeros(up.shape, dtype=bool), np.zeros(up.shape, dtype=bool)
+            w[box], v[box] = whole, seen
+            flights.append((low, top, w, v))
+    flights.sort(key=lambda f: f[0])
+    tops: list[tuple[float, Array]] = [(0.0, np.zeros(up.shape))]  # of the ground, everywhere
+    for low, top, whole, seen in flights:
+        if not any(abs(low - t) <= STAIR_FIRST and away[whole].min() * resolution <= STAIR_LANDING for t, away in tops):
+            continue
+        height[seen] = (up + level)[seen]
+        slope[whole] = np.median(tilt[seen & steep]) if (seen & steep).any() else STAIR_SLOPE[0]
+        away = ndimage.distance_transform_edt(~(seen & (np.nan_to_num(up) > top - 0.3)))
+        with np.errstate(invalid="ignore"):
+            landing = (np.abs(up - top) <= 0.25) & (tilt < STAIR_SLOPE[0]) & (away * resolution <= STAIR_LANDING)
+        height[landing] = (up + level)[landing]
+        tops.append((top, away))
+    return height, slope
+
+
 def _follow_down(pts: Array, flat: NDArray[np.int64], expected: Array, dist: Array, lo: Array, resolution: float,
                  cols: int, window: float) -> Array:
     """`expected` (where the ground should be: as high as at the nearest pose of the route) taken down the ramps the
@@ -154,7 +239,10 @@ def _follow_down(pts: Array, flat: NDArray[np.int64], expected: Array, dist: Arr
     flat_at = flat_at[:, 0] * cols + flat_at[:, 1]
     level = expected[flat_at]
     # Ground goes on gently to every cell around it; a stair, the edge of a drop and what is seen through it do not.
-    limit = lambda d: np.minimum(window, FOLLOW_NOISE + FOLLOW_SLOPE * d)
+    def limit(d: Array) -> Array:
+        most: Array = np.minimum(window, FOLLOW_NOISE + FOLLOW_SLOPE * d)
+        return most
+
     pairs = cKDTree(centre).query_pairs(1.5 * FOLLOW_CELL, output_type='ndarray')
     a, b = pairs[:, 0], pairs[:, 1]
     steep = np.abs(low[a] - low[b]) > limit(np.linalg.norm(centre[a] - centre[b], axis=1))
@@ -212,7 +300,8 @@ def _slope_on(centre: Array, low: Array, use: NDArray[np.int64], to: Array) -> A
     plane, _, rank, _ = np.linalg.lstsq(a, low[use], rcond=None)
     if rank < 3 or np.hypot(plane[0], plane[1]) > FOLLOW_SLOPE or np.std(a @ plane - low[use]) > FOLLOW_NOISE:
         return none
-    return np.c_[to - mid, np.ones(len(to))] @ plane
+    out: Array = np.c_[to - mid, np.ones(len(to))] @ plane
+    return out
 
 
 def _seen_from_near(flat: NDArray[np.int64], rng: Array, rows: int, cols: int) -> NDArray[np.bool_]:
@@ -266,6 +355,8 @@ def floor_layers(floor_dir: Path, resolution: float = 0.1, window: float = 0.5, 
     dist = dist_cells.ravel() * resolution
     told = expected
     expected = _follow_down(pts, flat, told, dist, lo, resolution, cols, ground_window)
+    treads, stairs = _stairs_up(pts[:, 2], flat, expected, rows, cols, resolution, ground_window)
+    expected = np.where(np.isnan(treads.ravel()), expected, treads.ravel())
     # The ground: the lowest points of a cell within the window around where it should be (three at least: one is noise),
     # but for those seen from far where it was seen from near too.
     z = pts[:, 2]
@@ -321,6 +412,9 @@ def floor_layers(floor_dir: Path, resolution: float = 0.1, window: float = 0.5, 
                                 "driven": dist.reshape(rows, cols)}
     values["step"] = _step(smooth)
     values["slope"], values["roughness"] = _plane(g2, max(1, round(window / resolution / 2)), resolution)
+    flight = ~np.isnan(stairs)
+    values["step"][flight] = _step(np.where(flight, g2, np.nan))[flight]  # its treads as they are: the median blurs them
+    values["slope"][flight] = stairs[flight]
     if "range" in f:
         nearest = np.full(rows * cols, np.inf)
         np.minimum.at(nearest, flat[in_window], np.asarray(f["range"], dtype=np.float64)[in_window])
