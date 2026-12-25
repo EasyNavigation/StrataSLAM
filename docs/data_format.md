@@ -93,7 +93,9 @@ Traversability (ADR-0194, ADR-0219): `strataslam traversability` writes `travers
 `layers.yaml` (`resolution`, `origin` of the lower-left cell's corner, `rows`, `cols`, `base_above_ground` and each
 layer's `file` and `unit`) and one single-band float32 TIFF a layer, the top row at the highest y as in an image:
 `ground_height` (m, NaN where no ground was seen), `step` (m), `slope` (deg), `roughness` (m), `clearance` (m, inf
-where nothing above was seen), `no_ground` (0/1), `driven` (m), `transient` (0-1) and `observed_free` (0/1); and
+where nothing above was seen), `no_ground` (0/1), `driven` (m), `transient` (0-1) and `observed_free` (0/1); in a map with GNSS fixes also `gnss_error` (m, inf where the receiver had no
+signal) and `gnss_trust` (0-1), NaN farther than 5 m from the route, and `gnss_route.csv` with both along it (`stamp_ns`,
+`x`, `y`, `z`, `error_m`, `trust`; empty where not known; ADR-0231); and
 `costmap.pgm` + `.yaml` for nav2's map_server (trinary, as `occupancy.pgm`) of the robot's limits it was given.
 
 Per-point fields (ADR-0193): beside `x y z` (float32) and `rgb` (uint32, 0x00RRGGBB), a PCD may carry, by name,

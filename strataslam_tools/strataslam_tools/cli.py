@@ -156,7 +156,7 @@ def cmd_traversability(args: argparse.Namespace) -> int:
     robot = tv.RobotLimits(args.max_step, args.max_slope, args.max_roughness, args.height, args.width,
                             not args.allow_no_ground)
     floors = [int(f) for f in args.floors.split(",")] if args.floors else None
-    done = tv.build(Path(args.map_dir), robot, args.resolution, floors, args.reuse)
+    done = tv.build(Path(args.map_dir), robot, args.resolution, floors, args.reuse, args.gnss_within)
     for fid, out, img, resolution in done:
         print(f"floor {fid}: {out} ({img.shape[1]} x {img.shape[0]} cells of {resolution} m, "
               f"{int(np.sum(img == tv.FREE))} free, {int(np.sum(img == tv.LETHAL))} lethal)")
@@ -312,6 +312,8 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--floors", help='only these floors, e.g. "0,2"')
     t.add_argument("--reuse", action="store_true",
                    help="the layers written before, if any of that resolution: only the costmap of these limits is made")
+    t.add_argument("--gnss-within", type=float, default=2.0,
+                   help="with GNSS fixes: gnss_trust is the probability of an error under this, m (default 2)")
     t.set_defaults(func=cmd_traversability)
 
     v = sub.add_parser("eval", help="evaluate a map against ground truth")

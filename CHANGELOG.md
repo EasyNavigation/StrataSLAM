@@ -7,6 +7,10 @@
 - A floor reached with its heading lost (a hand-held rig out of an elevator, by up to some 18 degrees) is put straight by
   the direction of its walls while it is being mapped, not only by `strataslam fuse`. The robot's place in `map` jumps
   when that happens; the odometry's does not (ADR-0229).
+- With a GNSS receiver, the fixes correct the map's drift outdoors as it is made, as far as the receiver says they are
+  good. `sensors.gnss.correct_map: false` keeps the map as the other sensors make it (ADR-0230).
+- `strataslam traversability` says where a GNSS receiver can be trusted, along the route and on the cells around it: the
+  error to expect and the probability of it being under 2 m (ADR-0231).
 
 ### Changed
 

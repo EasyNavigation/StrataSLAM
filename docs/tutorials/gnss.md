@@ -95,6 +95,14 @@ enu = mapio.map_to_enu(geo, points)   # N x 3 map points -> east, north, up (m) 
 The same place in QGIS or Google Earth: `utm` has the origin in metres with its EPSG code, and the heading to turn the map
 by.
 
+## Where can the robot trust it?
+
+`strataslam traversability <map>` says so along the route and on the cells around it: `gnss_error`, how far off the
+receiver is there, and `gnss_trust`, the probability of it being less than 2 m off. They come from what the receiver said
+of itself and from how far its fixes were from the map, as receivers often claim less than their error beside a building.
+One run is a sample of one day's satellites; several on the same map make it better. A NavMap made of the map
+([tutorial](navmap.md)) has both on its triangles.
+
 ## How good is it?
 
 Fixes taken indoors, under bridges or among tall buildings are often metres off: those more than 2 m from the
