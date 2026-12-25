@@ -70,8 +70,10 @@ described in the [map format](../data_format.md).
 - The openings and the free cells come from the points' `keyframe` and `range` and from the occupancy grids: a map of
   1.0.0 or later, with `output.grid` on (it is by default). On an older map the openings are where the points below the
   floor are, which marks the floor around them too.
+- Stairs up beside the route are told tread by tread: lethal for a robot on wheels, and for a robot that climbs them as
+  its `max_step`, `max_slope` and `max_roughness` say. Stairs down are openings.
 - Ramps down that the robot passed by without driving them are followed from the ground it saw, if they are gentle (12
-  degrees at most) and larger than some 10 m². Smaller or steeper ones, and those that go up, stay lethal: drive them
+  degrees at most) and larger than some 10 m². Smaller or steeper ones, and ramps that go up, stay lethal: drive them
   while you map if your robot has to use them. Of a ramp seen only from farther than 15 m its steps and slope are not
   told, and a drop of less than some 0.6 m where its ground was not seen may be missed: drive it before you trust it.
 - Saving the map again in its directory removes `traversability/`, which would be of another map; with the option on it

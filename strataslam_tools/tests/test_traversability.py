@@ -460,3 +460,53 @@ def test_a_drop_at_the_foot_of_a_ramp_is_still_one(tmp_path: Path) -> None:
     ramp = np.tan(np.radians(4.0))
     layers = beside_the_route(tmp_path, lambda x: np.where(x < 9.0, -ramp * np.clip(x - 3.0, 0.0, 6.0), -2.0))
     assert openings(layers, 8.9, 14.0) > 50
+
+
+def with_points(root: Path, extra: np.ndarray) -> tv.Layers:
+    """`floor_map` and more points beside its route, seen by its first keyframe."""
+    d = floor_map(root) / "floor_000"
+    f = mapio.read_pcd_fields(d / "floor_cloud.pcd")
+    pts = np.vstack([np.c_[f["x"], f["y"], f["z"]], extra])
+    rng = np.linalg.norm(extra - np.array([0.0, 0.0, BASE + SENSOR]), axis=1)
+    write_cloud(d / "floor_cloud.pcd", pts, np.r_[f["keyframe"], np.zeros(len(extra))], np.r_[f["range"], rng])
+    return tv.floor_layers(d)
+
+
+def flight(x0: float, z0: float, n: int, way: float = 1.0) -> np.ndarray:
+    """`n` treads of 0.28 m, 0.17 m apart, that go up from (x0, z0) along x (`way` 1 or -1), 1.6 m wide; the treads'
+    middle is sparse, as a low sensor sees them."""
+    y = np.arange(3.01, 4.6, 0.04)
+    out = []
+    for k in range(n):
+        for along, up in ([(a, 0.17) for a in np.arange(0.01, 0.28, 0.04)] + [(0.0, h) for h in np.arange(0.02, 0.17, 0.04)]):
+            out.append(np.c_[np.full(len(y), x0 + way * (0.28 * k + along)), y, np.full(len(y), z0 + 0.17 * k + up)])
+    return np.vstack(out)
+
+
+def test_a_stair_up_beside_the_route_has_all_its_treads(tmp_path: Path) -> None:
+    layers = with_points(tmp_path, flight(1.0, 0.0, 10))
+    v, there = layers.values, np.s_[cell(layers, 1.0, 3.3)[0]:cell(layers, 1.0, 4.3)[0],
+                                    cell(layers, 1.3, 3.3)[1]:cell(layers, 3.5, 3.3)[1]]
+    assert np.nanmedian(v["slope"][there]) == pytest.approx(np.degrees(np.arctan(0.17 / 0.28)), abs=3.0)
+    assert np.nanmax(v["ground_height"][there]) == pytest.approx(1.53, abs=0.2)  # up to its last treads
+    assert np.nanpercentile(v["step"][there], 75) == pytest.approx(0.17, abs=0.04)
+    assert (tv.costmap(layers, tv.RobotLimits(max_step=0.05, max_slope=10.0, height=0.8))[there] == tv.LETHAL).all()
+    climber = tv.costmap(layers, tv.RobotLimits(max_step=0.25, max_slope=45.0, height=0.8, max_roughness=1.0))[there]
+    assert (climber == tv.FREE).mean() > 0.7
+
+
+def test_the_second_flight_of_a_stair_starts_at_its_landing(tmp_path: Path) -> None:
+    back = flight(3.0, 1.36, 8, way=-1.0) + np.array([0.0, 1.8, 0.0])
+    layers = with_points(tmp_path / "both", np.vstack([flight(1.0, 0.0, 8), back]))
+    assert np.nanmax(near(layers.values["ground_height"], layers, 1.5, 5.6)) > 2.0
+    alone = with_points(tmp_path / "alone", back)  # in the air, with no way up to it
+    assert np.isnan(near(alone.values["ground_height"], alone, 1.5, 5.6)).all()
+
+
+@pytest.mark.parametrize("what", ["wall", "table", "board"])
+def test_furniture_and_walls_are_not_stairs(tmp_path: Path, what: str) -> None:
+    a, b = (g.ravel() for g in np.meshgrid(np.arange(0.0, 2.0, 0.03), np.arange(0.0, 1.5, 0.03)))
+    pts = {"wall": np.c_[1.0 + a, np.full(len(a), 3.5), b], "table": np.c_[1.0 + a, 3.0 + b, np.full(len(a), 0.7)],
+           "board": np.c_[1.0 + a / 4, 3.0 + b / 2, a / 7]}[what]  # 0.5 m long, 0.29 m up
+    layers = with_points(tmp_path, pts)
+    assert np.nanmax(np.r_[0.0, layers.values["ground_height"][~np.isnan(layers.values["ground_height"])]]) < 0.4

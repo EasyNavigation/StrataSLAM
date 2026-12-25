@@ -6171,3 +6171,20 @@ seen from within 15 m: from farther the passes over it disagree by 0.1 to 0.3 m.
 `no_ground`. Ramps of less than 10 m2 below the 0.3 m stay lethal, the safe side, and so do those that go up: what rises
 from the ground is still an obstacle. A drop of less than some 0.6 m in a stretch of ramp that was not seen is not told
 from the ramp. About one second more a floor.
+
+## ADR-0227 · The stairs that go up are ground too, tread by tread
+
+**Context.** The layers (ADR-0194) told the first two treads of a stair going up, within 0.3 m of the floor. The rest was
+an obstacle over a ground not seen: lethal while lower than the robot, and above it unknown or free in stripes. The step
+layer did not show the stair, a legged robot could not use it, and the costmap drew free cells on its upper treads.
+
+**Decision.** In each cell, the lowest thing seen is a tread if it is flat. Where those rise between 20 and 45 deg, within
+0.1 m of a plane, there is a flight; it is taken over all of its plane, up to its sides and its last tread. It has to rise
+0.6 m, cover 1 m2 and start at the ground, or up to 2.5 m away from the top of another flight, whose landing is ground
+too. The treads are the ground there; `step` is the jump from one to the next, without the median that takes the
+disagreement of the passes off the other ground, and `slope` is the flight's all over it, seen or not.
+
+**Consequences.** A wheeled robot's costmap has the whole stair lethal; that of a robot whose limits allow it may climb it.
+On the building with three floors the flights of its stairs are found in five recordings, at 30 to 33 deg (the last tread
+of some is missed), and none where the robot drove; none on two street maps, an office, a drone's flight and the simulated floors. A slanted structure as
+large as a stair may be taken for one (three in a car park, where nothing was known). A stair down is still an opening.

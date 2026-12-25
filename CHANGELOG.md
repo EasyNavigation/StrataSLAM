@@ -6,6 +6,8 @@
 
 - `strataslam traversability`: a gentle ramp down beside the route is ground, not an opening, and the costmap leaves it
   free (ADR-0226).
+- `strataslam traversability`: the stairs up beside the route are told tread by tread, and the costmap has all of them
+  lethal, not only the first ones, for a robot that cannot climb them (ADR-0227).
 
 ## [1.2.0] - 2026-12-25
 
