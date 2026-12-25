@@ -25,7 +25,8 @@ def test_the_traversability_a_profile_offers_is_valid_once_uncommented(tmp_path:
         block = text[start:text.index("  # autosave_period_s", start)]
         written = re.sub(r"(?m)^  # ", "  ", block).replace("enabled: false", "enabled: true")
         limits = yaml.safe_load(written)["traversability"]
-        assert limits == {"enabled": True, "max_step": 0.08, "max_slope_deg": 15, "max_roughness": 0.05, "height": 0.5}
+        assert limits == {"enabled": True, "max_step": 0.08, "max_slope_deg": 15, "max_roughness": 0.05, "height": 0.5,
+                          "width": 0.6}
         profile = tmp_path / shipped.name
         profile.write_text(text.replace(block, written))
         errors, warnings = validate_profile(str(profile))

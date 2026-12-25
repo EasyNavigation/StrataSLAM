@@ -213,6 +213,7 @@ struct TraversabilityOutput {
   double max_roughness =
       0.05;             // m, the roughest ground it crosses (spread about the ground's plane)
   double height = 0.5;  // m, the clearance it needs
+  double width = 0.6;   // m, its own: what it stood on along its route is free
 };
 
 struct OutputConfig {

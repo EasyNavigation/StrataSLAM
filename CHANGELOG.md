@@ -13,6 +13,9 @@
 - A robot that stops now and then on a ramp (people by, a door) mapped the two floors as one, at any speed; a hand-held
   rig could reach the upper floor more than a metre low. It is one floor change now, of the whole ramp on a ground robot
   (ADR-0228).
+- `strataslam traversability`: the costmap leaves free the cells the robot stood on along its route, as wide as
+  `output.traversability.width` (new, 0.6 m; `--width`). A LiDAR does not see the ground at its feet, and up to half of the
+  route came out as unknown.
 
 ## [1.2.1] - 2026-12-25
 

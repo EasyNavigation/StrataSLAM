@@ -153,7 +153,8 @@ def cmd_traversability(args: argparse.Namespace) -> int:
         return 1
     from . import traversability as tv
 
-    robot = tv.RobotLimits(args.max_step, args.max_slope, args.max_roughness, args.height, not args.allow_no_ground)
+    robot = tv.RobotLimits(args.max_step, args.max_slope, args.max_roughness, args.height, args.width,
+                            not args.allow_no_ground)
     floors = [int(f) for f in args.floors.split(",")] if args.floors else None
     done = tv.build(Path(args.map_dir), robot, args.resolution, floors, args.reuse)
     for fid, out, img, resolution in done:
@@ -304,6 +305,8 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--max-roughness", type=float, default=0.05,
                    help="roughest ground it crosses: the spread about the ground's plane, m (default 0.05)")
     t.add_argument("--height", type=float, default=0.5, help="the clearance it needs, m (default 0.5)")
+    t.add_argument("--width", type=float, default=0.6,
+                   help="the width of the robot that made the map, m: the ground it drove over is free (default 0.6)")
     t.add_argument("--allow-no-ground", action="store_true",
                    help="do not make the openings seen down into lethal (a robot that flies)")
     t.add_argument("--floors", help='only these floors, e.g. "0,2"')

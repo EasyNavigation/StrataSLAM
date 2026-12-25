@@ -312,6 +312,7 @@ have to be your robot's, so it is off until you turn it on.
 | `max_slope_deg` | no | degrees, between 0 and 90 | `15` | The steepest slope it climbs |
 | `max_roughness` | no | m, more than 0 | `0.05` | The roughest ground it crosses |
 | `height` | no | m, more than 0 | `0.5` | The free height it needs to pass under something |
+| `width` | no | m, more than 0 | `0.6` | Its own width: the ground it drove over is free, though the LiDAR does not see right under the robot |
 
 It needs `output.grid` to know which cells are free: with `grid: false` fewer are.
 

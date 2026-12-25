@@ -7,7 +7,7 @@ changes floor.
 
 [![The three floors of the building as one mesh, a colour each, joined by the elevator's links](../media/maps_3d/navmap.jpg)](../media/maps_3d/index.html?map=navmap){ .strata-3d }
 
-*The building of [the elevator tutorial](real-building.md) as a NavMap: 109,099 NavCels in 2.4 MB, its floors drawn apart. In
+*The building of [the elevator tutorial](real-building.md) as a NavMap: 110,519 NavCels in 2.6 MB, its floors drawn apart. In
 yellow, the elevator. Open it to colour the ground by the cost, the clearance or the distance to where the robot drove.*
 
 ## 1. Install the converter
@@ -34,7 +34,7 @@ The converter takes the shape of the ground, and most of what it writes in each 
 
 ```bash
 strataslam fuse ~/strataslam_maps/summit
-strataslam traversability ~/strataslam_maps/summit --max-step 0.05 --max-slope 10 --height 0.8
+strataslam traversability ~/strataslam_maps/summit --max-step 0.05 --max-slope 10 --height 0.8 --width 0.6
 ```
 
 Skip each one if your profile already does it at every save (`fuse_on_save`, `output.traversability`). Without
@@ -47,10 +47,10 @@ ros2 run navmap_tools strataslam_to_navmap --map ~/strataslam_maps/summit --outp
 ```
 
 ```text
-summit.navmap: 68289 vertices, 109099 NavCels at 0.2 m from 1141515 ground points, 4 transition link(s)
-  floor 0: 47712 NavCels
-  floor 1: 31571 NavCels
-  floor 2: 29783 NavCels
+summit.navmap: 70102 vertices, 110519 NavCels at 0.2 m from 1163867 ground points, 4 transition link(s)
+  floor 0: 48064 NavCels
+  floor 1: 31617 NavCels
+  floor 2: 29853 NavCels
   layers: strataslam_floor strataslam_clearance strataslam_driven strataslam_ground_height ...
 ```
 
@@ -66,6 +66,9 @@ It takes about 20 seconds. The options you may want:
 | `--frame-id` | `map` | The frame of the NavMap |
 
 `--help` lists the rest, which shape the mesh (slope, holes, isolated pieces).
+
+If the map is [placed on the Earth](gnss.md), `summit.georef.yaml` is written beside the NavMap: the latitude, longitude
+and heading of the origin of `map`, which the `.navmap` file has no place for.
 
 ## What each NavCel has
 

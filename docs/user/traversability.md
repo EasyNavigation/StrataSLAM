@@ -20,12 +20,18 @@ output:
     max_slope_deg: 15    # the steepest slope
     max_roughness: 0.05  # m, the roughest ground it crosses
     height: 0.5          # m, the clearance it needs
+    width: 0.6           # m, its own: the ground it drove over is free
 ```
 
 It is made when the run ends and at each `~/save_map`, after the map and its occupancy grids (a building of three floors
 100 m long takes 4 s and 1 GB of memory), in a process of its own: should it fail, the node says so and the map is saved
 all the same. After Ctrl+C, wait for the launch to end by itself: the grids and this are the last things it writes. It is
 off by default, because the limits have to be your robot's. The autosaves do not have it (ADR-0219).
+
+![The costmap of the ground around a building, twice: with only what the sensor saw, the robot's route is a grey, unknown band; with where the robot stood, the route is free](../media/costmap_driven.png)
+
+*A LiDAR does not see the ground beside its own robot. Left, without the robot's width the route it drove would be
+unknown in places; right, as the costmap is made, it is free.*
 
 ## Of a map you already have, or for another robot
 
@@ -35,15 +41,16 @@ strataslam traversability <map_dir> --max-step 0.08 --max-slope 15 --height 0.5
 strataslam traversability <map_dir> --reuse --max-step 0.03 --height 1.2
 ```
 
-`--max-roughness` is there too, `--resolution` sets the cell (0.1 m by default) and `--floors 0,2` does only those floors. The openings are lethal unless
-`--allow-no-ground`, for a robot that flies.
+`--max-roughness` is there too. `--width` is that of the robot that made the map (0.6 m by default), as the ground it
+drove over is free. `--resolution` sets the cell (0.1 m by default) and `--floors 0,2` does only those floors. The
+openings are lethal unless `--allow-no-ground`, for a robot that flies.
 
 ## What you get
 
 In `<map_dir>/traversability/floor_<k>/`, in the frame of that floor:
 
 - `costmap.pgm` and `costmap.yaml`, for Nav2's `map_server`: lethal where a limit is passed, free where the ground was
-  seen or the sensor's rays crossed the cell, unknown elsewhere.
+  seen, the sensor's rays crossed the cell or the robot stood on it, unknown elsewhere.
 - One float32 TIFF a layer, with `layers.yaml` (origin, resolution, units):
 
 | Layer | What it says of a cell |
