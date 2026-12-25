@@ -62,8 +62,8 @@ In `<map_dir>/traversability/floor_<k>/`, in the frame of that floor:
 | `clearance` | from the ground up to the lowest thing above it (m) |
 | `no_ground` | an opening seen down into: a stairwell, an atrium, a stair going down |
 | `driven` | how far it is from where the robot went (m) |
-| `transient` | how often what was there had moved: people, doors (0 to 1) |
-| `observed_free` | the sensor's rays crossed it and hit nothing |
+| `transient` | how often it was empty, where something was seen at times: near 1, a person who walked by; 0.35, there two times in three; 0, always the same, free or occupied |
+| `observed_free` | free space: the sensor saw past it, so nothing stands there. It says nothing of the ground |
 | `gnss_error` | with a GPS receiver: how far off it is there (m; infinite without signal) |
 | `gnss_trust` | with a GPS receiver: the probability of it being less than 2 m off (0 to 1) |
 
@@ -83,6 +83,8 @@ described in the [map format](../data_format.md).
 - The openings and the free cells come from the points' `keyframe` and `range` and from the occupancy grids: a map of
   1.0.0 or later, with `output.grid` on (it is by default). On an older map the openings are where the points below the
   floor are, which marks the floor around them too.
+- A high `transient` is not always something that moved: the edges of walls and furniture have it too, as the rays
+  sometimes touch them and sometimes pass beside them.
 - Stairs up beside the route are told tread by tread: lethal for a robot on wheels, and for a robot that climbs them as
   its `max_step`, `max_slope` and `max_roughness` say. Stairs down are openings.
 - Ramps down that the robot passed by without driving them are followed from the ground it saw, if they are gentle (12
