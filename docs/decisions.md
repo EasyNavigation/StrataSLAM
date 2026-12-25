@@ -6149,3 +6149,23 @@ them from a heading lost. Two maps of an older version (0.9.2) with a floor 5 to
 
 **Tests.** `Fusion.TheHeadingEveryTransitionLostIsTheWalls`, `Fusion.AFloorBuiltAtAnotherAngleKeepsItsTransitionsHeading`,
 `FloorStacking.TheWallsTellTheBuildingsAxesUnlessItIsRound`.
+
+## ADR-0226 · The ground beside the route is followed down its ramps
+
+**Context.** The traversability layers (ADR-0194) expected the ground beside the route as high as at its nearest pose,
+within 0.3 m. A gentle ramp the robot passed by but did not drive goes lower than that a few metres away: its ground was
+taken for the level below seen through an opening, and the ramp was `no_ground`, lethal in the costmap. On a building
+whose entrance ramps go down 1 to 2 m, two bands of each ramp were.
+
+**Decision.** From the ground the route tells, the ground is followed down on cells of 0.5 m. A cell is ground if it goes
+on gently to every cell around it (12 deg at most, and never more than the 0.3 m that already pass) and to the ground
+followed so far: within 3 m, or up to 8 m away where the slope of the ground before the stretch not seen leads. It is a
+ramp if 40 such cells joined to one another (10 m2) are below the 0.3 m, and never lower than 12 deg from the route would
+leave it. There the ground is expected at its height, interpolated across what was not seen; and an opening is where a ray
+passes under that ground, not where it crosses the height of the route.
+
+**Consequences.** Ramps are free or limited by their own slope. Where no ramp is found the layers do not change by a cell:
+17 of the 19 floors compared, with an atrium, stairs down and drops. Edges, stairs and a drop at the foot of a ramp stay
+`no_ground`. Ramps of less than 10 m2 below the 0.3 m stay lethal, the safe side, and so do those that go up: what rises
+from the ground is still an obstacle. Far down a ramp, where few points tell the ground, its slope may be noise: some
+cells there are lethal that were free. About one second more a floor.

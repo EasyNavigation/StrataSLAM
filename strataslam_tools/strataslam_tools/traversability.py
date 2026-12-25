@@ -7,7 +7,7 @@ its occupancy grid (`occupancy.pgm`, ADR-0193):
 - `ground_height` (m): the ground's height in the cell, the low points near where the robot's base puts the ground
   (the keyframes' heights and how far below the base the ground was under them), as the keyframes that passed nearest
   saw it and at the mean height of the passes over it (they disagree by some cm, up to 0.2 m); NaN where no ground
-  was seen.
+  was seen. Beside the route the ground is followed down its ramps (ADR-0226).
 - `step` (m): the largest difference of the ground's height to a neighbouring cell (a kerb, a stair's edge).
 - `slope` (deg) and `roughness` (m): the plane fitted to the ground around the cell (`window` m), its tilt and the
   spread of the ground about it.
@@ -54,6 +54,13 @@ UNKNOWN, FREE, LETHAL = 205, 254, 0  # nav2's trinary values, as the occupancy g
 WALL = 0.1  # m: what starts this little above `ground_window` stands on the ground, whatever the robot's height
 AGREE = 0.6  # m: the keyframes this near in plan (and within the ground's window in height) stood on the same ground
 NEAREST = 2.0  # times the shortest range (and 1 m) at which a cell's ground was seen: from farther, it does not count
+FOLLOW_CELL = 0.5  # m: the cells the ground is followed on, away from the route
+FOLLOW_GAP = 3.0  # m: the longest stretch of ground not seen it is followed across
+FOLLOW_FAR = 8.0  # m: and where the ground goes on as its slope before the stretch tells
+FOLLOW_SLOPE = np.tan(np.radians(12.0))  # the steepest it is followed down: a stair is steeper
+FOLLOW_AROUND = 3  # of the eight cells around one, those its ground has to go on to
+FOLLOW_CELLS = 40  # of ground below the window (10 m2): fewer may be the foot of a stair's wall
+FOLLOW_NOISE = 0.05  # m, between two cells of the same ground
 STOOD_ON = 0.3  # m: the cells this near the route are ground, whatever was seen there (the robot stood on them)
 
 
@@ -111,6 +118,100 @@ def passes_agree(keyframes: Array, window: float) -> Array:
     return out
 
 
+def _follow_down(pts: Array, flat: NDArray[np.int64], expected: Array, dist: Array, lo: Array, resolution: float,
+                 cols: int, window: float) -> Array:
+    """`expected` (where the ground should be: as high as at the nearest pose of the route) taken down the ramps the
+    robot did not drive (ADR-0226). From the ground seen within `window` of it, cell by cell (`FOLLOW_CELL`): the next
+    ground is what lies no farther than `FOLLOW_GAP` nor lower than a slope of `FOLLOW_SLOPE` would leave it, and
+    never by more than `window`, so no drop deeper than what already passes for ground is crossed (the edge of an
+    atrium, a dock); a stair is too steep."""
+    from scipy.interpolate import LinearNDInterpolator
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+
+    rows = len(expected) // cols
+    lowest = expected - window - FOLLOW_SLOPE * dist  # no ramp goes lower than that from the route
+    z, e = pts[:, 2], expected[flat]
+    at = _cells(pts[:, :2], lo, FOLLOW_CELL)
+    wide = int(cols * resolution / FOLLOW_CELL) + 2
+    key = at[:, 1] * wide + at[:, 0]
+
+    def heights(use: NDArray[np.bool_]) -> tuple[NDArray[np.int64], Array]:
+        """The cells with three points of `use` at least, and the ground's height in them."""
+        order = np.flatnonzero(use)[np.lexsort((z[use], key[use]))]
+        cells, first, count = np.unique(key[order], return_index=True, return_counts=True)
+        low = z[order][first + np.floor(GROUND_QUANTILE * (count - 1)).astype(np.int64)]
+        return cells[count >= 3], low[count >= 3]
+
+    cells, low = heights(z < e + window)
+    centre = (np.c_[cells % wide, cells // wide] + 0.5) * FOLLOW_CELL
+    flat_at = np.c_[centre[:, 1], centre[:, 0]] // resolution
+    flat_at = np.minimum(flat_at.astype(np.int64), [rows - 1, cols - 1])
+    flat_at = flat_at[:, 0] * cols + flat_at[:, 1]
+    level = expected[flat_at]
+    # Ground goes on gently to every cell around it; a stair, the edge of a drop and what is seen through it do not.
+    limit = lambda d: np.minimum(window, FOLLOW_NOISE + FOLLOW_SLOPE * d)
+    pairs = cKDTree(centre).query_pairs(1.5 * FOLLOW_CELL, output_type='ndarray')
+    a, b = pairs[:, 0], pairs[:, 1]
+    steep = np.abs(low[a] - low[b]) > limit(np.linalg.norm(centre[a] - centre[b], axis=1))
+    on = np.bincount(pairs[~steep].ravel(), minlength=len(cells))
+    gentle = (on >= FOLLOW_AROUND) & (np.bincount(pairs[steep].ravel(), minlength=len(cells)) == 0)
+    gentle &= low >= lowest[flat_at]
+    followed = gentle & (np.abs(low - level) <= window)  # the ground the route tells, and then what is followed from it
+    links = [pairs[~steep]]
+    while followed.any():
+        left = np.flatnonzero(gentle & ~followed)
+        ground = np.flatnonzero(followed)
+        if len(left) == 0:
+            break
+        tree = cKDTree(centre[ground])
+        d, i = tree.query(centre[left], distance_upper_bound=FOLLOW_FAR)
+        near = np.isfinite(d)
+        left, d, i = left[near], d[near], ground[i[near]]
+        ok = (d <= FOLLOW_GAP) & (np.abs(low[i] - low[left]) <= limit(d))
+        for edge in np.unique(i[~ok]):  # farther, only where the slope of the ground there leads
+            of = np.flatnonzero(~ok & (i == edge))
+            told = _slope_on(centre, low, ground[tree.query_ball_point(centre[edge], FOLLOW_GAP)], centre[left[of]])
+            ok[of] = np.abs(told - low[left[of]]) <= window
+        if not ok.any():
+            break
+        followed[left[ok]] = True
+        links.append(np.c_[left[ok], i[ok]])
+    # A ramp leads, down from cell to cell, below what passes for ground as it is; the first treads of a stair do not.
+    lower = followed & (low < level - FOLLOW_NOISE)
+    link = np.vstack(links)
+    link = link[lower[link].all(axis=1)]
+    n = len(cells)
+    graph = coo_matrix((np.ones(len(link)), (link[:, 0], link[:, 1])), shape=(n, n))
+    _, part = connected_components(graph, directed=False)
+    ramp = lower & (np.bincount(part[lower & (low < level - window)], minlength=n)[part] >= FOLLOW_CELLS)
+    if not ramp.any():
+        return expected
+    followed &= ramp | ~lower
+    # Where that ground is lower than the route tells, its height; across what was not seen, from one side to the other.
+    gx, gy = np.meshgrid((np.arange(cols) + 0.5) * resolution, (np.arange(rows) + 0.5) * resolution)
+    at, ground = np.c_[gx.ravel(), gy.ravel()], np.flatnonzero(followed)
+    d, i = cKDTree(centre[ground]).query(at)
+    height = np.where(d <= FOLLOW_GAP, low[ground][i], np.nan)
+    across = LinearNDInterpolator(centre[ground], low[ground])(at)
+    height = np.where(np.isnan(across) | (d > FOLLOW_FAR), height, across)
+    return np.where((height < expected - FOLLOW_NOISE) & (height >= lowest), height, expected)
+
+
+def _slope_on(centre: Array, low: Array, use: NDArray[np.int64], to: Array) -> Array:
+    """The height at `to` of the plane of the ground cells `use`; NaN if they are few, no plane or a steep one."""
+    none = np.full(len(to), np.nan)
+    if len(use) < 8:
+        return none
+    mid = centre[use].mean(axis=0)
+    a = np.c_[centre[use] - mid, np.ones(len(use))]
+    plane, _, rank, _ = np.linalg.lstsq(a, low[use], rcond=None)
+    if rank < 3 or np.hypot(plane[0], plane[1]) > FOLLOW_SLOPE or np.std(a @ plane - low[use]) > FOLLOW_NOISE:
+        return none
+    return np.c_[to - mid, np.ones(len(to))] @ plane
+
+
 def _seen_from_near(flat: NDArray[np.int64], rng: Array, rows: int, cols: int) -> NDArray[np.bool_]:
     """Which points were seen from no farther than `NEAREST` times the shortest range (and 1 m) of their cell and its
     neighbours: a tilt off by 1 deg is 2 cm of the ground's height 1 m away and 17 cm 10 m away."""
@@ -160,6 +261,8 @@ def floor_layers(floor_dir: Path, resolution: float = 0.1, window: float = 0.5, 
     near = (ni * cols + nj).ravel()
     expected = zsum[near] / zn[near] - offset
     dist = dist_cells.ravel() * resolution
+    told = expected
+    expected = _follow_down(pts, flat, told, dist, lo, resolution, cols, ground_window)
     # The ground: the lowest points of a cell within the window around where it should be (three at least: one is noise),
     # but for those seen from far where it was seen from near too.
     z = pts[:, 2]
@@ -184,7 +287,8 @@ def floor_layers(floor_dir: Path, resolution: float = 0.1, window: float = 0.5, 
     crossings = np.zeros(rows * cols, dtype=np.int64)
     if below.any() and "keyframe" in f and "range" in f:
         c = _crossings(pts[below], f["keyframe"][below], f["range"][below], kf, expected[flat[below]], lo, resolution,
-                       rows, cols, ray_origins(floor_dir))
+                       rows, cols, ray_origins(floor_dir), expected, expected < told,
+                       (told - ground_window - FOLLOW_SLOPE * dist)[flat[below]])
         crossings = np.bincount(c[c >= 0], minlength=rows * cols)
     elif below.any():  # a map saved before 1.0.0 (no keyframe nor range per point): where the points are
         crossings = np.bincount(flat[below], minlength=rows * cols) * 2
@@ -228,11 +332,14 @@ def _rotate(q: Array, v: Array) -> Array:
 
 
 def _crossings(p: Array, keyframe: NDArray[np.generic], rng: NDArray[np.generic], kf: Array, e: Array, lo: Array,
-               resolution: float, rows: int, cols: int, origins: list[Array]) -> NDArray[np.int64]:
+               resolution: float, rows: int, cols: int, origins: list[Array], ground: Array,
+               lower: NDArray[np.bool_], lowest: Array) -> NDArray[np.int64]:
     """For each point below the ground's height `e`, the cell (flat index) where the ray to it from the sensor of the
     keyframe that saw it crossed that height; -1 off the grid or for an unknown keyframe. The sensor: of `origins`
     (in the base frame), the one as far from the point as its range says; without any, above the keyframe's base, as
-    high as the range says (the base's height where it does not fit)."""
+    high as the range says (the base's height where it does not fit). Where the ground there is
+    `lower` than the route tells, the cell is the next one where the ray is under `ground`; -1 if it is under it
+    nowhere, or leaves it for a point no lower than a ramp gets from the route (`lowest`)."""
     rows_of = {int(i): k for k, i in enumerate(kf[:, 0])}
     at = np.array([rows_of.get(int(k), -1) for k in keyframe], dtype=np.int64)
     s = kf[np.maximum(at, 0), 3:6]
@@ -249,7 +356,23 @@ def _crossings(p: Array, keyframe: NDArray[np.generic], rng: NDArray[np.generic]
         t = np.clip(np.nan_to_num((sz - e) / (sz - p[:, 2])), 0.0, 1.0)
     ij = _cells(s[:, :2] + t[:, None] * (p[:, :2] - s[:, :2]), lo, resolution)
     ok = (at >= 0) & (ij[:, 0] >= 0) & (ij[:, 0] < cols) & (ij[:, 1] >= 0) & (ij[:, 1] < rows)
-    return np.where(ok, ij[:, 1] * cols + ij[:, 0], -1)
+    out = np.where(ok, ij[:, 1] * cols + ij[:, 0], -1)
+    on = np.flatnonzero(ok & lower[out])
+    shallow = p[:, 2] >= lowest
+    length = np.linalg.norm(p[on, :2] - s[on, :2], axis=1)
+    t = t[on]
+    out[on] = -1
+    while len(on):  # a cell at a time along the ray, down to the point it ended at
+        t = t + resolution / np.maximum(length, resolution)
+        go = t < 1.0
+        on, length, t = on[go], length[go], t[go]
+        ij = _cells(s[on, :2] + t[:, None] * (p[on, :2] - s[on, :2]), lo, resolution)
+        c = np.clip(ij[:, 1], 0, rows - 1) * cols + np.clip(ij[:, 0], 0, cols - 1)
+        under = (sz[on] + t * (p[on, 2] - sz[on]) < ground[c]) & (lower[c] | ~shallow[on])
+        out[on[under]] = c[under]
+        stay = ~under & (lower[c] | ~shallow[on])
+        on, length, t = on[stay], length[stay], t[stay]
+    return out
 
 
 def _nanmedian3(g: Array) -> Array:

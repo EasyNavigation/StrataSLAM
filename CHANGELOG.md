@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `strataslam traversability`: a gentle ramp down beside the route is ground, not an opening, and the costmap leaves it
+  free (ADR-0226).
+
 ## [1.2.0] - 2026-12-25
 
 ### Added
