@@ -1,5 +1,6 @@
 """The traversability layers of a floor and the costmap a robot makes of them (ADR-0194)."""
 
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -405,3 +406,57 @@ def test_the_command_refuses_an_invalid_map(tmp_path: Path, capsys: pytest.Captu
     assert cli.main(["traversability", str(m)]) == 1
     assert capsys.readouterr().err
     assert mapio.validate_map(m)
+
+
+def beside_the_route(root: Path, height: Callable[[np.ndarray], np.ndarray]) -> tv.Layers:
+    """A floor driven along x = 0, whose ground beside the route is `height(x)`, as a LiDAR sees it: where each of its
+    beams first meets it, up to 30 m away."""
+    d = floor_map(root) / "floor_000"
+    ky = np.arange(-4.0, 4.01, 1.0)
+    (d / "keyframes.csv").write_text("id,stamp_ns,session,x,y,z,qx,qy,qz,qw\n" + "".join(
+        f"{i},{(i + 1) * 10**9},0,0,{y},{BASE},0,0,0,1\n" for i, y in enumerate(ky)))
+    out = np.arange(0.2, 30.0, 0.01)
+    pts, kf, rng = [], [], []
+    for down in np.tan(np.radians(np.arange(1.0, 40.0, 0.5))):
+        for turn in np.radians(np.arange(-60.0, 60.0, 0.5)):
+            under = BASE + SENSOR - down * out <= height(out * np.cos(turn))
+            if under.any():
+                r = out[np.argmax(under)]
+                x, dy = r * np.cos(turn), r * np.sin(turn)
+                z = float(height(np.array([x]))[0]) if down * r < 6.0 else 0.0
+                pts += [(x, y + dy, z) for y in ky]
+                kf += list(range(len(ky)))
+                rng += [np.hypot(r, BASE + SENSOR - z)] * len(ky)
+    write_cloud(d / "floor_cloud.pcd", np.array(pts), np.array(kf), np.array(rng))
+    return tv.floor_layers(d)
+
+
+def openings(layers: tv.Layers, x0: float, x1: float) -> int:
+    """The cells with no ground from x0 to x1 m of the route, abreast of it."""
+    i, j = np.nonzero(layers.values["no_ground"])
+    return int(inside(np.c_[layers.origin[0] + (j + 0.5) * layers.resolution,
+                            layers.origin[1] + (i + 0.5) * layers.resolution], ((x0, x1), (-4.0, 4.0))).sum())
+
+
+def test_a_ramp_the_robot_did_not_drive_is_ground(tmp_path: Path) -> None:
+    layers = beside_the_route(tmp_path, lambda x: -np.tan(np.radians(4.0)) * np.clip(x - 4.0, 0.0, 14.0))
+    assert openings(layers, 0.0, 20.0) == 0
+    foot = layers.values["ground_height"][:, cell(layers, 14.0, 0.0)[1]:cell(layers, 15.0, 0.0)[1]]
+    assert np.nanmedian(foot) == pytest.approx(-np.tan(np.radians(4.0)) * 10.5, abs=0.05)
+
+
+@pytest.mark.parametrize("drop, edge", [(0.6, 6.0), (0.8, 8.0), (2.0, 4.0)])
+def test_a_drop_beside_the_route_is_not_a_ramp(tmp_path: Path, drop: float, edge: float) -> None:
+    layers = beside_the_route(tmp_path, lambda x: np.where(x < edge, 0.0, -drop))
+    assert openings(layers, edge - 0.1, edge + 6.0) > 100
+
+
+def test_a_stair_down_beside_the_route_is_not_a_ramp(tmp_path: Path) -> None:
+    layers = beside_the_route(tmp_path, lambda x: -0.17 * np.clip(np.ceil((x - 4.0) / 0.28), 0, 11))
+    assert openings(layers, 3.9, 7.5) > 50
+
+
+def test_a_drop_at_the_foot_of_a_ramp_is_still_one(tmp_path: Path) -> None:
+    ramp = np.tan(np.radians(4.0))
+    layers = beside_the_route(tmp_path, lambda x: np.where(x < 9.0, -ramp * np.clip(x - 3.0, 0.0, 6.0), -2.0))
+    assert openings(layers, 8.9, 14.0) > 50
