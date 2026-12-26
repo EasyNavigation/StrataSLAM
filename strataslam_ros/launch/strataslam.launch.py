@@ -1,4 +1,4 @@
-"""ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml [mode:=map] [features_topic:=...] [vocabulary:=...]
+"""ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml [features_topic:=...] [vocabulary:=...]
                                                    [bag:=...] [viewer:=true] [rviz:=true] [wait_for_viewer:=true]
                                                    [namespace:=robot1] [use_sim_time:=true]
 
@@ -105,9 +105,6 @@ def _launch_setup(context, *args, **kwargs):
         # Abort before starting any node.
         # The errors are printed once, above; the exception only says that the launch stops (audit AUD-093).
         raise RuntimeError(f"invalid profile {profile}: {len(errors)} error(s), listed above; nothing was started")
-    mode = LaunchConfiguration("mode").perform(context)
-    if mode != "map":
-        raise RuntimeError(f"unknown mode '{mode}' (only 'map' is available)")
     params = {
         "profile": profile,
         "vocabulary": LaunchConfiguration("vocabulary").perform(context),
@@ -191,7 +188,6 @@ def generate_launch_description():
     return LaunchDescription(
         [
             DeclareLaunchArgument("profile", description="Path to the robot profile YAML"),
-            DeclareLaunchArgument("mode", default_value="map"),
             DeclareLaunchArgument("vocabulary", default_value=""),
             DeclareLaunchArgument("bag", default_value="", description="Process this rosbag2 offline (every message, in order, no drops), save the map and exit"),
             DeclareLaunchArgument("features_topic", default_value=""),

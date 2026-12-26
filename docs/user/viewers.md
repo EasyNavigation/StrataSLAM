@@ -105,6 +105,8 @@ ROS 2 Jazzy ships numpy 1.x. The extra `numpy1` keeps pyarrow, which Rerun impor
 The node publishes the building in standard message types, so that a viewer draws it with no code of ours, and the
 package ships a configuration for RViz2 and a layout for PlotJuggler that draw all of it. Everything is in the node's
 TF tree (`map -> floor_<k> -> odom -> base`) and carries the time of the data.
+The clouds are published every 5 s, and every second with `viewer:=true`, `rviz:=true` or `wait_for_viewer:=true`
+(the node's parameter `cloud_period_s`, which the launch file sets).
 
 | Topic | Type | What it carries |
 | --- | --- | --- |

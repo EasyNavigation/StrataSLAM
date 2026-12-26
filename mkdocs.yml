@@ -65,6 +65,7 @@ nav:
       - Write a profile: user/profiles.md
       - "Make your profile: a form": user/profile-builder.md
       - Every option of the profile: user/profile-options.md
+      - Every option of the launch: user/launch-options.md
       - How a run works: user/mapping.md
       - Watch a run: user/viewers.md
       - Use a saved map again: user/saved-maps.md
