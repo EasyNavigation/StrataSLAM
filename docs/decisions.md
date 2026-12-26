@@ -6305,6 +6305,54 @@ without the receiver says 0 where that run went alone.
 
 **Tests.** `test_gnss_quality.py`.
 
+## ADR-0232 · What goes along with the robot can be left out of the odometry, when asked for
+
+**Context.** On CARLA's Town04 motorway the live map jumped by up to 16 m when a loop closed. The LiDAR's odometry had
+measured short: the cars around it went at its speed, and to the registration they are the world standing still. It is
+what a group walking with a robot does to it in a corridor (ADR-0190). On KITTI's motorway (sequence 01), with little
+traffic beside the car, there is none of it.
+
+**Decision.** `sensors.lidar.drop_moving`, off by default. `MovingPoints` judges each scan once it is registered, by the
+nearest point in each direction of 1 degree. It keeps one scan a metre of the last 15 m driven as a view. A point gets a vote for each view that saw past its place, one
+against for each that saw something standing there, and one more for it when what was there in the scan before, as seen
+from the sensor, moved (it goes along, and those in front hide it from the views). With more votes for than against it
+moves. The points of the next scan at the same place as seen from the sensor are not registered nor kept in the local map;
+the keyframes' clouds keep them. What moves otherwise (oncoming, across) is not told apart: it does not hold the pose back.
+When over 40 % of a scan would move, the pose is wrong and nothing is taken out. A sensor that has not moved for 3 s takes
+what is around it as standing (an elevator's doors, once closed).
+
+The first version judged a scan before registering it, from the predicted pose. At a sharp corner (Town07) the prediction
+was some degrees off, what stood there was taken out, and what was left agreed with the prediction: 4 degrees of heading
+lost at once. It cost a quarter to a half more time a scan, too.
+
+The votes against are for railings and panes, seen past from afar and in their place from near. Without them, the rule
+took out the ones along the Summit XL's corridor, and a ramp of 1 m was no longer a floor of its own. Judging once a
+metre was no cheaper, and lost the group walking with the robot (28 to 40 m off in the worst layouts).
+
+**Evidence.** Town04 whole (16.6 km in 47 minutes, the LiDAR alone):
+
+| | Error (RMS) | At most | Jumps over 1 m | The largest |
+|---|---|---|---|---|
+| Without the rule | 37.5 m | 147 m | 28 | 18.8 m |
+| With it | 1.3 m | 2.9 m | 3 | 3.1 m |
+
+Town06 whole (13.4 km of motorway) goes from 1.1 to 0.8 m, from 7.1 to 3.1 m at most and from 11 jumps over 1 m to 8,
+the largest of 4.0 m before and 4.4 m now. Town07 whole (7.1 km of country roads, with little traffic) has nothing to
+gain and loses nothing: 0.14 m without and 0.11 m with it, 0.6 m at most in both.
+
+**Consequences.** It is an option because of what it costs: the LiDAR's part of a scan on one thread takes up to an eighth
+longer with a car's LiDAR in a town, but two to three times as long with the Summit XL's 64 lines indoors, where nobody
+goes along and it has nothing to give. Off, the maps are what they were. On, the Summit XL's recordings (E1-E4) keep their
+floors and heights within 0.01 m; of its four ramps, two come out 0.3 m off. Stopping early on the points that stood the
+scan before was cheaper, and lost the walking group in five layouts of 12.
+
+A corridor of 60 m simulated with 8 people walking ahead, in 12 layouts (1.5, 2 and 2.7 m apart, from the start or joining
+at 10 m, the pilasters at two phases): the worst error is 35.8 m without the rule and 2.6 m with it, on average, and 8.1 m
+in the worst layout, where they hide one another all along.
+ADR-0190's warning against the wheels stays.
+
+**Tests.** `MovingPoints.*`, `LidarDegeneracy.AGroupWalkingWithTheRobotDoesNotHoldItBack`.
+
 ## ADR-0233 · An IMU tilted off its TF is told from the ground, and turned, at the first corner
 
 **Context.** ADR-0172 left an IMU mounted some degrees off its TF as a limitation: the turns alone read the tilt short,

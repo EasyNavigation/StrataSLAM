@@ -58,6 +58,9 @@ struct LidarConfig {
   /// m, the cell each keyframe's cloud is kept at: the density of the LiDAR's map, and most of its
   /// memory (ADR-0203); unset (`auto`): 0.3, 0.05 with a planar scanner.
   std::optional<double> keyframe_voxel;
+  /// What goes along with the robot (the traffic around a car, a group walking beside it) is left
+  /// out of the odometry (ADR-0232). It takes time on every scan, more with a dense LiDAR indoors.
+  bool drop_moving = false;
   /// More 3D LiDARs (sensor_msgs/PointCloud2), each placed by its TF: their sweeps join the
   /// primary's, and lead while the primary is silent (ADR-0195).
   std::vector<std::string> extra_topics;

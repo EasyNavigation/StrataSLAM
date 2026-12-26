@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "strataslam/frontend/frontend.hpp"
+#include "strataslam/frontend/moving_points.hpp"
 
 namespace strataslam {
 
@@ -64,10 +65,14 @@ struct LidarFrontendConfig {
   /// (1.7 m in 43 s with the rule on every scan). On a ramp the base is tilted, and its height
   /// follows its forward motion.
   bool ground_contact = false;
+  /// The points on what goes along with the sensor are not registered nor kept in the local map
+  /// (`sensors.lidar.drop_moving`, ADR-0232).
+  bool drop_moving = false;
   /// s. With nothing but the constant-velocity model to carry an unobserved direction, it is
   /// carried this long; then the scan is `Lost` (no pose), and the session restarts where it was.
   double unobserved_carry_s = 1.0;
   double min_fitness = 0.25;  ///< below: `Lost`
+  MovingPointsConfig moving;
   /// Voxel size of the downsampled scans kept in keyframes (loop closure / mapping).
   double keyframe_cloud_voxel = 0.3;
   /// With the IMU's gravity (`SensorFrame::up_base`): the registered roll and pitch are kept within

@@ -318,7 +318,8 @@ struct GroupRun {
   std::shared_ptr<Said> said;
   double final_error = 0;
 };
-GroupRun walk_with(int people, double wheel_scale, double stuck_s = 0, int seconds = 60) {
+GroupRun walk_with(int people, double wheel_scale, double stuck_s = 0, int seconds = 60,
+                   bool drop_moving = false) {
   Config cfg;
   cfg.sensors.lidar.enabled = true;
   cfg.sensors.lidar.max_range = 50;
@@ -327,6 +328,7 @@ GroupRun walk_with(int people, double wheel_scale, double stuck_s = 0, int secon
   cfg.fusion.odometry_from = OdometryFrom::Lidar;
   GroupRun out;
   out.said = std::make_shared<Said>();
+  cfg.sensors.lidar.drop_moving = drop_moving;
   SlamSystem slam(cfg, Extrinsics(), SystemTuning(), out.said);
   RayWorld w;
   w.rings = 16;
@@ -370,13 +372,19 @@ GroupRun walk_with(int people, double wheel_scale, double stuck_s = 0, int secon
 // People walking with the robot look still to its LiDAR, and where little else holds the motion
 // along a corridor they hold the robot still with them: with 8 of them along 60 m the pose fell
 // 35 m behind, its registration "good" and the wheels never vetoing it (re-audit PIPE-12,
-// ADR-0190). Nothing found told them apart from what does not move without losing a wheel's
-// correction elsewhere: the LiDAR's motion against the wheels', away from them for seconds, says it
-// instead.
+// ADR-0190): the LiDAR's motion against the wheels', away from them for seconds, says it. With
+// `sensors.lidar.drop_moving` their points are not registered (ADR-0232).
 TEST(LidarDegeneracy, AGroupWalkingWithTheRobotIsSaidByTheWheels) {
   const GroupRun group = walk_with(8, 1.0);
   EXPECT_GE(group.disagreements, 1u);
   EXPECT_TRUE(group.said->said("the wheels")) << "error " << group.final_error;
+}
+
+TEST(LidarDegeneracy, AGroupWalkingWithTheRobotDoesNotHoldItBack) {
+  const GroupRun group = walk_with(8, 1.0, 0, 60, true);
+  std::cout << "error " << group.final_error << " m\n";
+  EXPECT_LT(group.final_error, 4.0);
+  EXPECT_EQ(group.disagreements, 0u);
 }
 
 // Nobody alongside, wheels reading 10 % long that the pilasters correct, or exact wheels stuck for

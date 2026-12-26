@@ -298,6 +298,9 @@ void parse_lidar(Section s, LidarConfig& l, Diagnostics* d) {
   auto_or(
       "keyframe_voxel", l.keyframe_voxel, [](double x) { return x >= 0.02 && x <= 1.0; },
       "auto or m, from 0.02 to 1");
+  s.get("drop_moving", l.drop_moving);
+  if (l.enabled && l.drop_moving && l.type == LidarType::Planar)
+    d->warn(s.child_path("drop_moving"), "not used: it needs a 3D LiDAR");
   if (l.enabled) {
     if (l.topic.empty()) d->error(s.child_path("topic"), "required");
     if (l.min_range < 0.0) d->error(s.child_path("min_range"), "must not be negative");

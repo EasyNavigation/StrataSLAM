@@ -21,6 +21,7 @@ const SAMPLES = {
   handheld_oak: {platform: "handheld", base: "oak_base_frame", lidar: "", ...camera("oak"), imuTopic: "/oak/imu", odom: false, height: "3,2"},
   handheld_lidar: {platform: "handheld", baro: true, odom: false},
   aerial_lidar: {platform: "aerial", odom: false, place: "single", gnss: true},
+  car_in_traffic: {place: "single", along: true},
   names_to_quote: {base: "yes", scan: "null", imuTopic: "on"},
 };
 

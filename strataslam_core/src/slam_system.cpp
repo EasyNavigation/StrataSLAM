@@ -673,6 +673,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     lc.ground_contact = cfg.robot.platform == Platform::Ground;
     lc.max_tilt_error_deg = modes.lidar_max_tilt_deg;
     lc.keyframe_cloud_voxel = modes.lidar_keyframe_voxel;
+    lc.drop_moving = lc.drop_moving || cfg.sensors.lidar.drop_moving;
     if (cfg.sensors.lidar.type == LidarType::Planar) {
       // A planar scanner (ADR-0066): a few hundred points a sweep, a few metres to the walls, all
       // of them in one plane. Its sampling is that of an indoor map (5 cm, the scanner's own

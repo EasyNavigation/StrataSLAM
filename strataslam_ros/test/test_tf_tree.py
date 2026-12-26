@@ -95,6 +95,8 @@ def run_node(tmp_path: Path, wheel_odometry: bool, localizer: bool = False, publ
                     m.transform.rotation.w = 1.0
                     transforms.append(m)
                 tf_pub.publish(TFMessage(transforms=transforms))
+            if wheel_odometry and i == 0 and wheel_from == 0:
+                time.sleep(0.5)  # two topics: on a busy machine the first scan came before the wheels' first transform
             pub.publish(cloud(stamp, ROOM_N, 16, ROOM))
             stop = time.monotonic() + 0.15
             while time.monotonic() < stop:

@@ -12,6 +12,9 @@
   `sensors.gnss.correct_map: false` keeps the map as the other sensors make it (ADR-0230).
 - `strataslam traversability` says where a GNSS receiver can be trusted, along the route and on the cells around it: the
   error to expect and the probability of it being under 2 m (ADR-0231).
+- `sensors.lidar.drop_moving` (off by default) leaves out of the LiDAR's odometry what goes along with the robot: the cars
+  around it on a motorway, a group walking beside it. They held the odometry back, and the map in the making jumped
+  forward by metres when a loop closed (ADR-0232).
 
 ### Changed
 
