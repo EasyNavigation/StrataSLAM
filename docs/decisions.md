@@ -6438,8 +6438,9 @@ on it, however long it takes; and it ends after 2 s of calm that are also a metr
 IMU's heading is learned, a climb is one from 1.2 % on when the IMU's tilt along the way says the same slope over 5 m,
 within half of it. The tilt is measured from its mean over the last 30 m on the floor, in the base's frame, so that
 neither the IMU's own tilt nor the base's counts. Begun, it goes on from half that slope. (4) Under 2 % it may as well be
-the ground outdoors, and is a change of floor only once it has climbed 2.2 m in one go. (5) A ramp of over 5 % that
-follows such a slope is measured from its own foot, not from where the slope began.
+the ground outdoors, and is a change of floor only once it has climbed 2.2 m in one go. (5) A ramp
+after such a slope is measured from its own foot, not from where the slope began: from where the odometry's climb alone
+would have opened it, if it is by then half as steep again as the 5 m of way before.
 
 **Evidence.** *Recorded*, the IMU of a Summit XL over 5 m of way: on level floors its tilt stays within 0.4 % (95 % of
 the windows); in E2's corridor of 3.3 % it reads 0.0 %; on the ramps driven, 4.2 % for 3.9, 10.4 % for 10.7.
@@ -6456,7 +6457,10 @@ the windows); in E2's corridor of 3.3 % it reads 0.0 %; on the ramps driven, 4.2
 
 A level floor whose odometry drifts by 1 to 2 % opens nothing, in 120 runs of each.
 
-REAL_DATA_PENDING
+*On a robot*, with ADR-0236 to ADR-0238: a Summit XL's seven recordings of elevators, stairs and ramps, five of them with
+and without the barometer, have the floors and the changes of floor they had, within 1 cm but for one ride (0.15 m, nearer
+the 3.92 m measured); GEODE's two stairs with a reference, the same map to the centimetre. The Summit's ramps of 1 m and
+3 m measure as before.
 
 **Consequences.** Without an IMU, before its heading is learned (the first turns), or hand-held, whose tilt is the
 hand's, a ramp under 3 % is still taken for drift. With it, one of 2 % with many stops is missed in some three runs of
@@ -6483,7 +6487,9 @@ seen from the last keyframes of the climb, at the height it ended, against each 
 it is a level of its own. (2) A plateau under `plateau_min_change` (1 m) is a level where one is known, within a quarter
 of the way there: the last ramp of that recording measured 1.02 m, 0.95 m without what the odometry crept.
 
-**Evidence.** LEVELS_REAL_PENDING
+**Evidence.** That recording has its three floors: -1.10, -3.06, +3.23 and +0.96 m, and 1.18 m and 4.28 m below the start
+once fused. The walls seen on arriving are 76 % the middle level's, and 0 % the other's. The recordings of ADR-0235 with
+floors a storey apart are as they were; so is another with the same two levels, crossed once.
 
 **Tests.** `FloorManager.AnArrivalBetweenLevelsNearerThanAStoreyIsForThePlaceToDecide`,
 `FloorManager.ALowRampBackToAKnownLevelReachesIt`; those of ADR-0108 as they were.
@@ -6500,8 +6506,34 @@ facing more than 90 deg away, of the same session and over 30 s old, at most onc
 registered from where the graph puts the two, not from a match of descriptors, and has to pass what every loop passes:
 fitness, residual, no rival place (ADR-0104), and the graph's consistency.
 
-**Evidence.** DRIVEN_BACK_PENDING In a long corridor the two half views share too little to be registered, and the loop is
-not taken: there the way back stays as the odometry leaves it.
+**Evidence.** On that recording the middle level has 9 loops, and its two passes are 1 to 3 cm apart on the open
+part; 0.2 to 0.3 m are left on the ramp, whose keyframes are not searched. The recordings of ADR-0235 keep their floors.
+In a long corridor the two half views share too little to be registered, and the loop is not taken: there the way back
+stays as the odometry leaves it.
 
 **Tests.** `LoopDrivenBack.ARouteDrivenBackTheOtherWayIsClosedOnTheWayOut`: with the scan context finding nothing, no loop
 before; those on the way back now.
+
+## ADR-0238 · Small slips of the scans in a row take the gyroscope's heading
+
+**Context.** A registration that turns 10 deg further than the gyroscope in one scan is not believed (ADR-0080). One that
+slips a few degrees a scan is, each time. At the end of a Summit XL's recording, in the curve into a round hall, the scans
+turned 32 deg in 2 s; the gyroscope turned 15 and the wheels 16. Its last minute was mapped 16 deg turned, up to 3 m from
+the first, and the graph refused the 319 loops that said so: they were that far from an odometry it had no reason to
+doubt.
+
+**Decision.** What the scans' headings add up to off the gyroscope's over the last 2 s is bounded too: 6 deg
+(`gyro_slip_deg`) plus a quarter of what the gyroscope turned meanwhile (`gyro_slip_fraction`), room for its scale and for
+the delays between the two in a turn. Past that, the scan takes the heading of 2 s before, turned by the gyroscope since,
+and only its translation is registered, as after a snap of one scan. The bounds by an elevator's door (ADR-0220,
+ADR-0222) are tighter and stay as they are.
+
+**Evidence.** On that recording the two differ by 3.4 deg at most over 2 s in 20 minutes, but for that curve: 11 deg and
+growing, where the bound acts once. The last minute's walls fall 1 to 2 cm from those of the first (0.4 m and turned
+before), 85 % of their points within 15 cm (36 % before). The other recordings of
+ADR-0235 keep their floors and changes of floor. GEODE's third stairs, where an Avia sees too little to say how far it
+climbs and there is no reference, had two floors without this bound and three with it; four before
+these ADRs.
+
+**Tests.** `LidarFrontend.ScansThatSlipAFewDegreesEachTakeTheGyroscopesHeadingOnceTheyAddUp`: 20 deg slipped in a second
+stay under 12; 4 deg stand.

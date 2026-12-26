@@ -30,6 +30,8 @@
   time: five floors for three. The place it sees now decides which of the two it is (ADR-0236).
 - A robot whose LiDAR does not see behind it, driving back the way it came, found no loop: the second pass was mapped
   beside the first. The place is now looked for where the map puts it (ADR-0237).
+- LiDAR scans that turned a few degrees too far each, one after another, left the rest of the map turned (16 degrees on a
+  recording), and the loops that said so were refused. The gyroscope's heading is taken once they add up (ADR-0238).
 - An IMU mounted more than 3 degrees off its TF made each corridor climb or drop, and drew false floors. It is found at
   the first corner and corrected from there on, and the log gives the angles to put in the TF (ADR-0233).
 - A robot that stops now and then on a ramp (people by, a door) mapped the two floors as one, at any speed; a hand-held
