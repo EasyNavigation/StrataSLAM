@@ -248,6 +248,8 @@ class FloorManager {
     /// m of height gained while the long window was known calm: the odometry's drift on a floor,
     /// which update_on_floor follows and a transition kept open adds up (ADR-0161).
     double creep = 0;
+    /// Altitude where it last settled at a floor's height, waiting to be walked on (ADR-0239).
+    std::optional<double> settled_alt;
     Timestamp plateau_since = 0;  ///< start of the current plateau (no climb, height kept)
     double plateau_h0 = 0;        ///< s_h at that moment
     double plateau_alt = 0;       ///< altitude at that moment
