@@ -444,7 +444,7 @@ void FloorManager::place_on_level(FloorId f) {
   const double level = levels_.at(static_cast<size_t>(f));
   altitude_offset_ += level - altitude_;
   altitude_ = level;
-  ref_alt_ = plain_ref_ = level;
+  ref_alt_ = plain_ref_ = arrival_alt_ = level;
   alt_hist_.clear();
   slope_win_.clear();
   climbing_long_ = false;
@@ -466,7 +466,7 @@ FloorId FloorManager::open_new_floor() {
   level_var_.push_back(step * step);
   floor_ = static_cast<FloorId>(levels_.size() - 1);
   state_ = FloorState::OnFloor;
-  ref_alt_ = plain_ref_ = altitude_;
+  ref_alt_ = plain_ref_ = arrival_alt_ = altitude_;
   slope_win_.clear();
   climbing_long_ = false;
   climbing_ = false;
@@ -566,20 +566,29 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
   if (elevator_baro) sigma = std::hypot(sigma, kBaroRideM);
   if (!elevator) sigma = std::hypot(sigma, kOdomClimbRelError * dz);
   const size_t n_levels = levels_.size();
-  // A climb walked measures short (7 to 20 % by hand). With the storey's height known, the level it
-  // reached is that many storeys away: one known there is it, though the measure falls outside its
-  // tolerance (ADR-0239).
+  // Out of a known level's tolerance, a climb walked may still have arrived at it (ADR-0239, 0240):
   double arrival = target;
-  if (cfg_.floor_height_prior && !elevator && !plateau && valid_level_change(dz)) {
-    constexpr double kThere = 0.25;  // storeys
-    const double h = *cfg_.floor_height_prior;
-    const double whole = levels_.at(static_cast<size_t>(from)) + std::round(dz / h) * h;
-    const auto near = [&](double at, double tol) {
-      return std::find_if(levels_.begin(), levels_.end(),
-                          [&](double l) { return std::abs(l - at) < tol; });
-    };
-    if (near(target, tolerance()) == levels_.end())
+  const auto near = [&](double at, double tol) {
+    return std::find_if(levels_.begin(), levels_.end(),
+                        [&](double l) { return std::abs(l - at) < tol; });
+  };
+  if (!elevator && near(target, tolerance()) == levels_.end()) {
+    // - What the odometry gained on the floor it left, taken for drift, was the foot of the climb:
+    //   a ramp in two parts, the first of 0.7 m.
+    const double band =
+        cfg_.floor_height_prior ? 0.5 * *cfg_.floor_height_prior : cfg_.min_vertical_change;
+    const double whole_way = levels_.at(static_cast<size_t>(from)) + altitude_ - arrival_alt_;
+    if (const auto l = near(whole_way, tolerance());
+        l != levels_.end() && std::abs(*l - target) < band && l - levels_.begin() != from)
+      arrival = *l;
+    // - A climb measures short (7 to 20 % by hand), and with the storey's height known the level it
+    //   reached is that many storeys away.
+    if (cfg_.floor_height_prior && !plateau && valid_level_change(dz)) {
+      constexpr double kThere = 0.25;  // storeys
+      const double h = *cfg_.floor_height_prior;
+      const double whole = levels_.at(static_cast<size_t>(from)) + std::round(dz / h) * h;
       if (const auto l = near(whole, kThere * h); l != levels_.end()) arrival = *l;
+    }
   }
   const FloorId to = (elevator || valid_level_change(dz) || plateau)
                          ? assign_level(arrival, plateau ? 0.5 * cfg_.plateau_min_change : -1.0,
@@ -622,7 +631,7 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
   ev.delta_z = dz;
   floor_ = to;
   state_ = FloorState::OnFloor;
-  ref_alt_ = plain_ref_ = altitude_;
+  ref_alt_ = plain_ref_ = arrival_alt_ = altitude_;
   slope_win_.clear();
   climbing_long_ = false;  // the altitude may have been re-based: the old climb says nothing now
   climbing_ = false;
@@ -645,7 +654,7 @@ void FloorManager::ingest_height_sensors(const FloorSample& s) {
     // Floor 0 is altitude 0; the run starts on its floor's level (level 0 but on a loaded map).
     const double start = levels_.at(static_cast<size_t>(floor_));
     altitude_offset_ = s.tracking_ok ? start - s.position.z() : start;
-    ref_alt_ = plain_ref_ = start;
+    ref_alt_ = plain_ref_ = arrival_alt_ = start;
     levels_[0] = 0.0;
   }
   if (s.ground_z) {
@@ -869,8 +878,8 @@ FloorManager::Motion FloorManager::update_odometry(const FloorSample& s) {
           strprintf("alt t=%.1f z=%.2f vz=%.3f run=%.2f climbing=%d state=%d meas=%.3f tilt=%.3f "
                     "ref=%.2f plain=%.2f gentle=%d by_tilt=%d alt0=%.2f",
                     (s.stamp - 1000000000000LL) * 1e-9, altitude_, m.vz, run,
-                    climbing_ | (climbing_long_ << 1), int(state_), meas, expect, ref_alt_, plain_ref_,
-                    int(gentle_), int(acc_.by_tilt), acc_.alt0));
+                    climbing_ | (climbing_long_ << 1), int(state_), meas, expect, ref_alt_,
+                    plain_ref_, int(gentle_), int(acc_.by_tilt), acc_.alt0));
     }
     last_pos_dbg_ = s.position;
   }
@@ -899,11 +908,13 @@ FloorEvent FloorManager::update_on_floor(const FloorSample& s, const Motion& m) 
   // lost its third floor that way). The odometry's altitude only counts while it tracks: lost, it
   // stays where it was, and closing doors often make it jump first (on a recorded ride, 0.2 m,
   // under depart_dz, kept the IMU from opening the 3.3 m ride that followed).
+  // Nor does it standing still: what the last steps gained is no climb under way, and the reference
+  // waits for the walk to go on (0.17 m at a cabin's doors hid a 12.7 m ride, ADR-0240).
   bool imu_departure = false;
   Timestamp imu_onset = 0;
   if (s.imu_vertical_accel && s.stamp >= lift_quiet_until_ && (!s.tracking_ok || base_still(s)) &&
-      (!s.tracking_ok ||
-       (std::abs(m.vz) < 0.1 && std::abs(altitude_ - ref_alt_) < 0.5 * cfg_.depart_dz))) {
+      (!s.tracking_ok || (std::abs(m.vz) < 0.1 &&
+                          (standing_ || std::abs(altitude_ - ref_alt_) < 0.5 * cfg_.depart_dz)))) {
     if (std::abs(az_mean(s.stamp, 1.0)) > cfg_.imu_depart_accel) {
       if (az_over_since_ == 0) az_over_since_ = s.stamp;
       if ((s.stamp - az_over_since_) * 1e-9 >= cfg_.imu_depart_s) {
@@ -1069,7 +1080,9 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
         // A climb of a floor's height that had settled is no drift: a floor change of its own,
         // closed before the ride, which opens from the floor it reached. It waited to be walked on,
         // as a landing may be that high; the rig may be being put down since (ADR-0239).
-        if (unseen && s.tracking_ok && acc_.settled_alt && std::abs(acc_.jumped) < cfg_.depart_dz &&
+        // Nor were the jumps of a noisy odometry what climbed it.
+        if (unseen && s.tracking_ok && acc_.settled_alt &&
+            measured_level_change(*acc_.settled_alt - acc_.alt0 - acc_.jumped) &&
             std::abs(altitude_ - *acc_.settled_alt) < cfg_.plateau_min_change) {
           acc_.alt0 += altitude_ - *acc_.settled_alt;  // the climb, to where it settled
           return close_transition(s);
@@ -1197,8 +1210,15 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
   constexpr double kGroundKept = 0.2;            // m: a stair's riser is 0.15-0.20 m
   constexpr Timestamp kHoldMax = 5'000'000'000;  // the lift detection's give-up
   bool held = false;
-  if (off_plateau && cfg_.handheld_platform && !acc_.unobserved && acc_.plateau_ground &&
-      s.ground_z && std::abs(*s.ground_z - *acc_.plateau_ground) <= kGroundKept) {
+  // Once held, a scan that misses the ground or reads it a little off as the rig comes down does
+  // not end it: one did, 1.1 m down, and closed the level there (Station2 again, ADR-0240).
+  constexpr double kGroundSwing = 0.4;  // m, as a lift's
+  const bool holding = acc_.plateau_held_since != 0;
+  const bool ground_kept =
+      s.ground_z && acc_.plateau_ground
+          ? std::abs(*s.ground_z - *acc_.plateau_ground) <= (holding ? kGroundSwing : kGroundKept)
+          : holding;
+  if (off_plateau && cfg_.handheld_platform && !acc_.unobserved && ground_kept) {
     if (acc_.plateau_held_since == 0) acc_.plateau_held_since = s.stamp;
     held = s.stamp - acc_.plateau_held_since <= kHoldMax;
     if (held && debug_channel("FLOORS"))
@@ -1698,7 +1718,7 @@ FloorEvent FloorManager::mark_floor_change(TransitionType type, FloorId target, 
   altitude_ = new_alt;
   floor_ = to;
   state_ = FloorState::OnFloor;
-  ref_alt_ = plain_ref_ = altitude_;
+  ref_alt_ = plain_ref_ = arrival_alt_ = altitude_;
   alt_hist_.clear();
   slope_win_.clear();
   climbing_long_ = false;
