@@ -112,6 +112,21 @@ double sigma_of(const GnssFix& f, bool horizontal, const GeoreferenceTuning& tu)
   return std::sqrt(variance(f, horizontal, tu));
 }
 
+bool FixStep::agrees(const Eigen::Vector3d& by_odometry, const Eigen::Vector3d& enu, double sigma,
+                     const std::optional<Eigen::Matrix3d>& R_enu_odom) {
+  const std::optional<Fix> before = last_;
+  last_ = Fix{by_odometry, enu, sigma};
+  if (!before) return false;
+  const Eigen::Vector3d moved = by_odometry - before->by_odometry;
+  const Eigen::Vector2d seen = (enu - before->enu).head<2>();
+  const double went = moved.head<2>().norm();
+  const double off =
+      R_enu_odom ? (seen - (*R_enu_odom * moved).head<2>()).norm() : std::abs(seen.norm() - went);
+  // What the odometry may be short by where it is in doubt, or the heading off.
+  constexpr double kOdometry = 0.1;
+  return off <= 3.0 * std::hypot(sigma, before->sigma) + kOdometry * went;
+}
+
 Georeference fit_georeference(const std::vector<PlacedFix>& placed, size_t received,
                               std::vector<Eigen::Vector2d>* residuals, std::vector<bool>* used,
                               const GeoreferenceTuning& tu) {

@@ -6345,3 +6345,30 @@ the floor changes until the first corner was tried and was no better: fewer floo
 accelerometer's.
 
 **Tests.** `MountingTilt.*`, `Scenario.AnImuTiltedOffItsTfIsTurnedAtTheFirstCorner`.
+
+## ADR-0234 · A GNSS fix holds the map only when it agrees with the one before
+
+**Context.** On CARLA's Town04 motorway, with a receiver good to 0.5 m and one fix in fifty reflected 20 to 60 m off, the
+car's place in `map` jumped 13 m and, 6 s later, 15 m back. One fix in five or so holds the map (ADR-0230), and that time
+it was a reflected one, 21 m off, in a stretch where the odometry was in doubt: the robust kernel weighs a fix against
+what the graph says, and there the graph says little.
+
+**Decision.** Each fix is compared with the one received before (`FixStep`): both have to have moved alike by the
+receiver and by the odometry, within 3 sigma of the two and a tenth of the distance. While the floor's heading on the
+Earth is not known, only the distances are compared. A fix that does not agree holds nothing, and the next one that does
+takes its turn. After a reflected fix the first right one is left out too.
+
+**Evidence.** The same motorway whole (16.6 km), the LiDAR and the receiver:
+
+| | Error (RMS) | At most | Jumps over 1 m | The largest |
+|---|---|---|---|---|
+| Every fix | 1.00 m | 6.6 m | 34 | 15.2 m |
+| Those that agree with the one before | 0.92 m | 6.5 m | 22 | 9.6 m |
+
+The jumps left are the LiDAR's own: the cars at its speed hold its odometry back until a loop closes or a fix corrects it.
+The Summit XL's four recordings in and out of a building give the same map.
+
+**Consequences.** A receiver that stays off for several fixes (a street between tall buildings) still holds the map, with
+the uncertainty it says.
+
+**Tests.** `FixStep.OnlyAFixItsNeighbourAgreesWithIsTaken`, `Georeference.ALoneFixOffDoesNotHoldTheMap`.
