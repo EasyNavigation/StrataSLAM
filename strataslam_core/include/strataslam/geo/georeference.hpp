@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Eigen/Core>
+#include <optional>
 #include <set>
 #include <utility>
 #include <vector>
@@ -40,6 +41,26 @@ struct GeoreferenceTuning {
 /// nothing, the tuning's.
 bool usable(const GnssFix& fix);
 double sigma_of(const GnssFix& fix, bool horizontal, const GeoreferenceTuning& tuning = {});
+
+/// Whether each fix moved from the one before as the odometry did. A reflection puts one fix tens
+/// of metres off and the next is right again: neither that one nor the first after it agrees with
+/// its neighbour. A receiver that stays off, as after a new set of satellites, agrees again at its
+/// second fix.
+class FixStep {
+ public:
+  /// The antenna at the fix by the odometry (its frame), the fix (east, north, up), its horizontal
+  /// sigma (m), and the turn from the odometry's frame to the Earth's, when it is known: without it
+  /// only the distances are compared. False for the first.
+  bool agrees(const Eigen::Vector3d& by_odometry, const Eigen::Vector3d& enu, double sigma,
+              const std::optional<Eigen::Matrix3d>& R_enu_odom);
+
+ private:
+  struct Fix {
+    Eigen::Vector3d by_odometry, enu;
+    double sigma;
+  };
+  std::optional<Fix> last_;
+};
 
 /// A fix and where its antenna was on the map frame.
 struct PlacedFix {

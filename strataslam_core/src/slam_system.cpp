@@ -113,6 +113,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::deque<GnssFix> fixes_to_tie;    // until the scans either side of them (ADR-0230)
   std::optional<Geodetic> enu_origin;  // the first fix tied: what the others are measured from
   std::set<FloorId> floors_on_earth;   // whose fixes hold them
+  FixStep fix_step;                    // each against the one before (ADR-0234)
   Timestamp fix_tied = 0;              // of the last one tied ...
   gtsam::Point3 fix_tied_at{0, 0, 0};  // ... and where, in the odometry's frame
   std::optional<double> baro_h;
@@ -2671,9 +2672,6 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (confined || !last_kf || !last_kf_pose || open_tr.active || pending.active ||
           mgr.state() != FloorState::OnFloor || f.stamp < poses.front().first)
         continue;
-      if (fix_tied != 0 &&
-          f.stamp - fix_tied < static_cast<Timestamp>(tuning.backend.gnss_every_s * 1e9))
-        continue;
       const FloorId floor = backend.floor_of(*last_kf);
       if (floor < 0) continue;
       const auto after = std::find_if(poses.begin(), poses.end(),
@@ -2684,13 +2682,27 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         const double u = static_cast<double>(f.stamp - t0) / static_cast<double>(after->first - t0);
         T = P0.retract(u * P0.localCoordinates(after->second));
       }
-      constexpr double kMoved = 1.0;  // m: standing, a receiver says the same again
-      if (fix_tied != 0 && (T.translation() - fix_tied_at).norm() < kMoved) continue;
       const Geodetic at{f.latitude_deg, f.longitude_deg, f.altitude_m};
       if (!enu_origin) enu_origin = at;
+      const Eigen::Vector3d enu = geodetic_to_enu(*enu_origin, at);
+      // A lone fix off by tens of metres outweighs a stretch the odometry doubts, and the map went
+      // with it until the next ones (ADR-0234).
+      std::optional<Eigen::Matrix3d> R_enu_odom;
+      if (const auto E = backend.floor(floor).T_enu_floor())
+        R_enu_odom = (E->rotation() * backend.floor(floor).pose(*last_kf).rotation() *
+                      last_kf_pose->rotation().inverse())
+                         .matrix();
+      if (!fix_step.agrees(T.transformFrom(gtsam::Point3(f.antenna)), enu, sigma_of(f, true),
+                           R_enu_odom))
+        continue;
+      if (fix_tied != 0 &&
+          f.stamp - fix_tied < static_cast<Timestamp>(tuning.backend.gnss_every_s * 1e9))
+        continue;
+      constexpr double kMoved = 1.0;  // m: standing, a receiver says the same again
+      if (fix_tied != 0 && (T.translation() - fix_tied_at).norm() < kMoved) continue;
       const bool holds = backend.add_gnss(
-          *last_kf, last_kf_pose->between(T).transformFrom(gtsam::Point3(f.antenna)),
-          geodetic_to_enu(*enu_origin, at), sigma_of(f, true), sigma_of(f, false));
+          *last_kf, last_kf_pose->between(T).transformFrom(gtsam::Point3(f.antenna)), enu,
+          sigma_of(f, true), sigma_of(f, false));
       fix_tied = f.stamp;
       fix_tied_at = T.translation();
       if (holds && floors_on_earth.insert(floor).second)

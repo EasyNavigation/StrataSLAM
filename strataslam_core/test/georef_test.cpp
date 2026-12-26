@@ -584,6 +584,56 @@ TEST(Georeference, ARunIsHeldToTheFixesOfAGoodReceiver) {
   }
 }
 
+// Fixes 1 s apart at 10 m/s: one 25 m ahead, or 20 m to the side when the heading is known, does
+// not agree, nor the first after it. A receiver that stays off agrees again (ADR-0234).
+TEST(FixStep, OnlyAFixItsNeighbourAgreesWithIsTaken) {
+  const Eigen::Matrix3d R = gtsam::Rot3::Yaw(kPi / 2).matrix();
+  for (const bool heading : {true, false}) {
+    FixStep step;
+    std::vector<bool> taken;
+    for (int k = 0; k < 12; ++k) {
+      Eigen::Vector3d enu(0.3 * (k % 2), 10.0 * k, 0);
+      if (k == 4) enu.y() += 25.0;
+      if (heading && k == 7) enu.x() += 20.0;
+      if (k >= 9) enu.y() -= 15.0;
+      taken.push_back(step.agrees(Eigen::Vector3d(10.0 * k, 0, 0), enu, 0.5,
+                                  heading ? std::make_optional(R) : std::nullopt));
+    }
+    const std::vector<bool> want = heading ? std::vector<bool>{0, 1, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1}
+                                           : std::vector<bool>{0, 1, 1, 1, 0, 0, 1, 1, 1, 0, 1, 1};
+    EXPECT_EQ(taken, want) << "heading " << heading;
+  }
+}
+
+// One fix in five reflected, 25 m to the side, just when one is due to hold the map: the next one
+// that agrees with its neighbour holds it instead (ADR-0234).
+TEST(Georeference, ALoneFixOffDoesNotHoldTheMap) {
+  Config cfg;
+  cfg.sensors.lidar.enabled = true;
+  cfg.sensors.lidar.max_range = 15;
+  cfg.sensors.gnss.enabled = true;
+  SlamSystem slam(cfg, Extrinsics());
+  test::RayWorld w;
+  for (double px = 0; px < 80; px += 6) w.boxes.push_back({{px, 0.6, -1}, {px + 0.4, 1.0, 1.5}});
+  const Eigen::Vector3d antenna(-0.2, 0.1, 0.3);
+  for (int k = 0; k <= 750; ++k) {
+    const double t = 0.1 * k;
+    const gtsam::Pose3 T(gtsam::Rot3(), gtsam::Point3(t, 0, 0));
+    if (k % 10 == 5) {
+      const Eigen::Vector3d off(0, k > 5 && k % 50 == 5 ? 25.0 : 0.0, 0);
+      GnssFix f = fix_at(1.0 + t, T.translation() + antenna, antenna, off);
+      f.covariance = 0.25 * Eigen::Matrix3d::Identity();
+      f.covariance_known = true;
+      slam.add_gnss(f);
+    }
+    slam.add_lidar(w.scan(T, 1'000'000'000LL + k * 100'000'000LL));
+  }
+  const auto E = slam.backend().floor(0).T_enu_floor();
+  ASSERT_TRUE(E);
+  // Where the run started, on the Earth: 25 m off when the reflected ones held it.
+  EXPECT_LT(E->translation().head<2>().norm(), 1.0);
+}
+
 // `strataslam fuse` places the map on the Earth again with the floors as it fused them: a floor
 // it moved 5 m off where its fixes put it no longer agrees with the others (ADR-0191).
 TEST(Georeference, TheFusionPlacesTheMapOnTheEarthWithItsFloors) {
