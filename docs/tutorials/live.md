@@ -74,7 +74,7 @@ ros2 topic echo /strataslam/floor_state
 At each floor change the log says what it measured. Compare it with the building:
 
 ```text
-floor transition ended: elevator 0->1 dz=3.812029
+floor transition ended: elevator 0->1 dz=3.955830
 ```
 
 If the robot changed floor and nothing was said, tell it. `-1` is a new floor, a storey

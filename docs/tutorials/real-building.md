@@ -64,7 +64,7 @@ is optional. The log says each floor change as it is measured:
 
 ```text
 IMU: mounting learned from 911 deg of turning and the accelerations: 165.8 deg from the TF, gravity scaled by 1.019; used from now on
-floor transition ended: elevator 0->1 dz=3.812029
+floor transition ended: elevator 0->1 dz=3.955830
 floor transition ended: elevator 1->0 dz=-4.221056
 floor transition ended: elevator 0->2 dz=7.954263
 floor transition ended: elevator 2->0 dz=-7.486419
@@ -86,21 +86,21 @@ strataslam fuse ~/strataslam_maps/summit
 ```text
 floors:
   - floor: 0
-    theta: -2.34992701801e-22
-    t: [3.13763644553e-22, 5.75965203824e-23, 1.3397361687e-26]
+    theta: 8.40148785865e-22
+    t: [2.40974289117e-22, -3.39092501638e-22, 2.66881684109e-26]
   - floor: 1
-    theta: -3.137182445
-    t: [-1.09569153397, 0.0268014502603, 4.04524944285]
+    theta: -3.12891934786
+    t: [-0.53474591548, -0.0858890428211, 4.09504462873]
   - floor: 2
-    theta: -3.1203978158
-    t: [-1.6768183091, 0.252329229354, 7.73147008082]
+    theta: -3.11819145059
+    t: [-1.72332271012, 0.0148115000389, 7.75071562692]
 ```
 
 Each floor's place in the building: its turn (rad) and `x, y, z` (m). A floor's own frame starts where the robot first
 stood on it, so here the upper two are turned around.
 
 The first two floors are 3.92 m apart, measured on the stairs, and the third is as many steps above: 3.92 and 7.84 m,
-against 4.05 and 7.73 m here.
+against 4.10 and 7.75 m here.
 
 [![The three floors of the building, one above the other, each in its colour, with the path of the robot through them](../media/maps_3d/building.jpg)](../media/maps_3d/index.html?map=building){ .strata-3d }
 

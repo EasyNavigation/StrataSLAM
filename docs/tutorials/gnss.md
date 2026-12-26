@@ -47,7 +47,7 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=tr
 From here on the fixes also correct the map's drift outdoors: once a floor has ten of them, 5 s apart and over at least
 20 m (more with a poor receiver), the node says `gnss: floor 0 is held to the receiver's fixes from now on`. How much they
 weigh is the uncertainty your receiver publishes, so check that it is a sensible one: a claim of 1 cm by a receiver that
-is metres off would bend the map. To keep the map as the other sensors made it, add `correct_map: false`.
+is metres off would bend the map. If it publishes none, each fix is taken as good to 5 m. To keep the map as the other sensors made it, add `correct_map: false`.
 
 ![A car's map of a motorway against the road it drove, three times: without GPS the map is tens of metres off; with a receiver good to 1.5 m, and with one good to 0.5 m, it follows the road](../media/docs_gnss_motorway.png)
 

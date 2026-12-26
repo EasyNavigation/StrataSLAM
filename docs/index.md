@@ -39,8 +39,8 @@ Aerial photo: PNOA, CC BY 4.0 [scne.es](https://www.scne.es). Building outlines:
 
 -   **Your sensors**
 
-    An RGB-D camera, a 3D LiDAR or both, or a 2D laser scanner on a ground robot. An IMU, a barometer and
-    external odometry are optional. Ground robots, hand-held rigs and drones.
+    An RGB-D camera, one or more 3D LiDARs or both, or a 2D laser scanner on a ground robot. An IMU, a barometer,
+    the wheels' odometry and a GNSS receiver are optional. Ground robots, hand-held rigs and drones.
 
 -   **One YAML profile**
 
@@ -67,6 +67,11 @@ Aerial photo: PNOA, CC BY 4.0 [scne.es](https://www.scne.es). Building outlines:
 
     Give it your robot's limits and each floor comes with its costmap: kerbs, slopes, low tables and stairwells:
     [traversability](user/traversability.md).
+
+-   **Placed on the Earth**
+
+    With a GNSS receiver the map gets its latitude, longitude and heading, drifts far less outdoors, and says where the
+    receiver can be trusted: [GNSS](tutorials/gnss.md).
 
 -   **Live views**
 
@@ -104,6 +109,11 @@ strataslam fuse ~/strataslam_maps/<run>
 ```
 
 ![The Rerun viewer during a run, on the second floor of a building: the 3D map, the top view, the level line, the IMU, the log, and the camera's image with its depth](media/rerun_live.jpg)
+
+## Versions
+
+This site describes the `main` branch, which the commands above download. What each version brings, and what is new
+since the last one, is in the [changelog](https://github.com/EasyNavigation/StrataSLAM/blob/main/CHANGELOG.md).
 
 ## Citing
 

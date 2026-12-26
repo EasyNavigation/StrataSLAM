@@ -27,8 +27,8 @@ strataslam eval $MAP --gt ~/strataslam_demo
 ```text
 | Metric | Value |
 | --- | --- |
-| ate_rmse_m | 0.116921 |
-| ate_max_m | 0.200652 |
+| ate_rmse_m | 0.118037 |
+| ate_max_m | 0.200364 |
 | keyframes | 721 |
 | fused | 1 |
 | loops_checked | 7 |

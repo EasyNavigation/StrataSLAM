@@ -49,7 +49,7 @@ Without `bag:=`, the same with the robot live.
 ## 4. Look at the log
 
 ```text
-map loaded: 3 floor(s), 3133 keyframes; the run is placed on it by relocalization on floor 1
+map loaded: 3 floor(s), 3129 keyframes; the run is placed on it by relocalization on floor 1
 ```
 
 One of these two lines must follow. Until then the run is not placed on the map:
