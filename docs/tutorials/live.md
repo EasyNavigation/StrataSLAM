@@ -67,7 +67,8 @@ ros2 topic echo /strataslam/floor_state
 - **Stand still for two seconds** at the start: it levels the map and measures the gyroscope.
 - **Come back** to places you have been to, best along the same way: each loop takes out the drift.
 - **In an elevator**, drive in, stand still until the doors open and drive out. It needs an IMU or a barometer.
-- **On stairs and ramps**, go on without long stops half way.
+- **On stairs and ramps**, go on without long stops half way. A ground robot may stop on a ramp of 2.5 % or more. Turn a
+  corner or two before a gentle one: the IMU learns its heading there, and tells the ramp by it.
 - **Turn slowly** in narrow places and through doors, above all with a camera.
 
 At each floor change the log says what it measured. Compare it with the building:

@@ -95,6 +95,11 @@ struct FloorSample {
   /// bound allows (the IMU's provisional vertical after a start that moved, ADR-0164; a lean of its
   /// frame the IMU does not see, ADR-0218). Added to the slopes that make a climb.
   double attitude_slope_error = 0.0;
+  /// The horizontal part of up in the base frame by the IMU, not by the odometry: on a ramp it
+  /// changes by the slope, and a floor the odometry sees climb leaves it as it was (ADR-0235). Only
+  /// with its heading on the base known. `heading`: the base's yaw in the odometry, rad.
+  std::optional<Eigen::Vector2d> imu_tilt;
+  double heading = 0.0;
   /// A step between two frames far apart, at the IMU's pace (frames dropped, re-audit C13): its
   /// odometry is the last frame's, held, not measured, and says nothing of whether the base stands.
   bool bridged = false;
@@ -228,9 +233,13 @@ class FloorManager {
     Eigen::Vector3d last_pos = Eigen::Vector3d::Zero();
     std::vector<std::pair<double, double>> profile;  ///< (horizontal run, altitude)
     Timestamp calm_since = 0;
+    double calm_run = 0;  ///< hrun_ then
     /// The last time the height settled, and the last time it moved by depart_dz (from
     /// `progress_alt`): max_transition_s counts from the latest of them and t0.
     Timestamp settled_at = 0, progress_at = 0;
+    Timestamp path_at = 0;  ///< last_walk_ at the sample before
+    bool gentle = false;    ///< opened by a gentle climb of a storey
+    bool by_tilt = false;   ///< opened by one the odometry alone would have taken for drift
     double progress_alt = 0;
     /// m of height gained while the long window was known calm: the odometry's drift on a floor,
     /// which update_on_floor follows and a transition kept open adds up (ADR-0161).
@@ -345,11 +354,23 @@ class FloorManager {
   std::optional<double> ground_floor_;  ///< that floor while on a floor, the last time it was seen
   std::deque<std::pair<Timestamp, double>> run_win_;  ///< horizontal run in a transition, last 3 s
   std::deque<std::pair<Timestamp, double>> odom_vz_win_;  ///< tracked vertical speed, last 6 s
-  std::deque<std::tuple<Timestamp, double, double>>
-      slope_win_;  ///< (walked_ns_, cumulative horizontal run, altitude)
-  std::deque<std::pair<Timestamp, Eigen::Vector2d>> walk_pos_;  ///< the last second's positions
+  /// (walked_ns_, cumulative horizontal run, altitude, the climb the IMU's tilt adds up to)
+  std::deque<std::tuple<Timestamp, double, double, double>> slope_win_;
+  Eigen::Vector2d tilt_ref_ = Eigen::Vector2d::Zero();  ///< the IMU's tilt on a floor, base frame
+  Eigen::Vector2d tilt_sum_ = Eigen::Vector2d::Zero();  ///< since path_pos_
+  int tilt_n_ = 0;
+  double tilt_run_ = 0;  ///< m walked that tilt_ref_ is the mean of
+  double tilt_now_ = 0;  ///< how far from it the base is tilted, m/m
+  double imu_climb_ = 0;
+  bool gentle_ = false;   ///< climbing by the odometry and by the IMU's tilt alike
+  double plain_ref_ = 0;  ///< ref_alt_ had it followed the climbs only the IMU's tilt tells
+  Timestamp plain_stamp_ = 0;
+  double gentle_from_ = 0;   ///< the altitude that climb started at
+  double gentle_run_ = 0;    ///< hrun_ there
+  double gentle_seen_ = -1;  ///< hrun_ the last time it was seen climbing; < 0: none
+  Eigen::Vector2d path_pos_ = Eigen::Vector2d::Zero();  ///< the last point of slope_win_
   Timestamp walked_ns_ = 0;  ///< time walked, stops left out: the clock of slope_win_
-  Timestamp last_walk_ = 0;  ///< the previous tracked sample
+  Timestamp last_walk_ = 0;  ///< when the base was at path_pos_ first
   bool standing_ = false;    ///< the base has not left 5 cm for a second
   double hrun_ = 0;
   /// m, horizontal run out of confined spaces (a degenerate registration in a cabin slides), and
