@@ -1543,6 +1543,26 @@ TEST(FloorManager, ARideTheRunEndsBeforeItsBrakeIsNoFloorChange) {
   EXPECT_EQ(braked.mgr.floor(), 1);
 }
 
+// Nor is one whose height the IMU's gaps leave unknown by more than a storey: a recording that
+// ended with the IMU sending in bursts took 9.3 m down from them, and a level.
+TEST(FloorManager, ARideTheRunEndsUnmeasuredForTheImusGapsIsNoFloorChange) {
+  const auto end = [](double gap) {
+    FloorManagerConfig c;
+    c.floor_height_prior.reset();
+    Rig r(c);
+    for (int i = 0; i < 30; ++i) r.step(r.pos, std::nullopt, 0.0);
+    for (int i = 0; i < 20; ++i) r.step(r.pos, std::nullopt, 0.5);  // pushed to 1 m/s
+    for (int i = 0; i < 20; ++i) r.step(r.pos, std::nullopt, 0.0);
+    r.t += static_cast<Timestamp>(gap * 1e9);
+    for (int i = 0; i < 20; ++i) r.step(r.pos, std::nullopt, 0.0);
+    for (int i = 0; i < 20; ++i) r.step(r.pos, std::nullopt, -0.5);  // braked: the run ends at once
+    if (r.mgr.state() == FloorState::InTransition) r.mgr.finish();
+    return r.mgr.floor();
+  };
+  EXPECT_EQ(end(0.0), 1);
+  EXPECT_EQ(end(5.0), 0);
+}
+
 // Two rides with a stop of a few seconds between them, up and up or up and down (audit MULTI-03):
 // the second measured its accelerations from the first's brake, read its push strong and its brake
 // weak, never came back to rest and was dropped, the robot left on the floor of the stop.
@@ -1657,6 +1677,84 @@ TEST(FloorManager, ARideTheImuTakesOverEndsTheOdometrysTransitionOnTheFloorItLef
   EXPECT_EQ(ends[1]->from, 0);
   EXPECT_EQ(ends[1]->to, 1);
   EXPECT_NEAR(ends[1]->delta_z, 15.0, 0.5);
+}
+
+// What the odometry held before a ride is its drift, unless it climbed a floor. On a recorded walk
+// up two floors measured 6.3 m for 7.8, a dip of the IMU (its samples cut) looked like a cabin's
+// push three metres into the floor reached: the climb was dropped, and the floor above mapped as
+// the basement's.
+TEST(FloorManager, AClimbMadeBeforeTheImuTakesOverIsAFloorChangeOfItsOwn) {
+  FloorManagerConfig c;
+  c.handheld_platform = true;
+  c.floor_height_prior = 3.92;
+  Rig r(c);
+  const auto walk = [&](double dist, double rise, double az) {
+    const int n = static_cast<int>(dist / kDt);
+    for (int i = 0; i < n; ++i) r.step(r.pos + Vector3d(kDt, 0, rise / n), std::nullopt, az);
+  };
+  for (int i = 0; i < 30; ++i) r.step(r.pos, std::nullopt, 0.0);
+  r.ground = 0.0;
+  walk(5, 0, 0);
+  r.ground.reset();
+  walk(14, 6.28, 0);
+  r.ground = 6.28;
+  walk(6, 0, 0);
+  EXPECT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 0) << "it could be a landing yet";
+  walk(0.8, -0.5, 0);  // being put down
+  walk(1, 0, 0);
+  EXPECT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 0) << "the rig moved, not the floor";
+  for (int i = 0; i < 20; ++i) r.step(r.pos + Vector3d(0.7 * kDt, 0, 0), std::nullopt, -0.5);
+  std::vector<const FloorEvent*> ends;
+  for (const auto& e : r.events)
+    if (e.kind == FloorEvent::Kind::TransitionEnded) ends.push_back(&e);
+  ASSERT_FALSE(ends.empty());
+  EXPECT_EQ(ends[0]->type, TransitionType::Stairs);
+  EXPECT_EQ(ends[0]->to, 1);
+  EXPECT_NEAR(ends[0]->delta_z, 6.28, 0.1);
+}
+
+// With the storey's height given, a climb measured short arrives at the level that many storeys
+// away. The level is there 1.61 m from where the climb left it, over the tolerance: it was mapped
+// as a new one, or as the nearest by chance.
+TEST(FloorManager, AClimbMeasuredShortArrivesAtTheLevelItsStoreysReach) {
+  FloorManagerConfig c;
+  c.handheld_platform = true;
+  c.floor_height_prior = 3.92;
+  Rig r(c);
+  r.stand(3);
+  r.walk(3);
+  r.climb(-7.84, 16.0, /*stepped=*/true);
+  r.walk(12);
+  r.stand(3);
+  ASSERT_EQ(r.mgr.floor(), 1);
+  r.climb(6.15, 16.0, /*stepped=*/true);
+  r.walk(30);
+  r.stand(5);
+  EXPECT_EQ(r.mgr.floor(), 0);
+  EXPECT_EQ(r.mgr.num_floors(), 2u);
+}
+
+// A rig put down opens a ride of the IMU's before the lift is measured, with no cabin's push: the
+// ride is the lift's, and ends with it. Kept open, the gaps of an IMU that sends in bursts were
+// integrated to a floor change of -2.9 m at the end of a recording.
+TEST(FloorManager, ARideThePutDownOpenedEndsWithIt) {
+  const auto ended = [](double push) {
+    FloorManagerConfig c;
+    c.handheld_platform = true;
+    c.floor_height_prior.reset();
+    Rig r(c);
+    for (int i = 0; i < 30; ++i) r.step(r.pos, std::nullopt, 0.0);
+    for (int i = 0; i < 100 && r.mgr.state() == FloorState::OnFloor; ++i)
+      r.step(r.pos, std::nullopt, -0.3);
+    EXPECT_EQ(r.mgr.state(), FloorState::InTransition);
+    const int n = static_cast<int>(push / 0.5 / kDt);
+    for (int i = 0; i < n; ++i) r.step(r.pos, std::nullopt, -0.5);
+    for (int i = 0; i < 40; ++i) r.step(r.pos, std::nullopt, 0.0);
+    r.mgr.device_lifted(-0.64, r.t - 1'000'000'000);  // long after the ride opened
+    return r.mgr.state() == FloorState::OnFloor;
+  };
+  EXPECT_TRUE(ended(0.0));
+  EXPECT_FALSE(ended(1.0)) << "a cabin's ride goes on";
 }
 
 // A short push, mostly over before the IMU took the ride from the odometry.

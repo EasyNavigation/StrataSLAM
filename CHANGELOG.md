@@ -32,6 +32,9 @@
   beside the first. The place is now looked for where the map puts it (ADR-0237).
 - LiDAR scans that turned a few degrees too far each, one after another, left the rest of the map turned (16 degrees on a
   recording), and the loops that said so were refused. The gyroscope's heading is taken once they add up (ADR-0238).
+- Hand-held, a climb the odometry had measured was dropped when the IMU then felt what looked like an elevator starting,
+  and the floor reached was mapped as the one left. A recording that ended with the IMU cutting out got a floor that is not
+  there (ADR-0239).
 - An IMU mounted more than 3 degrees off its TF made each corridor climb or drop, and drew false floors. It is found at
   the first corner and corrected from there on, and the log gives the angles to put in the TF (ADR-0233).
 - A robot that stops now and then on a ramp (people by, a door) mapped the two floors as one, at any speed; a hand-held

@@ -6537,3 +6537,31 @@ these ADRs.
 
 **Tests.** `LidarFrontend.ScansThatSlipAFewDegreesEachTakeTheGyroscopesHeadingOnceTheyAddUp`: 20 deg slipped in a second
 stay under 12; 4 deg stand.
+
+## ADR-0239 · A climb made before a ride is a floor change of its own
+
+**Context.** When the IMU accelerates as a cabin does while a transition of the odometry's is open, it takes it over, and
+what the odometry had is taken for its drift: no floor change. On a hand-held recording it was a climb of two floors,
+measured 6.28 m for 7.84. That is nearer half a storey than a whole number of them, so it waited to be walked on, as a
+landing may be that high (ADR-0162); six seconds into the floor reached, the IMU began to send in bursts, its mean dipped
+as a push does, and the climb was gone. The floor above was mapped as the basement's. Whether the dip came before the
+climb closed or after it changed with the version and with 2 cm of `min_range`. The recording then ended in that ride,
+which no height was known of, and a level 3 to 11 m down was made of it.
+
+**Decision.** (1) A climb of a floor's height, free of jumps, that had settled and only waited to be walked on when the
+push began is closed as a floor change, at the level it reached; the rig may have been lowered since, by less than a
+plateau's height. The ride, if it is one, opens from there. (2) A ride the IMU opened without a cabin's push (0.3 m/s)
+ends when the rig is seen to have been put down or picked up: what it felt was that. (3) With `floor_height_prior`,
+several storeys climbed at once may measure up to 22 % short, and a climb that arrives at no known level is matched to the
+one that many storeys away, within a quarter of a storey. (4) A run that ends during a ride whose height the IMU's gaps
+leave unknown by more than 2.2 m (ADR-0208) ends on the floor it was on, as one that ends before the brake does
+(ADR-0152): nothing of another floor is mapped.
+
+**Evidence.** The hand-held recording (office, two flights of stairs, an elevator to the basement, three more flights) with
+four settings: without `floor_height_prior`, and with 3.92 m at three `min_range` 2 to 3 cm apart. Before: one of the four
+right, one without the last climb, two with an elevator at the end that nobody took (-2.9 and -6.4 m). Now the four give
+the same four floors and the same six changes, the last climb (6.28 to 7.16 m measured for 7.84) back at the first floor.
+
+**Tests.** `FloorManager.AClimbMadeBeforeTheImuTakesOverIsAFloorChangeOfItsOwn`,
+`FloorManager.ARideThePutDownOpenedEndsWithIt`, `FloorManager.AClimbMeasuredShortArrivesAtTheLevelItsStoreysReach`,
+`FloorManager.ARideTheRunEndsUnmeasuredForTheImusGapsIsNoFloorChange`.

@@ -244,6 +244,11 @@ bool FloorManager::valid_level_change(double dz) const {
   const double a = std::abs(dz);
   if (cfg_.floor_height_prior) {
     const double n = a / *cfg_.floor_height_prior;
+    // Several storeys walked at once add up what each is measured short (7 to 20 % by hand): two of
+    // 3.92 m read 6.28 m, 1.60 of them (ADR-0239).
+    constexpr double kWalkedShort = 0.22;
+    const double up = std::ceil(n);
+    if (up >= 2.0 && up - n <= kWalkedShort * up) return true;
     return std::round(n) >= 1.0 && std::abs(n - std::round(n)) <= cfg_.level_tolerance_factor;
   }
   return a >= cfg_.min_vertical_change;
@@ -391,7 +396,11 @@ void FloorManager::imu_rescaled(double scale) {
 FloorEvent FloorManager::device_lifted(double dz, Timestamp since) {
   // In a transition open before the lift (stairs, a ride on the way), the lift is taken out of its
   // height too: the device's height is not the floor's.
-  const bool opened_by_lift = state_ == FloorState::InTransition && started_ && acc_.t0 >= since;
+  // So is a ride of the IMU's that was never pushed as a cabin is: what it felt was this
+  // (ADR-0239).
+  const bool ride_of_lift = acc_.unobserved && !acc_.had_baro && acc_.ride_push < kRideMinSpeed;
+  const bool opened_by_lift =
+      state_ == FloorState::InTransition && started_ && (acc_.t0 >= since || ride_of_lift);
   shift_altitude(dz);
   // Its push and brake are the device's, no cabin's: the IMU opens no ride on them, nor on what of
   // them stays in its 1 s means (on a recorded ride, the brake of a rig picked up in a cabin opened
@@ -557,8 +566,23 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
   if (elevator_baro) sigma = std::hypot(sigma, kBaroRideM);
   if (!elevator) sigma = std::hypot(sigma, kOdomClimbRelError * dz);
   const size_t n_levels = levels_.size();
+  // A climb walked measures short (7 to 20 % by hand). With the storey's height known, the level it
+  // reached is that many storeys away: one known there is it, though the measure falls outside its
+  // tolerance (ADR-0239).
+  double arrival = target;
+  if (cfg_.floor_height_prior && !elevator && !plateau && valid_level_change(dz)) {
+    constexpr double kThere = 0.25;  // storeys
+    const double h = *cfg_.floor_height_prior;
+    const double whole = levels_.at(static_cast<size_t>(from)) + std::round(dz / h) * h;
+    const auto near = [&](double at, double tol) {
+      return std::find_if(levels_.begin(), levels_.end(),
+                          [&](double l) { return std::abs(l - at) < tol; });
+    };
+    if (near(target, tolerance()) == levels_.end())
+      if (const auto l = near(whole, kThere * h); l != levels_.end()) arrival = *l;
+  }
   const FloorId to = (elevator || valid_level_change(dz) || plateau)
-                         ? assign_level(target, plateau ? 0.5 * cfg_.plateau_min_change : -1.0,
+                         ? assign_level(arrival, plateau ? 0.5 * cfg_.plateau_min_change : -1.0,
                                         from, sigma, ev.gap_sigma)
                          : from;
   // A new level: is an existing one nearer than a whole level's change? Two identical floors
@@ -1042,6 +1066,14 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
             (lost_through ||
              (s.tracking_ok && odom_vz < std::max(kStillVz, kSeenShare * std::abs(gain)) &&
               az_spread(s.stamp - 1'000'000'000, s.stamp) < kCabinSpread && base_still(s)));
+        // A climb of a floor's height that had settled is no drift: a floor change of its own,
+        // closed before the ride, which opens from the floor it reached. It waited to be walked on,
+        // as a landing may be that high; the rig may be being put down since (ADR-0239).
+        if (unseen && s.tracking_ok && acc_.settled_alt && std::abs(acc_.jumped) < cfg_.depart_dz &&
+            std::abs(altitude_ - *acc_.settled_alt) < cfg_.plateau_min_change) {
+          acc_.alt0 += altitude_ - *acc_.settled_alt;  // the climb, to where it settled
+          return close_transition(s);
+        }
         if (unseen) {
           acc_.unobserved = true;
           acc_.imu_onset = onset;
@@ -1508,6 +1540,7 @@ FloorEvent FloorManager::decide_transition(const FloorSample& s, bool forced, bo
                           dz, cfg_.floor_height_prior.value_or(0.0)));
     return close_transition(s);
   }
+  if (level_change) acc_.settled_alt = altitude_;
   // A plateau lived on (a stair landing lasts a few seconds, a floor is walked on) is a level from
   // plateau_min_change up; below it, the floor left. A hand-held rig picked up slowly while its
   // bearer walked off, which no lift detection saw, kept its transition open for the walk and the
@@ -1625,9 +1658,14 @@ FloorEvent FloorManager::finish() {
   // its height is the accelerometer's double integral without the zero-velocity update of its
   // brake, which takes out its bias. Not a floor change: a hand-held recording that ended with the
   // rig carried took 19.8 m down from it, and a level.
-  if (acc_.unobserved && !acc_.had_baro && last_sample_.imu_vertical_accel && !ride_braked()) {
+  // Nor one whose height the IMU's gaps leave unknown by more than a storey: nothing of the floor
+  // it would reach is mapped (ADR-0239).
+  constexpr double kStorey = 2.2;  // m
+  if (acc_.unobserved && !acc_.had_baro && last_sample_.imu_vertical_accel &&
+      (!ride_braked() || ride_gap_sigma(acc_.imu_onset, last_sample_.stamp) > kStorey)) {
     if (debug_channel("FLOORS"))
-      log_->log(LogLevel::Debug, "the run ends during a ride the IMU has not seen brake: no level");
+      log_->log(LogLevel::Debug,
+                "the run ends during a ride the IMU has not seen brake, or not measured: no level");
     return end_on_floor(last_sample_, 0.0);
   }
   return decide_transition(last_sample_, /*forced=*/true);
