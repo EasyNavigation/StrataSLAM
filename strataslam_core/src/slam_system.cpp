@@ -3064,11 +3064,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   /// A route driven back the other way (ADR-0237): seen by a scanner that does not see all around
   /// (a robot's front LiDAR, the body behind it), a place looks another from the other side, and
-  /// the scan context finds none. The graph knows it is near: its nearest keyframe there, facing the
-  /// other way, is registered from where the graph puts the two, and taken as any loop is.
+  /// the scan context finds none. The graph knows it is near: its nearest keyframe there, facing
+  /// the other way, is registered from where the graph puts the two, and taken as any loop is.
   void try_loop_driven_back(const KeyframeInput& cur) {
-    constexpr double kNear = 3.0;                      // m, in the plane
-    constexpr Timestamp kMinAge = 30'000'000'000;      // ns: not a turn on the spot
+    constexpr double kNear = 3.0;                  // m, in the plane
+    constexpr Timestamp kMinAge = 30'000'000'000;  // ns: not a turn on the spot
     const FloorGraph& g = backend.floor(cur.floor);
     if (!g.has(cur.id) || since_driven_back++ < tuning.loop_cooldown_keyframes || !search_goes_on())
       return;
@@ -3093,10 +3093,12 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const bool taken =
         rel && backend.add_loop(*best, cur.id, *rel, /*consistency_checked=*/true).ok();
     if (debug_channel("LOOPS"))
-      log->log(LogLevel::Debug,
-               strprintf("loop kf %lu -> %lu: driven back, %.2f m away, %s",
-                         static_cast<unsigned long>(cur.id), static_cast<unsigned long>(*best),
-                         best_d, taken ? "accepted" : rel ? "rejected" : "not verified"));
+      log->log(LogLevel::Debug, strprintf("loop kf %lu -> %lu: driven back, %.2f m away, %s",
+                                          static_cast<unsigned long>(cur.id),
+                                          static_cast<unsigned long>(*best), best_d,
+                                          taken ? "accepted"
+                                          : rel ? "rejected"
+                                                : "not verified"));
     if (!taken) return;
     since_loop = 0;
     log->log(LogLevel::Info, "loop closure accepted");
@@ -4118,9 +4120,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     return std::nullopt;
   }
 
-  /// Whether the end of the transition just closed stands on `level` and on none of `rivals`, levels
-  /// less than a storey from it (ADR-0236): the walls seen from its last keyframes against each
-  /// level's, as `strataslam fuse` compares floors (ADR-0031). A place seen from both, or from
+  /// Whether the end of the transition just closed stands on `level` and on none of `rivals`,
+  /// levels less than a storey from it (ADR-0236): the walls seen from its last keyframes against
+  /// each level's, as `strataslam fuse` compares floors (ADR-0031). A place seen from both, or from
   /// neither, tells nothing.
   bool walls_of_level(FloorId level, const std::vector<FloorId>& rivals) {
     constexpr double kFlat = 0.4;       // m of height, the keyframes of the climb left out
@@ -4160,19 +4162,18 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       there.points = acc.points();
       StackingOptions so;
       so.allow_ambiguous = true;
-      return match_floor_structure(there, here,
-                                   Pose4(X.rotation().yaw(), Eigen::Vector3d(X.x(), X.y(), 0.0)),
-                                   so);
+      return match_floor_structure(
+          there, here, Pose4(X.rotation().yaw(), Eigen::Vector3d(X.x(), X.y(), 0.0)), so);
     };
     const auto on = match(level);
     double rival = 0.0;
     for (FloorId r : rivals)
       if (const auto m = match(r)) rival = std::max(rival, m->score);
-    log->log(LogLevel::Info, strprintf("its walls are %.0f %% of floor %d's%s, %.0f %% of the "
-                                       "other's",
-                                       on ? 100.0 * on->score : 0.0, level,
-                                       on && on->ambiguous ? " (elsewhere as well)" : "",
-                                       100.0 * rival));
+    log->log(LogLevel::Info,
+             strprintf("its walls are %.0f %% of floor %d's%s, %.0f %% of the "
+                       "other's",
+                       on ? 100.0 * on->score : 0.0, level,
+                       on && on->ambiguous ? " (elsewhere as well)" : "", 100.0 * rival));
     return on && !on->ambiguous && on->score >= kMinScore && on->score >= kOverRival * rival;
   }
 

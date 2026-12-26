@@ -357,7 +357,6 @@ struct LidarFrontend::Impl {
   std::deque<Keyframe> keyframes;
   small_gicp::PointCloud::Ptr map_cloud;
   std::shared_ptr<small_gicp::KdTree<small_gicp::PointCloud>> map_tree;
-  bool initialized = false;
   gtsam::Pose3 T_odom_base;         // last pose
   gtsam::Pose3 last_keyframe_pose;  // T_odom_lidar of the last keyframe
   gtsam::Pose3 velocity;            // body-frame delta over `velocity_dt` (constant velocity model)
@@ -387,8 +386,9 @@ struct LidarFrontend::Impl {
   std::vector<float> scan_intensity;
   std::vector<float> kf_intensity;
   std::vector<float> last_kf_intensity;
-  int lost_count = 0;
   Timestamp unobserved_since = 0;  // first scan of an unobserved direction carried by nothing else
+  int lost_count = 0;
+  bool initialized = false;
   bool force_kf = false;
   bool confined = false;  // the last scan saw a confined space (kept across restarts)
   MovingPoints moving;    // what earlier scans saw through (ADR-0232)

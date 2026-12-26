@@ -351,7 +351,19 @@ class FloorManager {
   bool started_ = false;
   bool vertical_hidden_ = false;   // the last tracked samples did not observe the vertical
   bool assign_ambiguous_ = false;  ///< the last assign_level found two levels it could be
-  FloorId assign_best_ = -1;       ///< and then the nearest of them,
+  bool gentle_ = false;            ///< climbing by the odometry and by the IMU's tilt alike
+  bool standing_ = false;          ///< the base has not left 5 cm for a second
+  bool climbing_long_ = false;
+  /// Sustained climb per metre travelled (a gentle ramp is slower than calm_vz).
+  bool climbing_ = false;
+  bool have_last_pos_ = false;
+  int alt_dbg_ = 0;  // debug print decimation
+  /// The long window is known calm: walked at least 3 m over it, at under calm_slope_long. Height
+  /// gained so is the odometry's drift, not a climb (ADR-0161).
+  bool calm_long_ = false;
+  int tilt_n_ = 0;  ///< samples in tilt_sum_
+  TransitionType pending_type_ = TransitionType::Unknown;
+  FloorId assign_best_ = -1;            ///< and then the nearest of them,
   std::vector<FloorId> assign_rivals_;  ///< and the others
   // OnFloor reference
   double ref_alt_ = 0;
@@ -364,22 +376,20 @@ class FloorManager {
   std::deque<std::pair<Timestamp, double>> odom_vz_win_;  ///< tracked vertical speed, last 6 s
   /// (walked_ns_, cumulative horizontal run, altitude, the climb the IMU's tilt adds up to)
   std::deque<std::tuple<Timestamp, double, double, double>> slope_win_;
+  Eigen::Vector2d path_pos_ = Eigen::Vector2d::Zero();  ///< the last point of slope_win_
   Eigen::Vector2d tilt_ref_ = Eigen::Vector2d::Zero();  ///< the IMU's tilt on a floor, base frame
   Eigen::Vector2d tilt_sum_ = Eigen::Vector2d::Zero();  ///< since path_pos_
-  int tilt_n_ = 0;
-  double tilt_run_ = 0;  ///< m walked that tilt_ref_ is the mean of
-  double tilt_now_ = 0;  ///< how far from it the base is tilted, m/m
+  double tilt_run_ = 0;                                 ///< m walked that tilt_ref_ is the mean of
+  double tilt_now_ = 0;                                 ///< how far from it the base is tilted, m/m
   double imu_climb_ = 0;
-  bool gentle_ = false;   ///< climbing by the odometry and by the IMU's tilt alike
-  double plain_ref_ = 0;  ///< ref_alt_ had it followed the climbs only the IMU's tilt tells
+  double plain_ref_ = 0;    ///< ref_alt_ had it followed the climbs only the IMU's tilt tells
+  double arrival_alt_ = 0;  ///< altitude on arriving at this floor (ADR-0240)
   Timestamp plain_stamp_ = 0;
   double gentle_from_ = 0;   ///< the altitude that climb started at
   double gentle_run_ = 0;    ///< hrun_ there
   double gentle_seen_ = -1;  ///< hrun_ the last time it was seen climbing; < 0: none
-  Eigen::Vector2d path_pos_ = Eigen::Vector2d::Zero();  ///< the last point of slope_win_
   Timestamp walked_ns_ = 0;  ///< time walked, stops left out: the clock of slope_win_
   Timestamp last_walk_ = 0;  ///< when the base was at path_pos_ first
-  bool standing_ = false;    ///< the base has not left 5 cm for a second
   double hrun_ = 0;
   /// m, horizontal run out of confined spaces (a degenerate registration in a cabin slides), and
   /// its last seconds: whether a ground robot's base stands still.
@@ -390,14 +400,7 @@ class FloorManager {
   Timestamp last_ref_stamp_ =
       0;  ///< previous OnFloor sample, for the time-based reference tracking
   Eigen::Vector3d last_pos_dbg_ = Eigen::Vector3d::Zero();
-  int alt_dbg_ = 0;  // debug print decimation
   std::shared_ptr<Logger> log_ = std::make_shared<NullLogger>();
-  bool climbing_long_ = false;
-  /// The long window is known calm: walked at least 3 m over it, at under calm_slope_long. Height
-  /// gained so is the odometry's drift, not a climb (ADR-0161).
-  bool calm_long_ = false;
-  bool climbing_ =
-      false;  ///< sustained climb per metre travelled (a gentle ramp is slower than calm_vz)
   std::deque<std::pair<Timestamp, double>> baro_hist_;
   std::deque<std::pair<Timestamp, double>>
       az_hist_;  ///< recent vertical accelerations (bias removed)
@@ -416,10 +419,8 @@ class FloorManager {
   double az_spread(Timestamp from, Timestamp to) const;
   std::optional<Timestamp> push_before(Timestamp onset, double v_brake) const;
   Eigen::Vector3d last_pos_ = Eigen::Vector3d::Zero();
-  bool have_last_pos_ = false;
   Timestamp lost_since_ = 0;
   Acc acc_;
-  TransitionType pending_type_ = TransitionType::Unknown;
 };
 
 }  // namespace strataslam

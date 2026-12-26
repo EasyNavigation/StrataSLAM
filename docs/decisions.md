@@ -6548,7 +6548,7 @@ as a push does, and the climb was gone. The floor above was mapped as the baseme
 climb closed or after it changed with the version and with 2 cm of `min_range`. The recording then ended in that ride,
 which no height was known of, and a level 3 to 11 m down was made of it.
 
-**Decision.** (1) A climb of a floor's height, free of jumps, that had settled and only waited to be walked on when the
+**Decision.** (1) A climb of a floor's height that had settled and only waited to be walked on when the
 push began is closed as a floor change, at the level it reached; the rig may have been lowered since, by less than a
 plateau's height. The ride, if it is one, opens from there. (2) A ride the IMU opened without a cabin's push (0.3 m/s)
 ends when the rig is seen to have been put down or picked up: what it felt was that. (3) With `floor_height_prior`,
@@ -6565,3 +6565,29 @@ the same four floors and the same six changes, the last climb (6.28 to 7.16 m me
 **Tests.** `FloorManager.AClimbMadeBeforeTheImuTakesOverIsAFloorChangeOfItsOwn`,
 `FloorManager.ARideThePutDownOpenedEndsWithIt`, `FloorManager.AClimbMeasuredShortArrivesAtTheLevelItsStoreysReach`,
 `FloorManager.ARideTheRunEndsUnmeasuredForTheImusGapsIsNoFloorChange`.
+
+## ADR-0240 · The floor's reference left behind says nothing standing still, nor of the whole way
+
+**Context.** Elevator-VIGS (16 hand-held recordings, three settings), run against the version before ADR-0235 to 0239, lost
+an elevator ride of 12.7 m and a way down, and gained a level twice. The slope read from the path (ADR-0235) sees climbs the
+odometry's noise makes, and moved each case over a limit it had been under by centimetres. (a) The last steps into a cabin
+gained 0.17 m, a climb under way: the floor's reference waited for the walk to go on, and the IMU opens no ride with the
+odometry's height over 0.15 m from it. (b) The odometry jumped 0.2 to 0.6 m in single scans all along a way down, and
+ADR-0239 took no climb with jumps in it for one. (c) A scan that missed the ground half-way through a put-down ended the
+hold of ADR-0150, 1.1 m down. (d) A ramp back up in two parts, 0.7 and 3.8 m: the first, too low to be a level, was taken
+for drift, and the second fell 0.8 m short of the floor it reached.
+
+**Decision.** (a) Standing (under 5 cm of path in a second), the reference's height does not keep the IMU from opening a
+ride: what the odometry must not see is the push. (b) A settled climb is judged without its jumps: what is left of it has to
+be a floor's height. (c) A put-down being held goes on through a scan without the ground, or with it up to 0.4 m off. (d) A
+climb that arrives at no known level is measured again from where the robot arrived at the floor it left: a level known
+there, within its tolerance, is the one reached. It never opens a level.
+
+**Evidence.** The 48 runs, before ADR-0235, with ADR-0235 to 0239 and with this one: 0, 1 and 0 rides lost; 6, 7 and 5
+with a third floor; 0.49, 0.77 and 0.47 m of height error on average. Only the LiDAR's `min_range` differs between the
+settings.
+
+**Tests.** `FloorManager.ARideStartsWithTheFloorsReferenceLeftBehindAtTheDoors`,
+`FloorManager.AClimbMadeBeforeTheImuTakesOverIsAFloorChangeOfItsOwn` (with jumps),
+`FloorManager.APutDownOnAPlateauOutlastsAScanThatMissesTheGround`,
+`FloorManager.AClimbWhoseFootWasTakenForDriftIsBackOnItsFloor`.

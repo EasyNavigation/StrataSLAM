@@ -336,8 +336,8 @@ TEST(LoopAmbiguity, ASessionLostInOneOfTwoRoomsBuiltAlikeIsPlacedInNeither) {
 
 // A hall with things along it driven to its end and back by a robot whose LiDAR does not see
 // what is behind it (270 deg, the body in the way). From the other side a place can look
-// another to the scan context (here, all do); the graph knows it is near (ADR-0237): the way back is
-// closed on the way out.
+// another to the scan context (here, all do); the graph knows it is near (ADR-0237): the way back
+// is closed on the way out.
 TEST(LoopDrivenBack, ARouteDrivenBackTheOtherWayIsClosedOnTheWayOut) {
   RayWorld w;
   w.half_width = 6.0;
@@ -347,9 +347,9 @@ TEST(LoopDrivenBack, ARouteDrivenBackTheOtherWayIsClosedOnTheWayOut) {
   w.end_front = 30.0;
   w.azimuths = 450;
   w.range = 40.0;
-  w.boxes = {{{1.0, 3.0, -0.6}, {3.5, 4.5, 1.0}},     {{5.5, -5.0, -0.6}, {6.3, -3.8, 3.4}},
-             {{9.0, 2.5, -0.6}, {9.8, 6.0, 1.4}},     {{13.0, -6.0, -0.6}, {16.5, -4.0, 1.2}},
-             {{17.0, 3.2, -0.6}, {17.8, 4.0, 3.4}},   {{20.0, -4.2, -0.6}, {21.0, -2.4, 0.7}},
+  w.boxes = {{{1.0, 3.0, -0.6}, {3.5, 4.5, 1.0}},   {{5.5, -5.0, -0.6}, {6.3, -3.8, 3.4}},
+             {{9.0, 2.5, -0.6}, {9.8, 6.0, 1.4}},   {{13.0, -6.0, -0.6}, {16.5, -4.0, 1.2}},
+             {{17.0, 3.2, -0.6}, {17.8, 4.0, 3.4}}, {{20.0, -4.2, -0.6}, {21.0, -2.4, 0.7}},
              {{23.5, 2.2, -0.6}, {25.5, 3.4, 2.0}}};
   Config cfg;
   cfg.sensors.lidar.enabled = true;

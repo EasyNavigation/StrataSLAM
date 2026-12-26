@@ -1001,10 +1001,10 @@ TEST(FloorManager, AShortLandingIsNotAPlateau) {
   EXPECT_NEAR(r.ended()->delta_z, 3.0, 0.15);
 }
 
-// Down two ramps, 1.1 m and 3 m, and back up the longer: known to 0.3 m, the arrival could be either
-// of the two levels 1.1 m apart (a Summit XL's recording: five floors for three). Too near to be
-// two floors built alike, they are two places, and the place is asked which. Two a storey apart
-// stay as they were: nothing is asked.
+// Down two ramps, 1.1 m and 3 m, and back up the longer: known to 0.3 m, the arrival could be
+// either of the two levels 1.1 m apart (a Summit XL's recording: five floors for three). Too near
+// to be two floors built alike, they are two places, and the place is asked which. Two a storey
+// apart stay as they were: nothing is asked.
 TEST(FloorManager, AnArrivalBetweenLevelsNearerThanAStoreyIsForThePlaceToDecide) {
   FloorManagerConfig c;
   c.floor_height_prior.reset();
@@ -1028,8 +1028,8 @@ TEST(FloorManager, AnArrivalBetweenLevelsNearerThanAStoreyIsForThePlaceToDecide)
   EXPECT_EQ(r.mgr.num_floors(), 3u);
 }
 
-// Down a ramp of 1.1 m and back up it, measured 0.9 m: too low for a new level, and the one it left.
-// Without a level there, 0.9 m are a landing or terrain.
+// Down a ramp of 1.1 m and back up it, measured 0.9 m: too low for a new level, and the one it
+// left. Without a level there, 0.9 m are a landing or terrain.
 TEST(FloorManager, ALowRampBackToAKnownLevelReachesIt) {
   FloorManagerConfig c;
   c.floor_height_prior.reset();
@@ -1563,6 +1563,75 @@ TEST(FloorManager, ARideTheRunEndsUnmeasuredForTheImusGapsIsNoFloorChange) {
   EXPECT_EQ(end(5.0), 0);
 }
 
+// The last steps into a cabin may gain some height, seen as a climb, and the floor's reference
+// waits for the walk to go on. Standing there, a push the odometry does not follow is a cabin's all
+// the same: 0.17 m of it hid a recorded ride of 12.7 m.
+TEST(FloorManager, ARideStartsWithTheFloorsReferenceLeftBehindAtTheDoors) {
+  for (const double step : {0.0, 0.2}) {
+    FloorManagerConfig c;
+    c.handheld_platform = true;
+    Rig r(c);
+    for (int i = 0; i < 30; ++i) r.step(r.pos, std::nullopt, 0.0);
+    for (int i = 0; i < 60; ++i) r.step(r.pos + Vector3d(0.1, 0, 0), std::nullopt, 0.0);
+    for (int i = 0; i < 15; ++i) r.step(r.pos + Vector3d(0.1, 0, step / 15), std::nullopt, 0.0);
+    for (int i = 0; i < 40; ++i) r.step(r.pos, std::nullopt, 0.0);
+    ASSERT_EQ(r.mgr.state(), FloorState::OnFloor);
+    for (int i = 0; i < 20; ++i) r.step(r.pos, std::nullopt, 0.6);
+    EXPECT_EQ(r.mgr.state(), FloorState::InTransition) << step;
+  }
+}
+
+// A way back up in two parts, the first so gentle that it is taken for drift: the climb
+// measured from there falls short of the floor it left, and the whole of it does not.
+TEST(FloorManager, AClimbWhoseFootWasTakenForDriftIsBackOnItsFloor) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  c.handheld_platform = true;
+  Rig r(c);
+  r.stand(3);
+  r.walk(3);
+  r.climb(-4.6, 14.0, /*stepped=*/true);
+  r.walk(14);
+  r.stand(3);
+  ASSERT_EQ(r.mgr.floor(), 1);
+  r.climb(1.1, 80.0, /*stepped=*/false);
+  r.walk(12);
+  r.stand(3);
+  ASSERT_EQ(r.mgr.floor(), 1);
+  r.climb(3.5, 20.0, /*stepped=*/false);
+  r.walk(25);
+  r.stand(3);
+  EXPECT_EQ(r.mgr.floor(), 0);
+  EXPECT_EQ(r.mgr.num_floors(), 2u);
+}
+
+// A scan that misses the ground under the rig half-way down, or reads it a little off, does not
+// make the put-down a way down either.
+TEST(FloorManager, APutDownOnAPlateauOutlastsAScanThatMissesTheGround) {
+  const auto run = [](std::optional<double> odd) {
+    FloorManagerConfig c;
+    c.floor_height_prior.reset();
+    c.handheld_platform = true;
+    Rig r(c);
+    r.ground = 0.0;
+    r.stand(3);
+    r.walk(2);
+    r.ground.reset();
+    r.climb(3.0, 9.0, /*stepped=*/true);
+    r.ground = 3.0;
+    r.walk(4);
+    for (int i = 1; i <= 8; ++i) {
+      r.ground = i == 6 ? odd : std::optional<double>(3.0);
+      r.step(r.pos - Vector3d(0, 0, 0.14));
+    }
+    return r.count(FloorEvent::Kind::TransitionEnded);
+  };
+  EXPECT_EQ(run(3.0), 0);
+  EXPECT_EQ(run(std::nullopt), 0);
+  EXPECT_EQ(run(2.7), 0);
+  EXPECT_EQ(run(2.0), 1) << "the floor went down with it: a way down";
+}
+
 // Two rides with a stop of a few seconds between them, up and up or up and down (audit MULTI-03):
 // the second measured its accelerations from the first's brake, read its push strong and its brake
 // weak, never came back to rest and was dropped, the robot left on the floor of the stop.
@@ -1684,33 +1753,39 @@ TEST(FloorManager, ARideTheImuTakesOverEndsTheOdometrysTransitionOnTheFloorItLef
 // push three metres into the floor reached: the climb was dropped, and the floor above mapped as
 // the basement's.
 TEST(FloorManager, AClimbMadeBeforeTheImuTakesOverIsAFloorChangeOfItsOwn) {
-  FloorManagerConfig c;
-  c.handheld_platform = true;
-  c.floor_height_prior = 3.92;
-  Rig r(c);
-  const auto walk = [&](double dist, double rise, double az) {
-    const int n = static_cast<int>(dist / kDt);
-    for (int i = 0; i < n; ++i) r.step(r.pos + Vector3d(kDt, 0, rise / n), std::nullopt, az);
-  };
-  for (int i = 0; i < 30; ++i) r.step(r.pos, std::nullopt, 0.0);
-  r.ground = 0.0;
-  walk(5, 0, 0);
-  r.ground.reset();
-  walk(14, 6.28, 0);
-  r.ground = 6.28;
-  walk(6, 0, 0);
-  EXPECT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 0) << "it could be a landing yet";
-  walk(0.8, -0.5, 0);  // being put down
-  walk(1, 0, 0);
-  EXPECT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 0) << "the rig moved, not the floor";
-  for (int i = 0; i < 20; ++i) r.step(r.pos + Vector3d(0.7 * kDt, 0, 0), std::nullopt, -0.5);
-  std::vector<const FloorEvent*> ends;
-  for (const auto& e : r.events)
-    if (e.kind == FloorEvent::Kind::TransitionEnded) ends.push_back(&e);
-  ASSERT_FALSE(ends.empty());
-  EXPECT_EQ(ends[0]->type, TransitionType::Stairs);
-  EXPECT_EQ(ends[0]->to, 1);
-  EXPECT_NEAR(ends[0]->delta_z, 6.28, 0.1);
+  for (const int jumps : {0, 4}) {
+    FloorManagerConfig c;
+    c.handheld_platform = true;
+    c.floor_height_prior = 3.92;
+    Rig r(c);
+    const auto walk = [&](double dist, double rise, double az) {
+      const int n = static_cast<int>(dist / kDt);
+      for (int i = 0; i < n; ++i) r.step(r.pos + Vector3d(kDt, 0, rise / n), std::nullopt, az);
+    };
+    for (int i = 0; i < 30; ++i) r.step(r.pos, std::nullopt, 0.0);
+    r.ground = 0.0;
+    walk(5, 0, 0);
+    r.ground.reset();
+    for (int k = 0; k < jumps; ++k) {  // a noisy odometry's
+      walk(14.0 / jumps, 6.28 / jumps - 0.3, 0);
+      r.step(r.pos + Vector3d(0, 0, 0.3), std::nullopt, 0.0);
+    }
+    if (jumps == 0) walk(14, 6.28, 0);
+    r.ground = 6.28;
+    walk(6, 0, 0);
+    EXPECT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 0) << "it could be a landing yet";
+    walk(0.8, -0.5, 0);  // being put down
+    walk(1, 0, 0);
+    EXPECT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 0) << "the rig moved, not the floor";
+    for (int i = 0; i < 20; ++i) r.step(r.pos + Vector3d(0.7 * kDt, 0, 0), std::nullopt, -0.5);
+    std::vector<const FloorEvent*> ends;
+    for (const auto& e : r.events)
+      if (e.kind == FloorEvent::Kind::TransitionEnded) ends.push_back(&e);
+    ASSERT_FALSE(ends.empty()) << jumps;
+    EXPECT_EQ(ends[0]->type, TransitionType::Stairs);
+    EXPECT_EQ(ends[0]->to, 1);
+    EXPECT_NEAR(ends[0]->delta_z, 6.28, 0.1);
+  }
 }
 
 // With the storey's height given, a climb measured short arrives at the level that many storeys
