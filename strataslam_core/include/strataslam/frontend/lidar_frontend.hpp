@@ -93,6 +93,11 @@ struct LidarFrontendConfig {
   /// turn of a hand-held rig, which a smaller bound locked in). 0: never.
   double gyro_snap_deg = 10.0;
   double gyro_snap_fraction = 0.5;
+  /// deg. The same on what the scans' turns add up to off the gyroscope's over the last 2 s, plus
+  /// `gyro_slip_fraction` of what the gyroscope turned in them: a slip of a few degrees a scan
+  /// (ADR-0238). The scan takes the heading of 2 s before, turned by the gyroscope since. 0: never.
+  double gyro_slip_deg = 6.0;
+  double gyro_slip_fraction = 0.25;
   /// The same after a confined space, for 10 s and until the base is `gyro_gate_m` (in plan) from
   /// where the scans came out of it, while its local map is still mostly the cabin: a
   /// registration turned 3-4 deg a scan at the door, with the gyroscope still.

@@ -400,6 +400,14 @@ struct LidarFrontend::Impl {
   // turned (ADR-0222).
   double heading_off = 0.0;
   std::deque<std::pair<Timestamp, double>> settled_off;
+  /// The same at each scan of the last seconds, with what the gyroscope had turned by then
+  /// (ADR-0238).
+  struct HeadingAt {
+    Timestamp t;
+    double off, turned;
+  };
+  double gyro_turned = 0.0;
+  std::deque<HeadingAt> heading_past;
   /// What the last scan's heading is off the one the scans had settled at, by the gyroscope since.
   std::optional<double> heading_swing(Timestamp now) const {
     constexpr Timestamp kWindow = 5'000'000'000;  // ns
@@ -416,6 +424,10 @@ struct LidarFrontend::Impl {
     constexpr Timestamp kKeep = 5'000'000'000;            // ns
     constexpr double kHardlyTurning = 10.0 * M_PI / 180;  // rad/s
     heading_off += gtsam::Rot3::Logmap(R * by_gyro.inverse()).z();
+    gyro_turned += turn;
+    constexpr Timestamp kSlip = 2'000'000'000;  // ns
+    heading_past.push_back({now, heading_off, gyro_turned});
+    while (now - heading_past.front().t > kSlip) heading_past.pop_front();
     if (dt > 0.0 && std::abs(turn) < kHardlyTurning * dt)
       settled_off.emplace_back(now, heading_off);
     while (!settled_off.empty() && now - settled_off.front().first > kKeep) settled_off.pop_front();
@@ -496,6 +508,7 @@ struct LidarFrontend::Impl {
     lost_count = 0;
     vwin.clear();  // a pose the registration did not give
     settled_off.clear();
+    heading_past.clear();
     if (restart_pts) {
       const gtsam::Pose3 T_ol = new_base * T_base_lidar;
       const gtsam::Pose3 rel = last_keyframe_pose.between(T_ol);
@@ -1137,6 +1150,20 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
             s.cfg.gyro_settled_deg * M_PI / 180.0 + fraction * std::abs(gyro_yaw);
     }
     if (off && after_confined) turn_from_settled();
+    // A slip of a few degrees a scan adds up under that bound: a ground robot's scans turned 32 deg
+    // in 2 s where the gyroscope and the wheels turned 16 (ADR-0238).
+    if (!off && !s.heading_past.empty() && s.cfg.gyro_slip_deg > 0.0) {
+      const auto& past = s.heading_past.front();
+      const gtsam::Rot3& R = s.T_odom_base.rotation();
+      const double step = gtsam::Rot3::Logmap(R * turn * (R * *frame.gyro_delta).inverse()).z();
+      const double slip = s.heading_off - past.off, turned = s.gyro_turned + gyro_yaw - past.turned;
+      if (std::abs(slip + step) >
+          s.cfg.gyro_slip_deg * M_PI / 180.0 + s.cfg.gyro_slip_fraction * std::abs(turned)) {
+        off = true;
+        gyro_turn = gtsam::Rot3::ClosestTo(
+            (R.inverse() * gtsam::Rot3::Yaw(-slip) * R * gyro_turn).matrix());
+      }
+    }
     if (off) {
       r = align_gicp_translation(*s.map_cloud, *sp.first, *s.map_tree, to_iso(gyro_pred()),
                                  s.cfg.max_correspondence, s.cfg.max_iterations, s.cfg.threads,
@@ -1387,11 +1414,13 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     }
   }
   s.imu_stamp = frame.vertical_accel ? frame.stamp : 0;
-  if (!frame.gyro_delta)
+  if (!frame.gyro_delta) {
     s.settled_off.clear();
-  else
+    s.heading_past.clear();
+  } else {
     s.note_heading(frame.stamp, s.T_odom_base.rotation() * *frame.gyro_delta, new_base.rotation(),
                    frame.gyro_delta->yaw(), since_pose);
+  }
   res.delta = s.T_odom_base.between(new_base);
   s.recent.push_back({frame.stamp, new_base});
   if (s.recent.size() > 4) s.recent.pop_front();

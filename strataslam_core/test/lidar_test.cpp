@@ -601,6 +601,38 @@ TEST(LidarFrontend, ByTheDoorOfACabinTheGyroscopesTightBoundHoldsUntilTheBaseWal
   EXPECT_NEAR(turned(15.0, 1.5, true), off, 0.005) << "and back: its map is the floor's by then";
 }
 
+// Scans that turn 2 deg further than the gyroscope each, under the bound of one scan, for a second:
+// 20 deg together (a Summit XL's in a curve: 32 deg where the gyroscope and the wheels turned 16).
+// The heading is the gyroscope's once they add up; 4 deg over it stand.
+TEST(LidarFrontend, ScansThatSlipAFewDegreesEachTakeTheGyroscopesHeadingOnceTheyAddUp) {
+  const std::vector<Vector3f> hall =
+      sample_room({-9, -7, -1.2}, {8, 8, 2.5}, 12, 5,
+                  {{{3, 2, -1.2}, {4, 4, 1}}, {{-6, -5, -1.2}, {-5, -2, 0.5}}});
+  constexpr double kDeg = M_PI / 180;
+  const auto worst = [&](double slip_each, int scans) {
+    LidarFrontendConfig cfg;
+    cfg.min_range = 0.3;
+    LidarFrontend fe{cfg};
+    LidarScan scan;
+    SensorFrame f;
+    f.lidar = &scan;
+    double off = 0.0;
+    for (int i = 0; i < 15 + scans; ++i) {
+      const double yaw = 1.0 * i * kDeg, slip = std::max(0, i - 14) * slip_each * kDeg;
+      scan.points = transform_points(
+          hall, gtsam::Pose3(gtsam::Rot3::Yaw(yaw + slip), Vector3d(0, 0, 0)).inverse().matrix());
+      scan.stamp = f.stamp = 1'000'000'000LL + i * 100'000'000LL;
+      f.gyro_delta = gtsam::Rot3::Yaw(i ? kDeg : 0.0);
+      const FrontendResult r = fe.process(f);
+      EXPECT_TRUE(r.valid);
+      off = std::max(off, std::abs(r.T_odom_base.rotation().yaw() - yaw));
+    }
+    return off / kDeg;
+  };
+  EXPECT_LT(worst(2.0, 10), 12.0);
+  EXPECT_NEAR(worst(0.4, 10), 4.0, 0.5);
+}
+
 // A registration's heading swings a degree or two in a manoeuvre and comes back. In a cabin the
 // turn is the gyroscope's: entered on such a swing, it stayed for the whole ride, and the floor
 // reached was mapped turned by it (2.5 deg on a recorded run).
