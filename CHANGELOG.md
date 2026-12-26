@@ -18,6 +18,8 @@
 - The troubleshooting page's known limitations are checked against this version, one by one: a ramp climbed slowly is no
   longer one, a ground robot's false ramps without a barometer are rare, and what a camera and an IMU do in a corridor is
   said as it is.
+- The launch file no longer takes `mode:=`, whose only value was `map`; a script that still gives it works as before.
+  Every launch option is on [one page](docs/user/launch-options.md).
 
 ### Fixed
 

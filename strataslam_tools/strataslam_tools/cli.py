@@ -70,7 +70,7 @@ def cmd_map(args: argparse.Namespace) -> int:
     if shutil.which("ros2") is None:
         print(f"strataslam map {_NO_ROS}", file=sys.stderr)
         return 3
-    cmd = ["ros2", "launch", "strataslam_ros", "strataslam.launch.py", f"profile:={args.profile}", "mode:=map"]
+    cmd = ["ros2", "launch", "strataslam_ros", "strataslam.launch.py", f"profile:={args.profile}"]
     if args.vocabulary:
         cmd.append(f"vocabulary:={args.vocabulary}")
     return subprocess.call(cmd)

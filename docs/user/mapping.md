@@ -14,9 +14,8 @@ ros2 service call /strataslam_node/save_map std_srvs/srv/Trigger
 The launch file validates the profile with the core's own code first; an invalid profile prints its errors
 and nothing starts.
 
-`strataslam map` starts the node with a profile and nothing else. The launch file takes more: `bag:=` a recording,
-`viewer:=true` or `rviz:=true` a [viewer](viewers.md), `vocabulary:=` another [vocabulary](vocabulary.md),
-`namespace:=` and `use_sim_time:=`.
+`strataslam map` starts the node live, with a profile and, if given, a vocabulary. The launch file takes more: a recording, a
+viewer, a namespace. They are in [every option of the launch](launch-options.md).
 
 ## Topics
 
