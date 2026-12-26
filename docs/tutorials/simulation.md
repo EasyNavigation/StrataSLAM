@@ -57,7 +57,7 @@ log says each thing as it finds it, and ends with the folder of the map:
 ```text
 visual loop closure accepted
 floor transition started
-floor transition ended: stairs 0->1 dz=2.833297
+floor transition ended: stairs 0->1 dz=2.835508
 save_map: /home/you/strataslam_maps/20261224_173600 (721 keyframes, 7 loop closures accepted, ...)
 ```
 
@@ -83,11 +83,11 @@ strataslam eval $MAP --gt ~/strataslam_demo
 ```text
 floors:
   - floor: 0
-    theta: 6.307712847e-25
-    t: [-1.59537230549e-25, 2.90037001645e-26, 0]
+    theta: 4.90897217444e-25
+    t: [-1.43688693333e-25, 2.29370806398e-26, 0]
   - floor: 1
-    theta: -0.0049840466508
-    t: [22.497972206, -0.0665911594948, 2.88751460273]
+    theta: -0.00533873035583
+    t: [22.3157174364, -0.0697392438749, 2.89156458435]
 ```
 
 [![The two floors of the simulated building, one above the other, with the path walked on both and up the stairs](../media/maps_3d/simulation.jpg)](../media/maps_3d/index.html?map=simulation){ .strata-3d }

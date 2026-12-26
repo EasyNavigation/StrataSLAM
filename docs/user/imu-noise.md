@@ -23,7 +23,7 @@ sensors:
 
 ## How it is read
 
-The Allan deviation of each axis (`docs/media/allan_synthetic.png`, from a synthetic recording of known noise) shows
+The Allan deviation of each axis (the figure below, from a synthetic recording of known noise) shows
 every noise as a slope on a log-log plot:
 
 | Noise | Where | Slope |

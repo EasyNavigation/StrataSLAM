@@ -19,14 +19,14 @@ strataslam fuse <map_dir>
 ```text
 floors:
   - floor: 0
-    theta: -2.34992701801e-22
-    t: [3.13763644553e-22, 5.75965203824e-23, 1.3397361687e-26]
+    theta: 8.40148785865e-22
+    t: [2.40974289117e-22, -3.39092501638e-22, 2.66881684109e-26]
   - floor: 1
-    theta: -3.137182445
-    t: [-1.09569153397, 0.0268014502603, 4.04524944285]
+    theta: -3.12891934786
+    t: [-0.53474591548, -0.0858890428211, 4.09504462873]
   - floor: 2
-    theta: -3.1203978158
-    t: [-1.6768183091, 0.252329229354, 7.73147008082]
+    theta: -3.11819145059
+    t: [-1.72332271012, 0.0148115000389, 7.75071562692]
 # written to summit/fused
 ```
 
@@ -63,10 +63,10 @@ constraints:
     source: barometer            # ...and what measured it
     label: elevator 0->1
     accepted: true               # false: it contradicted the rest and was left out
-    residual: 0.96               # up to about 3 is normal
+    residual: 0.56               # up to about 3 is normal
 floors:
   - floor: 1
-    sigma: [0.009, 0.089, 0.089, 0.141]   # how sure: heading (rad), x, y, z (m)
+    sigma: [0.009, 0.091, 0.092, 0.141]   # how sure: heading (rad), x, y, z (m)
 warnings: []                     # read them all: each says what to do
 ```
 

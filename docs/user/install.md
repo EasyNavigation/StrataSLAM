@@ -9,7 +9,7 @@ recipes below in clean containers (`scripts/check_install.sh` does the same loca
 ## Full system (ROS 2 Jazzy or Lyrical)
 
 [Install ROS 2 Jazzy](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html) first (its apt
-repository provides `ros-jazzy-gtsam`); with [Lyrical](https://docs.ros.org/en/lyrical/Installation/Ubuntu-Install-Debs.html),
+repository provides `ros-jazzy-gtsam`); with [Lyrical](https://docs.ros.org/en/lyrical/Get-Started/Installation/Ubuntu-Install-Debs.html),
 read `lyrical` for `jazzy` below (`install_deps.sh ros` takes the distribution from the sourced ROS 2, GTSAM 4.3 there). Then clone the repository **inside** the `src/` folder of a
 workspace and build it with colcon:
 

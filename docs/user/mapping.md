@@ -85,7 +85,9 @@ the viewer (`viewer:=true`), which draws it on its own. To let StrataSLAM locali
 other localizer and keep `publish_tf: true`.
 **Jumps in `map`.** `odom` does not jump with the corrections, but the robot in `map` does: a loop closure, a
 route driven again or a ride or stairs that correct where a floor is (the floors are placed by all their
-transitions, ADR-0139) moves it at once by what was corrected. A controller that works in `odom` does not see it; a planner or a costmap in `map` does. At the end of
+transitions, ADR-0139) moves it at once by what was corrected. So do a GNSS receiver's fixes, outdoors (ADR-0230), and
+the walls of a floor reached with its heading lost, as by hand out of an elevator, which put it straight (ADR-0229):
+these can be metres. A controller that works in `odom` does not see it; a planner or a costmap in `map` does. At the end of
 a run the log says how far (`output continuity: ...`: the largest jump on a floor, its 99th percentile, and the
 largest where the floor changed), and the saved map lists each jump of 0.05 m or 1 deg and more in
 `output_jumps.csv` (ADR-0137).

@@ -36,7 +36,7 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=$HOME/summit/summit_loc
 ```
 
 ```text
-map loaded (frozen: localization only): 3 floor(s), 3133 keyframes; the run is placed on it by relocalization
+map loaded (frozen: localization only): 3 floor(s), 3129 keyframes; the run is placed on it by relocalization
 frozen map: not localized yet; still trying
 relocalized: session placed on its floor
 floor transition ended: elevator 1->2 dz=3.891880
