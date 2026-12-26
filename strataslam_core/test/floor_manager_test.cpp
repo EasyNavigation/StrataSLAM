@@ -1001,6 +1001,53 @@ TEST(FloorManager, AShortLandingIsNotAPlateau) {
   EXPECT_NEAR(r.ended()->delta_z, 3.0, 0.15);
 }
 
+// Down two ramps, 1.1 m and 3 m, and back up the longer: known to 0.3 m, the arrival could be either
+// of the two levels 1.1 m apart (a Summit XL's recording: five floors for three). Too near to be
+// two floors built alike, they are two places, and the place is asked which. Two a storey apart
+// stay as they were: nothing is asked.
+TEST(FloorManager, AnArrivalBetweenLevelsNearerThanAStoreyIsForThePlaceToDecide) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  Rig r(c);
+  r.stand(3);
+  r.climb(-1.1, 15.0, false);
+  r.walk(60.0);
+  ASSERT_EQ(r.mgr.floor(), 1);
+  r.climb(-3.05, 30.0, false);
+  r.walk(60.0);
+  ASSERT_EQ(r.mgr.floor(), 2);
+  r.climb(3.25, 30.0, false);
+  r.walk(60.0);
+  ASSERT_EQ(r.mgr.floor(), 3);
+  const FloorEvent& e = r.events.back();
+  EXPECT_TRUE(e.level_ambiguous);
+  EXPECT_EQ(e.near_level, 1);
+  EXPECT_EQ(e.rivals, std::vector<FloorId>{0});
+  ASSERT_TRUE(r.mgr.revise_arrival(1));
+  EXPECT_EQ(r.mgr.floor(), 1);
+  EXPECT_EQ(r.mgr.num_floors(), 3u);
+}
+
+// Down a ramp of 1.1 m and back up it, measured 0.9 m: too low for a new level, and the one it left.
+// Without a level there, 0.9 m are a landing or terrain.
+TEST(FloorManager, ALowRampBackToAKnownLevelReachesIt) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  Rig r(c);
+  r.stand(3);
+  r.climb(-1.1, 15.0, false);
+  r.walk(60.0);
+  ASSERT_EQ(r.mgr.floor(), 1);
+  Rig away = r;
+  r.climb(0.9, 12.0, false);
+  r.walk(60.0);
+  EXPECT_EQ(r.mgr.floor(), 0);
+  EXPECT_EQ(r.mgr.num_floors(), 2u);
+  away.climb(-0.9, 12.0, false);
+  away.walk(60.0);
+  EXPECT_EQ(away.mgr.num_floors(), 2u);
+}
+
 // Up one staircase and down another to the floor it started on, the odometry reading the second
 // flight 0.7 m longer: over the tolerance, so a new level, flagged as near floor 0 for the place to
 // decide; told it is floor 0, the new level is withdrawn and the next climb reaches floor 1 again.

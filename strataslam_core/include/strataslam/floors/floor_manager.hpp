@@ -133,8 +133,12 @@ struct FloorEvent {
   FloorId near_level = -1;
   /// TransitionEnded on a new level because the arrival could as well be either of two existing
   /// levels: its height, known within what the transitions to it measured, reaches past half the
-  /// way between them (audit MULTI-06). Not revised by the place (`near_level` is -1).
+  /// way between them (audit MULTI-06). Floors a storey apart may be built alike, and the place
+  /// tells nothing of them (`near_level` is -1). Nearer than that they are two places: `near_level`
+  /// is the nearest, `rivals` the others, and the place decides if it is seen on that one alone
+  /// (ADR-0236).
   bool level_ambiguous = false;
+  std::vector<FloorId> rivals;
   /// TransitionEnded with `from == to`, back at the height it left by jumps of the odometry's
   /// height faster than a body climbs (`max_body_vz`), not by a way down it followed. Without a
   /// height sensor its floor is unknown (audit PIPE-04).
@@ -345,6 +349,8 @@ class FloorManager {
   bool started_ = false;
   bool vertical_hidden_ = false;   // the last tracked samples did not observe the vertical
   bool assign_ambiguous_ = false;  ///< the last assign_level found two levels it could be
+  FloorId assign_best_ = -1;       ///< and then the nearest of them,
+  std::vector<FloorId> assign_rivals_;  ///< and the others
   // OnFloor reference
   double ref_alt_ = 0;
   std::optional<double> baro_ref_;

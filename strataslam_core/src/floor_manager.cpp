@@ -318,6 +318,7 @@ FloorId FloorManager::assign_level(double altitude, double tol_override, FloorId
   };
   const double tol = tol_override > 0 ? tol_override : tolerance();
   assign_ambiguous_ = false;
+  assign_rivals_.clear();
   FloorId best = -1;
   double best_d = 1e9;
   for (size_t i = 0; i < levels_.size(); ++i) {
@@ -335,12 +336,14 @@ FloorId FloorManager::assign_level(double altitude, double tol_override, FloorId
       // The change was measured from the level it left: farther than its uncertainty, not that one.
       if (static_cast<FloorId>(j) == from && std::abs(levels_[j] - altitude) > known(j)) continue;
       if (u >= 0.5 * std::abs(levels_[j] - l)) {
+        assign_rivals_.push_back(static_cast<FloorId>(j));
+        if (assign_ambiguous_) continue;
         assign_ambiguous_ = true;
+        assign_best_ = best;
         log_->log(LogLevel::Warn,
                   strprintf("a floor change arrived at %.2f m, known within %.2f m: level %d or %d "
-                            "(%.2f and %.2f m) alike, a level of its own",
+                            "(%.2f and %.2f m) alike",
                             altitude, 0.5 * u, best, static_cast<FloorId>(j), l, levels_[j]));
-        break;
       }
     }
     if (!assign_ambiguous_) return best;
@@ -573,6 +576,20 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
         ev.near_level = static_cast<FloorId>(i);
       }
     near_level_ = ev.near_level;
+  }
+  if (ev.level_ambiguous) {
+    // Two floors built alike are a storey apart at least: levels surely nearer than that are two
+    // places, and the one it is on can be seen (ADR-0236).
+    constexpr double kStorey = 2.2;  // m
+    const double l = levels_[static_cast<size_t>(assign_best_)];
+    if (std::all_of(assign_rivals_.begin(), assign_rivals_.end(), [&](FloorId r) {
+          return std::abs(levels_[static_cast<size_t>(r)] - l) +
+                     2.0 * std::sqrt(level_var_between(assign_best_, r)) <
+                 kStorey;
+        })) {
+      near_level_ = ev.near_level = assign_best_;
+      ev.rivals = assign_rivals_;
+    }
   }
   ev.kind = FloorEvent::Kind::TransitionEnded;
   ev.type = type;
@@ -1525,7 +1542,13 @@ FloorEvent FloorManager::decide_transition(const FloorSample& s, bool forced, bo
                                ? std::copysign(std::min(std::abs(acc_.creep), std::abs(dz)), dz)
                                : 0.0;
       const double climbed = dz - creep;
-      if (std::abs(climbed) >= cfg_.plateau_min_change) return close_transition(s, true);
+      // A lower one is a level too where one is known: within a quarter of the way there, back on a
+      // mezzanine 1.1 m up by a ramp measured 0.95 m (ADR-0236).
+      const double left = levels_.at(static_cast<size_t>(floor_));
+      const bool known = std::any_of(levels_.begin(), levels_.end(), [&](double l) {
+        return l != left && std::abs(climbed - (l - left)) <= 0.25 * std::abs(l - left);
+      });
+      if (known || std::abs(climbed) >= cfg_.plateau_min_change) return close_transition(s, true);
       if (std::abs(dz) >= cfg_.plateau_min_change)
         log_->log(
             LogLevel::Info,

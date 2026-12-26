@@ -6468,3 +6468,22 @@ taken for the ground's slope.
 `FloorManager.ACorridorTheOdometryClimbsAndTheImuDoesNotIsAFloor`,
 `FloorManager.ASlopingPavementIsNoFloorChangeAndNoPartOfTheRampAfterIt`,
 `FloorManager.ARampCountsFromItsOwnFootNotFromThePavementsBefore`.
+
+## ADR-0236 · Between levels nearer than a storey, the place decides
+
+**Context.** An arrival whose height could be either of two levels is a level of its own, and the place is not asked:
+floors built alike look the same (ADR-0108). On a Summit XL's recording (down a ramp of 1.1 m and one of 3 m, and back
+up both) the arrival on the middle level, 0.2 m from it, was known within 0.31 m, over a quarter of the 1.1 m to the
+next; so was the last one. Five floors were mapped for three, each of the two seen again drawn twice, 0.2 m apart.
+
+**Decision.** (1) Two floors built alike are a storey apart. Levels nearer than 2.2 m, with twice what their distance is
+known to, are two places, and the walls tell them apart, compared as `strataslam fuse` compares floors (ADR-0031): those
+seen from the last keyframes of the climb, at the height it ended, against each level's. It is the nearest of them if
+60 % of those walls are its own, at one pose only, and half as many again as on any of the others. Otherwise, as before,
+it is a level of its own. (2) A plateau under `plateau_min_change` (1 m) is a level where one is known, within a quarter
+of the way there: the last ramp of that recording measured 1.02 m, 0.95 m without what the odometry crept.
+
+**Evidence.** LEVELS_REAL_PENDING
+
+**Tests.** `FloorManager.AnArrivalBetweenLevelsNearerThanAStoreyIsForThePlaceToDecide`,
+`FloorManager.ALowRampBackToAKnownLevelReachesIt`; those of ADR-0108 as they were.
