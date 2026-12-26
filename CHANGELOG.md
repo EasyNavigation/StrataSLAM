@@ -26,6 +26,8 @@
 
 ### Fixed
 
+- Back on a level less than a storey from another (two ramps down and up again), the robot was put on a new one each
+  time: five floors for three. The place it sees now decides which of the two it is (ADR-0236).
 - An IMU mounted more than 3 degrees off its TF made each corridor climb or drop, and drew false floors. It is found at
   the first corner and corrected from there on, and the log gives the angles to put in the TF (ADR-0233).
 - A robot that stops now and then on a ramp (people by, a door) mapped the two floors as one, at any speed; a hand-held

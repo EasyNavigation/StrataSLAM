@@ -4075,6 +4075,64 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     return std::nullopt;
   }
 
+  /// Whether the end of the transition just closed stands on `level` and on none of `rivals`, levels
+  /// less than a storey from it (ADR-0236): the walls seen from its last keyframes against each
+  /// level's, as `strataslam fuse` compares floors (ADR-0031). A place seen from both, or from
+  /// neither, tells nothing.
+  bool walls_of_level(FloorId level, const std::vector<FloorId>& rivals) {
+    constexpr double kFlat = 0.4;       // m of height, the keyframes of the climb left out
+    constexpr double kMinScore = 0.6;   // of the walls seen, on the level's
+    constexpr double kOverRival = 1.5;  // times the score on any rival
+    constexpr double kVoxel = 0.2;      // m, half the matcher's cell
+    if (transit_kfs.empty()) return false;
+    const KeyframeInput& end = backend.keyframe(transit_kfs.back());
+    const auto upright = [](const gtsam::Pose3& p) {
+      return gtsam::Pose3(gtsam::Rot3::Yaw(p.rotation().yaw()), p.translation());
+    };
+    const gtsam::Pose3 O = upright(end.T_odom_base);
+    PointCloud here;
+    {
+      VoxelAccumulator acc(kVoxel);
+      for (KeyframeId id : transit_kfs) {
+        const KeyframeInput& k = backend.keyframe(id);
+        if (std::abs(k.T_odom_base.z() - end.T_odom_base.z()) > kFlat) continue;
+        if (const auto* c = backend.cloud(id))
+          acc.add(*c, (O.between(k.T_odom_base) * k.T_base_sensor).matrix(), {}, {0, 0, 0});
+      }
+      here.points = acc.points();
+    }
+    // Its score on a level's walls, and whether they fit it as well elsewhere.
+    const auto match = [&](FloorId f) -> std::optional<StackingMatch> {
+      const auto last = last_kf_on_floor.find(f);
+      if (last == last_kf_on_floor.end()) return std::nullopt;
+      const FloorGraph& g = backend.floor(f);
+      if (!g.has(last->second)) return std::nullopt;
+      const gtsam::Pose3 X =
+          g.pose(last->second) * backend.keyframe(last->second).T_odom_base.inverse() * O;
+      PointCloud there;
+      VoxelAccumulator acc(kVoxel);
+      for (KeyframeId id : g.keyframe_ids())
+        if (const auto* c = backend.cloud(id))
+          acc.add(*c, (g.pose(id) * backend.keyframe(id).T_base_sensor).matrix(), {}, {0, 0, 0});
+      there.points = acc.points();
+      StackingOptions so;
+      so.allow_ambiguous = true;
+      return match_floor_structure(there, here,
+                                   Pose4(X.rotation().yaw(), Eigen::Vector3d(X.x(), X.y(), 0.0)),
+                                   so);
+    };
+    const auto on = match(level);
+    double rival = 0.0;
+    for (FloorId r : rivals)
+      if (const auto m = match(r)) rival = std::max(rival, m->score);
+    log->log(LogLevel::Info, strprintf("its walls are %.0f %% of floor %d's%s, %.0f %% of the "
+                                       "other's",
+                                       on ? 100.0 * on->score : 0.0, level,
+                                       on && on->ambiguous ? " (elsewhere as well)" : "",
+                                       100.0 * rival));
+    return on && !on->ambiguous && on->score >= kMinScore && on->score >= kOverRival * rival;
+  }
+
   /// Returns the event as it was decided: its arrival may be revised to a level seen again.
   FloorEvent on_floor_event(FloorEvent ev) {
     if (ev.kind != FloorEvent::Kind::None) add_skipped();  // ADR-0135
@@ -4082,8 +4140,18 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // A new level near an existing one: the place decides (ADR-0073).
     if (ev.kind == FloorEvent::Kind::TransitionEnded && ev.near_level >= 0 && ev.from != ev.to) {
       const double dz_level = mgr.level_altitude(ev.to) - mgr.level_altitude(ev.near_level);
-      if (const auto dz = arrival_on_level(ev.near_level);
-          dz && mgr.revise_arrival(ev.near_level)) {
+      if (ev.level_ambiguous) {
+        if (walls_of_level(ev.near_level, ev.rivals) && mgr.revise_arrival(ev.near_level)) {
+          log->log(LogLevel::Info,
+                   strprintf("floor %d reached again: its place is seen (the climb measured "
+                             "%+.2f m from it)",
+                             ev.near_level, dz_level));
+          ev.to = ev.near_level;
+          ev.level_ambiguous = false;
+          seen_on_level = true;
+        }
+      } else if (const auto dz = arrival_on_level(ev.near_level);
+                 dz && mgr.revise_arrival(ev.near_level)) {
         log->log(LogLevel::Info,
                  strprintf("floor %d reached again: its place is seen %.2f m from it (the stairs "
                            "measured %.2f m)",
