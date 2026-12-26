@@ -4455,6 +4455,13 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         up && r.valid && cfg.robot.platform == Platform::Ground && !imu_learned)
       fs.attitude_slope_error = frame_lean.add(
           stamp, *up, r.T_odom_base.rotation().matrix().transpose() * Eigen::Vector3d::UnitZ());
+    // The heading learned, the IMU's tilt along the way is the slope the robot is on, which tells a
+    // gentle ramp from the odometry's drift (ADR-0235).
+    if (const auto up = gravity.up();
+        up && r.valid && cfg.robot.platform == Platform::Ground && imu_learned) {
+      fs.imu_tilt = up->head<2>() / std::max(up->z(), 0.5);
+      fs.heading = r.T_odom_base.rotation().yaw();
+    }
     if (bridge_to(fs)) {
       // The frame's pose is from before what the steps decided (a ride ended, the frontend
       // restarted): fed now it would be a jump. The next frame goes on, not bridged from here.

@@ -6420,3 +6420,51 @@ The Summit XL's four recordings in and out of a building give the same map.
 the uncertainty it says.
 
 **Tests.** `FixStep.OnlyAFixItsNeighbourAgreesWithIsTaken`, `Georeference.ALoneFixOffDoesNotHoldTheMap`.
+
+## ADR-0235 · A ramp is seen at any pace, and a gentle one by the IMU's tilt
+
+**Context.** Two ramps were still one floor with the one they lead to (ADR-0162, ADR-0228): those driven at under 0.1
+m/s, and those of under 2.5 %, or of 3 % with many stops. Simulated with 1 cm of noise in the odometry's height, a robot
+at 5 cm/s never left the floor on a ramp of 5 %. Three things did the first. Whether the base stood was judged by the
+second, and 5 cm/s is within 5 cm of standing. A transition was closed by force after 120 s without 0.3 m of climb, which
+2.5 mm/s do not make. And the slope came from the two ends of its window, whose noise over a metre is that of a slope of
+1.5 %. The second is a bound: an odometry that drifts climbs as a gentle ramp does. Its attitude is no witness, since the
+two lean together: on a Summit XL (E2, no barometer) it saw a level corridor climb at 3.3 %, and the base tilted by as
+much.
+
+**Decision.** (1) The slope is judged on the path, a point every 5 cm, by a line fitted to all of them; the base stands
+when it has added none for 1 s. (2) A climb goes on, without a barometer, while the path climbs or the base stands tilted
+on it, however long it takes; and it ends after 2 s of calm that are also a metre, or a stop. (3) On a ground robot whose
+IMU's heading is learned, a climb is one from 1.2 % on when the IMU's tilt along the way says the same slope over 5 m,
+within half of it. The tilt is measured from its mean over the last 30 m on the floor, in the base's frame, so that
+neither the IMU's own tilt nor the base's counts. Begun, it goes on from half that slope. (4) Under 2 % it may as well be
+the ground outdoors, and is a change of floor only once it has climbed 2.2 m in one go. (5) A ramp of over 5 % that
+follows such a slope is measured from its own foot, not from where the slope began.
+
+**Evidence.** *Recorded*, the IMU of a Summit XL over 5 m of way: on level floors its tilt stays within 0.4 % (95 % of
+the windows); in E2's corridor of 3.3 % it reads 0.0 %; on the ramps driven, 4.2 % for 3.9, 10.4 % for 10.7.
+*Simulated*, a climb of 3 m measured within 0.3 m, of ten runs with that noise, at 5 cm/s / 25 cm/s / 1 m/s:
+
+| Ramp | Before | Now, without an IMU | Now, with it |
+|---|---|---|---|
+| 1.5 % | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 10 / 10 |
+| 2.5 % | 0 / 0 / 0 | 0 / 0 / 0 | 8 / 10 / 10 |
+| 2.5 %, stopping 5 s every 5 s | 0 / 0 / 0 | 0 / 0 / 0 | 10 / 10 / 10 |
+| 3 % | 0 / 0 / 10 | 0 / 10 / 10 | 10 / 10 / 10 |
+| 4 %, with those stops | 0 / 2 / 10 | 9 / 10 / 10 | 10 / 10 / 10 |
+| 5 % | 0 / 10 / 10 | 10 / 10 / 10 | 10 / 10 / 10 |
+
+A level floor whose odometry drifts by 1 to 2 % opens nothing, in 120 runs of each.
+
+REAL_DATA_PENDING
+
+**Consequences.** Without an IMU, before its heading is learned (the first turns), or hand-held, whose tilt is the
+hand's, a ramp under 3 % is still taken for drift. With it, one of 2 % with many stops is missed in some three runs of
+ten at a walking pace, and in most of them at 5 cm/s. One of under 2 % that joins two floors less than 2.2 m apart is
+taken for the ground's slope.
+
+**Tests.** `FloorManager.ARampDrivenAtAFewCentimetresASecondIsOneFloorChange`,
+`FloorManager.AGentleRampTheImuFeelsIsAFloorChange`,
+`FloorManager.ACorridorTheOdometryClimbsAndTheImuDoesNotIsAFloor`,
+`FloorManager.ASlopingPavementIsNoFloorChangeAndNoPartOfTheRampAfterIt`,
+`FloorManager.ARampCountsFromItsOwnFootNotFromThePavementsBefore`.

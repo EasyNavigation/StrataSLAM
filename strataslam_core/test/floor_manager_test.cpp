@@ -27,6 +27,8 @@ struct Rig {
   std::optional<double> ground;  // the floor seen under a hand-held rig (FloorSample::ground_z)
   double slope_error = 0.0;      // FloorSample::attitude_slope_error
   std::optional<Vector3d> up;    // FloorSample::up_axis
+  std::optional<Eigen::Vector2d> imu_tilt;  // FloorSample::imu_tilt
+  double heading = 0.0;                     // FloorSample::heading
 
   explicit Rig(FloorManagerConfig c = {}) : mgr(c) {}
 
@@ -43,6 +45,8 @@ struct Rig {
     s.ground_z = ground;
     s.attitude_slope_error = slope_error;
     s.up_axis = up;
+    s.imu_tilt = imu_tilt;
+    s.heading = heading;
     const FloorEvent e = mgr.update(s);
     if (e.kind != FloorEvent::Kind::None) events.push_back(e);
     floors.push_back(mgr.floor());
@@ -822,6 +826,130 @@ TEST(FloorManager, ARampDrivenWithStopsIsOneFloorChange) {
         EXPECT_EQ(r.mgr.num_floors(), 2u);
         EXPECT_NEAR(r.ended()->delta_z, 3.0, 0.3);
       }
+}
+
+// Slower than 0.1 m/s a robot looked as if it stood, and a climb slower than 0.3 m in 120 s was
+// closed by force half way: one floor for two, or a floor half way up (ADR-0235). With 1 cm of
+// noise in the odometry's height, steady and stopping 5 s every 5 s.
+TEST(FloorManager, ARampDrivenAtAFewCentimetresASecondIsOneFloorChange) {
+  for (const bool stops : {false, true})
+    for (const double slope : {0.05, 0.10})
+      for (const double v : {0.03, 0.05, 0.08}) {
+        FloorManagerConfig c;
+        c.ground_platform = true;
+        Rig r(c);
+        std::mt19937 rng(3);
+        std::normal_distribution<double> noise(0.0, 0.01);
+        r.stand(3);
+        double x = 0, z = r.pos.z();
+        const auto drive = [&](double dist, double grade) {
+          const double a = std::atan(grade), end = x + dist;
+          r.up = Vector3d(-std::sin(a), 0, std::cos(a));
+          for (int i = 0; x < end; ++i) {
+            if (!stops || static_cast<int>(i * kDt) % 10 < 5) x += v * kDt, z += grade * v * kDt;
+            r.step({x, 0, z + noise(rng)});
+          }
+        };
+        drive(5.0, 0.0);
+        drive(3.0 / slope, slope);
+        drive(15.0, 0.0);
+        SCOPED_TRACE(testing::Message() << "stops " << stops << " slope " << slope << " v " << v);
+        ASSERT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 1);
+        EXPECT_EQ(r.mgr.num_floors(), 2u);
+        EXPECT_NEAR(r.ended()->delta_z, 3.0, 0.3);
+      }
+}
+
+namespace {
+/// 15 m on a floor, `run` m at `grade` by the odometry, 30 m on a floor, the IMU mounted 1.3 deg
+/// off. The IMU's tilt follows the grade on a ramp, and does not when the odometry drifts.
+void drive_with_imu(Rig& r, double run, double grade, bool ramp, double v, bool backwards) {
+  std::mt19937 rng(11);
+  std::normal_distribution<double> noise(0.0, 1.0);
+  double x = r.pos.x(), z = r.pos.z(), wobble = 0;
+  const auto leg = [&](double dist, double slope, bool tilts) {
+    for (const double end = x + dist; x < end;) {
+      x += v * kDt, z += slope * v * kDt;
+      wobble += -v * kDt * wobble + std::sqrt(2 * v * kDt) * 0.004 * noise(rng);
+      r.imu_tilt =
+          Eigen::Vector2d(0.022 + (tilts ? (backwards ? -slope : slope) : 0.0) + wobble, 0.005);
+      r.step({x, 0, z + 0.01 * noise(rng)});
+    }
+  };
+  if (backwards) r.heading = M_PI;
+  leg(15.0, 0.0, false);
+  leg(run, grade, ramp);
+  leg(30.0, 0.0, false);
+}
+}  // namespace
+
+// A ramp of 1.5-2.5 % climbs no faster than an odometry may drift, and was one floor with the one
+// it leads to. The IMU's tilt tells the two (ADR-0235): on the ramp it changes by the slope.
+TEST(FloorManager, AGentleRampTheImuFeelsIsAFloorChange) {
+  for (const bool backwards : {false, true})
+    for (const double grade : {0.015, 0.02, 0.025, -0.02})
+      for (const double v : {0.25, 0.8}) {
+        FloorManagerConfig c;
+        c.ground_platform = true;
+        Rig r(c);
+        drive_with_imu(r, 3.0 / std::abs(grade), grade, true, v, backwards);
+        SCOPED_TRACE(testing::Message() << "grade " << grade << " v " << v << " " << backwards);
+        ASSERT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 1);
+        EXPECT_EQ(r.mgr.num_floors(), 2u);
+        EXPECT_NEAR(r.ended()->delta_z, std::copysign(3.0, grade), 0.3);
+      }
+}
+
+// Outdoors the ground slopes as much: a pavement up 1.3 m in 75 m, then level, then the ramp into
+// the building (a Summit XL). The pavement is the floor it is on, and the ramp's height is its own.
+TEST(FloorManager, ASlopingPavementIsNoFloorChangeAndNoPartOfTheRampAfterIt) {
+  for (const double grade : {0.013, 0.017, 0.02}) {
+    FloorManagerConfig c;
+    c.ground_platform = true;
+    c.floor_height_prior.reset();
+    Rig r(c);
+    drive_with_imu(r, 75.0, grade, true, 0.8, false);
+    EXPECT_EQ(r.mgr.num_floors(), 1u) << grade;
+    drive_with_imu(r, 30.0, 0.11, true, 0.8, false);
+    EXPECT_EQ(r.mgr.num_floors(), 2u) << grade;
+    ASSERT_NE(r.ended(), nullptr);
+    EXPECT_NEAR(r.ended()->delta_z, 3.3, 0.3) << grade;
+  }
+}
+
+// The same with no level stretch between: the last metres of the pavement at 2.2 % run into the
+// ramp, a steep one or one of 4.8 % (the Summit XL's, 1.5 m measured for its 1.0).
+TEST(FloorManager, ARampCountsFromItsOwnFootNotFromThePavementsBefore) {
+  for (const double ramp : {0.10, 0.048}) {
+    FloorManagerConfig c;
+    c.ground_platform = true;
+    c.floor_height_prior.reset();
+    Rig r(c);
+    const auto leg = [&](double dist, double slope) {
+      for (const double end = r.pos.x() + dist; r.pos.x() < end;) {
+        r.imu_tilt = Eigen::Vector2d(0.022 + slope, 0.005);
+        r.step(r.pos + Vector3d(0.8 * kDt, 0, 0.8 * kDt * slope));
+      }
+    };
+    leg(15.0, 0.0);
+    leg(40.0, 0.013);
+    leg(18.0, 0.022);
+    leg(2.0 / ramp, ramp);
+    leg(25.0, 0.0);
+    ASSERT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 1) << ramp;
+    EXPECT_NEAR(r.ended()->delta_z, 2.0, 0.25) << ramp;
+  }
+}
+
+// A level corridor the odometry climbs at up to 2.4 %, the IMU's tilt as it was: no floor change.
+TEST(FloorManager, ACorridorTheOdometryClimbsAndTheImuDoesNotIsAFloor) {
+  for (const double drift : {0.015, 0.02, 0.024, -0.02}) {
+    FloorManagerConfig c;
+    c.ground_platform = true;
+    Rig r(c);
+    drive_with_imu(r, 100.0, drift, false, 0.8, false);
+    EXPECT_EQ(r.mgr.num_floors(), 1u) << drift;
+  }
 }
 
 // The same stops on a floor whose odometry drifts 1.5 cm a metre in height: followed, no climb.
