@@ -333,8 +333,11 @@ It needs `output.grid` to know which cells are free: with `grid: false` fewer ar
 | `seed` | no | a whole number, 0 or more | `42` | The seed of the random parts. The same data and seed give the same map from a rosbag |
 | `threads` | no | a whole number, 0 or more | `0` | How many threads the LiDAR's registration uses. `0`: half of the machine's. From a rosbag the map is the same with any number |
 
-## Options that no longer exist
+## Old profiles: options that were removed
 
-`sensors.camera.preset` and `sensors.imu.noise_preset` are errors that say what to write instead. The values of the cameras
-that have been tested are in [Write a profile](profiles.md#cameras-that-have-been-tested). A profile that starts with
-`easyslam:`, the project's old name, is read with a warning.
+Only for profiles written for an old version. `sensors.camera.preset` and `sensors.imu.noise_preset` filled in the values
+of a known camera or IMU by its name. They were removed so that a profile shows every value it uses: StrataSLAM stops
+with an error that says what to write instead. The values of the cameras that have been tested are in
+[Write a profile](profiles.md#cameras-that-have-been-tested).
+
+A profile that starts with `easyslam:`, the project's old name, still works, with a warning.
