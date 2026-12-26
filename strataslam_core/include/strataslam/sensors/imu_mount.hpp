@@ -369,6 +369,39 @@ class TiltOffset {
   Eigen::Vector3d offset_ = Eigen::Vector3d::Zero();
 };
 
+/// An IMU that stands tilted on the base by more than an accelerometer's offset (a mounting off its
+/// TF), told from the ground it walks on (ADR-0233). Two measures have to say it: the IMU's up
+/// against the floors, the same in the body at every heading, with floors that are level by
+/// comparison; and the turns, where the gyroscope turns about an axis tilted from the odometry's
+/// towards the same side. A ramp, straight or wound round a column, tilts both alike and an
+/// accelerometer's offset does not tilt the gyroscope. One corner is enough.
+class MountingTilt {
+ public:
+  static constexpr double kMinDeg = 3.0;     ///< less may be the accelerometer's (ADR-0074)
+  static constexpr double kMinTurnDeg = 60;  ///< turned, for the turns to say anything
+  /// One look at the floor: up by the IMU minus up by the floor (base frame), at heading `yaw`, and
+  /// what the base turned since the last look by the gyroscope and by the odometry (rotation
+  /// vectors in the base frame; both zero when not known).
+  void add(const Eigen::Vector3d& d, double yaw, const Eigen::Vector3d& by_gyro,
+           const Eigen::Vector3d& by_odometry);
+  /// The horizontal components of the IMU's up on a level floor, when it is a mounting's tilt.
+  std::optional<Eigen::Vector3d> tilt() const;
+  /// Do the turns show a tilt of the gyroscope towards `d`, for its size?
+  bool turns_show(const Eigen::Vector3d& d) const;
+  void reset() { *this = MountingTilt(); }
+
+ private:
+  struct Look {
+    double dx, dy, yaw;
+  };
+  /// The looks times one minus the square of their mean heading vector: how much they tell the
+  /// body's tilt from the floor's.
+  double weight() const;
+  std::vector<Look> looks_;
+  Eigen::Vector2d lean_ = Eigen::Vector2d::Zero();  // rad^2: the axis' lean times the turn
+  double turned_ = 0.0;                             // rad
+};
+
 /// How much of a ground robot's tilt in the odometry the IMU does not see: the lean the frame took
 /// on since it was levelled (a start where the LiDAR sees little). A robot driving on in a leaned
 /// frame climbs or descends at a constant slope, and a long corridor passed for a ramp. A real ramp

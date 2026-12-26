@@ -884,6 +884,57 @@ TEST(TiltOffset, LearnsTheIMUsOwnOffsetAndNotASlope) {
   EXPECT_EQ(beyond.offset().norm(), 0.0);
 }
 
+namespace {
+// Looks a second apart along a level straight, a corner to the left in 4 s and another straight,
+// with the IMU tilted by `imu`, its gyroscope with it or not.
+MountingTilt corner(const gtsam::Rot3& imu, bool gyro_too, int looks = 34, double scatter = 0.002) {
+  MountingTilt t;
+  double before = 0.0;
+  for (int i = 0; i < looks; ++i) {
+    const double yaw = std::clamp((i - 15) / 4.0, 0.0, 1.0) * M_PI / 2;
+    const Vector3d by_odometry(0, 0, yaw - before);
+    const Vector3d by_gyro = gyro_too ? Vector3d(imu.matrix() * by_odometry) : by_odometry;
+    before = yaw;
+    const Vector3d noise(scatter * (i % 3 - 1), 0, 0);
+    t.add(imu.matrix() * Vector3d::UnitZ() - Vector3d::UnitZ() + noise, yaw, by_gyro, by_odometry);
+  }
+  return t;
+}
+}  // namespace
+
+TEST(MountingTilt, OneCornerShowsAnImuTiltedOnTheBase) {
+  const gtsam::Rot3 pitched = gtsam::Rot3::Pitch(-5.0 * M_PI / 180.0);
+  const auto t = corner(pitched, true).tilt();
+  ASSERT_TRUE(t);
+  EXPECT_NEAR(std::asin(t->norm()) * 180.0 / M_PI, 5.0, 0.2);
+  EXPECT_LT(t->x(), 0.0);
+  // Before the corner it cannot be told from a slope, and 2 deg may be the accelerometer's.
+  EXPECT_FALSE(corner(pitched, true, 15).tilt());
+  EXPECT_FALSE(corner(gtsam::Rot3::Pitch(-2.0 * M_PI / 180.0), true).tilt());
+  // Looks that scatter by 3 deg, as at stairs, are too few.
+  EXPECT_FALSE(corner(pitched, true, 34, 0.05).tilt());
+}
+
+TEST(MountingTilt, IsNeitherTheAccelerometersNorTheGrounds) {
+  // The accelerometer alone: the gyroscope turns about the odometry's axis.
+  const MountingTilt offset = corner(gtsam::Rot3::Pitch(-5.0 * M_PI / 180.0), false);
+  EXPECT_FALSE(offset.turns_show(Vector3d(-0.087, 0, 0)));
+  EXPECT_FALSE(offset.tilt());
+  // Up by the IMU against a floor that leans in the world, first a 6 deg ramp and then level, and
+  // the odometry held to the IMU's up: nothing the body carries.
+  MountingTilt ramp, wound;
+  for (int i = 0; i < 60; ++i) {
+    const double yaw = i < 30 ? 0.0 : M_PI / 2;
+    const Vector3d turn(0, 0, i == 30 ? M_PI / 2 : 0.0);
+    ramp.add(Vector3d(i < 30 ? 0.105 : 0.0, 0, 0), yaw, turn, turn);
+    // A helical ramp: the same lean in the body at every heading, and gyroscope and odometry alike.
+    const Vector3d round(0.02, 0, 0.2);
+    wound.add(Vector3d(0.105, 0, 0), 0.2 * i, round, round);
+  }
+  EXPECT_FALSE(ramp.tilt());
+  EXPECT_FALSE(wound.tilt());
+}
+
 // The odometry's frame leans 1.6 deg in the first metres, the IMU (half around on the base, itself
 // tilted by 1 deg) sees no tilt: that slope is the frame's. On a ramp both tilt, and none is.
 TEST(FrameLean, IsWhatTheIMUDoesNotSeeOfTheOdometrysTilt) {

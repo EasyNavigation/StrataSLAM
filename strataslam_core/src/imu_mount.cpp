@@ -536,6 +536,80 @@ bool TiltOffset::add(const Eigen::Vector3d& d, double yaw) {
   return true;
 }
 
+void MountingTilt::add(const Eigen::Vector3d& d, double yaw, const Eigen::Vector3d& by_gyro,
+                       const Eigen::Vector3d& by_odometry) {
+  constexpr size_t kKeep = 180;
+  if (looks_.size() >= kKeep) looks_.erase(looks_.begin());
+  looks_.push_back({d.x(), d.y(), yaw});
+  constexpr double kTurning = 0.1;  // rad between two looks: less is the walk's sway
+  const double z = by_odometry.z();
+  if (std::abs(z) < kTurning || by_gyro.isZero()) return;
+  lean_ += (by_gyro - by_odometry).head<2>() * (z > 0 ? 1.0 : -1.0);
+  turned_ += std::abs(z);
+}
+
+double MountingTilt::weight() const {
+  double c = 0, s = 0;
+  for (const auto& l : looks_) {
+    c += std::cos(l.yaw);
+    s += std::sin(l.yaw);
+  }
+  const auto n = static_cast<double>(looks_.size());
+  return n > 0 ? n - (c * c + s * s) / n : 0.0;
+}
+
+bool MountingTilt::turns_show(const Eigen::Vector3d& d) const {
+  if (turned_ < kMinTurnDeg * M_PI / 180.0 || d.head<2>().norm() < 1e-9) return false;
+  // The odometry takes part of the tilt over from the IMU's gravity: 5 deg read 1.1 to 2.4 deg
+  // here in simulation, and an IMU on its TF at most 0.3 deg.
+  const double towards = lean_.dot(d.head<2>().normalized()) / turned_;
+  return towards >= std::max(0.5 * M_PI / 180.0, 0.15 * d.head<2>().norm());
+}
+
+std::optional<Eigen::Vector3d> MountingTilt::tilt() const {
+  // d = b + R(yaw)^T s: b turns with the body, s is the floor's own slope. Two headings tell them
+  // apart; what they weigh is the looks times one minus the square of their mean heading vector.
+  constexpr size_t kMinLooks = 15;
+  constexpr double kMinWeight = 8.0;  // that tells the body's tilt from the floor's
+  if (looks_.size() < kMinLooks || weight() < kMinWeight) return std::nullopt;
+  std::vector<double> w(looks_.size(), 1.0);
+  Eigen::Vector4d x = Eigen::Vector4d::Zero();
+  double residual = 0.0;            // of the looks, their median
+  for (int it = 0; it < 8; ++it) {  // reweighted: a look at a kerb or at a leg is no floor
+    Eigen::Matrix4d H = Eigen::Matrix4d::Zero();
+    Eigen::Vector4d g = Eigen::Vector4d::Zero();
+    const auto rows = [](const Look& l) {
+      Eigen::Matrix<double, 2, 4> A;
+      A << 1, 0, std::cos(l.yaw), std::sin(l.yaw), 0, 1, -std::sin(l.yaw), std::cos(l.yaw);
+      return A;
+    };
+    for (size_t i = 0; i < looks_.size(); ++i) {
+      const auto A = rows(looks_[i]);
+      H += w[i] * A.transpose() * A;
+      g += w[i] * A.transpose() * Eigen::Vector2d(looks_[i].dx, looks_[i].dy);
+    }
+    x = H.ldlt().solve(g);
+    std::vector<double> r(looks_.size());
+    for (size_t i = 0; i < looks_.size(); ++i)
+      r[i] = (Eigen::Vector2d(looks_[i].dx, looks_[i].dy) - rows(looks_[i]) * x).norm();
+    std::vector<double> sorted = r;
+    const auto mid = sorted.begin() + static_cast<std::ptrdiff_t>(sorted.size() / 2);
+    std::nth_element(sorted.begin(), mid, sorted.end());
+    residual = std::max(*mid, 2e-3);
+    const double bound = 1.5 * residual;
+    for (size_t i = 0; i < r.size(); ++i) w[i] = r[i] <= bound ? 1.0 : bound / r[i];
+  }
+  Eigen::Vector3d b(x[0], x[1], 0.0);
+  // Looks at stairs or at clutter scatter: a hand-held rig on its TF read 3 deg over 27 of them, in
+  // a stairwell, and 2 over a minute. Four looks in a row count as one, and two sigmas are left.
+  const double sigma = 1.5 * residual * std::sqrt(4.0 / weight());
+  if (!b.allFinite() || b.norm() - 2.0 * sigma < std::sin(kMinDeg * M_PI / 180.0) || b.norm() > 0.5)
+    return std::nullopt;
+  // A start on a ramp and then a level floor fits half of the ramp as each.
+  if (x.tail<2>().norm() > 0.3 * b.norm() || !turns_show(b)) return std::nullopt;
+  return b;
+}
+
 void VerticalNoise::add(const std::vector<double>& az, double dt_s) {
   if (az.size() < 5 || !(dt_s > 0)) return;
   double mean = 0;

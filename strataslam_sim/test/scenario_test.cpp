@@ -186,6 +186,17 @@ TEST(Scenario, OnAnAerialPlatformTheImusGravityDoesNotTiltTheMap) {
   EXPECT_GT(held, 0.3);     // 0.56 m
 }
 
+// The IMU pitched 5 deg from its TF on a hand-held camera: it is turned at the first corner
+// (ADR-0233), and the flight of stairs walked after it has its height (-2.8 m for 3 without it).
+// What was walked before the corner stays tilted.
+TEST(Scenario, AnImuTiltedOffItsTfIsTurnedAtTheFirstCorner) {
+  ScenarioSpec spec = make_scenario("S06", 43);
+  spec.sim.imu_mount_error_deg = Eigen::Vector3d(0.0, 5.0, 0.0);
+  const ScenarioResult r = run_scenario(spec);
+  ASSERT_FALSE(r.map.transitions.empty());
+  EXPECT_NEAR(r.map.transitions.back().delta_z.value_or(0.0), 3.0, 0.15);
+}
+
 TEST(Scenario, S02_MapSurvivesDiskRoundTrip) {
   const ScenarioSpec spec = make_scenario("S02");
   const ScenarioResult r = run_scenario(spec);

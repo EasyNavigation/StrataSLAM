@@ -384,6 +384,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   };
   std::vector<TiltSample> tilt_samples;
   Timestamp last_tilt_check = 0;
+  MountingTilt mounting_tilt;  // the same looks, for a tilt of the whole IMU (ADR-0233)
+  std::optional<std::pair<Timestamp, gtsam::Rot3>> tilt_look;  // the last look, by the odometry
+  bool tilt_remounted = false;                                 // turned by it, once
   bool tilt_reported = false;
   /// The angle the turns put between the IMU and the odometry's sensor, by the last estimate of the
   /// mounting: a tilt between gravity and the LiDAR's floors that the turns show too is a TF's,
@@ -1146,23 +1149,39 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// is fixed in the world and turns with the heading, so over headings all round its median is
   /// the offset. Said once in the log, with the `imu.accel_bias` it asks for, and with `accel_bias:
   /// auto` applied from then on (ADR-0074).
-  void check_accel_bias(const LidarScan& scan, const FrontendResult& r) {
+  void check_accel_bias(Timestamp stamp, const std::vector<Eigen::Vector3f>& points,
+                        const gtsam::Pose3& T_base_sensor, const FrontendResult& r) {
+    constexpr double kMaxTiltDeg = 10.0;
     if (tilt_reported || !cfg.sensors.imu.enabled || !imu_trusted || mgr.in_unobserved_transition())
       return;
     if (cfg.robot.platform == Platform::Ground && !imu_learned) return;  // its tilt's direction
-    if (!gravity.up() || imu_buf.empty() || scan.stamp - last_tilt_check < 1'000'000'000) return;
-    last_tilt_check = scan.stamp;
+    if (!gravity.up() || imu_buf.empty() || stamp - last_tilt_check < 1'000'000'000) return;
+    last_tilt_check = stamp;
     // The accelerometer itself, its mean over the last 2 s (the gait's accelerations average out
     // there): the gravity tracker's up turns the offset round with the gyroscope at each turn and
     // the accelerometer brings it back only over its time constant.
     const auto up = mean_up(2'000'000'000);
     if (!up) return;
-    const Eigen::Matrix3d R_bl = ext.T_base_lidar.rotation().matrix();
-    const auto n =
-        estimate_up_from_ground_plane(scan.points, R_bl.transpose() * *up, cfg.runtime.seed, 10.0);
+    const Eigen::Matrix3d R_bl = T_base_sensor.rotation().matrix();
+    const auto n = estimate_up_from_ground_plane(points, R_bl.transpose() * *up, cfg.runtime.seed,
+                                                 kMaxTiltDeg);
     if (!n) return;
     const Eigen::Vector3d d = up->normalized() - R_bl * *n;
     tilt_samples.push_back({d.x(), d.y(), r.T_odom_base.rotation().yaw()});
+    Eigen::Vector3d by_gyro = Eigen::Vector3d::Zero(), by_odometry = Eigen::Vector3d::Zero();
+    if (tilt_look)
+      if (const auto turn = gyro_turn(tilt_look->first, stamp)) {
+        by_gyro = gtsam::Rot3::Logmap(*turn);
+        by_odometry = gtsam::Rot3::Logmap(tilt_look->second.between(r.T_odom_base.rotation()));
+      }
+    tilt_look = {stamp, r.T_odom_base.rotation()};
+    mounting_tilt.add(d, r.T_odom_base.rotation().yaw(), by_gyro, by_odometry);
+    const bool may_apply = cfg.sensors.imu.accel_bias_auto && !cfg.sensors.imu.accel_bias;
+    if (may_apply && !tilt_remounted)
+      if (const auto b = mounting_tilt.tilt()) {
+        turn_mounting_by(*b);
+        return;
+      }
     constexpr size_t kMinSamples = 60;  // a minute on floors
     if (tilt_samples.size() < kMinSamples) return;
     // Headings all round: the mean of their unit vectors is short.
@@ -1224,6 +1243,29 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                        "(ADR-0072)",
                        deg, tilt_samples.size(), 1000.0 * std::tan(deg * M_PI / 180.0),
                        cause(deg).c_str(), b.x(), b.y(), b.z()));
+  }
+
+  /// The IMU stands tilted on the base: `d`, the horizontal components its up has on a level floor.
+  /// Its mounting is turned by that, the gyroscope's with it, and what is left is measured again
+  /// (ADR-0233).
+  void turn_mounting_by(const Eigen::Vector3d& d) {
+    // About the horizontal axis that brings that up back to the vertical.
+    const double angle = std::asin(std::min(1.0, d.head<2>().norm()));
+    const gtsam::Rot3 R =
+        gtsam::Rot3::AxisAngle(gtsam::Unit3(d.y(), -d.x(), 0.0), angle) * ext.T_base_imu.rotation();
+    const gtsam::Vector3 rpy = R.rpy() * 180.0 / M_PI;
+    log->log(LogLevel::Warn,
+             strprintf("IMU: it stands %.1f deg tilted from its TF (its gravity against the floors "
+                       "at %zu looks, and its gyroscope at the turns): its mounting is corrected "
+                       "from now on, not in what was mapped before. Correct the TF from the "
+                       "base to the IMU to roll %.2f, pitch %.2f, yaw %.2f deg (or the LiDAR's, if "
+                       "that is the one off) and map again (ADR-0233)",
+                       angle * 180.0 / M_PI, tilt_samples.size(), rpy.x(), rpy.y(), rpy.z()));
+    remount(R, imu_sign, imu_scale);
+    tilt_remounted = true;
+    tilt_samples.clear();
+    mounting_tilt.reset();
+    tilt_look.reset();
   }
 
   /// The calibration in use, as `calibration.yaml` of the map (audit FUS-12: the map kept neither
@@ -1554,15 +1596,20 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                        e->tf_error_deg,
                        e->accel_sign < 0 ? ", accelerometer reports gravity pointing down" : "",
                        e->accel_scale));
+    remount(e->R_base_imu, e->accel_sign, e->accel_scale);
+  }
+
+  /// The IMU goes on as mounted so on the base, with that sign and scale: what is held of it is
+  /// turned into the new mounting.
+  void remount(const gtsam::Rot3& R_base_imu, double accel_sign, double accel_scale) {
     // The gravity tracker keeps its state, turned into the new mounting, unless the accelerometer's
     // sign was wrong (its up was down) or it has none yet.
-    const bool keep_gravity = imu_trusted && gravity.started() && e->accel_sign == imu_sign;
-    const Eigen::Matrix3d dR =
-        e->R_base_imu.matrix() * ext.T_base_imu.rotation().matrix().transpose();
-    ext.T_base_imu = gtsam::Pose3(e->R_base_imu, ext.T_base_imu.translation());
-    mgr.imu_rescaled(keep_gravity ? e->accel_scale / imu_scale : 0.0);
-    imu_sign = e->accel_sign;
-    imu_scale = e->accel_scale;
+    const bool keep_gravity = imu_trusted && gravity.started() && accel_sign == imu_sign;
+    const Eigen::Matrix3d dR = R_base_imu.matrix() * ext.T_base_imu.rotation().matrix().transpose();
+    ext.T_base_imu = gtsam::Pose3(R_base_imu, ext.T_base_imu.translation());
+    mgr.imu_rescaled(keep_gravity ? accel_scale / imu_scale : 0.0);
+    imu_sign = accel_sign;
+    imu_scale = accel_scale;
     imu_buf.clear();
     imu_since_update.clear();
     moving_tilt.reset();  // in the mounting before
@@ -4717,6 +4764,9 @@ void SlamSystem::add_rgbd(const RgbdFrame& given) {
   s.note_tracking();
   s.check_frontend(r);
   s.to_plane(r);
+  if (r.valid && !s.lidar_fe && f.stamp - s.last_tilt_check >= 1'000'000'000)
+    s.check_accel_bias(f.stamp, depth_to_cloud(f.depth, f.K, 4, s.tuning.visual.tracker.depth),
+                       s.ext.T_base_camera, r);
   if (debug_channel("TRACK"))
     s.log->log(
         LogLevel::Debug,
@@ -4841,7 +4891,7 @@ void SlamSystem::add_lidar(const LidarScan& given) {
   if (r.valid && !r.confined) s.leaving_cabin = false;
   if (r.valid && !r.confined) {
     s.observe_heading(scan.stamp, r.T_odom_base.rotation());
-    s.check_accel_bias(scan, r);
+    s.check_accel_bias(scan.stamp, scan.points, s.ext.T_base_lidar, r);
     s.learn_moving_offset(scan, r);
   }
   if (debug_channel("GYRO") && r.valid && f.gyro_delta && R_prev)
