@@ -333,3 +333,45 @@ TEST(LoopAmbiguity, ASessionLostInOneOfTwoRoomsBuiltAlikeIsPlacedInNeither) {
   };
   EXPECT_NEAR(x_of(path.back().second), 19.8, 0.5);
 }
+
+// A hall with things along it driven to its end and back by a robot whose LiDAR does not see
+// what is behind it (270 deg, the body in the way). From the other side a place can look
+// another to the scan context (here, all do); the graph knows it is near (ADR-0237): the way back is
+// closed on the way out.
+TEST(LoopDrivenBack, ARouteDrivenBackTheOtherWayIsClosedOnTheWayOut) {
+  RayWorld w;
+  w.half_width = 6.0;
+  w.floor_z = -0.6;
+  w.ceiling_z = 3.4;
+  w.end_back = -6.0;
+  w.end_front = 30.0;
+  w.azimuths = 450;
+  w.range = 40.0;
+  w.boxes = {{{1.0, 3.0, -0.6}, {3.5, 4.5, 1.0}},     {{5.5, -5.0, -0.6}, {6.3, -3.8, 3.4}},
+             {{9.0, 2.5, -0.6}, {9.8, 6.0, 1.4}},     {{13.0, -6.0, -0.6}, {16.5, -4.0, 1.2}},
+             {{17.0, 3.2, -0.6}, {17.8, 4.0, 3.4}},   {{20.0, -4.2, -0.6}, {21.0, -2.4, 0.7}},
+             {{23.5, 2.2, -0.6}, {25.5, 3.4, 2.0}}};
+  Config cfg;
+  cfg.sensors.lidar.enabled = true;
+  cfg.fusion.odometry_from = OdometryFrom::Lidar;
+  SystemTuning tuning;
+  tuning.scan_context.distance_threshold = 0.0;  // the scan context knows no place
+  SlamSystem slam(cfg, Extrinsics(), tuning);
+  Timestamp t = 1'000'000'000;
+  const auto scan = [&](double x, double yaw) {
+    LidarScan s = w.scan(gtsam::Pose3(gtsam::Rot3::Yaw(yaw), gtsam::Point3(x, 0, 0)), t);
+    const auto behind = [](const Eigen::Vector3f &p) {
+      return std::abs(std::atan2(p.y(), p.x())) > 2.36F;
+    };
+    s.points.erase(std::remove_if(s.points.begin(), s.points.end(), behind), s.points.end());
+    slam.add_lidar(s);
+    t += 200'000'000;
+  };
+  for (double x = 0; x < 25.0; x += 0.15) scan(x, 0);
+  for (double a = 0; a < M_PI; a += 0.07) scan(25.0, a);
+  for (double x = 25.0; x > 0.0; x -= 0.15) scan(x, M_PI);
+  slam.finalize();
+  ASSERT_FALSE(slam.loops().empty());
+  for (const auto &l : slam.loops())
+    EXPECT_GT(std::abs(l.T_from_to.rotation().yaw()), 2.6) << l.from << " -> " << l.to;
+}

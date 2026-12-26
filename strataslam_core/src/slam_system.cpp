@@ -3058,7 +3058,50 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
     }
     add_placing_loop(cur, votes);
+    if (since_loop > 0 && votes.empty() && unplaced_from == unplaced_sessions.end())
+      try_loop_driven_back(cur);
   }
+
+  /// A route driven back the other way (ADR-0237): seen by a scanner that does not see all around
+  /// (a robot's front LiDAR, the body behind it), a place looks another from the other side, and
+  /// the scan context finds none. The graph knows it is near: its nearest keyframe there, facing the
+  /// other way, is registered from where the graph puts the two, and taken as any loop is.
+  void try_loop_driven_back(const KeyframeInput& cur) {
+    constexpr double kNear = 3.0;                      // m, in the plane
+    constexpr Timestamp kMinAge = 30'000'000'000;      // ns: not a turn on the spot
+    const FloorGraph& g = backend.floor(cur.floor);
+    if (!g.has(cur.id) || since_driven_back++ < tuning.loop_cooldown_keyframes || !search_goes_on())
+      return;
+    const gtsam::Pose3 X = g.pose(cur.id);
+    std::optional<KeyframeId> best;
+    double best_d = kNear;
+    for (KeyframeId j : g.keyframe_ids()) {
+      const KeyframeInput& k = backend.keyframe(j);
+      if (k.session != cur.session || k.stamp + kMinAge > cur.stamp || k.cloud.empty()) continue;
+      const gtsam::Pose3 d = g.pose(j).between(X);
+      const double dist = std::hypot(d.x(), d.y());
+      if (dist < best_d && std::abs(d.rotation().yaw()) > M_PI / 2) {
+        best_d = dist;
+        best = j;
+      }
+    }
+    if (!best) return;
+    since_driven_back = 0;
+    const auto rel = verify_lidar(
+        cur, *best, g.pose(*best).between(X).rotation().yaw(), &g, nullptr,
+        [&](const gtsam::Pose3& r) { return backend.loop_consistent(*best, cur.id, r).ok(); });
+    const bool taken =
+        rel && backend.add_loop(*best, cur.id, *rel, /*consistency_checked=*/true).ok();
+    if (debug_channel("LOOPS"))
+      log->log(LogLevel::Debug,
+               strprintf("loop kf %lu -> %lu: driven back, %.2f m away, %s",
+                         static_cast<unsigned long>(cur.id), static_cast<unsigned long>(*best),
+                         best_d, taken ? "accepted" : rel ? "rejected" : "not verified"));
+    if (!taken) return;
+    since_loop = 0;
+    log->log(LogLevel::Info, "loop closure accepted");
+  }
+  int since_driven_back = 1000;
 
   // ---------------- sessions with an unknown floor ----------------
 
