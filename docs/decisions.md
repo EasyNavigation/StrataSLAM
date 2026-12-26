@@ -6487,3 +6487,21 @@ of the way there: the last ramp of that recording measured 1.02 m, 0.95 m withou
 
 **Tests.** `FloorManager.AnArrivalBetweenLevelsNearerThanAStoreyIsForThePlaceToDecide`,
 `FloorManager.ALowRampBackToAKnownLevelReachesIt`; those of ADR-0108 as they were.
+
+## ADR-0237 · A route driven back the other way is closed from where the graph puts it
+
+**Context.** The scan context finds a place again from another heading if the scan sees all around. A robot's front LiDAR
+sees 270 deg, its body behind it: driving back, it sees the half of each place that it did not see on the way out. On a
+Summit XL's recording (two ramps down and back up) the middle level, crossed once each way, had no loop: its second pass
+was mapped 0.9 m beside the first, and nothing in the graph said so.
+
+**Decision.** When the scan context gives no loop, the nearest keyframe of the floor is tried: under 3 m in the plane,
+facing more than 90 deg away, of the same session and over 30 s old, at most once every `loop_cooldown_keyframes`. It is
+registered from where the graph puts the two, not from a match of descriptors, and has to pass what every loop passes:
+fitness, residual, no rival place (ADR-0104), and the graph's consistency.
+
+**Evidence.** DRIVEN_BACK_PENDING In a long corridor the two half views share too little to be registered, and the loop is
+not taken: there the way back stays as the odometry leaves it.
+
+**Tests.** `LoopDrivenBack.ARouteDrivenBackTheOtherWayIsClosedOnTheWayOut`: with the scan context finding nothing, no loop
+before; those on the way back now.
