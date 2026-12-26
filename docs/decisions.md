@@ -4483,7 +4483,7 @@ Elevator-VIGS Campus2 and Residential3, whose floors come out right, which an IM
 false alarm. Replacing the TF's tilt on them, or on them and the IMU's gravity against the floors seen, is the step
 ADR-0102 guards against, on evidence no recorded run supports.
 
-**Decision.** A known limitation (user's decision, 2026-12-19), documented in `docs/user/troubleshooting.md`. Nothing
+**Decision** (superseded by ADR-0233 for tilts over 3 deg). A known limitation (user's decision, 2026-12-19), documented in `docs/user/troubleshooting.md`. Nothing
 in the code changes: the mounting is learnt and said as before.
 
 **Consequences.** S06 seed 42 with the IMU pitched 5 deg still draws three floors
@@ -6304,3 +6304,44 @@ under 2 m (22 fixes), 35 % and 27 % (26). A cell takes the nearest pose's value,
 without the receiver says 0 where that run went alone.
 
 **Tests.** `test_gnss_quality.py`.
+
+## ADR-0233 · An IMU tilted off its TF is told from the ground, and turned, at the first corner
+
+**Context.** ADR-0172 left an IMU mounted some degrees off its TF as a limitation: the turns alone read the tilt short,
+because the odometry is held to the IMU's own up, and gravity against the floor alone also reads so on a ramp. Over 3 deg
+the node only said it, after a minute at headings all round.
+
+**Decision.** `MountingTilt` asks for both, once a second:
+
+- *The up against the floor.* The IMU's up minus the floor's normal, in the base frame, is the tilt of the IMU, the same
+  at every heading, plus the floor's own slope, which turns with the heading. Both are fitted by least squares, looks far
+  from the fit weighing less. One corner tells them apart. A floor whose slope comes out over 0.3 of the tilt is not
+  level enough to judge: a start on a ramp and then a level floor fits half of the ramp as each.
+- *The turns.* Over at least 60 deg turned, the gyroscope's axis has to lean from the odometry's towards the same side,
+  by at least 0.15 of that tilt and 0.5 deg. On a ramp wound round a column both turn about the same axis, and an
+  accelerometer's offset does not tilt the gyroscope. In simulation an IMU on its TF leans 0.3 deg at most, and one 5 deg
+  off 1.1 to 2.4 deg.
+
+The tilt has to be over 3 deg by two sigmas of the fit. Without that, the GEODE stairwell alpha, whose IMU is on its TF,
+read 3.0 deg over 27 looks at stairs, and 2.0 over a minute.
+
+With `accel_bias: auto`, the IMU's mounting is turned by it, once, and what is left is measured again as
+the accelerometer's (ADR-0074). With a depth camera and no LiDAR the floor is its depth's. The log gives the angles for
+the TF: what was mapped before the corner stays tilted.
+
+**Evidence.** *Simulated*, S06 with the IMU 5 deg off its TF in four walks, 3 m of stairs between two floors. Pitched
+forwards or backwards (eight runs), the stairs come out 2.9 to 3.0 m high in seven and the trajectory's error is 0.3 to
+1.3 m; without it, their floor changes were of -6.1 to 10.3 m and the errors of 1.8 to 3.1 m. Rolled (four runs), the
+stairs were right before too, and the error goes from 0.2-0.3 to 0.04-0.2 m. Three of the twelve pass every criterion.
+What is left is the first corridor, walked before the corner: it makes a floor too many in five.
+*Recorded*, a Summit XL that goes out of a building and back, whose IMU's mounting is learnt from the motion and came out
+8.4 deg tilted: turned, it stands upright on the base within 0.9 deg, as such an IMU is mounted, and the floor it was
+turned on goes from a slope of 1.6 deg to 0.3. The GEODE stairwells alpha and beta are as they were, and the ISEC
+sequence of NUFR-M3F takes no correction.
+
+**Consequences.** The first corridor stays wrong: the log asks for the TF to be corrected and the run repeated. Holding
+the floor changes until the first corner was tried and was no better: fewer floors too many, and larger errors.
+`KnownCritical.C10AnImuFiveDegreesOffItsTfDrawsNoFalseFloor` stays `WILL_FAIL`. A tilt under 3 deg is still taken as the
+accelerometer's.
+
+**Tests.** `MountingTilt.*`, `Scenario.AnImuTiltedOffItsTfIsTurnedAtTheFirstCorner`.

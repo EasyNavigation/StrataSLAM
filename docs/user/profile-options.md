@@ -137,7 +137,9 @@ not there.
 - `[x, y, z]`: the offset you know, in the IMU's own axes. It is used from the start.
 - `false`: the node measures it and says it, but does not apply it.
 
-Over 3 degrees of tilt it is not an offset but a wrong TF: the node says so and applies nothing.
+Over 3 degrees of tilt it is not an offset. If the gyroscope is tilted as much, seen at the turns, the IMU's TF is wrong.
+With `auto` the node corrects it at the first corner, for the rest of the run, and writes in the log the angles to put in
+the TF. If the gyroscope is not, the node says so and applies nothing.
 
 **On a drone** `auto` leaves `gravity_priors` off and lets the LiDAR tilt up to 4 degrees, because in the air the
 accelerometer's offset can seldom be measured. If your drone's IMU is calibrated, `gravity_priors: true` and

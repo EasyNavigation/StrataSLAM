@@ -20,6 +20,8 @@
 
 ### Fixed
 
+- An IMU mounted more than 3 degrees off its TF made each corridor climb or drop, and drew false floors. It is found at
+  the first corner and corrected from there on, and the log gives the angles to put in the TF (ADR-0233).
 - A robot that stops now and then on a ramp (people by, a door) mapped the two floors as one, at any speed; a hand-held
   rig could reach the upper floor more than a metre low. It is one floor change now, of the whole ramp on a ground robot
   (ADR-0228).
