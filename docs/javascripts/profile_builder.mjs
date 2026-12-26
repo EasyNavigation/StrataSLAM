@@ -22,7 +22,7 @@ export const CAMERAS = {
 
 export const START = {
   platform: "ground", base: "base_link", place: "floors", height: "",
-  lidar: "3d", scan: "/points", near: "0.5", far: "50",
+  lidar: "3d", scan: "/points", near: "0.5", far: "50", along: false,
   camera: "", rgb: CAMERAS.realsense.rgb, depth: CAMERAS.realsense.depth, info: CAMERAS.realsense.info,
   imu: true, imuTopic: "/imu", baro: false, baroTopic: "/pressure", odom: true, odomTopic: "/odom",
   gnss: false, gnssTopic: "/gps/fix", fine: false,
@@ -70,6 +70,7 @@ export function profile(c) {
     add("  lidar:", `    topic: ${text(c.scan)}`, ...(c.lidar === "2d" ? ["    type: 2d"] : []),
       "    # m: far enough to leave the robot's body out",
       `    min_range: ${number(c.near)}`, `    max_range: ${number(c.far)}`);
+    if (c.along && c.lidar === "3d") add("    # what goes along with the robot does not hold its odometry back; more CPU", "    drop_moving: true");
   }
   if (c.camera) {
     const camera = CAMERAS[c.camera];
@@ -133,7 +134,8 @@ function mount(root) {
       write("height", "Metres from one floor to the next, if you know them", () => c.place === "floors")),
     group("LiDAR",
       pick("lidar", "Which one", [["3d", "3D LiDAR"], ["2d", "2D laser scanner"], ["", "None"]]),
-      write("scan", "Its topic", () => c.lidar), write("near", "Nearest point (m)", () => c.lidar), write("far", "Farthest point (m)", () => c.lidar)),
+      write("scan", "Its topic", () => c.lidar), write("near", "Nearest point (m)", () => c.lidar), write("far", "Farthest point (m)", () => c.lidar),
+      tick("along", "Traffic around it, or a group of people walking beside it (more CPU)", () => c.lidar === "3d")),
     group("RGB-D camera",
       pick("camera", "Which one", [["", "None"], ...Object.entries(CAMERAS).map(([k, v]) => [k, v.label])]),
       write("rgb", "Colour image", () => c.camera), write("depth", "Depth aligned to it", () => c.camera), write("info", "Its camera_info", () => c.camera)),

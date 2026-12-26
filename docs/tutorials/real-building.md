@@ -124,4 +124,6 @@ change the topics and frames, and run `doctor` until every row is right. What ma
 
 - **An elevator** needs an IMU or a barometer; with both, each covers the other. Stand still in the cabin.
 - **Stairs and ramps** need an odometry that keeps going: a 3D LiDAR, or a camera with light.
+- **People walking beside the robot** all the way hold a LiDAR's odometry back. Keep them behind or away, or set
+  `sensors.lidar.drop_moving: true`, which takes more CPU ([why](../user/profile-options.md#sensorslidar)).
 - **Start at rest** for a second or two: it levels the map and measures the gyroscope's bias.

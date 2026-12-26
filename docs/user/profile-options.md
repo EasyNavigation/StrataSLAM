@@ -85,6 +85,7 @@ A 3D LiDAR, or the 2D laser scanner of a ground robot.
 | `deskew` | no | `auto`, `true`, `false` | `auto` | Corrects the robot's motion during each sweep. `auto` and `true` do it when the points carry their time; `false` never does |
 | `max_tilt_deg` | no | `auto`, or degrees more than 0 and at most 90 | `auto` | How far the LiDAR's roll and pitch may be from the IMU's gravity. `auto`: 1 degree, and 4 on an aerial platform |
 | `keyframe_voxel` | no | `auto`, or m from 0.02 to 1 | `auto` | The cell each keyframe's cloud is kept at: how dense the map is. `auto`: 0.3 m, and 0.05 m with a 2D scanner |
+| `drop_moving` | no | `true`, `false` | `false` | Leaves out of the odometry what goes along with the robot: the traffic around a car, a group walking beside it. 3D LiDAR only |
 | `extra_topics` | no | a list of topics | `[]` | More 3D LiDARs, joined to this one |
 | `time_offset` | no | s, from -1 to 1 | `0.0` | Corrects the LiDAR's clock: see [clocks](#clocks-time_offset) |
 
@@ -95,6 +96,12 @@ building at its own height; with a camera the map is 3D, from the camera's depth
 **A denser map.** A smaller `keyframe_voxel` keeps more detail: 0.1 m takes about twice the memory of 0.3 m. The tracking
 does not need it. The floors' clouds are saved at `output.voxel_size`, so making it smaller than that adds nothing to
 them.
+
+**People and traffic** (`drop_moving`). A group that walks with the robot, or the cars around it on a motorway, stand still
+as the LiDAR sees them, and hold its odometry back where there is little else around. Turn it on to map with many people
+alongside, or in traffic. It takes more time on every scan (with a 64-line LiDAR indoors the odometry's time doubles, or
+more), so it is off by default. What moves otherwise, as people who cross, does not need it. The keyframes' clouds, and so
+the map, keep every point.
 
 **Deskew.** The time of each point is read as its driver writes it (seconds, microseconds or nanoseconds), and the node
 says at the first scan what it found. If the times make no sense, it does not deskew.

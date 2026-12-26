@@ -156,6 +156,7 @@ std::string profile_to_yaml(const Config& c) {
     << "    max_tilt_deg: " << (s.lidar.max_tilt_deg ? num(*s.lidar.max_tilt_deg) : "auto") << "\n"
     << "    keyframe_voxel: " << (s.lidar.keyframe_voxel ? num(*s.lidar.keyframe_voxel) : "auto")
     << "\n"
+    << "    drop_moving: " << boolean(s.lidar.drop_moving) << "\n"
     << "    extra_topics: [";
   for (size_t k = 0; k < s.lidar.extra_topics.size(); ++k)
     o << (k ? ", " : "") << str(s.lidar.extra_topics[k]);

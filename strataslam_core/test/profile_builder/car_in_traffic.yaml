@@ -1,0 +1,27 @@
+strataslam:
+  version: 1
+
+robot:
+  platform: ground
+  base_frame: base_link
+
+sensors:
+  lidar:
+    topic: /points
+    # m: far enough to leave the robot's body out
+    min_range: 0.5
+    max_range: 50
+    # what goes along with the robot does not hold its odometry back; more CPU
+    drop_moving: true
+  imu:
+    topic: /imu
+  external_odometry:
+    topic: /odom
+    # the LiDAR uses it too
+    prior: true
+
+multifloor:
+  mode: single
+
+output:
+  map_dir: "~/strataslam_maps/{date}_{time}"

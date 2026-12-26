@@ -416,6 +416,29 @@ TEST(Rules, TheLidarKeyframesCellIsAutoOrGiven) {
         << bad;
 }
 
+// What goes along with the robot is left out only when the profile asks for it (ADR-0232).
+TEST(Rules, WhatGoesAlongIsLeftOutWhenAskedForAndOfA3dLidarOnly) {
+  const auto load = [](const std::string& lidar) {
+    return load_profile_string(
+        "strataslam: {version: 1}\nrobot: {platform: ground}\nsensors: {lidar: {enabled: true, "
+        "topic: /points" +
+        lidar + "}}\n");
+  };
+  const auto warned = [](const ConfigResult& res, const char* path) {
+    return std::any_of(res.warnings.begin(), res.warnings.end(),
+                       [&](const auto& w) { return w.path == path; });
+  };
+  auto r = load("");
+  ASSERT_TRUE(r.ok());
+  EXPECT_FALSE(r.config->sensors.lidar.drop_moving);
+  r = load(", drop_moving: true");
+  ASSERT_TRUE(r.ok());
+  EXPECT_TRUE(r.config->sensors.lidar.drop_moving);
+  EXPECT_FALSE(warned(r, "sensors.lidar.drop_moving"));
+  EXPECT_TRUE(warned(load(", type: 2d, drop_moving: true"), "sensors.lidar.drop_moving"));
+  EXPECT_FALSE(load(", drop_moving: maybe").ok());
+}
+
 TEST(Rules, ExternalOdometryIsAPriorOfTheTrackingNotAnOdometry) {
   auto r = load_profile_string(with(
       "  external_odometry: {enabled: true, topic: /odom}\nfusion: {odometry_from: external}\n"));
@@ -1023,7 +1046,8 @@ Config unusual_config() {
   c.robot = {Platform::Ground, "true", "odom: x", "map \"quoted\""};
   auto& s = c.sensors;
   s.camera = {true, "/rgb", "/depth", "/info", 0.25, 7.5, FeatureType::Xfeat, 600, 0.03};
-  s.lidar = {true, "/scan", LidarType::Planar, 0.1, 30.0, DeskewMode::False, -0.05, 3.5, 0.12, {}};
+  s.lidar = {true, "/scan", LidarType::Planar, 0.1, 30.0, DeskewMode::False, -0.05, 3.5, 0.12,
+             true, {}};
   s.imu.enabled = true;
   s.imu.topic = "/imu/data";
   s.imu.floor_changes = false;
@@ -1085,6 +1109,7 @@ TEST(ProfileWriter, ReadsBackAsTheSameConfiguration) {
   EXPECT_EQ(b.sensors.imu.gyro_deskew, DeskewMode::True);
   EXPECT_EQ(b.sensors.lidar.max_tilt_deg, 3.5);
   EXPECT_EQ(b.sensors.lidar.keyframe_voxel, 0.12);
+  EXPECT_TRUE(b.sensors.lidar.drop_moving);
   EXPECT_EQ(b.sensors.barometer.time_offset, 0.4);
   EXPECT_EQ(b.sensors.barometer.max_vertical_speed, 7.5);
   EXPECT_EQ(b.sensors.barometer.jump_margin_m, 0.8);

@@ -7,6 +7,8 @@
 #include <limits>
 #include <optional>
 #include <vector>
+
+#include "strataslam/frontend/moving_points.hpp"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #pragma GCC diagnostic ignored "-Wsign-compare"
@@ -389,6 +391,7 @@ struct LidarFrontend::Impl {
   Timestamp unobserved_since = 0;  // first scan of an unobserved direction carried by nothing else
   bool force_kf = false;
   bool confined = false;  // the last scan saw a confined space (kept across restarts)
+  MovingPoints moving;    // what earlier scans saw through (ADR-0232)
   // When and where (in plan) the scans last came out of a confined space; 0 once the base is away.
   Timestamp left_confined = 0;
   Eigen::Vector2d left_confined_at = Eigen::Vector2d::Zero();
@@ -467,6 +470,11 @@ struct LidarFrontend::Impl {
     return voxel_downsample(pts, cfg.keyframe_cloud_voxel, scan_intensity, kf_intensity);
   }
 
+  /// `cloud` (in the LiDAR's frame) without what goes along with it.
+  std::vector<Eigen::Vector3f> standing(const std::vector<Eigen::Vector3f>& cloud) const {
+    return cfg.drop_moving && !cfg.planar_scan ? moving.standing(cloud) : cloud;
+  }
+
   /// The registration lost the scan, or slid where the robot's odometry says it could not have
   /// gone: the pose follows the odometry (degraded, so the backend weighs it less) and no tracking
   /// loss reaches the pipeline (ADR-0071). After a loss (`restart_pts`) the local map, which no
@@ -528,6 +536,9 @@ struct LidarFrontend::Impl {
 LidarFrontend::LidarFrontend(const LidarFrontendConfig& config, const gtsam::Pose3& T_base_lidar)
     : impl_(std::make_unique<Impl>()) {
   impl_->cfg = config;
+  MovingPointsConfig moving = config.moving;
+  moving.threads = std::max(1, config.threads);
+  impl_->moving = MovingPoints(moving);
   impl_->T_base_lidar = T_base_lidar;
 }
 LidarFrontend::~LidarFrontend() = default;
@@ -545,6 +556,7 @@ void LidarFrontend::request_keyframe() { impl_->force_kf = true; }
 void LidarFrontend::reset(const gtsam::Pose3& T_init) {
   auto& s = *impl_;
   s.keyframes.clear();
+  s.moving.clear();
   s.still_seen.reset();
   s.map_cloud.reset();
   s.map_tree.reset();
@@ -1079,7 +1091,7 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     return s.T_odom_base * gtsam::Pose3(gyro_turn, motion.translation()) * s.T_base_lidar;
   };
   const gtsam::Pose3 pred_lidar = gyro_led ? gyro_pred() : s.T_odom_base * motion * s.T_base_lidar;
-  const auto h = registration_points(cloud, s.cfg);
+  const auto h = registration_points(s.standing(cloud), s.cfg);
   small_gicp::PointCloud raw(h);
   auto sp = preprocess(raw, s.cfg.scan_voxel * 0.5, s.cfg.num_neighbors, s.cfg.threads);
   const bool planar = s.cfg.planar_scan;
@@ -1402,11 +1414,13 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
 
   const gtsam::Pose3 rel = s.last_keyframe_pose.between(T_ol);
   const double rot = gtsam::Rot3::Logmap(rel.rotation()).norm() * 180.0 / M_PI;
-  if (rel.translation().norm() > s.cfg.keyframe_translation || rot > s.cfg.keyframe_rotation_deg ||
-      s.force_kf) {
+  const bool keyframe = rel.translation().norm() > s.cfg.keyframe_translation ||
+                        rot > s.cfg.keyframe_rotation_deg || s.force_kf;
+  if (s.cfg.drop_moving && !s.cfg.planar_scan) s.moving.add(frame.stamp, T_ol, pts);
+  if (keyframe) {
     s.force_kf = false;
     Impl::Keyframe kf{T_ol, s.keyframe_cloud(pts)};
-    s.keyframes.push_back(kf);
+    s.keyframes.push_back({T_ol, s.standing(kf.cloud)});
     while (static_cast<int>(s.keyframes.size()) > s.cfg.map_max_keyframes) s.keyframes.pop_front();
     s.rebuild_map(T_ol);
     s.last_keyframe_pose = T_ol;
