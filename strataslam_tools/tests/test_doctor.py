@@ -86,6 +86,38 @@ def test_a_correct_setup_passes_everything(prof) -> None:  # type: ignore[no-unt
     assert "✔" in doctor.format_table(checks)
 
 
+REAR = {"rgb_topic": "/rear/rgb", "depth_topic": "/rear/depth", "info_topic": "/rear/info"}
+
+
+def with_a_rear_camera(prof, depth_enc="32FC1", frame="rear"):  # type: ignore[no-untyped-def]
+    """The setup of good_data with a second camera, its data added."""
+    prof["sensors"]["camera"]["extra_cameras"] = [REAR]
+    d = good_data(prof)
+    t = [i / 20 + 1000.0 for i in range(60)]
+    d.topics["/rear/depth"] = topic(t, [image(frame, x, depth_enc) for x in t[:12]])
+    d.topics["/rear/rgb"] = topic(t, [image(frame, x, "mono8") for x in t[:12]])
+    d.topics["/rear/info"] = topic(t, [camera_info(x) for x in t[:5]])
+    d.tf_static.append(tf("base_link", "rear"))
+    return d
+
+
+def test_an_extra_camera_is_heard_and_checked_as_the_first(prof) -> None:  # type: ignore[no-untyped-def]
+    checks = doctor.run_checks(prof, with_a_rear_camera(prof))
+    assert all(c.status == doctor.OK for c in checks), doctor.format_table(checks)
+    assert status(checks, "camera_rate_2") == doctor.OK
+    assert doctor.topics_for_profile(prof)["/rear/info"] == "sensor_msgs/msg/CameraInfo"
+    assert doctor.topics_for_profile(prof)["/rear/depth"] == "sensor_msgs/msg/Image"
+
+
+def test_an_extra_camera_that_is_wrong_is_found(prof) -> None:  # type: ignore[no-untyped-def]
+    data = with_a_rear_camera(prof, depth_enc="8UC1")
+    assert status(doctor.run_checks(prof, data), "depth_encoding_2") == doctor.FAIL
+    data = with_a_rear_camera(prof, frame="nowhere")
+    assert status(doctor.run_checks(prof, data), "tf_chain") == doctor.FAIL
+    del data.topics["/rear/depth"]
+    assert status(doctor.run_checks(prof, data), "topics") == doctor.FAIL
+
+
 @pytest.mark.parametrize(
     "kwargs,check",
     [

@@ -55,6 +55,19 @@ void enable_baro(ScenarioSpec& s) {
 
 }  // namespace
 
+void add_cameras(ScenarioSpec& s, const std::vector<double>& yaw_deg) {
+  for (const double yaw : yaw_deg) {
+    SimConfig::ExtraCamera c;
+    c.T_base_camera = gtsam::Pose3(gtsam::Rot3::Yaw(yaw * M_PI / 180.0), gtsam::Point3(0, 0, 0)) *
+                      s.sim.extrinsics.T_base_camera;
+    s.sim.extra_cameras.push_back(c);
+    const std::string name = "/camera_" + std::to_string(s.sim.extra_cameras.size());
+    s.slam.sensors.camera.extra_cameras.push_back({name + "/color/image_raw",
+                                                   name + "/aligned_depth_to_color/image_raw",
+                                                   name + "/color/camera_info"});
+  }
+}
+
 std::shared_ptr<const strataslam::BowVocabulary> sim_vocabulary() {
   static const std::shared_ptr<const strataslam::BowVocabulary> vocab = [] {
     Rng rng(0xB0A5);
@@ -574,7 +587,7 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
   if (std::getenv("STRATASLAM_VERBOSE") || strataslam::any_debug_channel())
     logger = std::make_shared<StderrLogger>();
   const auto warnings = std::make_shared<WarningsLogger>(logger);
-  strataslam::SlamSystem slam(spec.slam, spec.sim.extrinsics, spec.tuning, warnings);
+  strataslam::SlamSystem slam(spec.slam, spec.sim.told_extrinsics(), spec.tuning, warnings);
   if (spec.load_map) {
     if (const auto loaded = slam.load_map(*spec.load_map, spec.start_floor, spec.localize_only);
         !loaded)
@@ -616,6 +629,7 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
     }
     if (st.floor >= 0) output_floor = st.floor;
   };
+  strataslam::CameraRig rig(spec.sim.extra_cameras.size());
   for (const auto& ev : sim.events()) {
     if (ev.stamp < start_at) continue;
     if (stop_at > 0 && ev.stamp > stop_at) break;
@@ -638,8 +652,16 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
         slam.add_odom(sim.odom(ev.index));
         break;
       case T::Rgbd:
-        slam.add_rgbd(sim.rgbd(ev.index));
-        output(ev.stamp);
+        if (spec.sim.extra_cameras.empty()) {
+          slam.add_rgbd(sim.rgbd(ev.index));
+          output(ev.stamp);
+        } else {
+          for (const auto& f : rig.add(ev.camera, std::make_shared<const strataslam::RgbdFrame>(
+                                                      sim.rgbd(ev.index, ev.camera)))) {
+            slam.add_rig(f);
+            output(f.stamp());
+          }
+        }
         break;
       case T::Lidar: {
         const auto scan = sim.lidar(ev.index);  // comes at its sweep's end, stamped at its start

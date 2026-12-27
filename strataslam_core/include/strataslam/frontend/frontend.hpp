@@ -7,6 +7,7 @@
 #include <optional>
 #include <vector>
 
+#include "strataslam/sensors/camera_rig.hpp"
 #include "strataslam/sensors/measurements.hpp"
 
 namespace strataslam {
@@ -39,6 +40,8 @@ struct TrackingQuality {
 struct SensorFrame {
   Timestamp stamp = 0;
   const RgbdFrame* rgbd = nullptr;
+  /// With several cameras: what each saw, `rgbd` the first one's (ADR-0242).
+  const RigFrame* rig = nullptr;
   const LidarScan* lidar = nullptr;
   const OdomMeasurement* odom =
       nullptr;  ///< the robot's own odometry (wheels) at this stamp: a motion prior

@@ -189,7 +189,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // in time (ADR-0081). The newest frame is not it: a camera's stamps may run ahead of the
   // scanner's (100 ms on the Tiago) or behind (a ZED's frames come 130-150 ms after their stamps,
   // the newest one 100-240 ms older than the sweep), and frames come every 30-70 ms.
-  std::deque<std::shared_ptr<const RgbdFrame>> recent_cams;
+  // One list per camera, the primary's first (ADR-0242).
+  std::vector<std::deque<std::shared_ptr<const RgbdFrame>>> recent_cams;
   // The LiDAR's poses of the last second, in one odometry frame (cleared when the frontend
   // restarts or is lost): where the base was when a keyframe's image was taken.
   std::deque<std::pair<Timestamp, gtsam::Pose3>> scan_poses;
@@ -212,9 +213,13 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // map that the scan cannot see (ADR-0068). The scan stays the keyframe's cloud (loops, grid).
   std::map<KeyframeId, PointCloud> depth_clouds;
   bool gravity_done = false;
+  /// The start was levelled on the floor it saw, and the provisional vertical has not agreed with
+  /// it yet (attitude_up).
+  bool provisional_in_doubt = false;
   Timestamp first_frame = 0;  // of the odometry's sensor, while waiting to level the start
   // The frame being processed, so that a frontend restart can re-level on it.
   const RgbdFrame* cur_rgbd = nullptr;
+  size_t cur_camera = 0;  // whose it is: the primary's, or the extra's that leads (ADR-0242)
   const LidarScan* cur_scan = nullptr;
   std::vector<KeyframeInfo> kfs;
   std::vector<TransitionRecord> transitions;
@@ -235,7 +240,17 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     std::vector<std::optional<Eigen::Vector3d>> p_cam;
     CameraIntrinsics K;
     gtsam::Pose3 T_base_cam;  // the camera when the image was taken, in the keyframe's base frame
+    size_t camera = 0;
+    std::vector<VisualKf> others;  // of the other cameras, with several (ADR-0242)
+
+    size_t views() const { return 1 + others.size(); }
+    const VisualKf& view(size_t i) const { return i == 0 ? *this : others.at(i - 1); }
   };
+  static VisualKf visual_of(const VisualKeyframeData& d) {
+    VisualKf v{d.keypoints, d.p_cam, d.K, d.T_base_cam, d.camera, {}};
+    for (const auto& o : d.others) v.others.push_back(visual_of(o));
+    return v;
+  }
   std::map<KeyframeId, VisualKf> visual_kf;
 
   KeyframeId next_kf = 0;
@@ -694,9 +709,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     vc.tracker.depth.depth_max = cfg.sensors.camera.depth_max;
     vc.tracker.keyframe_translation = cfg.output.keyframe_translation;
     vc.tracker.keyframe_rotation_deg = cfg.output.keyframe_rotation_deg;
+    vc.tracker.threads = threads;
     tuning.visual = vc;
     if (cfg.sensors.camera.enabled)
-      visual_fe = std::make_unique<VisualFrontend>(vc, ext.T_base_camera);
+      visual_fe = std::make_unique<VisualFrontend>(vc, ext.T_base_camera, ext.T_base_extra_cameras);
+    recent_cams.resize(1 + ext.T_base_extra_cameras.size());
 
     if (cfg.sensors.imu.enabled) imu_mount = std::make_unique<ImuMount>(ext.T_base_imu.rotation());
     if (cfg.sensors.barometer.enabled)
@@ -1283,6 +1300,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     std::string y = "# The calibration this run used, as it ended (written by StrataSLAM).\n";
     y += "extrinsics:\n";
     if (cfg.sensors.camera.enabled) y += "  base_camera: " + pose(ext.T_base_camera) + "\n";
+    if (cfg.sensors.camera.enabled && !ext.T_base_extra_cameras.empty()) {
+      y += "  base_extra_cameras:\n";
+      for (const auto& T : ext.T_base_extra_cameras) y += "    - " + pose(T) + "\n";
+    }
     if (cfg.sensors.lidar.enabled) y += "  base_lidar: " + pose(ext.T_base_lidar) + "\n";
     if (!cfg.sensors.imu.enabled) return y;
     y += "  base_imu: " + pose(ext.T_base_imu) + "\n";
@@ -1355,6 +1376,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                                          angle));
       return;
     }
+    constexpr double kMoved = 0.05;  // m, in that second
+    if (cfg.robot.platform == Platform::Ground && last_pose &&
+        last_pose->translation().norm() > kMoved)
+      gravity.set_moved();
     for (const auto& m : recent) use_imu(m);
   }
 
@@ -1711,6 +1736,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (!odom_fe) return true;
     const gtsam::Pose3 T_init(rotation_from_up(*up_base), gtsam::Point3(0, 0, 0));
     odom_fe->reset(T_init);
+    provisional_in_doubt = cfg.robot.platform == Platform::Ground;
     log->log(LogLevel::Info, "gravity alignment applied");
     return true;
   }
@@ -1764,9 +1790,25 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// descent on one floor (re-audit A18, D-3, ADR-0164); started at rest, the settled gravity held
   /// it. Not after a settling in a turn, which leans it (GravityTracker::settled_turning). Its own
   /// error is left to the floor manager (FloorSample::attitude_slope_error).
-  void attitude_up(SensorFrame& f) const {
+  /// Nor while it disagrees with a start levelled on the floor by more than it can be off itself: a
+  /// recording that starts as the robot speeds up (1.3 m/s^2 for its first second) has a vertical
+  /// 9 deg off, which pitched a camera's odometry up by 7 and opened a climb. That error is gone in
+  /// three of the loop's time constants, and then it bounds whatever it says (ADR-0243).
+  void attitude_up(SensorFrame& f) {
+    constexpr double kDoubtDeg = 3.0;  // a Summit XL's was 2.6 deg off after a second
+    constexpr double kDoubtS = 3.0 * GravityTracker::kConvergeTauS;
     f.up_base = gravity.up();
-    if (!f.up_base && provisional_bounds()) f.up_base = gravity.up_provisional();
+    if (f.up_base || !provisional_bounds()) return;
+    const auto up = gravity.up_provisional();
+    if (up && provisional_in_doubt) {
+      const Eigen::Vector3d up_odom =
+          last_pose ? Eigen::Vector3d(last_pose->rotation().matrix().row(2).transpose())
+                    : Eigen::Vector3d::UnitZ();
+      const double off = std::acos(std::clamp(up_odom.dot(*up), -1.0, 1.0)) * 180.0 / M_PI;
+      if (off > kDoubtDeg && (f.stamp - first_frame) * 1e-9 < kDoubtS) return;
+      provisional_in_doubt = false;
+    }
+    f.up_base = up;
   }
   /// Whether the provisional vertical bounds the attitude: on a ground robot, whose accelerations
   /// are a vehicle's, and not after a settling in a turn. A hand-held rig's first second is a
@@ -1887,9 +1929,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// was taken in the keyframe's base frame (ADR-0081). Older, between the poses of the scans
   /// around it, as far back as they go; up to 150 ms newer, along the motion of the last scan
   /// interval (an extrapolation, ADR-0068). Without a scan before it (the start, a restart), within
-  /// 150 ms, taken as at the scan.
+  /// 150 ms, taken as at the scan. `camera`: of which one (CameraView).
   std::optional<std::pair<std::shared_ptr<const RgbdFrame>, gtsam::Pose3>> keyframe_image(
-      Timestamp stamp) const {
+      Timestamp stamp, size_t camera) const {
     constexpr Timestamp kNewer = 150'000'000;  // ns
     if (scan_poses.empty() || scan_poses.back().first != stamp) return std::nullopt;
     const gtsam::Pose3& X = scan_poses.back().second;
@@ -1919,9 +1961,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       return std::nullopt;
     };
     std::optional<std::pair<std::shared_ptr<const RgbdFrame>, gtsam::Pose3>> best;
-    for (const auto& c : recent_cams) {
+    for (const auto& c : recent_cams[camera]) {
       if (best && std::llabs(c->stamp - stamp) >= std::llabs(best->first->stamp - stamp)) continue;
-      if (const auto O = base_at(c->stamp)) best.emplace(c, *O * ext.T_base_camera);
+      if (const auto O = base_at(c->stamp)) best.emplace(c, *O * ext.camera(camera));
     }
     return best;
   }
@@ -2770,21 +2812,53 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     const auto it = visual_kf.find(id);
     if (it != visual_kf.end() && tuning.vocabulary) {
-      std::vector<Descriptor> d;
-      for (const auto& k : it->second.keypoints) d.push_back(k.descriptor);
       const auto path = path_at.find(in.id);
-      bow_for(in.floor).add(in.id, in.session, in.stamp, tuning.vocabulary->transform(d),
-                            path != path_at.end() ? path->second : 0.0);
+      for (size_t v = 0; v < it->second.views(); ++v)
+        bow_for(in.floor).add(in.id, in.session, in.stamp, bow_of(it->second.view(v)),
+                              path != path_at.end() ? path->second : 0.0, v);
     }
   }
 
   // ---------------- place recognition ----------------
 
+  /// A place that looks like one of a keyframe's images: which of its images, and of whose.
+  struct VisualCandidate {
+    KeyframeId id;
+    double score;
+    size_t cur_view, cand_view;
+  };
+  /// The places that look like any of `vis`'s images, the likest first: with several cameras, what
+  /// one saw going is recognized by another coming back (ADR-0242). As BowDatabase::query.
+  std::vector<VisualCandidate> visual_candidates(const BowDatabase& db, const VisualKf& vis,
+                                                 SessionId of_session, Timestamp stamp,
+                                                 double exclude_recent_s, double path_m = 0.0,
+                                                 double exclude_recent_m = 0.0) const {
+    std::vector<VisualCandidate> out;
+    for (size_t v = 0; v < vis.views(); ++v)
+      for (const auto& c :
+           db.query(bow_of(vis.view(v)), of_session, stamp, exclude_recent_s, tuning.bow_min_score,
+                    static_cast<size_t>(tuning.bow_max_candidates), path_m, exclude_recent_m))
+        out.push_back({c.id, c.score, v, c.view});
+    if (vis.views() < 2) return out;
+    // As many as with one camera, each keyframe by its two views most alike: verified one by one,
+    // all of four cameras' took 140 ms a keyframe.
+    std::stable_sort(out.begin(), out.end(),
+                     [](const auto& a, const auto& b) { return a.score > b.score; });
+    std::set<KeyframeId> places;
+    out.erase(std::remove_if(out.begin(), out.end(),
+                             [&](const auto& c) { return !places.insert(c.id).second; }),
+              out.end());
+    if (out.size() > static_cast<size_t>(tuning.bow_max_candidates))
+      out.resize(static_cast<size_t>(tuning.bow_max_candidates));
+    return out;
+  }
+
   /// PnP verification of a visual candidate: relative base pose T_cand_cur, or nullopt.
-  std::optional<gtsam::Pose3> verify_visual(const VisualKf& vis, KeyframeId cand_id) const {
-    const auto it = visual_kf.find(cand_id);
-    if (it == visual_kf.end()) return std::nullopt;
-    const VisualKf& cand = it->second;
+  std::optional<gtsam::Pose3> verify_visual(const VisualKf& cur, const VisualCandidate& c) const {
+    const auto it = visual_kf.find(c.id);
+    if (it == visual_kf.end() || c.cand_view >= it->second.views()) return std::nullopt;
+    const VisualKf& vis = cur.view(c.cur_view);
+    const VisualKf& cand = it->second.view(c.cand_view);
     std::vector<PnPCorrespondence> corr;
     for (size_t i = 0; i < vis.keypoints.size(); ++i) {
       int best = -1, best_d = 1 << 20, second = 1 << 20;
@@ -2827,10 +2901,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   void try_visual_loop(const KeyframeInput& cur, const VisualKf& vis) {
     if (!tuning.vocabulary) return;
     const auto path = path_at.find(cur.id);
-    const auto cands = bow_for(cur.floor).query(
-        bow_of(vis), cur.session, cur.stamp, tuning.bow_exclude_recent_s, tuning.bow_min_score,
-        static_cast<size_t>(tuning.bow_max_candidates), path != path_at.end() ? path->second : 0.0,
-        path != path_at.end() ? tuning.bow_exclude_recent_m : 0.0);
+    const auto cands =
+        visual_candidates(bow_for(cur.floor), vis, cur.session, cur.stamp,
+                          tuning.bow_exclude_recent_s, path != path_at.end() ? path->second : 0.0,
+                          path != path_at.end() ? tuning.bow_exclude_recent_m : 0.0);
     if (debug_channel("LOOPS") && !cands.empty())
       log->log(LogLevel::Debug,
                strprintf("visual loop kf %lu: %zu BoW candidates, best score %.3f",
@@ -2843,7 +2917,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         ++cross_floor_seen;
         continue;  // belt and braces: the database is the floor's own
       }
-      auto rel = verify_visual(vis, c.id);
+      auto rel = verify_visual(vis, c);
       if (debug_channel("LOOPS"))
         log->log(LogLevel::Debug,
                  strprintf("visual loop kf %lu -> %lu: PnP %s", static_cast<unsigned long>(cur.id),
@@ -3423,13 +3497,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
           }
     }
     if (camera_reloc) {
-      const BowVector q = bow_of(*vis);
       for (auto& [floor_key, db] : bow_db) {
-        const auto cands = db.query(q, cur.session, cur.stamp, 0.0, tuning.bow_min_score,
-                                    static_cast<size_t>(tuning.bow_max_candidates));
-        for (const auto& c : cands) {
+        for (const auto& c : visual_candidates(db, *vis, cur.session, cur.stamp, 0.0)) {
           if (!admissible(c.id)) continue;
-          auto rel = verify_visual(*vis, c.id);
+          auto rel = verify_visual(*vis, c);
           if (rel && modes.verify_loop_with_lidar && lidar_kf)
             rel = verify_lidar(cur, c.id, 0.0, nullptr, &*rel);
           if (rel && reachable(c.id, *rel)) verified(c.id, *rel);
@@ -3887,7 +3958,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         }
     }
     if (!up_base && ground_plane && (cur_rgbd || cur_scan)) {
-      const gtsam::Pose3& T_bs = cur_rgbd ? ext.T_base_camera : ext.T_base_lidar;
+      const gtsam::Pose3& T_bs = cur_rgbd ? ext.camera(cur_camera) : ext.T_base_lidar;
       const std::vector<Eigen::Vector3f> cloud =
           cur_rgbd ? depth_to_cloud(cur_rgbd->depth, cur_rgbd->K, 4, tuning.visual.tracker.depth)
                    : cur_scan->points;
@@ -4098,11 +4169,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
       const auto vis = visual_kf.find(cur.id);
       if (found.empty() && vis != visual_kf.end() && tuning.vocabulary && bow_db.count(level)) {
-        const auto cands = bow_for(level).query(bow_of(vis->second), cur.session, cur.stamp, 0.0,
-                                                tuning.bow_min_score,
-                                                static_cast<size_t>(tuning.bow_max_candidates));
-        for (const auto& c : cands)
-          if (const auto rel = verify_visual(vis->second, c.id)) found.emplace_back(c.id, *rel);
+        for (const auto& c :
+             visual_candidates(bow_for(level), vis->second, cur.session, cur.stamp, 0.0))
+          if (const auto rel = verify_visual(vis->second, c)) found.emplace_back(c.id, *rel);
       }
       for (const auto& [cand, rel] : found) {
         // Up in the candidate's frame: the level graph is gravity-aligned.
@@ -4648,7 +4717,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         const gtsam::Pose3 Xi = pose_of(id) * kf(id).in->T_base_sensor;
         std::vector<std::pair<double, KeyframeId>> near;
         for (KeyframeId j : g.keyframe_ids()) {
-          if (j == id || !images.find(j)) continue;
+          bool any = false;
+          for (size_t c = 0; c <= ext.T_base_extra_cameras.size(); ++c)
+            any = any || images.find(j, c);
+          if (j == id || !any) continue;
           const double d = (pose_of(j).translation() - pose_of(id).translation()).norm();
           if (d <= kRadius) near.push_back({d, j});
         }
@@ -4658,8 +4730,14 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         views.reserve(near.size());
         for (const auto& [d, j] : near) {
           const VisualKf* v = kf(j).visual;
-          const gtsam::Pose3& T_base_cam = v ? v->T_base_cam : ext.T_base_camera;
-          views.push_back({(pose_of(j) * T_base_cam).inverse() * Xi, images.find(j)});
+          for (size_t c = 0; c <= ext.T_base_extra_cameras.size(); ++c) {
+            const RgbdFrame* image = images.find(j, c);
+            if (!image) continue;
+            gtsam::Pose3 T_base_cam = ext.camera(c);
+            for (size_t i = 0; v && i < v->views(); ++i)
+              if (v->view(i).camera == c) T_base_cam = v->view(i).T_base_cam;
+            views.push_back({(pose_of(j) * T_base_cam).inverse() * Xi, image});
+          }
         }
         colorize_from_views(cloud, views, cfg.sensors.camera.depth_max, 0.3, &k.rgb, &k.seen);
       }
@@ -4848,34 +4926,65 @@ namespace {
 constexpr Timestamp kKeepPoses = 1'000'000'000;  // ns, of the scans' and the frames'
 }
 
-void SlamSystem::add_rgbd(const RgbdFrame& given) {
+void SlamSystem::add_rgbd(const RgbdFrame& f) {
+  RigFrame one;  // the caller's frame, not a copy: gone when this returns
+  one.views.push_back({0, std::shared_ptr<const RgbdFrame>(std::shared_ptr<void>(), &f)});
+  add_rig(one);
+}
+
+void SlamSystem::place_extra_camera(size_t i, const gtsam::Pose3& T_base_camera) {
   auto& s = *impl_;
-  std::optional<RgbdFrame> moved;
-  const RgbdFrame& f = on_common_clock(given, s.cfg.sensors.camera.time_offset, moved);
+  s.ext.T_base_extra_cameras.at(i) = T_base_camera;
+  if (s.visual_fe) s.visual_fe->place_extra_camera(i, T_base_camera);
+}
+
+void SlamSystem::add_rig(const RigFrame& given) {
+  auto& s = *impl_;
   if (!s.visual_fe) return;
   const StageTimer timer(s.stages.frame);
+  const size_t cameras = 1 + s.ext.T_base_extra_cameras.size();
+  // An image shorter than its size made the depth lookups read past it (ADR-0100). Another
+  // camera's leaves the rest of the frame.
+  RigFrame rig;
+  for (const CameraView& v : given.views) {
+    if (!v.frame || v.camera >= cameras) continue;
+    if (!valid_rgbd(*v.frame)) {
+      s.refuse(s.rejected.rgbd_invalid,
+               "camera: image sizes that do not match, or intrinsics or keypoints not "
+               "finite: frame dropped");
+      continue;
+    }
+    rig.views.push_back(v);
+    std::optional<RgbdFrame> moved;
+    on_common_clock(*v.frame, s.cfg.sensors.camera.time_offset, moved);
+    if (moved) rig.views.back().frame = std::make_shared<const RgbdFrame>(std::move(*moved));
+  }
+  if (rig.views.empty()) return;
+  const RgbdFrame& f = *rig.views.front().frame;
+  const size_t lead = rig.views.front().camera;
+  const gtsam::Pose3& T_base_lead = s.ext.camera(lead);
   if (!Impl::advances(s.prev_rgbd, f.stamp))
     return s.refuse(s.rejected.rgbd_stamp, "camera: frame not after the previous one, dropped");
-  // An image shorter than its size made the depth lookups read past it (ADR-0100).
-  if (!valid_rgbd(f))
-    return s.refuse(s.rejected.rgbd_invalid,
-                    "camera: image sizes that do not match, or intrinsics or keypoints not "
-                    "finite: frame dropped");
   if (s.modes.odometry != OdometrySource::Camera) {
     // For the LiDAR's keyframes: their keypoints (loop closure candidates), colours and, with a
     // planar scanner, depth. Half a second of them (a bound on memory: colour and depth each).
     constexpr Timestamp kKeepCams = 500'000'000;  // ns
-    s.recent_cams.push_back(std::make_shared<const RgbdFrame>(f));
-    while (s.recent_cams.front()->stamp < f.stamp - kKeepCams) s.recent_cams.pop_front();
+    for (const CameraView& v : rig.views) {
+      auto& recent = s.recent_cams[v.camera];
+      const bool owned = v.frame.use_count() > 0;  // not the caller's (add_rgbd)
+      recent.push_back(owned ? v.frame : std::make_shared<const RgbdFrame>(*v.frame));
+      while (recent.front()->stamp < f.stamp - kKeepCams) recent.pop_front();
+    }
     return;
   }
   s.note_fresh(f.stamp);
   if (!s.gravity_done &&
-      !s.init_gravity(depth_to_cloud(f.depth, f.K, 4, s.tuning.visual.tracker.depth),
-                      s.ext.T_base_camera, f.stamp))
+      !s.init_gravity(depth_to_cloud(f.depth, f.K, 4, s.tuning.visual.tracker.depth), T_base_lead,
+                      f.stamp))
     return;  // waiting for the IMU to level the start
   s.frame_stamp = f.stamp;
   s.cur_rgbd = &f;
+  s.cur_camera = lead;
   struct Clear {
     const RgbdFrame*& p;
     ~Clear() { p = nullptr; }
@@ -4883,6 +4992,7 @@ void SlamSystem::add_rgbd(const RgbdFrame& given) {
   SensorFrame sf;
   sf.stamp = f.stamp;
   sf.rgbd = &f;
+  if (cameras > 1) sf.rig = &rig;
   const auto odom = s.modes.odometry_prior ? s.ext_odom_at(f.stamp) : std::nullopt;
   if (odom) sf.odom = &*odom;
   if (s.planar())
@@ -4898,7 +5008,7 @@ void SlamSystem::add_rgbd(const RgbdFrame& given) {
   s.to_plane(r);
   if (r.valid && !s.lidar_fe && f.stamp - s.last_tilt_check >= 1'000'000'000)
     s.check_accel_bias(f.stamp, depth_to_cloud(f.depth, f.K, 4, s.tuning.visual.tracker.depth),
-                       s.ext.T_base_camera, r);
+                       T_base_lead, r);
   if (debug_channel("TRACK"))
     s.log->log(
         LogLevel::Debug,
@@ -4923,15 +5033,32 @@ void SlamSystem::add_rgbd(const RgbdFrame& given) {
   s.tie_fixes(s.frame_poses, false);
   if (r.is_keyframe) {
     const VisualKeyframeData& kd = s.visual_fe->last_keyframe();
+    // One cloud, in the leading camera's frame, with what every camera saw.
+    std::vector<Eigen::Vector3f> cloud = kd.cloud;
+    for (const auto& o : kd.others) {
+      const auto pts = transform_points(o.cloud, kd.T_base_cam.between(o.T_base_cam).matrix());
+      cloud.insert(cloud.end(), pts.begin(), pts.end());
+    }
     // Each point of the keyframe's cloud takes the colour of the pixel it came from (ADR-0068:
     // before, `colorize_cloud` coloured LiDAR points only, and a camera's map had no colour).
-    if (s.cfg.fusion.colorize_cloud && !f.rgb.empty()) {
+    const bool coloured = std::any_of(rig.views.begin(), rig.views.end(),
+                                      [](const CameraView& v) { return !v.frame->rgb.empty(); });
+    if (s.cfg.fusion.colorize_cloud && coloured) {
       Impl::KfColors& kc = s.keyframe_colors[s.next_kf];
-      kc.rgb = colorize_points(kd.cloud, gtsam::Pose3(), f.K, f.rgb, nullptr, 0.3, 20.0,
-                               {128, 128, 128}, &kc.seen);
+      kc = {};
+      for (size_t i = 0; i < rig.views.size(); ++i) {
+        const VisualKeyframeData& d = i == 0 ? kd : kd.others[i - 1];
+        const RgbdFrame& image = *rig.views[i].frame;
+        std::vector<std::array<uint8_t, 3>> rgb(d.cloud.size(), {128, 128, 128});
+        std::vector<bool> seen(d.cloud.size(), false);
+        if (!image.rgb.empty())
+          rgb = colorize_points(d.cloud, gtsam::Pose3(), image.K, image.rgb, nullptr, 0.3, 20.0,
+                                {128, 128, 128}, &seen);
+        kc.rgb.insert(kc.rgb.end(), rgb.begin(), rgb.end());
+        kc.seen.insert(kc.seen.end(), seen.begin(), seen.end());
+      }
     }
-    s.insert_keyframe(r, kd.cloud, s.ext.T_base_camera, f.stamp,
-                      Impl::VisualKf{kd.keypoints, kd.p_cam, kd.K, s.ext.T_base_camera});
+    s.insert_keyframe(r, std::move(cloud), T_base_lead, f.stamp, Impl::visual_of(kd));
   }
 }
 
@@ -5087,49 +5214,86 @@ void SlamSystem::add_lidar(const LidarScan& given) {
     // The image nearest to the sweep in time, the camera where it was when it was taken
     // (ADR-0081): a ZED's newest frame is 100-240 ms older than the sweep, and until this none
     // within 60 ms of it had arrived: no keypoints, no colours. At 0.5 m/s, 200 ms is 10 cm.
-    const auto image = s.visual_fe ? s.keyframe_image(scan.stamp) : std::nullopt;
+    struct Image {
+      size_t camera;
+      std::shared_ptr<const RgbdFrame> frame;
+      gtsam::Pose3 T_base_cam;
+    };
+    std::vector<Image> images;  // one of each camera that has it (ADR-0242)
     std::optional<Impl::VisualKf> vis;
-    if (image) {
+    for (size_t c = 0; s.visual_fe && c < s.recent_cams.size(); ++c) {
+      const auto image = s.keyframe_image(scan.stamp, c);
+      if (!image) continue;
+      images.push_back({c, image->first, image->second});
       const VisualObservation obs = make_observation(*image->first, s.tuning.visual.tracker.depth);
-      vis = Impl::VisualKf{obs.keypoints, obs.p_cam, image->first->K, image->second};
+      Impl::VisualKf v{obs.keypoints, obs.p_cam, image->first->K, image->second, c, {}};
+      if (!vis)
+        vis = std::move(v);
+      else
+        vis->others.push_back(std::move(v));
     }
     const KeyframeId id = s.next_kf;
     const bool added = s.insert_keyframe(r, s.lidar_fe->last_keyframe_cloud(), s.ext.T_base_lidar,
                                          scan.stamp, vis);
     if (added && !s.lidar_fe->last_keyframe_intensity().empty())
       s.keyframe_intensity[id] = s.lidar_fe->last_keyframe_intensity();
-    if (!added || !image) return;
-    const RgbdFrame& img = *image->first;
-    const gtsam::Pose3& T_base_cam = image->second;
-    if (s.cfg.fusion.colorize_cloud && !img.rgb.empty()) {
-      // The scan's colours from this image, as the map had them at save time (now also live).
-      if (const auto* cloud = s.backend.cloud(id)) {
-        Impl::KfColors& kc = s.keyframe_colors[id];
-        kc.rgb = colorize_points(*cloud, T_base_cam.inverse() * s.ext.T_base_lidar, img.K, img.rgb,
-                                 &img.depth, 0.3, 20.0, {128, 128, 128}, &kc.seen);
-      }
-      // Kept for the other keyframes' points at save time, at the profile's scale (ADR-0069).
-      if (s.cfg.fusion.colorize_views > 0 && !s.kfs.empty() && s.kfs.back().id == id) {
-        const auto& kf = s.kfs.back();
-        const auto dropped = s.keyframe_images.add(
-            id, kf.session, kf.floor, kf.T_odom_base * T_base_cam,
-            std::make_shared<RgbdFrame>(decimate_frame(
-                img, static_cast<int>(std::lround(1.0 / s.cfg.fusion.colorize_image_scale)))));
-        if (!dropped.empty() && !s.color_budget_said) {
-          s.color_budget_said = true;
-          s.log->log(LogLevel::Info,
-                     strprintf("the keyframes' images for colouring reached "
-                               "fusion.colorize_memory_mb (%d MB): from now on the ones a newer "
-                               "image repeats are dropped first, then the oldest (ADR-0134)",
-                               s.cfg.fusion.colorize_memory_mb));
+    if (!added) return;
+    for (const Image& image : images) {
+      const RgbdFrame& img = *image.frame;
+      const gtsam::Pose3& T_base_cam = image.T_base_cam;
+      if (s.cfg.fusion.colorize_cloud && !img.rgb.empty()) {
+        // The scan's colours from this image, as the map had them at save time (now also live).
+        if (const auto* cloud = s.backend.cloud(id)) {
+          const gtsam::Pose3 T_cam_lidar = T_base_cam.inverse() * s.ext.T_base_lidar;
+          const auto known = s.keyframe_colors.find(id);
+          if (known == s.keyframe_colors.end()) {
+            Impl::KfColors& kc = s.keyframe_colors[id];
+            kc.rgb = colorize_points(*cloud, T_cam_lidar, img.K, img.rgb, &img.depth, 0.3, 20.0,
+                                     {128, 128, 128}, &kc.seen);
+          } else {  // what the cameras before it did not see
+            Impl::KfColors& kc = known->second;
+            std::vector<bool> seen;
+            const auto rgb = colorize_points(*cloud, T_cam_lidar, img.K, img.rgb, &img.depth, 0.3,
+                                             20.0, {128, 128, 128}, &seen);
+            for (size_t i = 0; i < rgb.size(); ++i) {
+              if (kc.seen[i] || !seen[i]) continue;
+              kc.rgb[i] = rgb[i];
+              kc.seen[i] = true;
+            }
+          }
+        }
+        // Kept for the other keyframes' points at save time, at the profile's scale (ADR-0069).
+        if (s.cfg.fusion.colorize_views > 0 && !s.kfs.empty() && s.kfs.back().id == id) {
+          const auto& kf = s.kfs.back();
+          const auto dropped = s.keyframe_images.add(
+              id, kf.session, kf.floor, kf.T_odom_base * T_base_cam,
+              std::make_shared<RgbdFrame>(decimate_frame(
+                  img, static_cast<int>(std::lround(1.0 / s.cfg.fusion.colorize_image_scale)))),
+              image.camera);
+          if (!dropped.empty() && !s.color_budget_said) {
+            s.color_budget_said = true;
+            s.log->log(LogLevel::Info,
+                       strprintf("the keyframes' images for colouring reached "
+                                 "fusion.colorize_memory_mb (%d MB): from now on the ones a newer "
+                                 "image repeats are dropped first, then the oldest (ADR-0134)",
+                                 s.cfg.fusion.colorize_memory_mb));
+          }
         }
       }
-    }
-    // A planar scanner sees one line of the room: the 3D of the map is the camera's depth, placed
-    // by the scan's pose (ADR-0068).
-    if (s.tuning.lidar.planar_scan && !img.depth.meters.empty())
-      s.depth_clouds[id] = depth_map_cloud(img, s.tuning.visual.cloud_stride,
+      // A planar scanner sees one line of the room: the 3D of the map is the camera's depth, placed
+      // by the scan's pose (ADR-0068).
+      if (s.tuning.lidar.planar_scan && !img.depth.meters.empty()) {
+        PointCloud cloud = depth_map_cloud(img, s.tuning.visual.cloud_stride,
                                            s.tuning.visual.tracker.depth, T_base_cam);
+        PointCloud& all = s.depth_clouds[id];
+        const bool fits = all.points.empty() || (all.colors.empty() == cloud.colors.empty());
+        all.points.insert(all.points.end(), cloud.points.begin(), cloud.points.end());
+        if (fits)
+          all.colors.insert(all.colors.end(), cloud.colors.begin(), cloud.colors.end());
+        else
+          all.colors.clear();  // one camera without colour: none of the keyframe's
+      }
+    }
   }
 }
 

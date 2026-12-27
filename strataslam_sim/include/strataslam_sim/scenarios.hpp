@@ -57,6 +57,10 @@ struct ScenarioVariation {
 ScenarioSpec make_scenario(const std::string& id, uint64_t seed = 42,
                            const ScenarioVariation& variation = {});
 
+/// Gives a scenario's robot more cameras like its first one (ADR-0242), each looking `yaw_deg` to
+/// the left of it from the other side of the base's axis: {90, -90, 180} is a camera a side.
+void add_cameras(ScenarioSpec& spec, const std::vector<double>& yaw_deg);
+
 struct ScenarioResult {
   strataslam::MapData map;
   std::vector<strataslam::KeyframeInfo> keyframes;

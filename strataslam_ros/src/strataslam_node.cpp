@@ -660,6 +660,7 @@ class StrataslamNode : public rclcpp::Node {
     const auto& l = cfg_.sensors.lidar;
     if (l.enabled && l.type == strataslam::LidarType::ThreeD && !l.extra_topics.empty())
       start_merger();
+    start_rig();
   }
 
   bool lookup(const std::string& frame, gtsam::Pose3* out) {
@@ -716,6 +717,8 @@ class StrataslamNode : public rclcpp::Node {
     if (cfg_.sensors.camera.enabled && !lookup(camera_frame, &ext.T_base_camera)) return false;
     if (cfg_.sensors.lidar.enabled && !lookup(lidar_frame, &ext.T_base_lidar)) return false;
     if (cfg_.sensors.imu.enabled && !lookup(imu_frame, &ext.T_base_imu)) return false;
+    // Each is placed when its first image comes (on_extra_image).
+    if (rig_) ext.T_base_extra_cameras.resize(cfg_.sensors.camera.extra_cameras.size());
     camera_frame_ = camera_frame;
     lidar_frame_ = lidar_frame;
     imu_frame_ = imu_frame;
@@ -788,6 +791,7 @@ class StrataslamNode : public rclcpp::Node {
     Lidar,
     LidarExtra,
     Camera,
+    CameraExtra,
     Imu,
     ImuBackup,
     Barometer,
@@ -798,18 +802,22 @@ class StrataslamNode : public rclcpp::Node {
     Count
   };
   static constexpr size_t kInputs = static_cast<size_t>(Input::Count);
-  /// Each input's counts, one after the other; the extra LiDARs after the first at the end: each
-  /// has its own rate, its own silence and its own place among the frames thinned.
+  /// Each input's counts, one after the other; the extra LiDARs and cameras after the first of each
+  /// at the end, in turns: each has its own rate, its own silence and its own place among the
+  /// frames thinned.
   static size_t channel(Input k, size_t i = 0) {
-    return i == 0 ? static_cast<size_t>(k) : kInputs + i - 1;
+    if (i == 0) return static_cast<size_t>(k);
+    return kInputs + 2 * (i - 1) + (k == Input::CameraExtra ? 1 : 0);
   }
   static Input input_of(size_t c) {
-    return c < kInputs ? static_cast<Input>(c) : Input::LidarExtra;
+    if (c < kInputs) return static_cast<Input>(c);
+    return (c - kInputs) % 2 == 0 ? Input::LidarExtra : Input::CameraExtra;
   }
   std::string input_name(size_t c) const {
     static const char* const names[kInputs] = {"lidar",
                                                "extra lidar",
                                                "camera",
+                                               "extra camera",
                                                "imu",
                                                "imu backup",
                                                "barometer",
@@ -819,18 +827,25 @@ class StrataslamNode : public rclcpp::Node {
                                                "gnss"};
     const std::string name = names[channel(input_of(c))];
     const std::optional<size_t> extra = extra_of(c);
-    return extra ? name + " " + cfg_.sensors.lidar.extra_topics[*extra] : name;
+    if (!extra) return name;
+    return name + " " +
+           (input_of(c) == Input::LidarExtra
+                ? cfg_.sensors.lidar.extra_topics[*extra]
+                : cfg_.sensors.camera.extra_cameras[*extra].depth_topic);
   }
-  /// Which of `lidar.extra_topics` a channel is, if any.
+  /// Which of `lidar.extra_topics` or `camera.extra_cameras` a channel is, if any.
   static std::optional<size_t> extra_of(size_t c) {
-    if (input_of(c) != Input::LidarExtra) return std::nullopt;
-    return c < kInputs ? 0 : c - kInputs + 1;
+    const Input k = input_of(c);
+    if (k != Input::LidarExtra && k != Input::CameraExtra) return std::nullopt;
+    return c < kInputs ? 0 : (c - kInputs) / 2 + 1;
   }
   /// The most of one input waiting to be processed, for the memory: the oldest is dropped beyond
   /// it. Scans and frames weigh megabytes; the rest, a few hundred bytes. The frames are thinned
   /// long before, by the time they have waited (LoadPolicy, ADR-0199).
   static size_t max_queued(Input k) {
-    return k == Input::Lidar || k == Input::LidarExtra ? 100 : k == Input::Camera ? 60 : 100000;
+    return k == Input::Lidar || k == Input::LidarExtra     ? 100
+           : k == Input::Camera || k == Input::CameraExtra ? 60
+                                                           : 100000;
   }
   struct InputStats {
     uint64_t received = 0;  ///< messages that reached the node
@@ -940,14 +955,15 @@ class StrataslamNode : public rclcpp::Node {
   }
 
   static bool is_frame(Input k) {
-    return k == Input::Lidar || k == Input::LidarExtra || k == Input::Camera;
+    return k == Input::Lidar || k == Input::LidarExtra || k == Input::Camera ||
+           k == Input::CameraExtra;
   }
 
   /// A frame of `c` came: with the processing behind for too long, those of its sensor that wait
   /// are thinned, down to the newest (ADR-0199). Where the new one goes, if not at the end: an
-  /// extra LiDAR's, in the place of the last one gone. Behind the primary's next sweep it would be
-  /// gone in its turn before that sweep was done, and the scans had the primary's points alone
-  /// (audit NODO-14). Under ingest_mutex_.
+  /// extra LiDAR's or camera's, in the place of the last one gone. Behind the primary's next sweep
+  /// it would be gone in its turn before that sweep was done, and the scans had the primary's
+  /// points alone (audit NODO-14). Under ingest_mutex_.
   std::optional<size_t> thin_frames(size_t c, std::chrono::steady_clock::time_point arrival) {
     const auto seconds = [](std::chrono::steady_clock::duration d) {
       return std::chrono::duration<double>(d).count();
@@ -963,7 +979,7 @@ class StrataslamNode : public rclcpp::Node {
     load_.dropped(gone);
     s.dropped += gone;
     s.queued -= gone;
-    if (gone == 0 || input_of(c) != Input::LidarExtra) return std::nullopt;
+    if (gone == 0 || !extra_of(c)) return std::nullopt;
     return place;
   }
 
@@ -1110,7 +1126,8 @@ class StrataslamNode : public rclcpp::Node {
              " are taken instead";
     double apart = 0.0;
     if (k == Input::ImuBackup && imu_failover_) apart = imu_failover_->clocks_apart_s().value_or(0);
-    if (const auto extra = extra_of(c); extra && merger_ && *extra < extra_logs_.size())
+    if (const auto extra = extra_of(c);
+        extra && k == Input::LidarExtra && merger_ && *extra < extra_logs_.size())
       apart = 1e-9 * static_cast<double>(merger_->clock_apart(*extra).value_or(0));
     if (apart == 0.0) return {};
     return strataslam::strprintf(
@@ -1342,10 +1359,43 @@ class StrataslamNode : public rclcpp::Node {
       const auto& extras = s.lidar.extra_topics;
       {
         std::lock_guard<std::mutex> lock(ingest_mutex_);
-        ingest_stats_.resize(kInputs + extras.size() - 1);
+        ingest_stats_.resize(std::max(ingest_stats_.size(), kInputs + 2 * extras.size()));
       }
       for (size_t i = 0; i < extras.size(); ++i) expect(Input::LidarExtra, true, extras[i], i);
       extra_subs_.resize(extras.size());
+    }
+    if (rig_) {
+      {
+        std::lock_guard<std::mutex> lock(ingest_mutex_);
+        ingest_stats_.resize(std::max(ingest_stats_.size(), kInputs + 2 * extra_cameras_.size()));
+      }
+      for (size_t i = 0; i < extra_cameras_.size(); ++i) {
+        ExtraCamera& e = *extra_cameras_[i];
+        expect(Input::CameraExtra, true, e.topics.depth_topic, i);
+        add(e.topics.depth_topic, qos, [this, opts, &e](const rclcpp::QoS& q) {
+          subscribe(e.depth_sub, this, e.topics.depth_topic, q, opts);
+        });
+        add(e.topics.info_topic, qos, [this, opts, &e](const rclcpp::QoS& q) {
+          subscribe(e.info_sub, this, e.topics.info_topic, q, opts);
+        });
+        add(e.topics.rgb_topic, qos, [this, opts, &e](const rclcpp::QoS& q) {
+          subscribe(e.rgb_sub, this, e.topics.rgb_topic, q, opts);
+        });
+        e.sync = std::make_unique<message_filters::Synchronizer<RgbPolicy>>(
+            RgbPolicy(10), e.depth_sub, e.rgb_sub, e.info_sub);
+        e.synced = [this, i](const sm::Image::ConstSharedPtr& depth,
+                             const sm::Image::ConstSharedPtr& rgb,
+                             const sm::CameraInfo::ConstSharedPtr& info) {
+          if (!one_frame(stamp_ns(rgb->header.stamp), stamp_ns(depth->header.stamp),
+                         "colour image"))
+            return;
+          ingest(
+              Input::CameraExtra, stamp_ns(depth->header.stamp),
+              [this, i, depth, rgb, info] { on_rgb_guarded(depth, rgb, info, i + 1); }, i);
+        };
+        e.sync->registerCallback(std::bind(&ExtraCamera::on_synced, &e, std::placeholders::_1,
+                                           std::placeholders::_2, std::placeholders::_3));
+      }
     }
     expect(Input::Imu, s.imu.enabled, s.imu.topic);
     expect(Input::ImuBackup, s.imu.enabled && !s.imu.backup_topic.empty(), s.imu.backup_topic);
@@ -1582,10 +1632,12 @@ class StrataslamNode : public rclcpp::Node {
                 });
   }
   void on_rgb_guarded(const sm::Image::ConstSharedPtr& depth, const sm::Image::ConstSharedPtr& rgb,
-                      const sm::CameraInfo::ConstSharedPtr& info) {
+                      const sm::CameraInfo::ConstSharedPtr& info, size_t camera = 0) {
     check_sim_clock();
     queue_frame(stamp_ns(depth->header.stamp), cfg_.sensors.camera.time_offset,
-                [this, depth, rgb, info] { guard("camera", [&] { on_rgb(depth, rgb, info); }); });
+                [this, depth, rgb, info, camera] {
+                  guard("camera", [&] { on_rgb(depth, rgb, info, camera); });
+                });
   }
   /// A colour image (or feature frame) and a depth image are one frame within this: below half
   /// the period of a 15-30 Hz camera. A bag pairs within it; live, the synchronizer pairs the
@@ -1818,6 +1870,11 @@ class StrataslamNode : public rclcpp::Node {
         wanted.push_back({features_topic_, "strataslam_msgs/msg/FeatureFrame"});
       wanted.push_back({s.camera.depth_topic, "sensor_msgs/msg/Image"});
       wanted.push_back({s.camera.info_topic, "sensor_msgs/msg/CameraInfo"});
+      for (const auto& t : s.camera.extra_cameras) {
+        wanted.push_back({t.rgb_topic, "sensor_msgs/msg/Image"});
+        wanted.push_back({t.depth_topic, "sensor_msgs/msg/Image"});
+        wanted.push_back({t.info_topic, "sensor_msgs/msg/CameraInfo"});
+      }
     }
     for (const auto& [topic, type] : wanted) {
       std::string same_type;
@@ -1881,30 +1938,35 @@ class StrataslamNode : public rclcpp::Node {
     // stamp within kPairTolerance, and with the latest camera_info; a pair is processed as soon as
     // both are read, in bag order. Deterministic, unlike the time-window policy of message_filters.
     const bool use_features = !features_topic_.empty();
-    std::deque<sm::Image::SharedPtr> depth_q, rgb_q;
+    struct BagCamera {
+      std::deque<sm::Image::SharedPtr> depth_q, rgb_q;
+      sm::CameraInfo::SharedPtr info;
+    };
+    std::vector<BagCamera> bag_cameras(1 + s.camera.extra_cameras.size());  // the primary first
     std::deque<strataslam_msgs::msg::FeatureFrame::SharedPtr> feat_q;
-    sm::CameraInfo::SharedPtr info;
-    const auto pair_camera = [&]() {
-      while (!depth_q.empty() && (use_features ? !feat_q.empty() : !rgb_q.empty())) {
-        const Timestamp tc = use_features ? stamp_ns(feat_q.front()->header.stamp)
-                                          : stamp_ns(rgb_q.front()->header.stamp);
+    const auto pair_camera = [&](size_t camera) {
+      auto& [depth_q, rgb_q, info] = bag_cameras[camera];
+      const bool from_features = !features_topic_.empty() && camera == 0;
+      while (!depth_q.empty() && (from_features ? !feat_q.empty() : !rgb_q.empty())) {
+        const Timestamp tc = from_features ? stamp_ns(feat_q.front()->header.stamp)
+                                           : stamp_ns(rgb_q.front()->header.stamp);
         const Timestamp td = stamp_ns(depth_q.front()->header.stamp);
         if (std::llabs(tc - td) <= kPairTolerance) {
           if (info) {
-            if (use_features)
+            if (from_features)
               on_features_guarded(depth_q.front(), feat_q.front(), info);
             else
-              on_rgb_guarded(depth_q.front(), rgb_q.front(), info);
+              on_rgb_guarded(depth_q.front(), rgb_q.front(), info, camera);
             ++n_camera;
           }
           depth_q.pop_front();
-          if (use_features)
+          if (from_features)
             feat_q.pop_front();
           else
             rgb_q.pop_front();
         } else if (td < tc) {
           depth_q.pop_front();  // no colour image this close: the older one is dropped
-        } else if (use_features) {
+        } else if (from_features) {
           feat_q.pop_front();
         } else {
           rgb_q.pop_front();
@@ -1985,31 +2047,36 @@ class StrataslamNode : public rclcpp::Node {
           nav_msgs::msg::Odometry m;
           ser_odom.deserialize_message(&raw, &m);
           on_ext_odom(m);
-        } else if (s.camera.enabled && topic == s.camera.info_topic) {
+        } else if (const auto camera = camera_index(topic, &strataslam::CameraTopics::info_topic)) {
           auto m = std::make_shared<sm::CameraInfo>();
           ser_info.deserialize_message(&raw, m.get());
-          info = m;
-        } else if (s.camera.enabled && topic == s.camera.depth_topic) {
+          // One camera_info may be of two cameras' images.
+          for (size_t c = *camera; c < bag_cameras.size(); ++c)
+            if (camera_topics(c).info_topic == topic) bag_cameras[c].info = m;
+        } else if (const auto camera =
+                       camera_index(topic, &strataslam::CameraTopics::depth_topic)) {
           auto m = std::make_shared<sm::Image>();
           ser_image.deserialize_message(&raw, m.get());
-          depth_q.push_back(m);
-          pair_camera();
-        } else if (s.camera.enabled && !use_features && topic == s.camera.rgb_topic) {
+          bag_cameras[*camera].depth_q.push_back(m);
+          pair_camera(*camera);
+        } else if (const auto camera = camera_index(topic, &strataslam::CameraTopics::rgb_topic);
+                   camera && !(use_features && *camera == 0)) {
           auto m = std::make_shared<sm::Image>();
           ser_image.deserialize_message(&raw, m.get());
-          rgb_q.push_back(m);
-          pair_camera();
+          bag_cameras[*camera].rgb_q.push_back(m);
+          pair_camera(*camera);
         } else if (s.camera.enabled && use_features && topic == features_topic_) {
           auto m = std::make_shared<strataslam_msgs::msg::FeatureFrame>();
           ser_feat.deserialize_message(&raw, m.get());
           feat_q.push_back(m);
-          pair_camera();
+          pair_camera(0);
         }
       });
     }
     sweep_hold_.flush();
     drain_frames(true);
     flush_merger();
+    flush_rig();
     if (interrupted) {
       RCLCPP_WARN(get_logger(),
                   "bag interrupted after %zu of %zu messages: saving the map of what was processed",
@@ -2289,7 +2356,9 @@ class StrataslamNode : public rclcpp::Node {
     return false;
   }
 
-  bool fill_frame(const sm::Image& depth, const sm::CameraInfo& info, strataslam::RgbdFrame* f) {
+  bool fill_frame(const sm::Image& depth, const sm::CameraInfo& info, strataslam::RgbdFrame* f,
+                  size_t camera = 0) {
+    const std::string info_topic = camera_topics(camera).info_topic;
     f->stamp = stamp_ns(depth.header.stamp);
     f->K.fx = info.k[0];
     f->K.fy = info.k[4];
@@ -2302,14 +2371,14 @@ class StrataslamNode : public rclcpp::Node {
       RCLCPP_WARN_THROTTLE(
           get_logger(), *get_clock(), 5000,
           "camera_info on %s has no valid K (fx=%g): frames dropped; use the colour camera_info",
-          cfg_.sensors.camera.info_topic.c_str(), f->K.fx);
+          info_topic.c_str(), f->K.fx);
       return false;
     }
     // The image is taken as rectified (audit FUS-11): a camera_info with distortion is a raw
     // image's, whose rays are off by tens of pixels at its edges.
-    if (!distortion_warned_ &&
+    if (!distortion_warned_.count(camera) &&
         std::any_of(info.d.begin(), info.d.end(), [](double d) { return std::abs(d) > 1e-6; })) {
-      distortion_warned_ = true;
+      distortion_warned_.insert(camera);
       std::string d;
       for (size_t i = 0; i < std::min<size_t>(info.d.size(), 5); ++i)
         d += (i ? ", " : "") + strataslam::strprintf("%g", info.d[i]);
@@ -2317,7 +2386,7 @@ class StrataslamNode : public rclcpp::Node {
                   "camera_info on %s has distortion (%s: %s): the images are taken as rectified; "
                   "use the camera's rectified topics (image_rect, aligned depth), or the "
                   "features are off at the edges",
-                  cfg_.sensors.camera.info_topic.c_str(), info.distortion_model.c_str(), d.c_str());
+                  info_topic.c_str(), info.distortion_model.c_str(), d.c_str());
     }
     if (!depth_to_meters(depth, &f->depth)) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
@@ -2357,37 +2426,47 @@ class StrataslamNode : public rclcpp::Node {
   }
 
   void on_rgb(const sm::Image::ConstSharedPtr& depth, const sm::Image::ConstSharedPtr& rgb,
-              const sm::CameraInfo::ConstSharedPtr& info) {
+              const sm::CameraInfo::ConstSharedPtr& info, size_t camera) {
+    if (camera > 0) return on_extra_image(depth, rgb, info, camera);
     camera_frame_pending_ = depth->header.frame_id;
     if (!ensure_system(depth->header.frame_id, lidar_frame_pending_, imu_frame_pending_)) return;
+    if (rig_) return add_to_rig(depth, rgb, info, 0);
     strataslam::RgbdFrame f;
-    if (!fill_frame(*depth, *info, &f)) return;
+    if (!fill_frame(*depth, *info, &f) || !read_image(*rgb, &f, *orb_)) return;
+    process_rgbd(f, rgb.get());
+  }
+
+  /// The keypoints of a colour image, and its colours if the map takes them, into the frame of its
+  /// depth. False when it cannot be used (said).
+  bool read_image(const sm::Image& rgb, strataslam::RgbdFrame* out,
+                  strataslam::FeatureExtractor& extractor) {
+    strataslam::RgbdFrame& f = *out;
     // A keypoint's depth is read at its own pixel: colour and depth of one size, one aligned to the
     // other (audit FUS-11: a larger colour image read the depth at pixels not its own).
-    if (static_cast<int>(rgb->width) != f.depth.width ||
-        static_cast<int>(rgb->height) != f.depth.height) {
+    if (static_cast<int>(rgb.width) != f.depth.width ||
+        static_cast<int>(rgb.height) != f.depth.height) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
                            "colour image %ux%u and depth %dx%d: frames dropped (use the depth "
                            "aligned to the colour image, at its resolution)",
-                           rgb->width, rgb->height, f.depth.width, f.depth.height);
-      return;
+                           rgb.width, rgb.height, f.depth.width, f.depth.height);
+      return false;
     }
     strataslam::GrayImage g;
-    g.width = static_cast<int>(rgb->width);
-    g.height = static_cast<int>(rgb->height);
+    g.width = static_cast<int>(rgb.width);
+    g.height = static_cast<int>(rgb.height);
     g.data.resize(static_cast<size_t>(g.width) * g.height);
-    const auto layout = color_layout(rgb->encoding);
-    if (!layout || rgb->step < rgb->width * static_cast<uint32_t>(layout->channels) ||
-        rgb->data.size() < static_cast<size_t>(rgb->step) * rgb->height) {
+    const auto layout = color_layout(rgb.encoding);
+    if (!layout || rgb.step < rgb.width * static_cast<uint32_t>(layout->channels) ||
+        rgb.data.size() < static_cast<size_t>(rgb.step) * rgb.height) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
                            "unsupported color image '%s' (mono8, rgb8, bgr8, rgba8, bgra8)",
-                           rgb->encoding.c_str());
-      return;
+                           rgb.encoding.c_str());
+      return false;
     }
     const bool mono = layout->channels == 1;
     // The pixel at (row, column): rows are `step` bytes apart (a driver may pad them).
     const auto px = [&](size_t i) {
-      return &rgb->data[(i / g.width) * rgb->step + (i % g.width) * layout->channels];
+      return &rgb.data[(i / g.width) * rgb.step + (i % g.width) * layout->channels];
     };
     for (size_t i = 0; i < g.data.size(); ++i) {
       const uint8_t* p = px(i);
@@ -2398,7 +2477,7 @@ class StrataslamNode : public rclcpp::Node {
     // Only keypoints with a depth can become landmarks of the RGB-D tracker: detect them there.
     const auto with_depth = strataslam::valid_depth_mask(f.depth, cfg_.sensors.camera.depth_min,
                                                          cfg_.sensors.camera.depth_max);
-    f.keypoints = orb_->extract(g, &with_depth);
+    f.keypoints = extractor.extract(g, &with_depth);
     if (!mono && cfg_.fusion.colorize_cloud) {
       f.rgb.width = g.width;
       f.rgb.height = g.height;
@@ -2410,7 +2489,197 @@ class StrataslamNode : public rclcpp::Node {
         f.rgb.data[3 * i + 2] = p[layout->b];
       }
     }
-    process_rgbd(f, rgb.get());
+    return true;
+  }
+
+  // More RGB-D cameras (`sensors.camera.extra_cameras`, ADR-0242): each image with those the others
+  // took at about its time, and all of them to the pipeline as one frame.
+  struct ExtraCamera {
+    strataslam::CameraTopics topics;
+    message_filters::Subscriber<sm::Image> depth_sub, rgb_sub;
+    message_filters::Subscriber<sm::CameraInfo> info_sub;
+    std::unique_ptr<message_filters::Synchronizer<
+        message_filters::sync_policies::ApproximateTime<sm::Image, sm::Image, sm::CameraInfo>>>
+        sync;
+    std::function<void(const sm::Image::ConstSharedPtr&, const sm::Image::ConstSharedPtr&,
+                       const sm::CameraInfo::ConstSharedPtr&)>
+        synced;
+    // message_filters takes a bound member function, not a lambda.
+    void on_synced(const sm::Image::ConstSharedPtr& depth, const sm::Image::ConstSharedPtr& rgb,
+                   const sm::CameraInfo::ConstSharedPtr& info) {
+      synced(depth, rgb, info);
+    }
+    bool placed = false;
+    bool apart_said = false;
+  };
+  std::vector<std::unique_ptr<ExtraCamera>> extra_cameras_;
+  std::unique_ptr<strataslam::CameraRig> rig_;
+  std::vector<std::unique_ptr<strataslam::FeatureExtractor>> rig_extractors_;  ///< one per camera
+  /// The messages of the frames the rig holds: their keypoints are found when it gives them.
+  std::map<const strataslam::RgbdFrame*,
+           std::pair<std::shared_ptr<const strataslam::RgbdFrame>, sm::Image::ConstSharedPtr>>
+      rig_images_;
+  bool rig_silent_said_ = false;
+
+  /// The topics of a camera: 0 the primary's, i + 1 the i-th extra's.
+  strataslam::CameraTopics camera_topics(size_t camera) const {
+    const auto& c = cfg_.sensors.camera;
+    if (camera > 0) return c.extra_cameras.at(camera - 1);
+    return {c.rgb_topic, c.depth_topic, c.info_topic};
+  }
+  /// The first camera of the profile with this topic, if any.
+  std::optional<size_t> camera_index(const std::string& topic,
+                                     std::string strataslam::CameraTopics::*which) const {
+    if (!cfg_.sensors.camera.enabled) return std::nullopt;
+    for (size_t c = 0; c <= cfg_.sensors.camera.extra_cameras.size(); ++c)
+      if (camera_topics(c).*which == topic) return c;
+    return std::nullopt;
+  }
+
+  void start_rig() {
+    auto& c = cfg_.sensors.camera;
+    if (!c.enabled || c.extra_cameras.empty()) return;
+    if (!features_topic_.empty()) {
+      // Their descriptors would not compare with the primary's.
+      RCLCPP_WARN(get_logger(),
+                  "sensors.camera.extra_cameras: not used, the keypoints come from %s, of the "
+                  "first camera alone",
+                  features_topic_.c_str());
+      c.extra_cameras.clear();
+      return;
+    }
+    rig_ = std::make_unique<strataslam::CameraRig>(c.extra_cameras.size());
+    for (const auto& t : c.extra_cameras) {
+      extra_cameras_.push_back(std::make_unique<ExtraCamera>());
+      extra_cameras_.back()->topics = t;
+    }
+    for (size_t i = 0; i <= c.extra_cameras.size(); ++i)
+      rig_extractors_.push_back(strataslam::make_orb_extractor(c.max_features));
+  }
+
+  void on_extra_image(const sm::Image::ConstSharedPtr& depth, const sm::Image::ConstSharedPtr& rgb,
+                      const sm::CameraInfo::ConstSharedPtr& info, size_t camera) {
+    if (!slam_ || !rig_) return;  // the primary starts the pipeline
+    ExtraCamera& e = *extra_cameras_.at(camera - 1);
+    if (!e.placed) {
+      const std::string& frame = depth->header.frame_id;
+      if (frame.empty()) {
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+                             "%s: its images carry no frame_id, the camera cannot be placed on the "
+                             "robot: dropped. Set the driver's frame_id and its TF",
+                             e.topics.depth_topic.c_str());
+        return;
+      }
+      gtsam::Pose3 T;
+      if (!lookup(frame, &T)) return;
+      e.placed = true;
+      ext_.T_base_extra_cameras.resize(extra_cameras_.size());
+      ext_.T_base_extra_cameras[camera - 1] = T;
+      slam_->place_extra_camera(camera - 1, T);
+      RCLCPP_INFO(get_logger(), "%s (%s) joins the camera %s, %.2f m from it and turned %.0f deg",
+                  e.topics.depth_topic.c_str(), frame.c_str(),
+                  cfg_.sensors.camera.depth_topic.c_str(),
+                  (T.translation() - ext_.T_base_camera.translation()).norm(),
+                  gtsam::Rot3::Logmap(ext_.T_base_camera.rotation().between(T.rotation())).norm() *
+                      180.0 / M_PI);
+    }
+    add_to_rig(depth, rgb, info, camera);
+  }
+
+  void add_to_rig(const sm::Image::ConstSharedPtr& depth, const sm::Image::ConstSharedPtr& rgb,
+                  const sm::CameraInfo::ConstSharedPtr& info, size_t camera) {
+    auto f = std::make_shared<strataslam::RgbdFrame>();
+    if (!fill_frame(*depth, *info, f.get(), camera)) return;
+    rig_images_[f.get()] = {f, rgb};
+    for (const auto& r : rig_->add(camera, f)) process_rig(r);
+    // Those that joined no frame.
+    for (auto it = rig_images_.begin(); it != rig_images_.end();)
+      it = it->second.first->stamp + strataslam::CameraRig::kLive < f->stamp ? rig_images_.erase(it)
+                                                                             : std::next(it);
+    say_rig();
+  }
+  void flush_rig() {
+    if (!rig_ || !slam_) return;
+    for (const auto& r : rig_->flush()) process_rig(r);
+  }
+
+  /// The keypoints of each camera's image, at the same time in a thread each, and the frame.
+  void process_rig(const strataslam::RigFrame& given) {
+    std::vector<std::shared_ptr<strataslam::RgbdFrame>> frames;
+    std::vector<sm::Image::ConstSharedPtr> images;
+    for (const auto& v : given.views) {
+      const auto it = rig_images_.find(v.frame.get());
+      images.push_back(it != rig_images_.end() ? it->second.second : nullptr);
+      if (it != rig_images_.end()) rig_images_.erase(it);
+      frames.push_back(std::make_shared<strataslam::RgbdFrame>(*v.frame));
+    }
+    std::vector<char> good(frames.size(), 0);
+    const auto read = [&](size_t i) {
+      good[i] = images[i] &&
+                read_image(*images[i], frames[i].get(), *rig_extractors_[given.views[i].camera]);
+    };
+    if (cfg_.runtime.threads == 1) {
+      for (size_t i = 0; i < frames.size(); ++i) read(i);
+    } else {
+      std::vector<std::future<void>> others;
+      for (size_t i = 1; i < frames.size(); ++i)
+        others.push_back(std::async(std::launch::async, read, i));
+      read(0);
+      for (auto& o : others) o.get();
+    }
+    strataslam::RigFrame rig;
+    const sm::Image* shown = nullptr;
+    for (size_t i = 0; i < frames.size(); ++i) {
+      if (!good[i]) continue;
+      if (rig.views.empty()) {
+        shown = images[i].get();
+        camera_frame_pending_ = images[i]->header.frame_id;
+      }
+      rig.views.push_back({given.views[i].camera, frames[i]});
+    }
+    if (rig.views.empty()) return;
+    timed([&] { slam_->add_rig(rig); });
+    publish_state(rig.stamp());
+    publish_camera_view(*rig.views.front().frame, shown);
+    if (depth_cloud_pub_->get_subscription_count() == 0 ||
+        std::chrono::steady_clock::now() < next_depth_pub_)
+      return;
+    std::vector<Eigen::Vector3f> all;  // in the base
+    for (const auto& v : rig.views)
+      for (const auto& p : strataslam::depth_to_cloud(v.frame->depth, v.frame->K, 4, depth_range()))
+        all.push_back(ext_.camera(v.camera).transformFrom(p.cast<double>().eval()).cast<float>());
+    publish_live(*depth_cloud_pub_, all, gtsam::Pose3(), rig.stamp(), next_depth_pub_);
+  }
+  strataslam::BackprojectionConfig depth_range() const {
+    strataslam::BackprojectionConfig bp;
+    bp.depth_min = cfg_.sensors.camera.depth_min;
+    bp.depth_max = cfg_.sensors.camera.depth_max;
+    return bp;
+  }
+
+  /// The extras leading, the primary back, and a camera whose images join none: said once each
+  /// time.
+  void say_rig() {
+    if (rig_->primary_silent() != rig_silent_said_) {
+      rig_silent_said_ = rig_->primary_silent();
+      if (rig_silent_said_)
+        RCLCPP_WARN(get_logger(),
+                    "the camera %s is silent: sensors.camera.extra_cameras go on without it",
+                    cfg_.sensors.camera.depth_topic.c_str());
+      else
+        RCLCPP_INFO(get_logger(), "the camera %s is back: it leads again",
+                    cfg_.sensors.camera.depth_topic.c_str());
+    }
+    constexpr size_t kNone = 60;  // images: seconds of any camera
+    for (size_t i = 0; i < extra_cameras_.size(); ++i) {
+      ExtraCamera& e = *extra_cameras_[i];
+      if (e.apart_said || rig_->joined(i) > 0 || rig_->left_out(i) < kNone) continue;
+      e.apart_said = true;
+      RCLCPP_WARN(get_logger(),
+                  "%s: none of its %zu images came within half a period of the others': it is not "
+                  "used (another clock?)",
+                  e.topics.depth_topic.c_str(), rig_->left_out(i));
+    }
   }
 
   /// `rgb`: the colour image the keypoints come from (null with feature-frame input), for the live
@@ -2421,10 +2690,7 @@ class StrataslamNode : public rclcpp::Node {
     publish_camera_view(f, rgb);
     if (depth_cloud_pub_->get_subscription_count() > 0 &&
         std::chrono::steady_clock::now() >= next_depth_pub_) {
-      strataslam::BackprojectionConfig bp;
-      bp.depth_min = cfg_.sensors.camera.depth_min;
-      bp.depth_max = cfg_.sensors.camera.depth_max;
-      publish_live(*depth_cloud_pub_, strataslam::depth_to_cloud(f.depth, f.K, 4, bp),
+      publish_live(*depth_cloud_pub_, strataslam::depth_to_cloud(f.depth, f.K, 4, depth_range()),
                    ext_.T_base_camera, f.stamp, next_depth_pub_);
     }
   }
@@ -2527,7 +2793,7 @@ class StrataslamNode : public rclcpp::Node {
   }
 
   size_t lidar_received_ = 0;
-  bool distortion_warned_ = false;  ///< a camera_info with distortion was said
+  std::set<size_t> distortion_warned_;  ///< cameras whose camera_info with distortion was said
   /// What a LiDAR topic's clouds have said: their per-point times' convention, why they were not
   /// used, the malformed ones dropped.
   struct CloudLog {

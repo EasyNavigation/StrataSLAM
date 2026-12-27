@@ -16,9 +16,10 @@ it.
 
 **And only one floor?** It works as any 3D SLAM. Set `multifloor.mode: single` and it never looks for another.
 
-**Two LiDARs, or a spare IMU?** `sensors.lidar.extra_topics` merges more 3D LiDARs into the first one;
+**Two LiDARs, several cameras, or a spare IMU?** `sensors.lidar.extra_topics` merges more 3D LiDARs into the first one;
+`sensors.camera.extra_cameras` adds RGB-D cameras that follow the motion together, recognize places and colour the map;
 `sensors.imu.backup_topic` stands in for the IMU while it is silent, frozen or saturated. All of them have to share one
-clock. More than one camera is not supported yet.
+clock.
 
 ## Mapping
 

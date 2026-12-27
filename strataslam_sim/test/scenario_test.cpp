@@ -197,6 +197,29 @@ TEST(Scenario, AnImuTiltedOffItsTfIsTurnedAtTheFirstCorner) {
   EXPECT_NEAR(r.map.transitions.back().delta_z.value_or(0.0), 3.0, 0.15);
 }
 
+// A recording that starts as a ground robot speeds up at 1.5 m/s^2 (ADR-0243): the IMU's vertical
+// after a second of that is 9 deg off, and the odometry, levelled on the floor it sees, keeps its
+// own attitude until the two agree (7 deg of pitch in the first keyframes without it).
+TEST(Scenario, AStartThatSpeedsUpDoesNotPitchALevelledRobot) {
+  ScenarioSpec spec = make_scenario("S01");
+  spec.slam.robot.platform = strataslam::Platform::Ground;
+  spec.sim.imu = spec.slam.sensors.imu.enabled = true;
+  TrajectoryConfig tc;
+  tc.walk_accel = tc.walk_speed = 1.5;
+  tc.wobble_deg = 0.0;
+  tc.sensor_height = 0.6;
+  TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
+  tb.walk({{29, 3}, {29, 19}, {20, 19}});
+  spec.trajectory = std::make_shared<Trajectory>(tb.build());
+  const ScenarioResult r = run_scenario(spec);
+  ASSERT_EQ(r.map.floors.size(), 1u);
+  double most = 0.0;
+  for (const auto& kf : r.map.floors[0].keyframes)
+    most = std::max(most, std::acos(std::clamp((kf.q * Eigen::Vector3d::UnitZ()).z(), -1.0, 1.0)));
+  EXPECT_LT(most * 180.0 / M_PI, 1.5);
+  EXPECT_TRUE(r.map.transitions.empty());
+}
+
 TEST(Scenario, S02_MapSurvivesDiskRoundTrip) {
   const ScenarioSpec spec = make_scenario("S02");
   const ScenarioResult r = run_scenario(spec);
@@ -1533,4 +1556,42 @@ TEST(Scenario, AFrozenMapOfFloorsAlikeIsPlacedWhereMostKeyframesAgree) {
   EXPECT_LT(e.rms, e.map_rms + 0.1);
   EXPECT_EQ(b.map.floors.size(), a.map.floors.size());
   EXPECT_LT(b.keyframes_added, a.keyframes.size() / 10);
+}
+
+// ADR-0242: S12's front camera goes dark for a second; with one at each side and one behind the
+// odometry goes on, and no session is started again.
+TEST(Scenario, SeveralCamerasCarryTheOdometryThroughTheBlackoutOfOne) {
+  ScenarioSpec spec = make_scenario("S12");
+  add_cameras(spec, {90.0, -90.0, 180.0});
+  const ScenarioResult r = run_scenario(spec);
+  ASSERT_EQ(r.map.floors.size(), 1u);
+  EXPECT_EQ(r.map.floors[0].metadata.sessions.size(), 1u);
+  std::map<std::string, double> v;
+  for (const auto& [key, value] : r.report.values) v[key] = value;
+  EXPECT_LT(v.at("ate_rmse_m"), 0.05);
+}
+
+// ADR-0242: cameras that open at other times (up to half a period) and are mounted half a degree
+// off what the TF says, as real ones are.
+TEST(Scenario, SeveralCamerasNeedNotOpenTogetherNorBeMountedExactly) {
+  ScenarioSpec spec = make_scenario("S01");
+  add_cameras(spec, {90.0, 180.0});
+  spec.sim.extra_cameras[0].late_s = 0.02;
+  spec.sim.extra_cameras[0].mount_error_deg = {0.0, 0.5, -0.5};
+  spec.sim.extra_cameras[1].late_s = 0.045;
+  spec.sim.extra_cameras[1].mount_error_deg = {0.5, 0.0, 0.5};
+  const ScenarioResult r = run_scenario(spec);
+  for (const auto& f : r.failures) ADD_FAILURE() << f;
+  EXPECT_EQ(r.map.floors.size(), 1u);
+}
+
+// ADR-0242: an elevator between two floors alike, its cabin seen by four cameras: each floor is a
+// floor, and no loop joins them.
+TEST(Scenario, SeveralCamerasRideAnElevator) {
+  ScenarioSpec spec = make_scenario("S05");
+  add_cameras(spec, {90.0, -90.0, 180.0});
+  const ScenarioResult r = run_scenario(spec);
+  for (const auto& f : r.failures) ADD_FAILURE() << f;
+  EXPECT_EQ(r.map.floors.size(), 2u);
+  EXPECT_EQ(r.cross_floor_candidates, 0u);
 }

@@ -10,7 +10,7 @@ namespace strataslam {
 
 struct VisualFrontend::Impl {
   VisualFrontendConfig cfg;
-  gtsam::Pose3 T_base_cam;
+  std::vector<gtsam::Pose3> T_base_cams;  // the primary's first
   VisualTracker tracker;
   gtsam::Pose3 T_odom_base;
   gtsam::Pose3 velocity;  // per-frame body delta
@@ -24,15 +24,84 @@ struct VisualFrontend::Impl {
       last_ext;  // external odometry at the previous frame (its increments are the prior)
   gtsam::Pose3 last_kf_base;  // base pose of the last keyframe
 
-  Impl(const VisualFrontendConfig& c, const gtsam::Pose3& T)
-      : cfg(c), T_base_cam(T), tracker(c.tracker) {}
+  Impl(const VisualFrontendConfig& c, const gtsam::Pose3& T, const std::vector<gtsam::Pose3>& extra)
+      : cfg(c), T_base_cams{T}, tracker(c.tracker) {
+    T_base_cams.insert(T_base_cams.end(), extra.begin(), extra.end());
+  }
+
+  /// One frame as the tracker takes it: the camera's, or the rig's with the first view leading.
+  struct Seen {
+    const RgbdFrame& f;       ///< the leading camera's
+    gtsam::Pose3 T_base_cam;  ///< and where it is
+    size_t camera = 0;
+    VisualObservation obs;          ///< without a rig
+    const RigFrame* rig = nullptr;  ///< with one
+    RigObservation rig_obs;
+
+    int measured() const {  ///< keypoints with a 3D point
+      int n = 0;
+      const auto count = [&n](const VisualObservation& o) {
+        for (const auto& p : o.p_cam) n += p.has_value();
+      };
+      if (!rig) count(obs);
+      for (const auto& o : rig_obs.obs) count(o);
+      return n;
+    }
+  };
+  Seen see(const SensorFrame& frame) const {
+    const RigFrame* rig = T_base_cams.size() > 1 ? frame.rig : nullptr;
+    const size_t lead = rig ? rig->views.front().camera : 0;
+    Seen seen{
+        rig ? *rig->views.front().frame : *frame.rgbd, T_base_cams.at(lead), lead, {}, rig, {}};
+    if (!rig) seen.obs = make_observation(seen.f, cfg.tracker.depth);
+    if (rig)
+      for (const CameraView& v : rig->views) {
+        seen.rig_obs.obs.push_back(make_observation(*v.frame, cfg.tracker.depth));
+        seen.rig_obs.cameras.push_back(
+            {v.frame->K, T_base_cams.at(v.camera), pixel_scale(v.frame->K)});
+      }
+    return seen;
+  }
+  /// The cameras do not open at once: each is put where the base's motion (`delta` in `dt` s) had
+  /// it when its own image was taken.
+  void place_in_time(Seen& seen, const gtsam::Pose3& delta, double dt) const {
+    if (!seen.rig || dt <= 0.0) return;
+    const gtsam::Vector6 v = gtsam::Pose3::Logmap(delta) / dt;
+    for (size_t i = 1; i < seen.rig->views.size(); ++i) {
+      const CameraView& view = seen.rig->views[i];
+      const double late = (view.frame->stamp - seen.f.stamp) * 1e-9;
+      if (late != 0.0)
+        seen.rig_obs.cameras[i].T_base_cam =
+            gtsam::Pose3::Expmap(v * late) * T_base_cams.at(view.camera);
+    }
+  }
+
+  void start_map(const Seen& seen, const gtsam::Pose3& T_base) {
+    if (seen.rig)
+      tracker.initialize(seen.rig_obs, T_base);
+    else
+      tracker.initialize(seen.f.K, seen.obs, T_base * seen.T_base_cam);
+  }
+  /// The pose is the leading camera's, with several cameras too.
+  VisualTracker::TrackResult track(const Seen& seen, const gtsam::Pose3& pred_base, bool widen) {
+    if (!seen.rig) return tracker.track(seen.f.K, seen.obs, pred_base * seen.T_base_cam, widen);
+    const auto r = tracker.track(seen.rig_obs, pred_base, widen);
+    return {r.ok, r.T_odom_base * seen.T_base_cam, r.matches, r.inliers, r.want_keyframe};
+  }
+  void add_to_map(const Seen& seen, const gtsam::Pose3& T_odom_cam) {
+    if (seen.rig)
+      tracker.insert_keyframe(seen.rig_obs, T_odom_cam * seen.T_base_cam.inverse());
+    else
+      tracker.insert_keyframe(seen.obs, T_odom_cam);
+  }
 
   /// The camera pose with the base's roll and pitch bounded by gravity (`up_base`, from the IMU):
   /// within `max_tilt_error_deg` of it they are the tracking's own (more precise than an IMU on a
   /// moving body), beyond it they are brought back to that bound; heading and camera centre (what
   /// PnP measures) kept. The tracking alone can let them drift by tens of degrees (a corridor),
   /// which turns forward motion into a climb.
-  gtsam::Pose3 level_camera(const gtsam::Pose3& T_odom_cam, const Eigen::Vector3d& up_base) const {
+  gtsam::Pose3 level_camera(const gtsam::Pose3& T_odom_cam, const gtsam::Pose3& T_base_cam,
+                            const Eigen::Vector3d& up_base) const {
     const gtsam::Rot3 R_base = T_odom_cam.rotation() * T_base_cam.rotation().inverse();
     const Eigen::Vector3d up_now =
         R_base.matrix().transpose() * Eigen::Vector3d::UnitZ();  // the tracking's up
@@ -53,8 +122,7 @@ struct VisualFrontend::Impl {
   /// (`restart_map`) the local map, which no longer matches, starts again from this frame when it
   /// has enough 3D points; after a veto it stays (only that solution was wrong). A keyframe is made
   /// once the robot has moved.
-  FrontendResult& bridge(const RgbdFrame& f, const VisualObservation& obs,
-                         const gtsam::Pose3& new_base, const gtsam::Pose3& delta,
+  FrontendResult& bridge(const Seen& seen, const gtsam::Pose3& new_base, const gtsam::Pose3& delta,
                          FrontendResult& res, bool restart_map) {
     res.delta = delta;
     res.T_odom_base = new_base;
@@ -65,41 +133,61 @@ struct VisualFrontend::Impl {
     velocity = delta;
     recent.clear();
     recent.push_back(new_base);
-    int valid = 0;
-    for (const auto& p : obs.p_cam) valid += p.has_value();
-    lost_previous =
-        restart_map &&
-        valid < cfg.tracker.min_inliers;  // no new map: the old one, with a wider search
+    // No new map: the old one, with a wider search.
+    lost_previous = restart_map && seen.measured() < cfg.tracker.min_inliers;
     if (lost_previous) return res;
-    if (restart_map) tracker.initialize(f.K, obs, new_base * T_base_cam);
+    if (restart_map) start_map(seen, new_base);
     const gtsam::Pose3 moved = last_kf_base.between(new_base);
     if (moved.translation().norm() > cfg.tracker.keyframe_translation ||
         gtsam::Rot3::Logmap(moved.rotation()).norm() * 180.0 / M_PI >
             cfg.tracker.keyframe_rotation_deg) {
-      if (!restart_map) tracker.insert_keyframe(obs, new_base * T_base_cam);
-      store_keyframe(f, obs);
+      if (!restart_map) add_to_map(seen, new_base * seen.T_base_cam);
+      store_keyframe(seen);
       last_kf_base = new_base;
       res.is_keyframe = true;
     }
     return res;
   }
 
-  void store_keyframe(const RgbdFrame& f, const VisualObservation& obs) {
-    kf_data.keypoints = obs.keypoints;
-    kf_data.p_cam = obs.p_cam;
-    kf_data.K = f.K;
-    kf_data.cloud = depth_to_cloud(f.depth, f.K, cfg.cloud_stride, cfg.tracker.depth);
+  void store_keyframe(const Seen& seen) {
+    const auto data = [&](const RgbdFrame& f, const VisualObservation& obs, size_t camera,
+                          const gtsam::Pose3& T_base_cam) {
+      VisualKeyframeData d;
+      d.keypoints = obs.keypoints;
+      d.p_cam = obs.p_cam;
+      d.K = f.K;
+      d.cloud = depth_to_cloud(f.depth, f.K, cfg.cloud_stride, cfg.tracker.depth);
+      d.camera = camera;
+      d.T_base_cam = T_base_cam;
+      return d;
+    };
+    if (!seen.rig) {
+      kf_data = data(seen.f, seen.obs, 0, seen.T_base_cam);
+      return;
+    }
+    const auto view = [&](size_t i) {
+      const CameraView& v = seen.rig->views[i];
+      return data(*v.frame, seen.rig_obs.obs[i], v.camera, seen.rig_obs.cameras[i].T_base_cam);
+    };
+    kf_data = view(0);
+    for (size_t i = 1; i < seen.rig->views.size(); ++i) kf_data.others.push_back(view(i));
   }
 };
 
-VisualFrontend::VisualFrontend(const VisualFrontendConfig& c, const gtsam::Pose3& T_base_camera)
-    : impl_(std::make_unique<Impl>(c, T_base_camera)) {}
+VisualFrontend::VisualFrontend(const VisualFrontendConfig& c, const gtsam::Pose3& T_base_camera,
+                               const std::vector<gtsam::Pose3>& T_base_extra_cameras)
+    : impl_(std::make_unique<Impl>(c, T_base_camera, T_base_extra_cameras)) {}
 VisualFrontend::~VisualFrontend() = default;
 
 TrackingQuality VisualFrontend::quality() const { return impl_->last_quality; }
 const VisualKeyframeData& VisualFrontend::last_keyframe() const { return impl_->kf_data; }
 const std::vector<KeypointUse>& VisualFrontend::last_keypoint_use() const {
-  return impl_->tracker.last_keypoint_use();
+  const auto& rig = impl_->tracker.last_rig_use();
+  return rig.empty() ? impl_->tracker.last_keypoint_use() : rig.front();
+}
+
+void VisualFrontend::place_extra_camera(size_t i, const gtsam::Pose3& T_base_camera) {
+  impl_->T_base_cams.at(i + 1) = T_base_camera;
 }
 
 void VisualFrontend::request_keyframe() { impl_->force_kf = true; }
@@ -121,9 +209,9 @@ FrontendResult VisualFrontend::process(const SensorFrame& frame) {
   auto& s = *impl_;
   FrontendResult res;
   if (!frame.rgbd) return res;
-  const RgbdFrame& f = *frame.rgbd;
-  const VisualObservation obs = make_observation(f, s.cfg.tracker.depth);
-  const gtsam::Pose3 T_cam_base = s.T_base_cam.inverse();
+  Impl::Seen seen = s.see(frame);
+  const RgbdFrame& f = seen.f;
+  const gtsam::Pose3 T_cam_base = seen.T_base_cam.inverse();
   // Motion of the base since the previous frame by the robot's own odometry (wheels), when it has
   // both.
   std::optional<gtsam::Pose3> ext_delta;
@@ -132,15 +220,14 @@ FrontendResult VisualFrontend::process(const SensorFrame& frame) {
 
   if (!s.tracker.initialized()) {
     // Needs enough 3D points to start a map.
-    int valid = 0;
-    for (const auto& p : obs.p_cam) valid += p.has_value();
+    const int valid = seen.measured();
     if (valid < s.cfg.tracker.min_inliers) {
       s.last_quality.state = TrackingState::Lost;
       res.quality = s.last_quality;
       return res;
     }
-    s.tracker.initialize(f.K, obs, s.T_odom_base * s.T_base_cam);
-    s.store_keyframe(f, obs);
+    s.start_map(seen, s.T_odom_base);
+    s.store_keyframe(seen);
     s.last_kf_base = s.T_odom_base;
     s.last_stamp = f.stamp;
     s.last_quality = TrackingQuality();
@@ -159,7 +246,8 @@ FrontendResult VisualFrontend::process(const SensorFrame& frame) {
   const gtsam::Pose3 pred_base = ext_delta                  ? s.T_odom_base * *ext_delta
                                  : (gap || s.lost_previous) ? s.T_odom_base
                                                             : s.T_odom_base * s.velocity;
-  const auto tr = s.tracker.track(f.K, obs, pred_base * s.T_base_cam, gap || s.lost_previous);
+  if (!gap) s.place_in_time(seen, s.T_odom_base.between(pred_base), dt);
+  const auto tr = s.track(seen, pred_base, gap || s.lost_previous);
 
   TrackingQuality q;
   q.inliers = tr.inliers;
@@ -188,7 +276,7 @@ FrontendResult VisualFrontend::process(const SensorFrame& frame) {
         frame.up_base
             ? gtsam::Pose3(level_to(pred_base.rotation(), *frame.up_base), pred_base.translation())
             : pred_base;
-    return s.bridge(f, obs, bridged, s.T_odom_base.between(bridged), res, !tr.ok);
+    return s.bridge(seen, bridged, s.T_odom_base.between(bridged), res, !tr.ok);
   }
   if (!tr.ok) {
     s.lost_previous = true;
@@ -196,7 +284,8 @@ FrontendResult VisualFrontend::process(const SensorFrame& frame) {
   }
   s.lost_previous = false;
   const gtsam::Pose3 T_odom_cam =
-      frame.up_base ? s.level_camera(tr.T_odom_cam, *frame.up_base) : tr.T_odom_cam;
+      frame.up_base ? s.level_camera(tr.T_odom_cam, seen.T_base_cam, *frame.up_base)
+                    : tr.T_odom_cam;
   const gtsam::Pose3 new_base = T_odom_cam * T_cam_base;
   res.delta = s.T_odom_base.between(new_base);
   s.recent.push_back(new_base);
@@ -212,8 +301,8 @@ FrontendResult VisualFrontend::process(const SensorFrame& frame) {
   res.valid = true;
   if (tr.want_keyframe || s.force_kf) {
     s.force_kf = false;
-    s.tracker.insert_keyframe(obs, T_odom_cam);
-    s.store_keyframe(f, obs);
+    s.add_to_map(seen, T_odom_cam);
+    s.store_keyframe(seen);
     s.last_kf_base = new_base;
     res.is_keyframe = true;
   }

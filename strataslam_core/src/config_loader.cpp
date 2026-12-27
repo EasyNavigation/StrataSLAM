@@ -157,6 +157,22 @@ class Section {
     out = std::move(v);
   }
 
+  /// A list of maps, each a section of its own (`key[i]`). Its keys are not profile keys.
+  std::vector<Section> list(const char* key) {
+    known_.insert(key);
+    std::vector<Section> out;
+    if (!node_.IsMap()) return out;
+    YAML::Node n = node_[key];
+    if (!n.IsDefined() || n.IsNull()) return out;
+    if (!n.IsSequence()) {
+      diag_->error(child_path(key), "expected a list, one item for each");
+      return out;
+    }
+    for (size_t i = 0; i < n.size(); ++i)
+      out.emplace_back(n[i], child_path(key) + "[" + std::to_string(i) + "]", diag_);
+    return out;
+  }
+
   template <typename E>
   void get_enum(const char* key, E& out, std::initializer_list<std::pair<const char*, E>> table) {
     known_.insert(key);
@@ -266,6 +282,24 @@ void parse_camera(Section s, CameraConfig& c, Diagnostics* d) {
     }
     if (c.max_features <= 0) d->error(s.child_path("max_features"), "must be positive");
   }
+  std::set<std::string> depths{c.depth_topic};
+  c.extra_cameras.clear();
+  for (Section& e : s.list("extra_cameras")) {
+    CameraTopics t;
+    std::string* vals[] = {&t.rgb_topic, &t.depth_topic, &t.info_topic};
+    const char* topics[] = {"rgb_topic", "depth_topic", "info_topic"};
+    for (int i = 0; i < 3; ++i) {
+      e.get(topics[i], *vals[i]);
+      if (c.enabled && vals[i]->empty()) d->error(e.child_path(topics[i]), "required");
+    }
+    if (c.enabled && !t.depth_topic.empty() && !depths.insert(t.depth_topic).second)
+      d->error(e.child_path("depth_topic"), "\"" + t.depth_topic + "\" is another camera's");
+    e.finish();
+    c.extra_cameras.push_back(std::move(t));
+  }
+  if (c.enabled && !c.extra_cameras.empty() && c.features != FeatureType::Orb)
+    d->error(s.child_path("extra_cameras"),
+             "only with features: orb: the others come from outside, of one camera");
   s.get("time_offset", c.time_offset);
   check_time_offset(d, s.child_path("time_offset"), c.time_offset);
   s.finish();

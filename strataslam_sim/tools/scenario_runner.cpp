@@ -5,7 +5,7 @@
 //     [--baro-fault t0:t1:pa]... [--imu-freeze t0:t1]... [--imu-saturate accel:gyro]
 //     [--imu-vibration amp:hz[:z]] [--floor-height m] [--start-at s] [--imu-gap t0:t1]...
 //     [--camera-blackout t0:t1]... [--gyro-bias x:y:z] [--imu-mount-error r:p:y]
-//     [--walk-speed m/s]
+//     [--walk-speed m/s] [--cameras yaw[,yaw]...]
 //   --pixel-sigma / --image change the simulated camera (default 0.5 px, 320x240) for noise
 //   studies. The others inject the sensor faults of SimConfig (re-audit G0-4): a pressure offset in
 //   [t0, t1) s (t1 = inf: a step that stays), a frozen IMU, its output clipped, a vibration (":z":
@@ -14,10 +14,13 @@
 //   --start-at feeds the sensors from that second of the trajectory on: a start that moves;
 //   --imu-gap silences the IMU, --camera-blackout the camera, --gyro-bias adds a held bias (rad/s),
 //   --imu-mount-error turns the real IMU from its TF (deg), --walk-speed walks slower or faster
-//   (re-audit G0-3).
+//   (re-audit G0-3);
+//   --cameras gives the robot more cameras, each turned this much from the first (deg, ADR-0242):
+//   90,-90,180 is one a side. --camera-blackout blinds the first alone.
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -54,6 +57,7 @@ int main(int argc, char** argv) {
   double start_at = 0;
   std::vector<std::pair<double, double>> imu_gaps, camera_blackouts;
   double gyro_bias[3] = {0, 0, 0}, mount_error[3] = {0, 0, 0};
+  std::vector<double> cameras;
   bool bad = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -86,6 +90,10 @@ int main(int argc, char** argv) {
     } else if (a == "--camera-blackout" && has_value) {
       bad = bad || std::sscanf(argv[++i], "%lf:%lf", &x[0], &x[1]) != 2;
       camera_blackouts.emplace_back(x[0], x[1]);
+    } else if (a == "--cameras" && has_value) {
+      std::stringstream list(argv[++i]);
+      for (std::string yaw; std::getline(list, yaw, ',');)
+        cameras.push_back(std::atof(yaw.c_str()));
     } else if (a == "--gyro-bias" && has_value) {
       bad = bad ||
             std::sscanf(argv[++i], "%lf:%lf:%lf", &gyro_bias[0], &gyro_bias[1], &gyro_bias[2]) != 3;
@@ -106,7 +114,7 @@ int main(int argc, char** argv) {
         "  [--baro-fault t0:t1:pa]... [--imu-freeze t0:t1]... [--imu-saturate accel:gyro]\n"
         "  [--imu-vibration amp:hz[:z]] [--floor-height m] [--start-at s] [--imu-gap t0:t1]...\n"
         "  [--camera-blackout t0:t1]... [--gyro-bias x:y:z] [--imu-mount-error r:p:y]\n"
-        "  [--walk-speed m/s]\n",
+        "  [--walk-speed m/s] [--cameras yaw[,yaw]...]\n",
         argv[0]);
     return 2;
   }
@@ -119,6 +127,7 @@ int main(int argc, char** argv) {
     spec.sim.image_width = width;
     spec.sim.image_height = height;
   }
+  if (!cameras.empty()) strataslam_sim::add_cameras(spec, cameras);
   spec.start_at_s = start_at;
   for (const auto& w : imu_gaps) spec.sim.imu_gaps.push_back(w);
   for (const auto& w : camera_blackouts) spec.sim.camera_blackouts.push_back(w);

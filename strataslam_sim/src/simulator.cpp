@@ -32,12 +32,18 @@ Simulator::Simulator(std::shared_ptr<const Building> b, std::shared_ptr<const Tr
     // the IMU's samples over the sweep come before it, as from a real driver.
     const strataslam::Timestamp late =
         type == Type::Lidar ? std::llround((cfg_.lidar_clock_offset_s + 1.0 / hz) * 1e9) : 0;
-    for (size_t i = 0; i < n; ++i) events_.push_back({stamp_at(i / hz) + late, type, i});
+    for (size_t i = 0; i < n; ++i) events_.push_back({stamp_at(i / hz) + late, type, i, 0});
   };
   add(Type::Imu, cfg_.imu, cfg_.imu_hz);
   add(Type::Baro, cfg_.baro, cfg_.baro_hz);
   add(Type::Odom, cfg_.external_odom, cfg_.odom_hz);
   add(Type::Rgbd, cfg_.camera, cfg_.camera_hz);
+  for (size_t c = 0; cfg_.camera && c < cfg_.extra_cameras.size(); ++c) {
+    const strataslam::Timestamp late = std::llround(cfg_.extra_cameras[c].late_s * 1e9);
+    for (size_t i = 0; i < count(Type::Rgbd); ++i)
+      if (i / cfg_.camera_hz + cfg_.extra_cameras[c].late_s <= T)
+        events_.push_back({stamp_at(i / cfg_.camera_hz) + late, Type::Rgbd, i, c + 1});
+  }
   add(Type::Lidar, cfg_.lidar, cfg_.lidar_hz);
   const auto drop = [&](Type type, double hz, const std::vector<std::pair<double, double>>& gaps) {
     if (gaps.empty()) return;
@@ -184,11 +190,21 @@ strataslam::OdomMeasurement Simulator::odom(size_t i) const {
   return {stamp_at(i / cfg_.odom_hz), odom_poses_[i]};
 }
 
-strataslam::RgbdFrame Simulator::rgbd(size_t idx) const {
-  const double t = idx / cfg_.camera_hz;
+strataslam::RgbdFrame Simulator::rgbd(size_t idx, size_t camera) const {
+  const SimConfig::ExtraCamera* extra = camera ? &cfg_.extra_cameras.at(camera - 1) : nullptr;
+  const double t = idx / cfg_.camera_hz + (extra ? extra->late_s : 0.0);
+  gtsam::Pose3 T_base_camera = extra ? extra->T_base_camera : cfg_.extrinsics.T_base_camera;
+  if (extra && !extra->mount_error_deg.isZero()) {
+    const Vector3d e = extra->mount_error_deg * M_PI / 180.0;
+    T_base_camera =
+        gtsam::Pose3(gtsam::Rot3::RzRyRx(e.x(), e.y(), e.z()) * T_base_camera.rotation(),
+                     T_base_camera.translation());
+  }
+  // Each camera's own noise.
+  const int stream = static_cast<int>(100 * camera);
   const TrajectorySample st = trajectory_->state_at(t);
   const gtsam::Pose3 T_wb = trajectory_->pose_at(t);
-  const gtsam::Pose3 T_wc = T_wb * cfg_.extrinsics.T_base_camera;
+  const gtsam::Pose3 T_wc = T_wb * T_base_camera;
   const gtsam::Pose3 T_cw = T_wc.inverse();
   const Eigen::Matrix3d Rwc = T_wc.rotation().matrix();
   const Vector3d oc = T_wc.translation();
@@ -197,7 +213,7 @@ strataslam::RgbdFrame Simulator::rgbd(size_t idx) const {
   f.stamp = stamp_at(t);
   f.K = K;
 
-  for (const auto& w : cfg_.camera_blackouts) {
+  for (const auto& w : extra ? extra->blackouts : cfg_.camera_blackouts) {
     if (t >= w.first && t < w.second) {  // blind camera: an empty frame
       f.depth.width = K.width;
       f.depth.height = K.height;
@@ -222,7 +238,7 @@ strataslam::RgbdFrame Simulator::rgbd(size_t idx) const {
       if (!hit) continue;
       const double z = *hit / norm;
       Rng rng(stream_seed(
-          cfg_.seed, 3,
+          cfg_.seed, 3 + stream,
           (static_cast<uint64_t>(idx) << 20) ^ (static_cast<uint64_t>(v) * K.width + u)));
       const double zn = z + cfg_.depth_coeff * z * z * rng.normal();
       if (zn > 0.1 && zn < cfg_.depth_max)
@@ -255,7 +271,7 @@ strataslam::RgbdFrame Simulator::rgbd(size_t idx) const {
   std::sort(obs.begin(), obs.end(),
             [](const Obs& a, const Obs& b) { return a.strength > b.strength; });
   if (static_cast<int>(obs.size()) > cfg_.max_keypoints) obs.resize(cfg_.max_keypoints);
-  Rng rng(stream_seed(cfg_.seed, 4, idx));
+  Rng rng(stream_seed(cfg_.seed, 4 + stream, idx));
   for (const auto& o : obs) {
     strataslam::RgbKeypoint kp;
     kp.u = o.u + static_cast<float>(cfg_.pixel_sigma * rng.normal());

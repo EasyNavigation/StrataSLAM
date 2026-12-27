@@ -160,11 +160,31 @@ def extra_lidars(prof: dict[str, Any]) -> list[str]:
     return [str(t) for t in lidar.get("extra_topics") or []]
 
 
+def extra_cameras(prof: dict[str, Any]) -> list[dict[str, str]]:
+    """The topics of each of `sensors.camera.extra_cameras`, that work with the first one (ADR-0242)."""
+    if not enabled(prof, "camera"):
+        return []
+    keys = ("rgb_topic", "depth_topic", "info_topic")
+    return [{k: str(c.get(k, "")) for k in keys} for c in prof["sensors"]["camera"].get("extra_cameras") or []]
+
+
+def check_extra_cameras(prof: dict[str, Any], data: DoctorData) -> list[Check]:
+    """Each extra camera as the first one is checked: its rate, its camera_info, its depth's encoding and its clock."""
+    out: list[Check] = []
+    for i, cam in enumerate(extra_cameras(prof), start=2):
+        one = {**prof, "sensors": {"camera": {**prof["sensors"]["camera"], **cam}}}
+        for c in (_freq_check("camera_rate", cam["rgb_topic"], data, 15, 5), check_camera_info(one, data),
+                  check_depth_encoding(one, data), check_rgb_depth_sync(one, data)):
+            out.append(Check(f"{c.name}_{i}", c.status, f"{cam['depth_topic']}: {c.detail}", c.hint))
+    return out
+
+
 def check_topics(prof: dict[str, Any], data: DoctorData) -> Check:
     s = prof["sensors"]
     wanted: list[str] = []
     if enabled(prof, "camera"):
         wanted += [s["camera"].get(k, "") for k in ("rgb_topic", "depth_topic", "info_topic")]
+        wanted += [t for c in extra_cameras(prof) for t in c.values()]
     if enabled(prof, "lidar"):
         wanted.append(s["lidar"].get("topic", "/points"))
         wanted += extra_lidars(prof)
@@ -299,6 +319,7 @@ def frames_of(prof: dict[str, Any], data: DoctorData) -> dict[str, str]:
         ("imu", prof["sensors"].get("imu", {}).get("topic", "")),
         ("imu backup", (prof["sensors"].get("imu") or {}).get("backup_topic", "") if enabled(prof, "imu") else ""),
         *((f"lidar {t}", t) for t in extra_lidars(prof)),
+        *((f"camera {c['depth_topic']}", c["depth_topic"]) for c in extra_cameras(prof)),
     ):
         t = data.topic(topic) if topic else None
         if t and t.samples:
@@ -459,6 +480,7 @@ def run_checks(prof: dict[str, Any], data: DoctorData, map_dir: str | None = Non
             check_valid_depth(prof, data),
             check_rgb_depth_sync(prof, data),
         ]
+        checks += check_extra_cameras(prof, data)
     if enabled(prof, "lidar"):
         checks.append(_freq_check("lidar_rate", prof["sensors"]["lidar"].get("topic", "/points"), data, 5, 2))
     if enabled(prof, "imu"):
@@ -580,6 +602,9 @@ def topics_for_profile(prof: dict[str, Any]) -> dict[str, str]:
         out[s["camera"]["rgb_topic"]] = "sensor_msgs/msg/Image"
         out[s["camera"]["depth_topic"]] = "sensor_msgs/msg/Image"
         out[s["camera"]["info_topic"]] = "sensor_msgs/msg/CameraInfo"
+        for c in extra_cameras(prof):
+            out[c["rgb_topic"]] = out[c["depth_topic"]] = "sensor_msgs/msg/Image"
+            out[c["info_topic"]] = "sensor_msgs/msg/CameraInfo"
     if enabled(prof, "lidar"):
         planar = str(s["lidar"].get("type", "3d")) == "2d"  # a planar scanner (ADR-0066)
         out[s["lidar"].get("topic", "/points")] = "sensor_msgs/msg/LaserScan" if planar else "sensor_msgs/msg/PointCloud2"

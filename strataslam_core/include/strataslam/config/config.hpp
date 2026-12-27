@@ -27,6 +27,14 @@ struct RobotConfig {
   std::string map_frame = "map";
 };
 
+/// The topics of one more RGB-D camera (`sensors.camera.extra_cameras`).
+struct CameraTopics {
+  std::string rgb_topic, depth_topic, info_topic;
+  bool operator==(const CameraTopics& o) const {
+    return rgb_topic == o.rgb_topic && depth_topic == o.depth_topic && info_topic == o.info_topic;
+  }
+};
+
 struct CameraConfig {
   bool enabled = false;
   std::string rgb_topic;
@@ -35,10 +43,13 @@ struct CameraConfig {
   double depth_min = 0.3;  // m
   double depth_max = 6.0;  // m
   FeatureType features = FeatureType::Orb;
-  int max_features = 1000;
+  int max_features = 1000;  // of each camera
   /// s added to the sensor's stamps: its clock against the others' (audit FUS-15, ADR-0126). A
   /// LiDAR stamped 50 ms late against its IMU takes -0.05.
   double time_offset = 0.0;
+  /// More RGB-D cameras, each placed by its TF, with this one's depth range and features. All of
+  /// them follow the motion, recognize places and colour the map (ADR-0242).
+  std::vector<CameraTopics> extra_cameras{};
 };
 
 struct LidarConfig {

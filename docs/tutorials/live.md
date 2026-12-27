@@ -108,19 +108,26 @@ lost:
 ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml bag:=my_building
 ```
 
-## More than one LiDAR, or a spare IMU
+## More than one LiDAR or camera, or a spare IMU
 
-Two lines in the profile. Every sensor needs its transform, and all of them the same clock:
+A few lines in the profile. Every sensor needs its transform, and all of them the same clock:
 
 ```yaml
 sensors:
   # joined to the first one
   lidar: {topic: /front/points, extra_topics: [/rear/points]}
+  # work with the first one: the motion, the places and the colours
+  camera:
+    rgb_topic: /front/color/image_raw
+    depth_topic: /front/aligned_depth_to_color/image_raw
+    info_topic: /front/color/camera_info
+    extra_cameras:
+      - {rgb_topic: /rear/color/image_raw, depth_topic: /rear/aligned_depth_to_color/image_raw, info_topic: /rear/color/camera_info}
   # stands in if the first one fails
   imu: {topic: /imu/data, backup_topic: /camera/imu}
 ```
 
-If the main LiDAR goes silent the others go on, and the log says so. [Every option](../user/profile-options.md).
+If the main LiDAR or camera goes silent the others go on, and the log says so. [Every option](../user/profile-options.md).
 
 ## On a drone
 

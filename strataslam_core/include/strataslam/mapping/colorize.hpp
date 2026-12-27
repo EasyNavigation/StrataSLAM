@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <utility>
 #include <vector>
 
 #include "strataslam/common/types.hpp"
@@ -66,14 +67,15 @@ class ColorImageStore {
   explicit ColorImageStore(std::size_t budget_bytes, double redundant_distance = 0.5,
                            double redundant_angle = 20.0 * 3.14159265358979323846 / 180.0);
 
-  /// Keeps `frame` as keyframe `id`'s image, its camera at `T_cam` (any frame common to its
-  /// session) on `floor` of `session`. Returns the keyframes whose images were dropped to stay
-  /// within the budget (`id` itself when its image alone is over it).
+  /// Keeps `frame` as keyframe `id`'s image of camera `camera` (CameraView), which was at `T_cam`
+  /// (any frame common to its session) on `floor` of `session`. Returns the keyframes whose images
+  /// were dropped to stay within the budget (`id` itself when its image alone is over it).
   std::vector<KeyframeId> add(KeyframeId id, SessionId session, FloorId floor,
-                              const gtsam::Pose3& T_cam, std::shared_ptr<const RgbdFrame> frame);
+                              const gtsam::Pose3& T_cam, std::shared_ptr<const RgbdFrame> frame,
+                              size_t camera = 0);
 
-  /// Keyframe `id`'s image, or null.
-  const RgbdFrame* find(KeyframeId id) const;
+  /// Keyframe `id`'s image of camera `camera`, or null.
+  const RgbdFrame* find(KeyframeId id, size_t camera = 0) const;
   bool empty() const { return entries_.empty(); }
   std::size_t size() const { return entries_.size(); }
   std::size_t bytes() const { return bytes_; }
@@ -91,14 +93,15 @@ class ColorImageStore {
     std::shared_ptr<const RgbdFrame> frame;
     std::size_t bytes = 0;
   };
-  void drop(KeyframeId id);
+  using Key = std::pair<KeyframeId, size_t>;  // the keyframe and the camera
+  void drop(const Key& key);
 
   std::size_t budget_, bytes_ = 0;
   double redundant_distance_, redundant_angle_;
   std::uint64_t next_seq_ = 0;
-  std::map<KeyframeId, Entry> entries_;
-  std::map<std::uint64_t, KeyframeId> by_age_;  // seq -> id, oldest first
-  std::set<std::uint64_t> redundant_;           // seqs of images a newer one repeats
+  std::map<Key, Entry> entries_;
+  std::map<std::uint64_t, Key> by_age_;  // seq -> image, oldest first
+  std::set<std::uint64_t> redundant_;    // seqs of images a newer one repeats
 };
 
 }  // namespace strataslam

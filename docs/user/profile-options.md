@@ -66,10 +66,36 @@ An RGB-D camera: a colour image and its depth, aligned to it and of the same siz
 | `depth_max` | no | m, more than `depth_min` | `6.0` | Farther depths are not used. Set it to where your camera is still accurate |
 | `features` | no | `orb`, `xfeat` | `orb` | The kind of keypoints. Leave `orb`: `xfeat` is not built in this version, and the node uses `orb` in its place with a warning |
 | `max_features` | no | a whole number, 1 or more | `1000` | Keypoints per image. More of them help where there is little texture, and take longer |
+| `extra_cameras` | no | a list of cameras | `[]` | More RGB-D cameras, that work with this one |
 | `time_offset` | no | s, from -1 to 1 | `0.0` | Corrects the camera's clock: see [clocks](#clocks-time_offset) |
 
 A `camera_info` with distortion gives a warning. A colour and a depth image of different sizes are dropped, and the log
 says why.
+
+**Several cameras** (`extra_cameras`). Each one is given by its three topics:
+
+```yaml
+sensors:
+  camera:
+    rgb_topic: /front/color/image_raw
+    depth_topic: /front/aligned_depth_to_color/image_raw
+    info_topic: /front/color/camera_info
+    extra_cameras:
+      - {rgb_topic: /rear/color/image_raw, depth_topic: /rear/aligned_depth_to_color/image_raw, info_topic: /rear/color/camera_info}
+```
+
+- All of them follow the robot's motion together: it is enough that one sees something. They also recognize places (what
+  the front camera saw on the way out, the rear one sees on the way back) and colour the map.
+- Each one is placed by the TF of its depth images' `frame_id`: that calibration has to be good. They share the main
+  camera's depth range, `max_features` and `time_offset`, and all need the same clock. They need not take their images at
+  the same instant.
+- They count alike, so one that measures badly pulls the others: a camera whose depth was 5 % long made a pair of them
+  worse than the good one alone. Try each on its own first, and calibrate or leave out the one whose path comes out
+  longer or shorter than the others'.
+- If the main camera goes silent, the others carry on, and the log says so. It has to speak once for the run to start.
+- Each camera costs the time of finding its keypoints and of looking for the map's landmarks in them, both in a thread
+  of its own (one after the other with `runtime.threads: 1`; the map is the same).
+- Only with `features: orb`. Two cameras with one depth topic are an error.
 
 ## `sensors.lidar`
 
@@ -331,7 +357,7 @@ It needs `output.grid` to know which cells are free: with `grid: false` fewer ar
 | Option | Required | Values | Default | What it does |
 | --- | --- | --- | --- | --- |
 | `seed` | no | a whole number, 0 or more | `42` | The seed of the random parts. The same data and seed give the same map from a rosbag |
-| `threads` | no | a whole number, 0 or more | `0` | How many threads the LiDAR's registration uses. `0`: half of the machine's. From a rosbag the map is the same with any number |
+| `threads` | no | a whole number, 0 or more | `0` | How many threads the LiDAR's registration uses, and at most how many the search in several cameras does. `0`: half of the machine's. From a rosbag the map is the same with any number |
 
 ## Old profiles: options that were removed
 
