@@ -15,6 +15,7 @@ struct RigCamera {
   CameraIntrinsics K;
   gtsam::Pose3 T_base_cam;
   double pixel_scale = 1.0;  ///< the pixel thresholds' factor for its focal length
+  size_t id = 0;             ///< which one it is: the order changes from frame to frame
 };
 
 /// A landmark seen by one of the cameras.
@@ -30,6 +31,7 @@ struct RigPoseConfig {
   int iterations = 200;
   double pixel_sigma = 0.7;
   double depth_sigma_coeff = 0.003, depth_sigma_floor = 0.01;  ///< as VisualTrackerConfig
+  double reach_m = 0.0, reach_rad = 0.0;  ///< how far from the guess the pose may be; 0: anywhere
 };
 
 struct RigPose {

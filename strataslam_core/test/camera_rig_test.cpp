@@ -57,7 +57,7 @@ struct Ring {
 
   explicit Ring(size_t n) {
     for (const double yaw : {0.0, 90.0, 180.0, 270.0})
-      cameras.push_back({vga(), looking(yaw), 1.0});
+      cameras.push_back({vga(), looking(yaw), 1.0, cameras.size()});
     std::uniform_real_distribution<double> angle(-M_PI, M_PI), range(2.0, 5.0), height(-1.0, 1.0);
     std::uniform_int_distribution<int> byte(0, 255);
     for (size_t i = 0; i < n; ++i) {
@@ -261,6 +261,70 @@ TEST(RigPose, TooFewOrOnlyWrongMatchesGiveNoPose) {
             12u);
 }
 
+// Most matches agree on a pose the body cannot have reached: it is not taken, the one near is.
+TEST(RigPose, NoFurtherFromTheGuessThanTheBodyCanBe) {
+  Ring ring(400);
+  const gtsam::Pose3 truth(gtsam::Rot3::Yaw(0.02), gtsam::Point3(0.03, 0.0, 0.0));
+  const gtsam::Pose3 off(gtsam::Rot3(), gtsam::Point3(0.6, 0.0, 0.0));
+  std::vector<RigMatch> matches;
+  for (size_t c = 0; c < 4; ++c) {
+    const auto o = ring.see(c, truth, 0.3);
+    for (size_t i = 0; i < 25 && i < o.keypoints.size(); ++i) {
+      const auto& k = o.keypoints[i];
+      const Eigen::Vector3d p = (truth * ring.cameras[c].T_base_cam).transformFrom(*o.p_cam[i]);
+      matches.push_back(
+          {c, i < 10 ? p : off.transformFrom(p), Eigen::Vector2d(k.u, k.v), o.p_cam[i]});
+    }
+  }
+  RigPoseConfig cfg;
+  const RigPose anywhere = solve_rig_pose(matches, ring.cameras, gtsam::Pose3(), cfg);
+  ASSERT_TRUE(anywhere.ok);
+  EXPECT_LT(metres_apart(anywhere.T_obj_base, off * truth), 0.02);
+  cfg.reach_m = 0.2;
+  cfg.reach_rad = 0.2;
+  const RigPose near = solve_rig_pose(matches, ring.cameras, gtsam::Pose3(), cfg);
+  ASSERT_TRUE(near.ok);
+  EXPECT_LT(metres_apart(near.T_obj_base, truth), 0.02);
+}
+
+// Through a glass the left camera measures everything at 0.4 of its distance, and it sees more than
+// the others together: the way made is still the true one.
+TEST(RigTracker, ACameraBehindAGlassDoesNotShortenTheWay) {
+  Ring ring(1200);
+  const auto view = [&](const gtsam::Pose3& T) {
+    RigObservation rig = ring.see_all(T, 0.3);
+    for (size_t c = 0; c < 4; ++c) {
+      auto& o = rig.obs[c];
+      if (c == 1) {
+        for (auto& p : o.p_cam) *p *= 0.4;
+        continue;
+      }
+      // Always the same landmarks: those whose descriptor says so.
+      VisualObservation few;
+      for (size_t i = 0; i < o.keypoints.size(); ++i)
+        if (o.keypoints[i].descriptor[0] % 5 == 0) {
+          few.keypoints.push_back(o.keypoints[i]);
+          few.p_cam.push_back(o.p_cam[i]);
+        }
+      o = few;
+    }
+    return rig;
+  };
+  VisualTracker tracker{VisualTrackerConfig()};
+  gtsam::Pose3 at, step;
+  tracker.initialize(view(at), at);
+  for (int i = 1; i <= 80; ++i) {
+    const gtsam::Pose3 truth(gtsam::Rot3(), gtsam::Point3(0.015 * i, 0, 0));
+    const RigObservation rig = view(truth);
+    const auto r = tracker.track(rig, at * step, false);
+    ASSERT_TRUE(r.ok) << "frame " << i;
+    step = at.between(r.T_odom_base);
+    at = r.T_odom_base;
+    if (r.want_keyframe) tracker.insert_keyframe(rig, at);
+  }
+  EXPECT_NEAR(at.x(), 1.2, 0.06);
+}
+
 // A landmark the front camera found is the left one's after a turn to the right: the map is the
 // robot's, not a camera's.
 TEST(RigTracker, WhatOneCameraFoundAnotherTracks) {
@@ -311,6 +375,85 @@ TEST(RigTracker, AKeyframeIsDueWhenTheMostFollowedSinceTheLastOneFalls) {
   const auto r = tracker.track(view(0), gtsam::Pose3(), false);
   ASSERT_TRUE(r.ok);
   EXPECT_TRUE(r.want_keyframe);
+}
+
+/// The rig's frame number `i` at 15 Hz, the base at `T`: the depths in the pixels around each
+/// keypoint, none of either in a `blind` camera.
+struct Shot {
+  RigFrame rig;
+  SensorFrame frame;
+  Shot(Ring& ring, int i, const gtsam::Pose3& T, bool blind = false) {
+    for (size_t c = 0; c < 4; ++c) {
+      auto f = std::make_shared<RgbdFrame>();
+      f->stamp = static_cast<Timestamp>(std::llround(1e9 * (1.0 + i / 15.0)));
+      f->K = vga();
+      f->depth = {f->K.width, f->K.height,
+                  std::vector<float>(static_cast<size_t>(f->K.width) * f->K.height, 0.f)};
+      const auto o = ring.see(c, T, 0.3);
+      for (size_t k = 0; k < o.keypoints.size() && !blind; ++k) {
+        f->keypoints.push_back(o.keypoints[k]);
+        const int u = static_cast<int>(o.keypoints[k].u), v = static_cast<int>(o.keypoints[k].v);
+        for (int dv = -2; dv <= 2; ++dv)
+          for (int du = -2; du <= 2; ++du)
+            if (u + du >= 0 && v + dv >= 0 && u + du < f->K.width && v + dv < f->K.height)
+              f->depth.meters[static_cast<size_t>(v + dv) * f->K.width + u + du] =
+                  static_cast<float>(o.p_cam[k]->z());
+      }
+      rig.views.push_back({c, f});
+    }
+    frame.stamp = rig.stamp();
+    frame.rig = &rig;
+    frame.rgbd = rig.views.front().frame.get();
+  }
+};
+
+VisualFrontend ring_frontend(const Ring& ring, const VisualFrontendConfig& cfg) {
+  return VisualFrontend(
+      cfg, ring.cameras[0].T_base_cam,
+      {ring.cameras[1].T_base_cam, ring.cameras[2].T_base_cam, ring.cameras[3].T_base_cam});
+}
+
+// One moment nothing is recognized, and the next nothing is seen for half a second: the base goes
+// on as it was going. Blind for longer, it is lost.
+TEST(RigFrontend, GoesOnAsItWasGoingThroughAMomentWithoutMatches) {
+  Ring ring(900), other(900);
+  VisualFrontend fe = ring_frontend(ring, VisualFrontendConfig());
+  const auto pose = [](int i) {
+    return gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0.5 * i / 15.0, 0, 0));
+  };
+  for (int i = 0; i < 45; ++i) {
+    // From frame 15 on, the descriptors of another place at the same points.
+    if (i == 15)
+      ring.descriptors = other.descriptors,
+      std::reverse(ring.descriptors.begin(), ring.descriptors.end());
+    const Shot shot(ring, i, pose(i), i >= 25 && i < 32);
+    const auto r = fe.process(shot.frame);
+    ASSERT_TRUE(r.valid) << "frame " << i;
+    EXPECT_LT(metres_apart(r.T_odom_base, pose(i)), 0.06) << "frame " << i;
+  }
+  bool valid = true;
+  for (int i = 45; i < 65; ++i) valid = fe.process(Shot(ring, i, pose(i), true).frame).valid;
+  EXPECT_FALSE(valid);
+}
+
+// What a floor mirrors makes the base climb without its nose rising: not on the ground.
+TEST(RigFrontend, OnTheGroundItDoesNotLeaveItsFloorPlane) {
+  for (const bool on_ground : {false, true}) {
+    Ring ring(900);
+    VisualFrontendConfig cfg;
+    cfg.on_ground = on_ground;
+    VisualFrontend fe = ring_frontend(ring, cfg);
+    FrontendResult r;
+    for (int i = 0; i <= 45; ++i)
+      r = fe.process(
+          Shot(ring, i, gtsam::Pose3(gtsam::Rot3(), {i / 45.0, 0, 0.1 * i / 45.0})).frame);
+    ASSERT_TRUE(r.valid);
+    if (on_ground)
+      EXPECT_LT(r.T_odom_base.z(), 0.05);
+    else
+      EXPECT_NEAR(r.T_odom_base.z(), 0.1, 0.01);
+    EXPECT_NEAR(r.T_odom_base.x(), 1.0, 0.03);
+  }
 }
 
 // The robot drives while the front camera sees nothing: the others carry the pose. The cameras do

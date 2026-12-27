@@ -17,6 +17,8 @@ struct VisualFrontend::Impl {
   std::deque<gtsam::Pose3> recent;
   Timestamp last_stamp = 0;
   bool lost_previous = false;
+  double run = 0.0, climb = 0.0;  // m, of a rig on the ground over its last metre
+  double coasted = 0.0;           // s a rig has gone on at its last velocity (ADR-0245)
   bool force_kf = false;
   TrackingQuality last_quality;
   VisualKeyframeData kf_data;
@@ -58,7 +60,7 @@ struct VisualFrontend::Impl {
       for (const CameraView& v : rig->views) {
         seen.rig_obs.obs.push_back(make_observation(*v.frame, cfg.tracker.depth));
         seen.rig_obs.cameras.push_back(
-            {v.frame->K, T_base_cams.at(v.camera), pixel_scale(v.frame->K)});
+            {v.frame->K, T_base_cams.at(v.camera), pixel_scale(v.frame->K), v.camera});
       }
     return seen;
   }
@@ -83,9 +85,10 @@ struct VisualFrontend::Impl {
       tracker.initialize(seen.f.K, seen.obs, T_base * seen.T_base_cam);
   }
   /// The pose is the leading camera's, with several cameras too.
-  VisualTracker::TrackResult track(const Seen& seen, const gtsam::Pose3& pred_base, bool widen) {
+  VisualTracker::TrackResult track(const Seen& seen, const gtsam::Pose3& pred_base, bool widen,
+                                   double reach_m, double reach_rad) {
     if (!seen.rig) return tracker.track(seen.f.K, seen.obs, pred_base * seen.T_base_cam, widen);
-    const auto r = tracker.track(seen.rig_obs, pred_base, widen);
+    const auto r = tracker.track(seen.rig_obs, pred_base, widen, reach_m, reach_rad);
     return {r.ok, r.T_odom_base * seen.T_base_cam, r.matches, r.inliers, r.want_keyframe};
   }
   void add_to_map(const Seen& seen, const gtsam::Pose3& T_odom_cam) {
@@ -201,6 +204,7 @@ void VisualFrontend::reset(const gtsam::Pose3& T_init) {
   s.recent.push_back(T_init);
   s.last_stamp = 0;
   s.lost_previous = false;
+  s.coasted = s.run = s.climb = 0.0;
   s.last_quality = TrackingQuality();
   s.last_ext.reset();
 }
@@ -243,11 +247,19 @@ FrontendResult VisualFrontend::process(const SensorFrame& frame) {
   // extrapolation across data gaps or after a loss).
   const double dt = s.last_stamp ? (f.stamp - s.last_stamp) * 1e-9 : 0.0;
   const bool gap = dt > 0.5;
-  const gtsam::Pose3 pred_base = ext_delta                  ? s.T_odom_base * *ext_delta
-                                 : (gap || s.lost_previous) ? s.T_odom_base
-                                                            : s.T_odom_base * s.velocity;
+  const gtsam::Pose3 pred_base = ext_delta ? s.T_odom_base * *ext_delta
+                                 : (gap || (s.lost_previous && s.coasted == 0.0))
+                                     ? s.T_odom_base
+                                     : s.T_odom_base * s.velocity;
   if (!gap) s.place_in_time(seen, s.T_odom_base.between(pred_base), dt);
-  const auto tr = s.track(seen, pred_base, gap || s.lost_previous);
+  // A body does not change its velocity by more than so much from one frame to the next: a
+  // consensus that says so is of points that are not where they were measured, or not still.
+  double reach_m = 0.0, reach_rad = 0.0;
+  if (seen.rig && !gap && !ext_delta && (s.recent.size() == 4 || s.coasted > 0.0)) {
+    reach_m = 0.075 + 3.0 * dt + s.coasted;
+    reach_rad = 0.075 + 2.25 * dt + s.coasted;
+  }
+  const auto tr = s.track(seen, pred_base, gap || s.lost_previous, reach_m, reach_rad);
 
   TrackingQuality q;
   q.inliers = tr.inliers;
@@ -278,15 +290,41 @@ FrontendResult VisualFrontend::process(const SensorFrame& frame) {
             : pred_base;
     return s.bridge(seen, bridged, s.T_odom_base.between(bridged), res, !tr.ok);
   }
+  // Several cameras that match nothing for a moment (the dark, a blur) still see: the body goes on
+  // as it was going and the local map starts again there. Not for long: that is no measurement.
+  constexpr double kCoast = 1.0;  // s
+  if (!tr.ok && seen.rig && !gap && !s.recent.empty() && s.coasted + dt <= kCoast) {
+    s.coasted += dt;
+    const gtsam::Pose3 on =
+        frame.up_base
+            ? gtsam::Pose3(level_to(pred_base.rotation(), *frame.up_base), pred_base.translation())
+            : pred_base;
+    return s.bridge(seen, on, s.T_odom_base.between(on), res, true);
+  }
   if (!tr.ok) {
     s.lost_previous = true;
+    s.coasted = 0.0;
+    if (seen.rig) s.recent.clear();
     return res;
   }
   s.lost_previous = false;
+  s.coasted = std::max(0.0, s.coasted - 0.2 * dt);
   const gtsam::Pose3 T_odom_cam =
       frame.up_base ? s.level_camera(tr.T_odom_cam, seen.T_base_cam, *frame.up_base)
                     : tr.T_odom_cam;
-  const gtsam::Pose3 new_base = T_odom_cam * T_cam_base;
+  gtsam::Pose3 new_base = T_odom_cam * T_cam_base;
+  if (seen.rig && s.cfg.on_ground) {
+    // What runs on the ground goes along its own floor plane, ramps included: a climb out of
+    // it that lasts is of points mirrored in the floor.
+    const Eigen::Vector3d step = s.T_odom_base.between(new_base).translation();
+    const double run = std::hypot(step.x(), step.y());
+    s.run = s.run * std::exp(-run) + run;  // over the last metre
+    s.climb = s.climb * std::exp(-run) + step.z();
+    const double most = 0.01 + 0.03 * s.run;
+    const double cut = s.climb - std::clamp(s.climb, -most, most);
+    s.climb -= cut;
+    new_base = new_base * gtsam::Pose3(gtsam::Rot3(), Eigen::Vector3d(0, 0, -cut));
+  }
   res.delta = s.T_odom_base.between(new_base);
   s.recent.push_back(new_base);
   if (s.recent.size() > 4) s.recent.pop_front();
@@ -301,7 +339,7 @@ FrontendResult VisualFrontend::process(const SensorFrame& frame) {
   res.valid = true;
   if (tr.want_keyframe || s.force_kf) {
     s.force_kf = false;
-    s.add_to_map(seen, T_odom_cam);
+    s.add_to_map(seen, new_base * seen.T_base_cam);
     s.store_keyframe(seen);
     s.last_kf_base = new_base;
     res.is_keyframe = true;

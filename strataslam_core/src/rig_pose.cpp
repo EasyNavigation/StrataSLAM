@@ -115,6 +115,12 @@ RigPose solve_rig_pose(const std::vector<RigMatch>& matches, const std::vector<R
   if (matches.size() < kLeast) return best;
   const Rig rig(matches, cameras, cfg);
   gtsam::Pose3 T = T_obj_base_guess.inverse();
+  const auto within_reach = [&](const gtsam::Pose3& X) {
+    if (cfg.reach_m <= 0.0) return true;
+    const gtsam::Pose3 off = X * T_obj_base_guess;
+    return off.translation().norm() <= cfg.reach_m &&
+           gtsam::Rot3::Logmap(off.rotation()).norm() <= cfg.reach_rad;
+  };
   // Drawn in with its inliers, from the loose threshold to the exact one.
   const auto consider = [&](gtsam::Pose3 X, std::vector<int> in) {
     for (const double factor : {2.0, 1.0, 1.0}) {
@@ -123,6 +129,7 @@ RigPose solve_rig_pose(const std::vector<RigMatch>& matches, const std::vector<R
       in = rig.inliers(X, factor);
     }
     if (in.size() < kLeast || in.size() <= best.inliers.size()) return;
+    if (!within_reach(X)) return;
     best.inliers = std::move(in);
     T = X;
     best.ok = true;
@@ -156,7 +163,8 @@ RigPose solve_rig_pose(const std::vector<RigMatch>& matches, const std::vector<R
     }
   }
   if (!best.ok) return best;
-  best.T_obj_base = rig.refine(T, best.inliers, 8).inverse();
+  const gtsam::Pose3 X = rig.refine(T, best.inliers, 8);
+  best.T_obj_base = (within_reach(X) ? X : T).inverse();
   return best;
 }
 

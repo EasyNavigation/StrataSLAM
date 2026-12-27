@@ -146,7 +146,7 @@ class VisualTracker {
   };
   void initialize(const RigObservation& rig, const gtsam::Pose3& T_odom_base);
   RigTrackResult track(const RigObservation& rig, const gtsam::Pose3& predicted_T_odom_base,
-                       bool widen_search);
+                       bool widen_search, double reach_m = 0.0, double reach_rad = 0.0);
   void insert_keyframe(const RigObservation& rig, const gtsam::Pose3& T_odom_base);
   /// Per camera and keypoint of the last rig observation.
   const std::vector<std::vector<KeypointUse>>& last_rig_use() const;
