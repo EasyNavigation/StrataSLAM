@@ -1,14 +1,14 @@
 # With a 2D laser
 
 The flat laser scanner that many indoor robots carry is enough to map a floor. It sees one slice of the building, at its
-own height: the map is a plan. With an RGB-D camera beside it the laser still follows the motion, with precision, and the
+own height: the map is flat, a floor plan. With an RGB-D camera beside it the laser still follows the motion, with precision, and the
 camera puts the third dimension and the colours.
 
 [![The same office twice: flat outlines of the walls and the legs of the furniture on the left; the whole room in colour, with its tables, chairs, shelves and door, on the right](../media/docs_office.jpg)](../media/maps_3d/index.html?map=office){ .strata-3d }
 
 *The same two-minute recording of a Tiago robot in an office, mapped with its laser alone and with its camera too. The
 ceiling is left out to see inside; the floor is missing because neither sensor measures it, the camera being high and
-looking straight ahead. Open it in 3D to walk around the room and change from one to the other: there the 2D plan that
+looking straight ahead. Open it in 3D to walk around the room and change from one to the other: there the 2D map that
 Nav2 uses is drawn where the floor would be.*
 
 It is for **ground robots**: a flat sweep measures the motion in its own plane only. In your hand or in the air you need
@@ -88,7 +88,7 @@ it. Everything else about driving and saving is in [Map live](live.md#5-drive).
 
 | File | With the laser alone | With the camera |
 | --- | --- | --- |
-| `floor_000/occupancy.pgm`, `.yaml` | the plan, for Nav2, at the laser's height | the table tops too, which the laser passes under |
+| `floor_000/occupancy.pgm`, `.yaml` | the 2D map, for Nav2, at the laser's height | the table tops too, which the laser passes under |
 | `floor_000/floor_cloud.pcd` | a slice | the room in 3D, with the colour of each point |
 
 The rest of the files are the same as

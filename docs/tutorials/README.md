@@ -10,7 +10,7 @@ download.
 | You have | Tutorial |
 | --- | --- |
 | A 3D LiDAR, on a robot or in your hand | [With a 3D LiDAR](real-building.md): three floors and an elevator, from a public recording |
-| A 2D laser scanner on a ground robot, alone or with a camera | [With a 2D laser](laser-2d.md): the plan of a floor; with the camera, the room in 3D and in colour |
+| A 2D laser scanner on a ground robot, alone or with a camera | [With a 2D laser](laser-2d.md): the 2D map of a floor; with the camera, the room in 3D and in colour |
 | One or more RGB-D cameras, on a robot or in your hand | [With a camera](camera.md): the map in 3D and in colour |
 
 Then, with the robot in front of you: [map live](live.md), from its topics to the saved map. It is the same for any

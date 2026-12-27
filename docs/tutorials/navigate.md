@@ -62,7 +62,7 @@ changes and `localized` is true:
 The cycle is needed because Nav2 reads these frames only when a node is configured. The local costmap, in `odom`, and
 the controller are not touched.
 
-Which elevator, stairs or ramp joins two floors, and where it is on each plan, is in the map's `transitions.yaml`
+Which elevator, stairs or ramp joins two floors, and where it is on each floor's 2D map, is in the map's `transitions.yaml`
 (`at_from`, `at_to`): the goal of the first half of the trip and the start of the second.
 To have the whole building in one map, with its floors linked, [turn it into a NavMap](navmap.md).
 
