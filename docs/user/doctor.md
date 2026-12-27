@@ -61,6 +61,10 @@ Every check prints ✔ (correct), ⚠ (warning) or ✘ (error) and, when not cor
 | time | monotonic stamps | | zero stamps / going backwards |
 | disk in `map_dir` | >= 10 GB | 2-10 | < 2 |
 
+With several cameras (`extra_cameras`), each of the others has its own rows for the rate, `camera_info`, the depth's
+encoding and the RGB-depth offset, named with its number: `camera_rate_2`, `camera_info_2`... Their topics and their TF
+are in the `topics` and `tf_chain` rows, with those of the other sensors.
+
 ## How to fix the usual ones
 
 | Row | Usual cause | What to do |
