@@ -81,3 +81,34 @@ def test_each_checkout_has_its_own_compile_database(checkouts: tuple[Path, Path,
     main, wt, _ = checkouts
     script = main / "scripts" / "check_before_push.sh"
     assert run_where(script, main)["compile database"] != run_where(script, wt)["compile database"]
+
+
+def test_a_source_added_after_the_compile_database_is_checked_too(
+        checkouts: tuple[Path, Path, Path], tmp_path: Path) -> None:
+    main, _, _ = checkouts
+    bin_dir, build = tmp_path / "bin", tmp_path / "tidy"
+    bin_dir.mkdir()
+    # Stand-ins for the tools: cmake lists the sources there are, run-clang-tidy says which ones it was given to know.
+    stubs = {"cmake": f'mkdir -p "{build}"; for f in "$PWD"/strataslam_core/src/*.cpp; do echo "\\"file\\": \\"$f\\""; '
+                      f'done > "{build}/compile_commands.json"; echo >> "{tmp_path}/configured"',
+             "run-clang-tidy": f'cat "{build}/compile_commands.json"',
+             "clang-format-18": "exit 0", "ruff": "exit 0", "python3": "exit 0"}
+    for name, body in stubs.items():
+        (bin_dir / name).write_text(f"#!/bin/bash\n{body}\n")
+        (bin_dir / name).chmod(0o755)
+    src = main / "strataslam_core" / "src"
+    src.mkdir(parents=True)
+    (main / "strataslam_tools").mkdir()  # where the script runs mypy from
+
+    def check() -> str:
+        git(main, "add", ".")
+        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path), "STRATASLAM_TIDY_BUILD": str(build)}
+        return subprocess.run(["bash", str(main / "scripts" / "check_before_push.sh"), "--all"], cwd=main, env=env,
+                              check=True, capture_output=True, text=True).stdout
+
+    (src / "old.cpp").write_text("int a;\n")
+    assert "src/old.cpp" in check()
+    check()
+    assert len((tmp_path / "configured").read_text()) == 1  # nothing new: the database is kept
+    (src / "added.cpp").write_text("int b;\n")
+    assert "src/added.cpp" in check()

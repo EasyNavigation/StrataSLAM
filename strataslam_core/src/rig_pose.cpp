@@ -86,6 +86,7 @@ class Rig {
     Eigen::Matrix3d obj, base;
     for (int k = 0; k < 3; ++k) {
       const RigMatch& m = m_[pick[k]];
+      if (!m.p_cam) return std::nullopt;
       obj.col(k) = m.point;
       base.col(k) = cams_[m.camera].T_base_cam.transformFrom(*m.p_cam);
     }

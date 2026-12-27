@@ -40,9 +40,10 @@ std::vector<RigFrame> CameraRig::add(size_t camera, std::shared_ptr<const RgbdFr
     if (cameras_[leader_].last && t - *first_ > silence) {
       // The first of the others that speaks.
       const size_t quiet = leader_;
-      for (leader_ = 1; leader_ < camera; ++leader_)
-        if (leader_ != quiet && cameras_[leader_].last && *cameras_[leader_].last + silence >= t)
-          break;
+      for (leader_ = 1; leader_ < camera; ++leader_) {
+        const std::optional<Timestamp>& last = cameras_[leader_].last;
+        if (leader_ != quiet && last && *last + silence >= t) break;
+      }
       first_.reset();
     }
   }

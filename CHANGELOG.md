@@ -55,6 +55,8 @@
 - `strataslam traversability`: the costmap leaves free the cells the robot stood on along its route, as wide as
   `output.traversability.width` (new, 0.6 m; `--width`). A LiDAR does not see the ground at its feet, and up to half of the
   route came out as unknown.
+- `scripts/check_before_push.sh` checks the sources of the core added after its compile database was made; it skipped
+  them without a word.
 
 ## [1.2.1] - 2026-12-25
 
