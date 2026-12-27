@@ -119,7 +119,7 @@ places.*
 ## 5. What you get
 
 The same files as [with a 3D LiDAR](real-building.md#4-what-you-get). `floor_000/floor_cloud.pcd` has the colour of each point
-(field `rgb`), and `floor_000/occupancy.pgm` is the plan.
+(field `rgb`), and `floor_000/occupancy.pgm` is the 2D map for Nav2.
 
 For a finer cloud, as in the picture above, add `output: {voxel_size: 0.02}` to the profile: one point every 2 cm, not
 every 5.

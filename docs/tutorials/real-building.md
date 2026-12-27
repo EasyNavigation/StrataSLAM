@@ -110,7 +110,7 @@ against 4.10 and 7.75 m here.
 |---|---|
 | `floor_<k>/floor_cloud.pcd` | the floor's cloud; each point says which keyframe saw it, how many did and from how far |
 | `floor_<k>/occupancy.pgm`, `.yaml` | the floor's occupancy grid, for Nav2 |
-| `transitions.yaml` | the elevator rides: from which floor to which, their height, and where on each plan |
+| `transitions.yaml` | the elevator rides: from which floor to which, their height, and where on each floor |
 | `fused/global_cloud.pcd` | the building |
 | `fused/fusion_report.yaml` | how each floor was placed, and how sure it is |
 
