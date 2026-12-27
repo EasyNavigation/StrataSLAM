@@ -5,7 +5,7 @@
 // Usage: node scripts/check_profile_builder.mjs [--write]
 import {mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {fileURLToPath} from "node:url";
-import {CAMERAS, START, check, profile} from "../docs/javascripts/profile_builder.mjs";
+import {CAMERAS, START, check, nth, profile} from "../docs/javascripts/profile_builder.mjs";
 
 const DIR = fileURLToPath(new URL("../strataslam_core/test/profile_builder/", import.meta.url));
 const camera = (name) => ({camera: name, rgb: CAMERAS[name].rgb, depth: CAMERAS[name].depth, info: CAMERAS[name].info});
@@ -22,6 +22,9 @@ const SAMPLES = {
   handheld_lidar: {platform: "handheld", baro: true, odom: false},
   aerial_lidar: {platform: "aerial", odom: false, place: "single", gnss: true},
   car_in_traffic: {place: "single", along: true},
+  several_cameras: {...camera("oak"), lidar: "", cameras: "4", ...nth(CAMERAS.oak, 2), ...nth(CAMERAS.oak, 3), ...nth(CAMERAS.oak, 4)},
+  several_lidars_and_cameras: {...camera("realsense"), cameras: "2", scans: "/left/points, /right/points"},
+  one_scanner_after_two_lidars: {...scan, place: "planar", scans: "/rear/points"},
   names_to_quote: {base: "yes", scan: "null", imuTopic: "on"},
 };
 
@@ -45,7 +48,10 @@ for (const file of readdirSync(DIR)) if (!(file.replace(/\.yaml$/, "") in SAMPLE
 const REFUSED = {
   lidar: [{lidar: "", camera: ""}, {platform: "handheld", ...scan}], place: [{platform: "aerial", place: "planar"}],
   scan: [{scan: ""}, {scan: "/a b"}, {scan: "/points: x"}, {scan: "/2d"}], base: [{base: ""}, {base: "a b"}],
-  near: [{near: "-1"}, {near: "x"}], far: [{far: "0.5"}, {far: ""}], height: [{height: "0"}, {height: "tall"}],
+  near: [{near: "-1"}, {near: "x"}], far: [{far: "0.5"}, {far: ""}], scans: [{scans: "/points"}, {scans: "/a, /a"}, {scans: "/a b/2c"}],
+  rgb2: [{...camera("realsense"), cameras: "2", rgb2: ""}],
+  depth3: [{...camera("realsense"), cameras: "3", depth3: START.depth2}, {...camera("realsense"), cameras: "3", depth3: START.depth}],
+  height: [{height: "0"}, {height: "tall"}],
 };
 for (const [field, cases] of Object.entries(REFUSED)) {
   for (const c of cases) if (!check({...START, ...c}).errors[field]) fail(`accepted: ${JSON.stringify(c)}`);

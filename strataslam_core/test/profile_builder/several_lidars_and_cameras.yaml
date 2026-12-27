@@ -1,0 +1,51 @@
+strataslam:
+  version: 1
+
+robot:
+  platform: ground
+  base_frame: base_link
+
+sensors:
+  lidar:
+    topic: /points
+    # m: far enough to leave the robot's body out
+    min_range: 0.5
+    max_range: 50
+    # more LiDARs, joined to the first
+    extra_topics:
+      - /left/points
+      - /right/points
+  camera:
+    rgb_topic: /camera/color/image_raw
+    # aligned to the colour image
+    depth_topic: /camera/aligned_depth_to_color/image_raw
+    info_topic: /camera/color/camera_info
+    # m: where the camera is accurate
+    depth_min: 0.3
+    depth_max: 6
+    # they work with the first one
+    extra_cameras:
+      - rgb_topic: /camera2/color/image_raw
+        depth_topic: /camera2/aligned_depth_to_color/image_raw
+        info_topic: /camera2/color/camera_info
+  imu:
+    topic: /imu
+  external_odometry:
+    topic: /odom
+    # the LiDAR uses it too
+    prior: true
+
+fusion:
+  # without it the camera does not recognise places
+  vocabulary: default
+  colorize_cloud: true
+
+multifloor:
+  mode: floors
+  # m between floors; null: not known
+  floor_height_prior: null
+
+output:
+  map_dir: "~/strataslam_maps/{date}_{time}"
+  # puts the floors together at the end
+  fuse_on_save: true

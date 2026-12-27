@@ -6,7 +6,7 @@
 
 - Several RGB-D cameras: `sensors.camera.extra_cameras` lists the topics of the ones besides the first. They follow the
   motion together (it is enough that one of them sees something), recognize places whichever of them sees them, and
-  colour the map (ADR-0242).
+  colour the map (ADR-0242). The form that makes your profile asks for them, and for several LiDARs.
 - A floor reached with its heading lost (a hand-held rig out of an elevator, by up to some 18 degrees) is put straight by
   the direction of its walls while it is being mapped, not only by `strataslam fuse`. The robot's place in `map` jumps
   when that happens; the odometry's does not (ADR-0229).
