@@ -1,6 +1,6 @@
 # Benchmarks and sanity runs
 
-The figures of StrataSLAM **1.2.0** (2026-12-25), and of 1.2.1, which only changes `strataslam traversability`.
+The figures of StrataSLAM **1.3.0** (2026-12-27).
 Those of an earlier version are in this page [at its tag](https://github.com/EasyNavigation/StrataSLAM/tags).
 
 TUM RGB-D and KITTI are here as regression checks of the generic pipeline (visual odometry, LiDAR SLAM with loop
@@ -26,7 +26,7 @@ against the OXTS GPS/INS solution. KITTI is CC BY-NC-SA 3.0: used for evaluation
 
 | Drive | Length | Scans | ATE RMSE | ATE max | Loops | Time per scan |
 | --- | --- | --- | --- | --- | --- | --- |
-| 2011_09_30_drive_0027 (odometry 07) | 692 m | 1106 | 0.41 m | 0.78 m | 1 | 52 ms (1 thread; 79 ms on the nightly's slower machine) |
+| 2011_09_30_drive_0027 (odometry 07) | 692 m | 1106 | 0.41 m | 0.78 m | 1 | 52 ms (1 thread; 62 ms on the nightly's slower machine) |
 
 The loop closure is the revisit near the end of the drive. Scan Context is configured for buildings (50 m range), not
 tuned for this drive.
@@ -38,10 +38,10 @@ Not measured on Jetson-class hardware (not available here).
 
 | Benchmark | This host | The nightly's machine (GitHub) | Budget |
 |---|---|---|---|
-| ORB extraction, 640×480, 783 features | 12.1 ms | 18.0 ms | ≤ 33 ms |
-| Visual tracking (simulated RGB-D, per frame) | 0.51 ms | 0.92 ms | — |
-| LiDAR frontend (64 beams, GICP, per scan) | 3.7 ms | 8.8 ms | ≤ 50 ms |
-| iSAM2 update (per keyframe, 400-keyframe chain) | 0.031 ms | 0.053 ms | ≤ 20 ms |
+| ORB extraction, 640×480, 783 features | 11.8 ms | 15.3 ms | ≤ 33 ms |
+| Visual tracking (simulated RGB-D, per frame) | 0.43 ms | 0.57 ms | — |
+| LiDAR frontend (64 beams, GICP, per scan) | 3.9 ms | 5.9 ms | ≤ 50 ms |
+| iSAM2 update (per keyframe, 400-keyframe chain) | 0.033 ms | 0.030 ms | ≤ 20 ms |
 
 The ORB benchmark warms OpenCV up outside the timed loop: the first call in a process costs about 2 s
 (initialisation of its backends), which a single measured iteration reported once as the cost of an extraction.
@@ -61,7 +61,7 @@ with one thread, over the 50 ms budget, which real 64-beam scans meet only with 
 Measured by the CI (`.github/workflows/core.yml` and `lint.yml`).
 
 - Line coverage of `strataslam_core` (gcovr, `scripts/check_coverage.py`, job `coverage`): geometry 97.1 %,
-  backend/factors 96.1 %, floors 92.9 %, config 96.9 %, overall 94.2 % (gates: 85 % per module, 65 % overall).
-- All 604 core tests pass under ASan + UBSan (`-DSTRATASLAM_ENABLE_SANITIZERS=ON`, job `sanitizers`), with no
+  backend/factors 94.7 %, floors 93.9 %, config 97.4 %, overall 93.8 % (gates: 85 % per module, 65 % overall).
+- All 655 core tests pass under ASan + UBSan (`-DSTRATASLAM_ENABLE_SANITIZERS=ON`, job `sanitizers`), with no
   sanitizer report.
 - clang-tidy (`.clang-tidy`, job `lint-cpp`): no warning on `strataslam_core/src`.

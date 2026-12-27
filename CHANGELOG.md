@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-27
+
 ### Added
 
 - Several RGB-D cameras: `sensors.camera.extra_cameras` lists the topics of the ones besides the first. They follow the
