@@ -250,6 +250,8 @@ class FloorManager {
     double creep = 0;
     /// Altitude where it last settled at a floor's height, waiting to be walked on (ADR-0239).
     std::optional<double> settled_alt;
+    /// Altitude when the IMU took over a transition the odometry had opened (ADR-0241).
+    std::optional<double> ride_alt;
     Timestamp plateau_since = 0;  ///< start of the current plateau (no climb, height kept)
     double plateau_h0 = 0;        ///< s_h at that moment
     double plateau_alt = 0;       ///< altitude at that moment

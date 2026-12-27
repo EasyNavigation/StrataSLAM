@@ -37,6 +37,8 @@
   there (ADR-0239).
 - Hand-held, a ride could go unseen when the last steps into the cabin gained some height, and a climb whose first metre
   was gentle fell short of the floor it led back to, which was mapped twice (ADR-0240).
+- An elevator ride the IMU had measured well was dropped when the odometry had drifted a metre or two on the way to the
+  cabin, and the drift was taken for the change of floor (ADR-0241).
 - An IMU mounted more than 3 degrees off its TF made each corridor climb or drop, and drew false floors. It is found at
   the first corner and corrected from there on, and the log gives the angles to put in the TF (ADR-0233).
 - A robot that stops now and then on a ramp (people by, a door) mapped the two floors as one, at any speed; a hand-held
