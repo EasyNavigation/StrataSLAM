@@ -2,22 +2,29 @@
 
 Each one goes from start to finish and shows what you should see.
 
-**Make a map**
+**New here?** [Make a first map in simulation](simulation.md): a two-storey building with identical floors. No sensor, no
+download.
 
-1. [In simulation](simulation.md): a two-storey building with identical floors. No sensor, no download.
-2. [A real building with an elevator](real-building.md): three floors, from a public recording of a ground robot.
-3. [Live, with your robot](live.md): from its topics to the saved map.
-4. [With a camera](camera.md): alone, or with a 2D laser scanner.
+## Make a map: which sensor do you have?
 
-**Use it again**
+| You have | Tutorial |
+| --- | --- |
+| A 3D LiDAR, on a robot or in your hand | [With a 3D LiDAR](real-building.md): three floors and an elevator, from a public recording |
+| A 2D laser scanner on a ground robot, alone or with a camera | [With a 2D laser](laser-2d.md): the plan of a floor; with the camera, the room in 3D and in colour |
+| One or more RGB-D cameras, on a robot or in your hand | [With a camera](camera.md): the map in 3D and in colour |
 
-5. [Come back to a mapped building](localize.md): the robot finds itself on the map, which does not change.
-6. [Go on with a map](continue.md): add what was missing on another day.
+Then, with the robot in front of you: [map live](live.md), from its topics to the saved map. It is the same for any
+sensor.
 
-**Take it further**
+## Use the map again
 
-7. [Place it on the Earth](gnss.md): with a GNSS receiver.
-8. [Navigate with it](navigate.md): what each floor gives Nav2, and which frames to use.
-9. [Turn it into a NavMap](navmap.md): the whole building in one mesh, and what each of its cells knows.
+- [Come back to a mapped building](localize.md): the robot finds itself on the map, which does not change.
+- [Go on with a map](continue.md): add what was missing on another day.
+
+## Take it further
+
+- [Place it on the Earth](gnss.md): with a GNSS receiver.
+- [Navigate with it](navigate.md): what each floor gives Nav2, and which frames to use.
+- [Turn it into a NavMap](navmap.md): the whole building in one mesh, and what each of its cells knows.
 
 What each command does is in [the tools](../user/tools.md).
