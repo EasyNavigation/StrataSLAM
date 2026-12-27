@@ -20,16 +20,24 @@ export const CAMERAS = {
   },
 };
 
+// The topics of the n-th camera of a kind, under a name of its own: /camera/color/image_raw -> /camera2/color/image_raw.
+export const nth = (camera, n) => Object.fromEntries(["rgb", "depth", "info"].map((t) => [t + n, camera[t].replace(/^\/[^/]+/, `$&${n}`)]));
+const EXTRAS = [2, 3, 4];
+
 export const START = {
   platform: "ground", base: "base_link", place: "floors", height: "",
-  lidar: "3d", scan: "/points", near: "0.5", far: "50", along: false,
+  lidar: "3d", scan: "/points", near: "0.5", far: "50", scans: "", along: false,
   camera: "", rgb: CAMERAS.realsense.rgb, depth: CAMERAS.realsense.depth, info: CAMERAS.realsense.info,
+  cameras: "1", ...nth(CAMERAS.realsense, 2), ...nth(CAMERAS.realsense, 3), ...nth(CAMERAS.realsense, 4),
   imu: true, imuTopic: "/imu", baro: false, baroTopic: "/pressure", odom: true, odomTopic: "/odom",
   gnss: false, gnssTopic: "/gps/fix", fine: false,
 };
 
 const TOPIC = /^\/?[A-Za-z][A-Za-z0-9_]*(\/[A-Za-z][A-Za-z0-9_]*)*$/, FRAME = /^[A-Za-z0-9_][A-Za-z0-9_\/.-]*$/;
 const number = (text) => (/^\d+([.,]\d+)?$/.test(String(text).trim()) ? Number(String(text).trim().replace(",", ".")) : NaN);
+
+const list = (text) => String(text).split(/[\s,]+/).filter(Boolean);
+const extras = (c) => (c.camera ? EXTRAS.filter((n) => n <= Number(c.cameras)) : []);
 
 // What stops the profile (field -> why) and what is worth knowing about it.
 export function check(c) {
@@ -41,7 +49,21 @@ export function check(c) {
     if (!(number(c.near) >= 0)) errors.near = "A number of metres";
     if (!(number(c.far) > (number(c.near) || 0))) errors.far = "A number of metres, more than the nearest";
   }
-  if (c.camera) ["rgb", "depth", "info"].forEach(topic);
+  if (c.lidar === "3d") {
+    const all = [c.scan.trim(), ...list(c.scans)];
+    if (!list(c.scans).every((t) => TOPIC.test(t))) errors.scans = "Topics' names, like /rear/points, with a comma between them";
+    else if (new Set(all).size < all.length) errors.scans = "The same topic twice";
+  }
+  if (c.camera) {
+    ["rgb", "depth", "info"].forEach(topic);
+    const seen = new Set([c.depth.trim()]);
+    for (const n of extras(c)) {
+      ["rgb", "depth", "info"].forEach((t) => topic(t + n));
+      const depth = c[`depth${n}`].trim();
+      if (seen.has(depth)) errors[`depth${n}`] = "Another camera's topic";
+      seen.add(depth);
+    }
+  }
   if (!c.lidar && !c.camera) errors.lidar = "It needs a LiDAR or a camera";
   if (c.lidar === "2d" && c.platform !== "ground") errors.lidar = "A 2D laser is only for a robot on wheels";
   if (c.place === "planar" && c.platform !== "ground") errors.place = "A flat floor is only for a robot on wheels";
@@ -56,6 +78,9 @@ export function check(c) {
   if (c.place === "floors" && c.lidar === "2d" && !c.baro) advice.push("A 2D laser sees one level: only a barometer can tell it that the floor changed.");
   if (c.platform === "aerial" && !c.imu) advice.push("A drone without an IMU has no reliable attitude.");
   if (c.camera && !c.lidar && c.platform === "ground" && !c.odom) advice.push("With a camera alone, the wheel odometry helps where there is little to see.");
+  if (extras(c).length || (c.lidar === "3d" && list(c.scans).length)) {
+    advice.push("Each camera and each LiDAR needs its place on the robot in TF, well calibrated, and all of them the same clock.");
+  }
   if (c.gnss) advice.push("The GPS places the map on the Earth and corrects its drift outdoors. If the receiver publishes its covariance, that is how much each fix counts.");
   return {errors, advice};
 }
@@ -70,12 +95,17 @@ export function profile(c) {
     add("  lidar:", `    topic: ${text(c.scan)}`, ...(c.lidar === "2d" ? ["    type: 2d"] : []),
       "    # m: far enough to leave the robot's body out",
       `    min_range: ${number(c.near)}`, `    max_range: ${number(c.far)}`);
+    if (c.lidar === "3d" && list(c.scans).length) add("    # more LiDARs, joined to the first", "    extra_topics:", ...list(c.scans).map((t) => `      - ${text(t)}`));
     if (c.along && c.lidar === "3d") add("    # what goes along with the robot does not hold its odometry back; more CPU", "    drop_moving: true");
   }
   if (c.camera) {
     const camera = CAMERAS[c.camera];
     add("  camera:", `    rgb_topic: ${text(c.rgb)}`, "    # aligned to the colour image", `    depth_topic: ${text(c.depth)}`,
       `    info_topic: ${text(c.info)}`, "    # m: where the camera is accurate", `    depth_min: ${camera.near}`, `    depth_max: ${camera.far}`);
+    if (extras(c).length) add("    # they work with the first one", "    extra_cameras:");
+    for (const n of extras(c)) {
+      add(`      - rgb_topic: ${text(c[`rgb${n}`])}`, `        depth_topic: ${text(c[`depth${n}`])}`, `        info_topic: ${text(c[`info${n}`])}`);
+    }
   }
   if (c.imu) {
     add("  imu:", `    topic: ${text(c.imuTopic)}`);
@@ -135,10 +165,14 @@ function mount(root) {
     group("LiDAR",
       pick("lidar", "Which one", [["3d", "3D LiDAR"], ["2d", "2D laser scanner"], ["", "None"]]),
       write("scan", "Its topic", () => c.lidar), write("near", "Nearest point (m)", () => c.lidar), write("far", "Farthest point (m)", () => c.lidar),
+      write("scans", "More 3D LiDARs, if any: their topics, with a comma between them", () => c.lidar === "3d"),
       tick("along", "Traffic around it, or a group of people walking beside it (more CPU)", () => c.lidar === "3d")),
     group("RGB-D camera",
       pick("camera", "Which one", [["", "None"], ...Object.entries(CAMERAS).map(([k, v]) => [k, v.label])]),
-      write("rgb", "Colour image", () => c.camera), write("depth", "Depth aligned to it", () => c.camera), write("info", "Its camera_info", () => c.camera)),
+      write("rgb", "Colour image", () => c.camera), write("depth", "Depth aligned to it", () => c.camera), write("info", "Its camera_info", () => c.camera),
+      pick("cameras", "How many cameras", ["1", "2", "3", "4"].map((n) => [n, n]), () => c.camera),
+      ...EXTRAS.flatMap((n) => [["rgb", "colour image"], ["depth", "depth aligned to it"], ["info", "camera_info"]]
+        .map(([t, label]) => write(t + n, `Camera ${n}: ${label}`, () => extras(c).includes(n))))),
     group("Other sensors",
       tick("imu", "IMU"), write("imuTopic", "Its topic", () => c.imu), tick("baro", "Barometer"), write("baroTopic", "Its topic", () => c.baro),
       tick("odom", "Wheel odometry, or another one"), write("odomTopic", "Its topic", () => c.odom), tick("gnss", "GPS"), write("gnssTopic", "Its topic", () => c.gnss)),
@@ -164,6 +198,7 @@ function mount(root) {
     if (name === "camera") {
       const a = CAMERAS[last.camera] || CAMERAS.realsense, b = CAMERAS[c.camera] || a;
       for (const t of ["rgb", "depth", "info"]) follow(t, a[t], b[t]);
+      for (const n of EXTRAS) for (const [t, topic] of Object.entries(nth(b, n))) follow(t, nth(a, n)[t], topic);
     }
     if (name === "platform") {
       c.odom = c.platform === "ground";

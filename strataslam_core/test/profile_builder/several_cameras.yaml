@@ -1,0 +1,46 @@
+strataslam:
+  version: 1
+
+robot:
+  platform: ground
+  base_frame: base_link
+
+sensors:
+  camera:
+    rgb_topic: /oak/color/image
+    # aligned to the colour image
+    depth_topic: /oak/stereo/depth
+    info_topic: /oak/color/camera_info
+    # m: where the camera is accurate
+    depth_min: 0.4
+    depth_max: 6
+    # they work with the first one
+    extra_cameras:
+      - rgb_topic: /oak2/color/image
+        depth_topic: /oak2/stereo/depth
+        info_topic: /oak2/color/camera_info
+      - rgb_topic: /oak3/color/image
+        depth_topic: /oak3/stereo/depth
+        info_topic: /oak3/color/camera_info
+      - rgb_topic: /oak4/color/image
+        depth_topic: /oak4/stereo/depth
+        info_topic: /oak4/color/camera_info
+  imu:
+    topic: /imu
+  external_odometry:
+    topic: /odom
+
+fusion:
+  # without it the camera does not recognise places
+  vocabulary: default
+  colorize_cloud: true
+
+multifloor:
+  mode: floors
+  # m between floors; null: not known
+  floor_height_prior: null
+
+output:
+  map_dir: "~/strataslam_maps/{date}_{time}"
+  # puts the floors together at the end
+  fuse_on_save: true
