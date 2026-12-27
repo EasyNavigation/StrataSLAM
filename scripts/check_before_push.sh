@@ -13,7 +13,8 @@
 # clang-tidy is the slow one (a minute per source of the core): by default it checks the sources the unpushed commits
 # (and the working tree) change, and every source when a header of the core changed. Its compile database is a
 # configured superbuild, one per checkout, in $STRATASLAM_TIDY_BUILD (default ~/.cache/strataslam_tidy/<checkout
-# folder>-<hash of its path>), made on the first run; the first configure downloads small_gicp, as the build does.
+# folder>-<hash of its path>), made on the first run and again when a source was added; the
+# first configure downloads small_gicp, as the build does.
 # Needs: clang-format-18, clang-tidy (run-clang-tidy), ruff 0.17.3 and mypy 1.9.0 (strataslam_tools' dev extra).
 # A push can skip it with `git push --no-verify`.
 set -uo pipefail
@@ -64,6 +65,14 @@ step() {  # step <name> <command...>: runs it, reports, remembers a failure
 
 format_cpp() { git ls-files -z '*.cpp' '*.hpp' | xargs -0 clang-format-18 --dry-run --Werror; }
 
+lacks_a_source() {  # is there a source of the core that the compile database does not know?
+  local f
+  while read -r f; do
+    grep -qF "/$f\"" "$tidy_build/compile_commands.json" || return 0
+  done < <(git ls-files 'strataslam_core/src/*.cpp')
+  return 1
+}
+
 lint_cpp() {
   # The core's sources to check: those changed since the upstream branch (unpushed commits and the working tree),
   # or all of them when a header of the core changed (or with --all, or without an upstream).
@@ -78,8 +87,9 @@ lint_cpp() {
       if [[ -z "$files" ]]; then echo "   no source of the core changed"; return 0; fi
     fi
   fi
-  if [[ ! -f "$tidy_build/compile_commands.json" ]]; then
-    echo "   configuring the compile database in $tidy_build (once)"
+  # A source added since the database was made is not in it, and run-clang-tidy skips it without a word.
+  if [[ ! -f "$tidy_build/compile_commands.json" ]] || lacks_a_source; then
+    echo "   configuring the compile database in $tidy_build"
     mkdir -p "$(dirname "$tidy_build")"
     # ROS Jazzy's GTSAM when there is one (Ubuntu's lacks libCppUnitLite.a, ADR-0007), as scripts/dev_env.sh.
     local gtsam=()
