@@ -4,6 +4,7 @@
 #include <malloc.h>
 
 #include <Eigen/Geometry>
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -231,6 +232,16 @@ std::vector<Eigen::Vector3f> room(const Vector3d& pos) {
 /// A ground robot with LiDAR, IMU and barometer driving at 0.5 m/s along the room, the audit's
 /// hostile-input harness (audit 2026-12-08, ROB section 4.3).
 struct Drive {
+  struct Messages final : Logger {
+    std::vector<std::string> lines;
+    void log(LogLevel, const std::string& m) override { lines.push_back(m); }
+    size_t count(const std::string& what) const {
+      return static_cast<size_t>(
+          std::count_if(lines.begin(), lines.end(),
+                        [&](const std::string& l) { return l.find(what) != std::string::npos; }));
+    }
+  };
+  std::shared_ptr<Messages> said = std::make_shared<Messages>();
   std::unique_ptr<SlamSystem> s;
   Timestamp t = kT0, last_imu = kT0;
   double x = 2.0;
@@ -246,7 +257,7 @@ struct Drive {
     if (tweak) tweak(c);
     Extrinsics e;
     e.T_base_camera = Extrinsics::ForwardCamera();
-    s = std::make_unique<SlamSystem>(c, e, SystemTuning{});
+    s = std::make_unique<SlamSystem>(c, e, SystemTuning{}, said);
   }
   /// The IMU's noise (m/s^2 and rad/s, 0: none), and from when it repeats its last sample.
   double imu_noise = 0.0;
@@ -420,6 +431,32 @@ TEST(SlamSystemRobustness, OnlyAnAccelerometerAtItsFullScaleIsSaturated) {
   still.imu_quantum = 0.01;
   still.scans(45);
   EXPECT_EQ(still.s->input_rejections().imu_saturated, 0u);
+}
+
+// At its full scale most of the time the accelerometer watches for no floor change, and says so
+// once, and once more as it is back in its range; a burst of half a second leaves it in use
+// (ADR-0244).
+TEST(SlamSystemRobustness, AnAccelerometerAtItsFullScaleMostOfTheTimeIsNoHeightSensor) {
+  const std::string blind = "at its full scale most of the time", back = "accelerometer is back";
+  Drive d;
+  d.imu_noise = 0.02;
+  d.imu_clip = 11.0;
+  d.scans(20);
+  d.imu_vibration = 3.0;
+  d.scans(5);
+  d.imu_vibration = 0.0;
+  d.scans(25);
+  EXPECT_GT(d.s->input_rejections().imu_saturated, 10u);
+  EXPECT_EQ(d.said->count(blind), 0u);
+  d.imu_vibration = 3.0;
+  d.scans(30);
+  EXPECT_EQ(d.said->count(blind), 1u);
+  EXPECT_EQ(d.said->count(back), 0u);
+  d.imu_vibration = 0.0;
+  d.scans(30);
+  EXPECT_EQ(d.said->count(blind), 1u);
+  EXPECT_EQ(d.said->count(back), 1u);
+  EXPECT_EQ(d.exceptions, 0);
 }
 
 // One wheel pose stamped in the future loses that pose, not every one after it until the clock gets

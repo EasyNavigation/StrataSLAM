@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- An accelerometer that a vibration keeps at its full scale made the map worse than no IMU: two floors joined by an
+  elevator were drawn as one, or metres off. It counts as silent now while that lasts, and the log says so (ADR-0244).
+
 ## [1.3.0] - 2026-12-27
 
 ### Added

@@ -1360,12 +1360,14 @@ TEST(Scenario, AFrozenImuIsAMissingOne) {
 // A vibrating IMU of a +-11 m/s^2 range, at it on every peak of a 3 m/s^2 vibration: its force was
 // read as it came, its scale learned from it, and its rides measured wrong: S06 drew three floors
 // for two, one 8.7 m off with the vibration along z, 19 m along every axis (re-audit FUS-22). Its
-// samples at the full scale are not read now (ADR-0187): on a vibration that reaches it all the
-// time the IMU measures no ride, and S06, with no barometer, is left with the camera's odometry,
-// whose drift is up to 5 m with some seeds (B-4) and nothing with this one.
-TEST(Scenario, AnAccelerometerAtItsFullScaleDrawsNoFloorThatIsNotThere) {
-  for (const bool z_only : {true, false}) {
-    auto spec = strataslam_sim::make_scenario("S06", 48);
+// samples at the full scale are not read now (ADR-0187). At it all the time the IMU measures no
+// ride, and it was still taken for a sensor watching for them: the ride was no floor change, and
+// the two floors were drawn as one (seeds 45 and 48), or metres off (44). It counts as silent
+// there: a loss in the cabin opens a floor whose height is a guess (ADR-0244).
+TEST(Scenario, AnAccelerometerAtItsFullScaleDrawsTheFloorsThatAreThere) {
+  for (const auto& [seed, z_only] :
+       {std::pair{44, true}, std::pair{45, true}, std::pair{45, false}, std::pair{48, false}}) {
+    auto spec = strataslam_sim::make_scenario("S06", seed);
     spec.sim.vibration_accel = 3.0;
     spec.sim.vibration_hz = 30.0;
     spec.sim.vibration_z_only = z_only;
@@ -1376,9 +1378,9 @@ TEST(Scenario, AnAccelerometerAtItsFullScaleDrawsNoFloorThatIsNotThere) {
         if (k == key) return v;
       return -1.0;
     };
-    EXPECT_LE(r.map.floors.size(), 2u) << z_only;
-    EXPECT_LT(value("placement_height_err_m"), 0.5) << z_only;
-    EXPECT_LT(value("published_placement_height_err_m"), 0.5) << z_only;
+    EXPECT_EQ(r.map.floors.size(), 2u) << seed << z_only;
+    EXPECT_EQ(value("floor_accuracy"), 1.0) << seed << z_only;
+    EXPECT_LT(value("published_placement_height_err_m"), 0.15) << seed << z_only;
   }
 }
 

@@ -4923,7 +4923,8 @@ errors those of the commit before.
 pitching: 0.3 deg against over 1 deg read), `SlamSystemRobustness.OnlyAnAccelerometerAtItsFullScaleIsSaturated`
 (clipped under a vibration: its z samples at 11 m/s^2 counted; quantized peaks under the range and an IMU at rest:
 none), `Scenario.AnAccelerometerAtItsFullScaleDrawsNoFloorThatIsNotThere` (S06, 3 m/s^2 at 30 Hz cut at 11 m/s^2,
-along z and along every axis: at most two floors, none a storey off; three floors, 8.7 and 19 m off, before).
+along z and along every axis: at most two floors, none a storey off; three floors, 8.7 and 19 m off, before; since
+ADR-0244 `Scenario.AnAccelerometerAtItsFullScaleDrawsTheFloorsThatAreThere`).
 
 ## ADR-0188 · A drone's sweeps are deskewed by the gyroscope
 
@@ -6673,3 +6674,36 @@ trusted at once.
   without such an acceleration is 2.6 deg.
 
 **Tests.** `Scenario.AStartThatSpeedsUpDoesNotPitchALevelledRobot` (5.6 deg of pitch without it, under 1.5 with it).
+
+## ADR-0244 · An accelerometer at its full scale most of the time counts as silent
+
+**Context.** ADR-0187 reads no force at the full scale. On a vibration that reaches it all the time (S06, 3 m/s^2 at
+30 Hz cut at 11 m/s^2, a camera, no barometer) no ride is measured, and the map came out worse than with no IMU at all.
+Over seeds 42-49 the two floors were drawn as one, or as three, or as two up to 5 m off; without the IMU, as two, every
+time. Two things were left as if the force were read:
+- the IMU counted as a height sensor sending all along: the loss of the tracking in the cabin was "no floor change", and
+  the session was put back on the floor it had left;
+- the vertical started from the samples between the peaks, which are what is left of a cut vibration and not the force.
+  Leaned, it bounded the odometry, whose height drifted into ramps.
+
+**Decision.** The accelerometer is blind when it is at its full scale for more than half of the last two seconds, the
+time between two such samples under a tenth of a second apart counted in, and until that is under a quarter. While
+blind:
+- none of its force is read, the samples in its range neither;
+- it does not count as a height sensor, as when it is silent (ADR-0100): a loss long enough for a ride opens a floor
+  whose height is a guess, for the fusion or the anchors to place;
+- a vertical that had not converged is dropped, and starts again once the force is read. One that had is carried by the
+  gyroscope.
+The log says when it starts and when it ends. A burst (an impact) leaves the IMU in use, as before.
+
+And the time blind across a second loss, which decides whether a floor change could have gone unseen, counts from the
+first of the session's keyframes made at one place (30 cm): one made in the cabin by the pose's noise cut a ride of 7 s
+short of the 6 s a change takes (seed 48).
+
+**Evidence.** The sixteen runs of S06 (seeds 42-49, the vibration along z and along every axis): two floors in
+every one, every keyframe on its floor, and the upper floor at most 0.08 m off as published, as without the IMU. Before:
+one floor in ten, three in one, and in five two, the upper one 1.8 to 5 m off. A run whose accelerometer never
+reaches its full scale does not go through this code.
+
+**Tests.** `SlamSystemRobustness.AnAccelerometerAtItsFullScaleMostOfTheTimeIsNoHeightSensor`,
+`Scenario.AnAccelerometerAtItsFullScaleDrawsTheFloorsThatAreThere` (one floor, or metres off, without the decision).
