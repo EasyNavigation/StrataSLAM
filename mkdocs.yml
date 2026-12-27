@@ -82,9 +82,10 @@ nav:
   - Tutorials:
       - Overview: tutorials/README.md
       - In simulation: tutorials/simulation.md
-      - Map a real building: tutorials/real-building.md
+      - Map with a 3D LiDAR: tutorials/real-building.md
+      - Map with a 2D laser: tutorials/laser-2d.md
+      - Map with a camera: tutorials/camera.md
       - Map live, with your robot: tutorials/live.md
-      - With a camera: tutorials/camera.md
       - Come back to a building: tutorials/localize.md
       - Go on with a map: tutorials/continue.md
       - Place it on the Earth (GNSS): tutorials/gnss.md

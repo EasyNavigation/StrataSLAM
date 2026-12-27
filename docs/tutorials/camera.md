@@ -1,12 +1,14 @@
-# Map with a camera
+# With a camera
 
-An RGB-D camera is enough to make a 3D map in colour. With a 2D laser scanner beside it, as many indoor robots have, the
-laser follows the motion with precision and the camera puts the third dimension and the colours.
+An RGB-D camera, on a robot or in your hand, is enough to make a 3D map in colour. If there is a laser scanner beside it,
+let the laser follow the motion: see [with a 2D laser](laser-2d.md) or [with a 3D LiDAR](real-building.md).
 
-[![The same office twice: flat outlines of the walls and the legs of the furniture on the left; the whole room in colour, with its tables, chairs, shelves and door, on the right](../media/docs_office.jpg)](../media/maps_3d/index.html?map=office){ .strata-3d }
+[![An office from above in colour: its walls and doors, the white tables with their screens, the blue chairs and a shelf](../media/docs_office_camera.jpg)](../media/maps_3d/index.html?map=office&view=2){ .strata-3d }
 
-*The same two-minute recording of a Tiago robot in an office, mapped without its camera and with it. The ceiling is left
-out to see inside. Open it in 3D to walk around the room and change from one to the other.*
+*An office, mapped in two minutes with the camera on a Tiago robot's head and its wheel odometry, without its laser. Half
+of its points are within 4 cm of the map made with the laser too; a stretch of wall is drawn twice, 20 cm or so apart. The
+ceiling is left out to see inside, and there is no floor because this camera, 1.3 m up and looking straight ahead, does
+not measure it: tilt yours down a little if you want it. Open it in 3D to walk around the room and compare the two.*
 
 ## Which one is yours?
 
@@ -14,7 +16,7 @@ out to see inside. Open it in 3D to walk around the room and change from one to 
 | --- | --- | --- |
 | A camera in your hand | `handheld_camera_imu.yaml` | Rooms and offices, stairs |
 | A robot with a camera and wheel odometry | `ground_camera.yaml` | A floor with things to see on its walls |
-| A robot with a camera and a 2D laser | `ground_scan_camera_imu.yaml` | A flat floor, long corridors too |
+| A robot with several cameras | `ground_camera.yaml`, and [a few lines more](#more-than-one-camera) | White walls and turns, where one camera alone sees too little |
 
 ## 1. The camera
 
@@ -60,21 +62,6 @@ For others, see [the cameras that have been tested](../user/profiles.md#cameras-
     multifloor: {mode: planar}
     ```
 
-=== "Robot with a camera and a 2D laser"
-
-    ```yaml
-    strataslam: {version: 1}
-    robot: {platform: ground, base_frame: base_link}
-    sensors:
-      lidar: {topic: /scan, type: 2d, min_range: 0.1, max_range: 10.0}
-      camera:
-        rgb_topic: /camera/color/image_raw
-        depth_topic: /camera/aligned_depth_to_color/image_raw
-        info_topic: /camera/color/camera_info
-    fusion: {vocabulary: default, colorize_cloud: true}
-    multifloor: {mode: planar}      # a flat scan sees one level
-    ```
-
 `vocabulary: default` is what lets the camera recognise a place it has seen. Do not leave it out: without it the map is not
 corrected when you come back.
 
@@ -118,7 +105,8 @@ image shows how well it follows:
 
 ![The live view, with the camera's image and its keypoints at the bottom](../media/rerun_live.jpg)
 
-*Keypoints in green are followed. With a LiDAR in charge of the motion, as here, they are cyan and only recognise places.*
+*Keypoints in green are followed. In this picture a LiDAR is in charge of the motion: they are cyan, and only recognise
+places.*
 
 - **Move slowly**, and more slowly when you turn.
 - **Keep something with texture in sight**, 0.5 to 4 m away. A white wall, a window or a dark room lose the camera.
@@ -130,9 +118,8 @@ image shows how well it follows:
 
 ## 5. What you get
 
-The same files as [with a LiDAR](real-building.md#4-what-you-get). `floor_000/floor_cloud.pcd` has the colour of each point
-(field `rgb`), and `floor_000/occupancy.pgm` is the plan. With a 2D laser the plan has the table tops too, which the laser
-alone passes under and the camera sees.
+The same files as [with a 3D LiDAR](real-building.md#4-what-you-get). `floor_000/floor_cloud.pcd` has the colour of each point
+(field `rgb`), and `floor_000/occupancy.pgm` is the plan.
 
 For a finer cloud, as in the picture above, add `output: {voxel_size: 0.02}` to the profile: one point every 2 cm, not
 every 5.

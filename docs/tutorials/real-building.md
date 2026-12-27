@@ -1,6 +1,6 @@
-# Map a real building with an elevator
+# With a 3D LiDAR: a real building with an elevator
 
-A Robotnik Summit XL drives through three floors of a university building, two of them with the same layout, and
+A Robotnik Summit XL, with a 3D LiDAR, drives through three floors of a university building, two of them with the same layout, and
 changes floor by elevator. In the cabin the LiDAR sees four walls that do not move: the ride is measured by the IMU and
 the barometer. The recording is public
 ([10.5281/zenodo.24899584](https://doi.org/10.5281/zenodo.24899584), CC BY 4.0) and has no images.
