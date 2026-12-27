@@ -90,7 +90,8 @@ sensors:
   camera's depth range, `max_features` and `time_offset`, and all need the same clock. They need not take their images at
   the same instant.
 - They count alike, so one that measures badly pulls the others: a camera whose depth was 5 % long made a pair of them
-  worse than the good one alone. Try each on its own first, and calibrate or leave out the one whose path comes out
+  worse than the good one alone. One that measures much shorter than the others (beside a glass wall, 20 % or more) is
+  found out and mostly left aside while that lasts. Try each on its own first, and calibrate or leave out the one whose path comes out
   longer or shorter than the others'.
 - If the main camera goes silent, the others carry on, and the log says so. It has to speak once for the run to start.
 - Each camera costs the time of finding its keypoints and of looking for the map's landmarks in them, both in a thread

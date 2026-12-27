@@ -6,6 +6,9 @@
 
 - An accelerometer that a vibration keeps at its full scale made the map worse than no IMU: two floors joined by an
   elevator were drawn as one, or metres off. It counts as silent now while that lasts, and the log says so (ADR-0244).
+- Several cameras without another odometry: one that measured short through a glass wall shortened the way, a wrong
+  match could move the robot metres at once, and a moment without matches left it behind. In the dark beside a glass
+  wall, the path's error went from 2.0 to 0.7 m (ADR-0245).
 
 ## [1.3.0] - 2026-12-27
 

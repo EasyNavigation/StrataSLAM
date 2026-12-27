@@ -6707,3 +6707,44 @@ reaches its full scale does not go through this code.
 
 **Tests.** `SlamSystemRobustness.AnAccelerometerAtItsFullScaleMostOfTheTimeIsNoHeightSensor`,
 `Scenario.AnAccelerometerAtItsFullScaleDrawsTheFloorsThatAreThere` (one floor, or metres off, without the decision).
+
+## ADR-0245 · Several cameras: a depth measured short, a jump and a moment without matches do not carry the pose
+
+**Context.** With cameras alone (ADR-0242), a robot driven in the dark beside a glass wall was 2 m off over 71 m of
+path. Against the published trajectory:
+- through the glass, the left camera measured what was 6 to 10 m away at 0.37 of its distance, and what was at 4 to 6 m
+  at 0.54. With most of the matches, it drew the others along: 0.29 m/s where the robot made 0.46. Its landmarks,
+  averaged with the pose they had bent, agreed with it, and it was the good cameras that seemed to measure long;
+- a consensus of wrong matches moved the pose by 0.4 to 2 m from one frame to the next, eight times in the run;
+- when nothing matched, with keypoints in sight, the pose stood still, and after two seconds the odometry started again
+  there, 1.6 m behind the robot;
+- in a floor that shone, it climbed 13 to 20 cm in 2 m along its own vertical, without its nose rising. The sum of it
+  was at times taken for a ramp.
+
+**Decision.** With several cameras:
+- each landmark keeps the range it was measured at and from where. Once its parallax tells its distance (10 px), the
+  ratio of the two goes to the record of the camera that measured it. A camera whose median ratio, over its last 60
+  landmarks, is under 0.8 of the other cameras' gives only the landmarks whose own ratio is not, while there are enough
+  left. It is the ratio to the others that tells, not to 1: with the pose bent, the one that bends it reads 1. And only
+  the short side is doubted, which is how a glass or a mirror fails;
+- the pose has to be where the body can be: from the velocity of the last four frames, 7.5 cm and 3 m/s times the
+  frame's time, and the like for the turn. After the last refinement too, which could leave that reach by itself. With
+  an external odometry it is that one's veto, as before;
+- for a second at most, a frame without a pose goes on at that velocity and starts the local map again there;
+- `platform: ground`: the base does not leave its floor plane by more than 1 cm and 3 % of the way over the last metre.
+  A ramp is climbed with the nose up, and is not touched.
+
+With one camera nothing changes: it has nothing to compare its depth with.
+
+**Evidence.** The dark recording, four cameras: 0.67 m (1.28 at most) for 1.97 (4.45), one floor, no loss of the
+tracking for three. The one with the lights on: 0.04 m, as before. Each part is needed: on a first version of the
+three first, which gave 1.4 m, taking one out gave 6.5 m (the ratios), 2.6 (going on) and 2.0 (the reach). Without the
+bound on the climb, some thresholds drew a second floor. With the ratio's threshold at 0.75 and 0.85, 0.72 and 0.71 m.
+
+**Alternatives.** The IMU to tell a wrong velocity: the drag grew over twenty seconds, at 0.02 m/s^2, which no
+accelerometer of a robot tells. A robust weight in the refinement: worse in three runs of three (0.72 to 0.91 m). A
+tighter bound of the tilt by the IMU: no better.
+
+**Tests.** `RigTracker.ACameraBehindAGlassDoesNotShortenTheWay` (0.5 m of 1.2 without the ratios),
+`RigPose.NoFurtherFromTheGuessThanTheBodyCanBe`, `RigFrontend.GoesOnAsItWasGoingThroughAMomentWithoutMatches`,
+`RigFrontend.OnTheGroundItDoesNotLeaveItsFloorPlane`.

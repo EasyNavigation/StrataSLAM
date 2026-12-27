@@ -712,6 +712,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     vc.tracker.keyframe_translation = cfg.output.keyframe_translation;
     vc.tracker.keyframe_rotation_deg = cfg.output.keyframe_rotation_deg;
     vc.tracker.threads = threads;
+    vc.on_ground = cfg.robot.platform == Platform::Ground;
     tuning.visual = vc;
     if (cfg.sensors.camera.enabled)
       visual_fe = std::make_unique<VisualFrontend>(vc, ext.T_base_camera, ext.T_base_extra_cameras);

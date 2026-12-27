@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <opencv2/calib3d.hpp>
 #include <opencv2/core.hpp>
 #include <unordered_map>
@@ -170,7 +172,17 @@ struct VisualTracker::Impl {
     Descriptor desc;
     int last_kf;
     int n_obs = 1;  // measurements averaged into `p`
+    // Of a rig (ADR-0245): who measured it, from where, along what ray and how far.
+    int camera = -1;
+    Eigen::Vector3d from = Eigen::Vector3d::Zero(), ray = Eigen::Vector3d::Zero();
+    double range = 0.0;
+    double ratio = 0.0;  // of that range to the one its parallax gives; 0: not known yet
   };
+  /// The ratios of the landmarks each camera measured lately, with their keyframe.
+  struct DepthRecord {
+    std::deque<std::pair<int, double>> ratios;
+  };
+  std::vector<DepthRecord> depths;
   VisualTrackerConfig cfg;
   std::vector<Landmark> map;
   bool init = false;
@@ -299,7 +311,7 @@ struct VisualTracker::Impl {
   /// The strongest keypoints of an image that no landmark explains, measured, become landmarks.
   /// Returns how many it tracked.
   int add_landmarks(const VisualObservation& obs, const std::vector<KeypointUse>& used,
-                    const gtsam::Pose3& T_odom_cam) {
+                    const gtsam::Pose3& T_odom_cam, int camera = -1) {
     int added = 0;
     std::vector<size_t> order(obs.keypoints.size());
     for (size_t i = 0; i < order.size(); ++i) order[i] = i;
@@ -315,9 +327,69 @@ struct VisualTracker::Impl {
       const auto& p_cam = obs.p_cam[i];
       if (!p_cam || added >= cfg.max_new_landmarks) continue;
       map.push_back({T_odom_cam.transformFrom(*p_cam), obs.keypoints[i].descriptor, kf_index});
+      Landmark& lm = map.back();
+      lm.camera = camera;
+      lm.from = T_odom_cam.translation();
+      lm.range = p_cam->norm();
+      lm.ray = (lm.p - lm.from) / lm.range;
       ++added;
     }
     return tracked;
+  }
+
+  /// Checks the range a landmark was measured at against where the ray it is seen along now crosses
+  /// the first one, once they part enough to tell (ADR-0245).
+  void judge(Landmark& lm, const Eigen::Vector3d& from, const Eigen::Vector3d& ray,
+             double pixel_angle) {
+    if (lm.camera < 0) return;
+    const double c = lm.ray.dot(ray), sin2 = 1.0 - c * c;
+    const double least = 10.0 * pixel_angle;
+    if (sin2 < least * least) return;
+    const Eigen::Vector3d w = from - lm.from;
+    const double a = (w.dot(lm.ray) - c * w.dot(ray)) / sin2,
+                 b = (c * w.dot(lm.ray) - w.dot(ray)) / sin2;
+    if (a <= 0.0 || b <= 0.0) return;
+    // The rays have to meet: a wrong match says nothing.
+    if ((lm.from + a * lm.ray - from - b * ray).norm() > 3.0 * pixel_angle * b) return;
+    const double ratio = lm.range / a;
+    if (lm.ratio == 0.0) {
+      auto& q = depths[lm.camera].ratios;
+      q.emplace_back(kf_index, ratio);
+      if (q.size() > 60) q.pop_front();
+    }
+    lm.ratio = ratio;
+  }
+
+  /// The median of the ratios of each camera's landmarks lately; 0 with too few.
+  std::vector<double> depth_ratios() {
+    std::vector<double> out;
+    for (auto& d : depths) {
+      while (!d.ratios.empty() && d.ratios.front().first < kf_index - cfg.local_map_keyframes)
+        d.ratios.pop_front();
+      std::vector<double> v;
+      v.reserve(d.ratios.size());
+      for (const auto& r : d.ratios) v.push_back(r.second);
+      if (v.size() < 10) {
+        out.push_back(0.0);
+        continue;
+      }
+      std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2), v.end());
+      out.push_back(v[v.size() / 2]);
+    }
+    return out;
+  }
+
+  /// What the other cameras' ratios are around, for each; 0: nothing to compare with.
+  static std::vector<double> others(const std::vector<double>& ratios) {
+    std::vector<double> out;
+    for (size_t c = 0; c < ratios.size(); ++c) {
+      std::vector<double> v;
+      for (size_t o = 0; o < ratios.size(); ++o)
+        if (o != c && ratios[o] > 0.0) v.push_back(ratios[o]);
+      std::sort(v.begin(), v.end());
+      out.push_back(v.empty() ? 0.0 : v[v.size() / 2]);
+    }
+    return out;
   }
 
   /// Landmarks not seen in the last N keyframes go.
@@ -342,6 +414,7 @@ void VisualTracker::reset() {
   s.last_kf_inliers = 0;
   s.use.clear();
   s.rig_use.clear();
+  s.depths.clear();
 }
 bool VisualTracker::initialized() const { return impl_->init; }
 const std::vector<KeypointUse>& VisualTracker::last_keypoint_use() const { return impl_->use; }
@@ -441,7 +514,8 @@ void VisualTracker::initialize(const RigObservation& rig, const gtsam::Pose3& T_
 }
 
 VisualTracker::RigTrackResult VisualTracker::track(const RigObservation& rig,
-                                                   const gtsam::Pose3& pred, bool widen) {
+                                                   const gtsam::Pose3& pred, bool widen,
+                                                   double reach_m, double reach_rad) {
   auto& s = *impl_;
   RigTrackResult out;
   out.T_odom_base = pred;
@@ -494,11 +568,35 @@ VisualTracker::RigTrackResult VisualTracker::track(const RigObservation& rig,
   }
   if (out.matches < s.cfg.min_inliers) return out;
   RigPoseConfig rc;
+  rc.reach_m = reach_m;
+  rc.reach_rad = reach_rad;
   rc.reprojection_px = s.cfg.ransac_reprojection_px;
   rc.iterations = s.cfg.ransac_iterations;
   rc.pixel_sigma = s.cfg.pixel_sigma;
   rc.depth_sigma_coeff = s.cfg.depth_sigma_coeff;
   rc.depth_sigma_floor = s.cfg.depth_sigma_floor;
+  // Behind a glass, a depth camera measures the glass, or something between it and what it shows:
+  // the way made comes out short. While that is most of what a camera measures, it gives only the
+  // landmarks whose parallax has agreed, if there are enough without the others.
+  const std::vector<double> ratios = s.depth_ratios(), others = Impl::others(ratios);
+  constexpr double kShort = 0.8;
+  const auto measured_short = [&](const Impl::Landmark& lm) {
+    const double usual = kShort * others[lm.camera];
+    return ratios[lm.camera] > 0.0 && ratios[lm.camera] < usual && lm.ratio < usual;
+  };
+  const std::vector<RigMatch> all = matches;
+  const std::vector<Pair> all_pairs = pairs;
+  std::vector<RigMatch> sound;
+  std::vector<Pair> sound_pairs;
+  for (size_t i = 0; i < pairs.size(); ++i) {
+    if (measured_short(s.map[pairs[i].landmark])) continue;
+    sound.push_back(matches[i]);
+    sound_pairs.push_back(pairs[i]);
+  }
+  if (static_cast<int>(sound.size()) >= 2 * s.cfg.min_inliers) {
+    matches = std::move(sound);
+    pairs = std::move(sound_pairs);
+  }
   const RigPose pose = solve_rig_pose(matches, rig.cameras, pred, rc);
   if (!pose.ok) return out;
   out.inliers = static_cast<int>(pose.inliers.size());
@@ -512,6 +610,14 @@ VisualTracker::RigTrackResult VisualTracker::track(const RigObservation& rig,
     s.seen(s.map[p.landmark], out.T_odom_base * rig.cameras[p.camera].T_base_cam,
            rig.obs[p.camera].p_cam[p.keypoint]);
   }
+  for (size_t i = 0; i < all.size(); ++i) {
+    const RigCamera& cam = rig.cameras[all[i].camera];
+    const gtsam::Pose3 T = out.T_odom_base * cam.T_base_cam;
+    const Eigen::Vector3d ray((all[i].pixel.x() - cam.K.cx) / cam.K.fx,
+                              (all[i].pixel.y() - cam.K.cy) / cam.K.fy, 1.0);
+    s.judge(s.map[all_pairs[i].landmark], T.translation(), T.rotation() * ray.normalized(),
+            1.0 / cam.K.fx * cam.pixel_scale);
+  }
   out.want_keyframe = s.wants_keyframe(out.T_odom_base, out.inliers);
   // From the most it has followed since the keyframe: the new landmarks are only seen after it, so
   // what it followed at it says little (one with little to follow would ask for no other).
@@ -523,10 +629,12 @@ void VisualTracker::insert_keyframe(const RigObservation& rig, const gtsam::Pose
   auto& s = *impl_;
   ++s.kf_index;
   int tracked = 0;
+  // As many as there are cameras: a landmark's may be silent in a later frame.
+  for (const auto& c : rig.cameras) s.depths.resize(std::max(s.depths.size(), c.id + 1));
   for (size_t c = 0; c < rig.obs.size(); ++c)
-    tracked += s.add_landmarks(rig.obs[c],
-                               c < s.rig_use.size() ? s.rig_use[c] : std::vector<KeypointUse>(),
-                               T_odom_base * rig.cameras[c].T_base_cam);
+    tracked += s.add_landmarks(
+        rig.obs[c], c < s.rig_use.size() ? s.rig_use[c] : std::vector<KeypointUse>(),
+        T_odom_base * rig.cameras[c].T_base_cam, static_cast<int>(rig.cameras[c].id));
   s.last_kf_pose = T_odom_base;
   s.last_kf_inliers = std::max(tracked, 1);
   s.prune();

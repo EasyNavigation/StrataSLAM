@@ -33,6 +33,8 @@ struct VisualFrontendConfig {
   /// solution (about what wheel odometry can err in one frame, plus the PnP noise): the odometry
   /// carries it.
   double veto_m = 0.02, veto_ratio = 0.1, veto_deg = 1.0;
+  /// The body runs on the ground: with several cameras it does not climb out of its floor plane.
+  bool on_ground = false;
 };
 
 /// RGB-D odometry frontend: depth back-projection, local-map tracking, keyframe selection. With
