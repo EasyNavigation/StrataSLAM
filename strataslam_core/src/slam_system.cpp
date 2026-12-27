@@ -152,7 +152,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::array<double, 3> sat_max{0.0, 0.0, 0.0};
   std::array<std::deque<Timestamp>, 3> sat_hits;
   std::array<std::optional<double>, 3> sat_clip;
-  std::deque<Timestamp> saturated_stamps;  // samples whose force was not read, the last minutes
+  std::deque<Timestamp> saturated_stamps;   // samples whose force was not read, the last minutes
+  std::deque<Timestamp> full_scale_stamps;  // those at the full scale, over the last kBlindWindow
+  bool accel_blind = false;  // at it for most of that time: no force read, no ride seen (ADR-0244)
   // The frame time (the frontend's clock) at which the IMU and the barometer last sent: their
   // gravity and height are used only while fresh (ADR-0100; before, a sensor that stopped left its
   // last value in use for the rest of the session, audit FUS-07).
@@ -908,7 +910,37 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     return saturated;
   }
-  /// How many samples had a force at full scale from `from` to `to`, both included.
+  /// Whether the accelerometer is at its full scale for most of the last two seconds, counting as
+  /// such what lies between two samples at it less than a tenth of a second apart (a vibration's
+  /// peaks). What it reads in between is what is left of a cut vibration, not the force: none of
+  /// it is read then, and a ride would go unseen, as with the IMU silent (ADR-0244).
+  bool accel_blinded(Timestamp stamp, bool at_full_scale) {
+    constexpr Timestamp kBlindWindow = 2'000'000'000, kBetween = 100'000'000;
+    if (at_full_scale) full_scale_stamps.push_back(stamp);
+    while (!full_scale_stamps.empty() && stamp - full_scale_stamps.front() > kBlindWindow)
+      full_scale_stamps.pop_front();
+    if (full_scale_stamps.empty() && !accel_blind) return false;
+    Timestamp at_it = 0;
+    for (size_t i = 1; i < full_scale_stamps.size(); ++i) {
+      const Timestamp dt = full_scale_stamps[i] - full_scale_stamps[i - 1];
+      if (dt <= kBetween) at_it += dt;
+    }
+    if (!accel_blind && at_it > kBlindWindow / 2) {
+      accel_blind = true;
+      // A vertical that had not converged came from what a cut vibration leaves: none is better,
+      // and it starts again once the force is read. One that had is carried by the gyroscope.
+      if (!gravity.up()) gravity.reset();
+      log->log(LogLevel::Warn,
+               "IMU: its accelerometer is at its full scale most of the time: its force is not "
+               "read, floor changes it would measure go unnoticed until it is back in its range, "
+               "and a tracking loss may be one");
+    } else if (accel_blind && at_it < kBlindWindow / 4) {
+      accel_blind = false;
+      log->log(LogLevel::Info, "IMU: its accelerometer is back in its range");
+    }
+    return accel_blind;
+  }
+  /// How many samples had a force that was not read from `from` to `to`, both included.
   size_t saturated_between(Timestamp from, Timestamp to) const {
     return static_cast<size_t>(
         std::upper_bound(saturated_stamps.begin(), saturated_stamps.end(), to) -
@@ -3200,7 +3232,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool height_cues_live() const {
     return (cfg.sensors.barometer.enabled && !baro_silent && baro_frame != 0) ||
            (cfg.sensors.imu.enabled && cfg.sensors.imu.floor_changes && !imu_silent &&
-            imu_frame != 0);
+            !accel_blind && imu_frame != 0);
   }
 
   /// No floor change can have happened while the pending session was lost: a height sensor would
@@ -4125,6 +4157,14 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         if (last_kf_before && backend.has_keyframe(*last_kf_before))
           pending.blind_start =
               std::min(pending.blind_start, backend.keyframe(*last_kf_before).stamp);
+        // One may still be made there (the pose's noise): from the first of those at one place.
+        constexpr double kStoodStill = 0.3;  // m
+        for (auto k = pending.kfs.rbegin(); k != pending.kfs.rend(); ++k) {
+          if (!backend.has_keyframe(*k) ||
+              backend.pose_odom(*k).range(backend.pose_odom(pending.kfs.back())) > kStoodStill)
+            break;
+          pending.blind_start = std::min(pending.blind_start, backend.keyframe(*k).stamp);
+        }
       }
       // Lost in the middle of stairs or a ramp: the climb did not stop while the camera was blind.
       if (!restart_frontend(mgr.climb_rate() * (stamp - blind_since) * 1e-9)) {
@@ -4807,9 +4847,10 @@ void SlamSystem::add_imu(const ImuSample& given) {
   s.imu_since_frame = true;
   ImuSample m = raw;
   if (s.accel_bias) m.accel -= *s.accel_bias;
-  const bool saturated = s.accel_saturated(raw);
+  const bool at_full_scale = s.accel_saturated(raw);
+  const bool saturated = s.accel_blinded(raw.stamp, at_full_scale) || at_full_scale;
+  if (at_full_scale) ++s.rejected.imu_saturated;
   if (saturated) {
-    ++s.rejected.imu_saturated;
     s.saturated_stamps.push_back(raw.stamp);
     constexpr Timestamp kKeep = 600'000'000'000;
     while (raw.stamp - s.saturated_stamps.front() > kKeep) s.saturated_stamps.pop_front();
