@@ -8,7 +8,8 @@ camera puts the third dimension and the colours.
 
 *The same two-minute recording of a Tiago robot in an office, mapped with its laser alone and with its camera too. The
 ceiling is left out to see inside; the floor is missing because neither sensor measures it, the camera being high and
-looking straight ahead. Open it in 3D to walk around the room and change from one to the other.*
+looking straight ahead. Open it in 3D to walk around the room and change from one to the other: there the 2D plan that
+Nav2 uses is drawn where the floor would be.*
 
 It is for **ground robots**: a flat sweep measures the motion in its own plane only. In your hand or in the air you need
 [a camera](camera.md) or [a 3D LiDAR](real-building.md).
