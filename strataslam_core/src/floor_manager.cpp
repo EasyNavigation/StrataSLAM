@@ -272,6 +272,9 @@ bool FloorManager::ride_measured(const FloorSample& s, double dz_odom) const {
   }
   if (!acc_.unobserved) return false;
   const double dz_imu = imu_delta_z(acc_.imu_onset, acc_.imu_end ? acc_.imu_end : s.stamp);
+  // What the odometry gained before the IMU took the transition was gained on the floor left, its
+  // drift: a camera's 1.8 m of it hid a ride measured at 3.02 m (ADR-0241).
+  if (acc_.ride_alt) dz_odom = std::min(std::abs(dz_odom), std::abs(altitude_ - *acc_.ride_alt));
   return std::abs(dz_imu) >= cfg_.elevator_imu_min &&
          std::abs(dz_odom) < cfg_.elevator_static_ratio * std::abs(dz_imu);
 }
@@ -508,9 +511,7 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
   const double dz_imu = acc_.unobserved && !have_baro
                             ? imu_delta_z(acc_.imu_onset, acc_.imu_end ? acc_.imu_end : s.stamp)
                             : 0.0;
-  const bool elevator_imu = acc_.unobserved && !have_baro &&
-                            std::abs(dz_imu) >= cfg_.elevator_imu_min &&
-                            std::abs(dz_odom) < cfg_.elevator_static_ratio * std::abs(dz_imu);
+  const bool elevator_imu = acc_.unobserved && !have_baro && ride_measured(s, dz_odom);
   const bool elevator = elevator_baro || elevator_imu;
   if (debug_channel("FLOORS"))
     log_->log(LogLevel::Debug, strprintf("close: dz_odom=%.3f dz_baro=%.3f dz_imu=%.3f "
@@ -1094,6 +1095,7 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
           // drift while walking), and max_transition_s from then closed rides half-way
           // (a recorded one: 15 s into a 27 s ride).
           acc_.t0 = onset;
+          acc_.ride_alt = altitude_;
           if (debug_channel("FLOORS"))
             log_->log(LogLevel::Debug,
                       strprintf("the IMU takes the transition at t=%.1f (onset %.1f): az1s=%.3f, "
@@ -1496,7 +1498,9 @@ FloorEvent FloorManager::decide_transition(const FloorSample& s, bool forced, bo
                             ? imu_delta_z(acc_.imu_onset, acc_.imu_end ? acc_.imu_end : s.stamp)
                             : 0.0;
   double dz = std::abs(dz_baro) > std::abs(dz_odom) ? dz_baro : dz_odom;
-  if (std::abs(dz_imu) > std::abs(dz)) dz = dz_imu;
+  if (std::abs(dz_imu) > std::abs(dz) ||
+      (acc_.unobserved && !acc_.had_baro && ride_measured(s, dz_odom)))
+    dz = dz_imu;
   // With a barometer, a height the odometry measured and the barometer did not is the odometry's
   // drift: a Summit XL's 3D LiDAR without its IMU "climbed" 15-27 m in two minutes of driving on
   // one floor, the barometer under 1 m, and opened stairs to floors that are not there. Beyond what

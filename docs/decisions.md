@@ -6591,3 +6591,23 @@ settings.
 `FloorManager.AClimbMadeBeforeTheImuTakesOverIsAFloorChangeOfItsOwn` (with jumps),
 `FloorManager.APutDownOnAPlateauOutlastsAScanThatMissesTheGround`,
 `FloorManager.AClimbWhoseFootWasTakenForDriftIsBackOnItsFloor`.
+
+## ADR-0241 · What the odometry drifted before a ride does not hide it
+
+**Context.** Of eight runs of S06 with a tilted IMU, a camera and no barometer, the way back down of one was dropped: the
+IMU had measured the ride at 3.02 m, but the odometry's height since the transition opened had to be under a share of it,
+and the camera had drifted 1.81 m down on the way to the cabin. The drift became the change of floor. The version before
+ADR-0235 did the same with another seed.
+
+**Decision.** When the IMU takes over a transition the odometry had opened, the odometry's height is noted. What has to be
+still for the ride to be the IMU's is the odometry from there on; what it gained before was gained on the floor left. A
+climb of a floor's height made before the ride is still a change of floor of its own (ADR-0239).
+
+**Evidence.** The last ride of the eight runs: 2.93 to 3.08 m for 3.0, one wrong before.
+
+Two other simulations rested on one seed, right before ADR-0235 and wrong after it, with as many of the others the other
+way round. They now run a seed that is right in both versions and wrong without the decision each one checks. S11 with a
+loss up the stairs and neither IMU nor barometer is right with 5 seeds of 16 (4 before). S06 at the accelerometer's full
+scale is up to 5 m off with other seeds, more than ADR-0187 says: the camera's odometry, on its own, drifts that far.
+
+**Tests.** `FloorManager.ARideIsNotHiddenByTheDriftFromBeforeIt`, `Scenario.AnImuTiltedOffItsTfIsTurnedAtTheFirstCorner`.

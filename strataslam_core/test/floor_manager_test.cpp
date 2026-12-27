@@ -1788,6 +1788,25 @@ TEST(FloorManager, AClimbMadeBeforeTheImuTakesOverIsAFloorChangeOfItsOwn) {
   }
 }
 
+// A camera drifts metres down on its way to the elevator, and holds still in the cabin. That drift
+// is the floor's left, not the odometry seeing the ride: the ride the IMU measured was discarded.
+TEST(FloorManager, ARideIsNotHiddenByTheDriftFromBeforeIt) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  Rig r(c);
+  for (int i = 0; i < 30; ++i) r.step(r.pos, std::nullopt, 0.0);
+  for (int i = 0; i < 200; ++i) r.step(r.pos + Vector3d(0.1, 0, -0.009), std::nullopt, 0.0);
+  ASSERT_EQ(r.count(FloorEvent::Kind::TransitionStarted), 1);
+  ride(r, r.pos, 0.6, 1.5, 1.85, true);  // 3 m up, the odometry still
+  for (int i = 0; i < 60; ++i) r.step(r.pos, std::nullopt, 0.0);
+  for (int i = 0; i < 100; ++i) r.step(r.pos + Vector3d(kDt, 0, 0), std::nullopt, 0.0);
+  const FloorEvent* e = r.ended();
+  ASSERT_NE(e, nullptr);
+  EXPECT_EQ(e->type, TransitionType::Elevator);
+  EXPECT_EQ(e->to, 1);
+  EXPECT_NEAR(e->delta_z, 3.0, 0.2);
+}
+
 // With the storey's height given, a climb measured short arrives at the level that many storeys
 // away. The level is there 1.61 m from where the climb left it, over the tolerance: it was mapped
 // as a new one, or as the nearest by chance.
