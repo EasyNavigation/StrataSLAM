@@ -239,6 +239,9 @@ class GravityTracker {
   /// leans by a centripetal acceleration the IMU alone cannot tell from gravity (w x v; a robot
   /// starting in a 0.9 rad/s turn at 1 m/s: 5 deg), so it does not bound the attitude (ADR-0164).
   bool settled_turning() const { return settle_turn_ > kSettleTurnRadS; }
+  /// The odometry saw the body move before it settled: that was no rest, however still the IMU was.
+  /// A smooth 1.5 m/s^2 adds 1 % to the specific force, and leans it by 9 deg (ADR-0243).
+  void set_moved() { still_ = false; }
   static constexpr double kSettleTurnRadS = 0.2;  ///< rad/s: 1.2 deg of lean at 1 m/s
   void reset() {
     up_.reset();

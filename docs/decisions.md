@@ -6611,3 +6611,65 @@ loss up the stairs and neither IMU nor barometer is right with 5 seeds of 16 (4 
 scale is up to 5 m off with other seeds, more than ADR-0187 says: the camera's odometry, on its own, drifts that far.
 
 **Tests.** `FloorManager.ARideIsNotHiddenByTheDriftFromBeforeIt`, `Scenario.AnImuTiltedOffItsTfIsTurnedAtTheFirstCorner`.
+
+## ADR-0242 · Several cameras: one pose of the robot from what all of them see
+
+A profile had one RGB-D camera. Facing a bare wall, or in the dark, it lost the tracking while another camera of the same
+robot had plenty to follow; and a corridor walked back was not recognized, as the camera saw it from the other end.
+
+**Decision.** `sensors.camera.extra_cameras`: a list of `{rgb_topic, depth_topic, info_topic}`, each camera placed by the
+TF of its depth images' `frame_id`.
+- `CameraRig` (core) puts together the images of about one time: a frame of the primary waits until each camera speaking
+  has one within a quarter of its period, at most until the primary's next, and takes the nearest of each within half a
+  period (50 ms at most). No image is used twice. With the primary silent for three periods (at least 0.3 s) the first
+  extra speaking leads.
+- The tracker keeps one map of landmarks, in the odometry's frame, that all the cameras look for and add to: what the
+  front one found, a side one follows after a turn. The pose is the base's: RANSAC on the matches of all of them, from
+  the prediction and then from three measured points of any camera, refined on pixels and depths. Each camera is put
+  where the base's motion had it when its own image was taken.
+- A keyframe is asked for when what is followed falls under its share of the most followed since the last keyframe, not
+  of what was followed at it: landmarks are added at a keyframe and seen after it. In a dark corridor, a person walking
+  behind the robot held the pose back, and 1.2 s passed without a new landmark. With one camera the rule stays as it was.
+- Each camera's view of a keyframe is a place of its own for the loops, compared with the views of every other, and
+  colours the map. As many keyframes are verified as with one camera, each by its two views most alike.
+- Only with `features: orb`. One camera runs the code it ran before: the simulator's maps are the same to the byte.
+
+**Evidence.** A robot with four D455 (front, left, right, rear), no wheel odometry, cameras and IMU alone, against the
+published trajectory. ATE RMSE:
+
+| what the odometry uses | Indoor (lit, 104 s) | Dark (night, 169 s) |
+|---|---|---|
+| the front camera | 0.122 m, 2 losses | 7.01 m, 48 losses |
+| left, right or rear, each alone | 6.14, 2.35, 1.76 m | 5.90, 6.22, 6.91 m |
+| front and rear | 0.265 m, no loss | 11.2 m, 16 losses |
+| the four | 0.042 m, no loss | 1.97 m, 3 losses |
+| the LiDAR | 0.041 m | 0.078 m |
+| the LiDAR, with the four for the loops | 0.041 m | 0.068 m |
+
+The rear camera measures every stretch 5 % long: with the front one alone to hold it, it made the pair worse. In Dark the
+first minute is within 0.1-0.3 m every 5 s; it comes out short later, with a person walking behind the robot and a glass
+wall beside it. Four 30 Hz cameras take 9 ms a frame of the four with four threads, 13 with one, keypoints apart.
+
+**Consequences.** Each camera costs the time of its keypoints and of its search of the map's landmarks, in threads of
+their own unless `runtime.threads` is 1; the result does not depend on the threads. The depth clouds of all the cameras
+are merged as if measured from the leading one, so the free space of a grid made from cameras starts at it. The saved map
+holds the leading view's keypoints; the others' are not needed to load it.
+
+**Tests.** `CameraRig.*`, `RigPose.*`, `RigTracker.*`, `RigFrontend.*`, `Rules.ExtraCamerasHaveTheirOwnTopics`,
+`Scenario.SeveralCameras*`, `test_extra_cameras.py`, `test_doctor.py::test_an_extra_camera_*`.
+
+## ADR-0243 · A start that speeds up does not pitch a robot levelled on the floor it sees
+
+**Context.** One of the recordings of ADR-0242 starts as the robot drives off at about 1.3 m/s^2. The first frame's floor
+levelled it within 0.3 deg. A second later the IMU's provisional vertical (ADR-0164), 9 deg off by that acceleration,
+bounded the odometry and pitched it by 7 deg in one frame; it climbed 0.25 m in 5 s and opened a change of floor that
+stayed open to the end. In the simulator, without vibration, the same start passed for a rest, and its vertical was
+trusted at once.
+
+**Decision.** For a ground robot:
+- a start is no rest if the odometry moved more than 5 cm while the IMU settled;
+- after a start levelled on the floor, a provisional vertical more than 3 deg from the odometry's does not bound it until
+  they agree, for nine seconds at most (three of the loop's time constants). The most a provisional vertical was off
+  without such an acceleration is 2.6 deg.
+
+**Tests.** `Scenario.AStartThatSpeedsUpDoesNotPitchALevelledRobot` (5.6 deg of pitch without it, under 1.5 with it).

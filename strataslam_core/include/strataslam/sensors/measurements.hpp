@@ -100,6 +100,13 @@ struct Extrinsics {
   gtsam::Pose3 T_base_camera;
   gtsam::Pose3 T_base_lidar;
   gtsam::Pose3 T_base_imu;
+  /// Of each of `sensors.camera.extra_cameras`, in their order (ADR-0242).
+  std::vector<gtsam::Pose3> T_base_extra_cameras;
+
+  /// Of a camera as CameraView counts them: 0 the primary, i + 1 the i-th extra.
+  const gtsam::Pose3& camera(size_t i) const {
+    return i == 0 ? T_base_camera : T_base_extra_cameras.at(i - 1);
+  }
 
   /// Camera looking along base +x, optical z forward / x right / y down.
   static gtsam::Pose3 ForwardCamera(const Eigen::Vector3d& t = Eigen::Vector3d(0.1, 0, 0)) {

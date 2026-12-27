@@ -115,13 +115,13 @@ std::size_t ColorImageStore::bytes_of(const RgbdFrame& f) {
          f.keypoints.size() * sizeof(RgbKeypoint);
 }
 
-const RgbdFrame* ColorImageStore::find(KeyframeId id) const {
-  const auto it = entries_.find(id);
+const RgbdFrame* ColorImageStore::find(KeyframeId id, size_t camera) const {
+  const auto it = entries_.find({id, camera});
   return it == entries_.end() ? nullptr : it->second.frame.get();
 }
 
-void ColorImageStore::drop(KeyframeId id) {
-  const auto it = entries_.find(id);
+void ColorImageStore::drop(const Key& key) {
+  const auto it = entries_.find(key);
   if (it == entries_.end()) return;
   bytes_ -= it->second.bytes;
   by_age_.erase(it->second.seq);
@@ -131,10 +131,12 @@ void ColorImageStore::drop(KeyframeId id) {
 
 std::vector<KeyframeId> ColorImageStore::add(KeyframeId id, SessionId session, FloorId floor,
                                              const gtsam::Pose3& T_cam,
-                                             std::shared_ptr<const RgbdFrame> frame) {
+                                             std::shared_ptr<const RgbdFrame> frame,
+                                             size_t camera) {
   std::vector<KeyframeId> dropped;
   if (!frame) return dropped;
-  drop(id);
+  const Key key{id, camera};
+  drop(key);
   // The older images this one repeats: the same view, which this one now gives.
   for (const auto& [j, e] : entries_) {
     if (e.session != session || e.floor != floor) continue;
@@ -151,13 +153,13 @@ std::vector<KeyframeId> ColorImageStore::add(KeyframeId id, SessionId session, F
   e.bytes = bytes_of(*frame);
   e.frame = std::move(frame);
   bytes_ += e.bytes;
-  by_age_[e.seq] = id;
-  entries_[id] = std::move(e);
+  by_age_[e.seq] = key;
+  entries_[key] = std::move(e);
   while (bytes_ > budget_ && !entries_.empty()) {
     const std::uint64_t seq = redundant_.empty() ? by_age_.begin()->first : *redundant_.begin();
-    const KeyframeId victim = by_age_.at(seq);
+    const Key victim = by_age_.at(seq);
     drop(victim);
-    dropped.push_back(victim);
+    dropped.push_back(victim.first);
   }
   return dropped;
 }

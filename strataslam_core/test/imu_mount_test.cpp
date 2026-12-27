@@ -461,6 +461,15 @@ TEST(GravityTracker, AStartThatMovesHasAProvisionalUpOnceSettled) {
   ASSERT_TRUE(still.up().has_value());
   ASSERT_TRUE(still.up_provisional().has_value());
   EXPECT_EQ(*still.up(), *still.up_provisional());
+  // The odometry saw the body move in that second (set_moved): the IMU as still, no rest
+  // (ADR-0243).
+  GravityTracker smooth;
+  smooth.set_moved();
+  Timestamp s = 1'000'000'000;
+  for (int i = 0; i < 300; ++i, s += 10'000'000)
+    smooth.add(s, Vector3d(1.5, 0, kStandardGravity), Vector3d::Zero());
+  EXPECT_FALSE(smooth.up().has_value());
+  EXPECT_TRUE(smooth.up_provisional().has_value());
 }
 
 // A ground robot whose recording starts as it drives off (re-audit A18, D-3, ADR-0164): no rest, so

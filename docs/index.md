@@ -39,7 +39,7 @@ Aerial photo: PNOA, CC BY 4.0 [scne.es](https://www.scne.es). Building outlines:
 
 -   **Your sensors**
 
-    An RGB-D camera, one or more 3D LiDARs or both, or a 2D laser scanner on a ground robot. An IMU, a barometer,
+    One or more RGB-D cameras, 3D LiDARs or both, or a 2D laser scanner on a ground robot. An IMU, a barometer,
     the wheels' odometry and a GNSS receiver are optional. Ground robots, hand-held rigs and drones.
 
 -   **One YAML profile**

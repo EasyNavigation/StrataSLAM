@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "strataslam/frontend/depth_utils.hpp"
+#include "strataslam/frontend/rig_pose.hpp"
 #include "strataslam/sensors/measurements.hpp"
 
 namespace strataslam {
@@ -47,6 +48,7 @@ struct VisualTrackerConfig {
   double depth_sigma_coeff =
       0.003;  ///< sigma_z = coeff * z^2 + floor (landmark and measurement noise combined)
   double depth_sigma_floor = 0.01;  ///< m
+  int threads = 1;                  ///< several cameras: each one's search in a thread of its own
 };
 
 /// Keypoints of one frame with their camera-frame 3D point where the depth is valid.
@@ -57,6 +59,12 @@ struct VisualObservation {
 
 /// Builds the observation by back-projecting keypoints with the depth image.
 VisualObservation make_observation(const RgbdFrame& frame, const BackprojectionConfig& cfg);
+
+/// What several cameras saw at one time: a camera and its observation at each place (ADR-0242).
+struct RigObservation {
+  std::vector<RigCamera> cameras;
+  std::vector<VisualObservation> obs;
+};
 
 struct PnPCorrespondence {
   Eigen::Vector3d point;  ///< 3D point in the object frame
@@ -126,6 +134,23 @@ class VisualTracker {
                     const gtsam::Pose3& predicted_T_odom_cam, bool widen_search);
   /// Adds landmarks for the keypoints not matched in the last `track` call and prunes old ones.
   void insert_keyframe(const VisualObservation& obs, const gtsam::Pose3& T_odom_cam);
+
+  // The same with several cameras: one map and one pose, the base's, to which each camera brings
+  // what it sees (ADR-0242). A tracker is used one way or the other.
+  struct RigTrackResult {
+    bool ok = false;
+    gtsam::Pose3 T_odom_base;
+    int matches = 0;  ///< of all the cameras together, as the inliers
+    int inliers = 0;
+    bool want_keyframe = false;
+  };
+  void initialize(const RigObservation& rig, const gtsam::Pose3& T_odom_base);
+  RigTrackResult track(const RigObservation& rig, const gtsam::Pose3& predicted_T_odom_base,
+                       bool widen_search);
+  void insert_keyframe(const RigObservation& rig, const gtsam::Pose3& T_odom_base);
+  /// Per camera and keypoint of the last rig observation.
+  const std::vector<std::vector<KeypointUse>>& last_rig_use() const;
+
   /// Per keypoint of the last frame given to `initialize` or `track` (empty after `reset`).
   const std::vector<KeypointUse>& last_keypoint_use() const;
 

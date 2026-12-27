@@ -16,6 +16,7 @@
 #include "strataslam/io/map_io.hpp"
 #include "strataslam/place_recognition/bow.hpp"
 #include "strataslam/place_recognition/scan_context.hpp"
+#include "strataslam/sensors/camera_rig.hpp"
 #include "strataslam/sensors/measurements.hpp"
 
 namespace strataslam {
@@ -183,6 +184,12 @@ class SlamSystem {
   /// fixes.
   void add_gnss(const GnssFix& f);
   void add_rgbd(const RgbdFrame& f);
+  /// What several cameras saw at one time (`sensors.camera.extra_cameras`, ADR-0242; CameraRig puts
+  /// it together). With one camera, the same as `add_rgbd`.
+  void add_rig(const RigFrame& f);
+  /// Where the `i`-th extra camera is, for one not known when the system was made: before its first
+  /// view.
+  void place_extra_camera(size_t i, const gtsam::Pose3& T_base_camera);
   void add_lidar(const LidarScan& s);
 
   const std::vector<KeyframeInfo>& keyframes() const;
@@ -204,7 +211,7 @@ class SlamSystem {
   std::optional<Velocity> velocity() const;
   /// What the camera tracking did with each keypoint of the last RGB-D frame (empty before its map
   /// starts); nullopt when the camera is not the odometry source (its keypoints then only serve
-  /// loop closures).
+  /// loop closures). With several cameras, of the one that leads the frame.
   std::optional<std::vector<KeypointUse>> keypoint_use() const;
   /// Altitude of a floor's level above floor 0 (m) as the floor manager measured it (barometer, IMU
   /// or odometry): the height between floors also when the odometry did not see the change

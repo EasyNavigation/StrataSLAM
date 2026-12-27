@@ -26,6 +26,7 @@ sensors:
     depth_max: 6.0  # m
     # features: orb  # orb (xfeat is not built in this version)
     # max_features: 1000
+    # extra_cameras: []  # more RGB-D cameras, each {rgb_topic, depth_topic, info_topic}, placed by its TF: they follow the motion, recognize places and colour the map with this one (ADR-0242)
   lidar:
     enabled: true
     # time_offset: 0.0  # s added to its stamps: its clock against the other sensors' (ADR-0126)

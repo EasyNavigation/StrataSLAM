@@ -4,6 +4,9 @@
 
 ### Added
 
+- Several RGB-D cameras: `sensors.camera.extra_cameras` lists the topics of the ones besides the first. They follow the
+  motion together (it is enough that one of them sees something), recognize places whichever of them sees them, and
+  colour the map (ADR-0242).
 - A floor reached with its heading lost (a hand-held rig out of an elevator, by up to some 18 degrees) is put straight by
   the direction of its walls while it is being mapped, not only by `strataslam fuse`. The robot's place in `map` jumps
   when that happens; the odometry's does not (ADR-0229).
@@ -26,6 +29,9 @@
 
 ### Fixed
 
+- A recording that starts as a ground robot speeds up: the IMU's first vertical, leaned by that acceleration, pitched the
+  odometry by several degrees, and a floor change opened that was not there. A robot levelled on the floor it sees keeps
+  its attitude until the IMU agrees (ADR-0243).
 - Back on a level less than a storey from another (two ramps down and up again), the robot was put on a new one each
   time: five floors for three. The place it sees now decides which of the two it is (ADR-0236).
 - A robot whose LiDAR does not see behind it, driving back the way it came, found no loop: the second pass was mapped

@@ -61,13 +61,15 @@ class BowDatabase {
   explicit BowDatabase(std::shared_ptr<const BowVocabulary> vocabulary)
       : vocab_(std::move(vocabulary)) {}
 
-  /// `path_m`: the path the session had travelled at the keyframe, m.
+  /// `path_m`: the path the session had travelled at the keyframe, m. `view`: which of the
+  /// keyframe's images it is, with several cameras.
   void add(KeyframeId id, SessionId session, Timestamp stamp, const BowVector& vec,
-           double path_m = 0.0);
+           double path_m = 0.0, size_t view = 0);
 
   struct Candidate {
     KeyframeId id;
     double score;
+    size_t view = 0;
   };
   /// Best candidates by score. Entries of the same session within `exclude_recent_s` seconds of the
   /// query, or within `exclude_recent_m` of path (`path_m`: the session's at the query), are
@@ -83,6 +85,7 @@ class BowDatabase {
     SessionId session;
     Timestamp stamp;
     double path_m;
+    size_t view;
   };
   std::shared_ptr<const BowVocabulary> vocab_;
   std::vector<Entry> entries_;

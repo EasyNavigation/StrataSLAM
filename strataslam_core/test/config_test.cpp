@@ -1045,7 +1045,7 @@ Config unusual_config() {
   Config c;
   c.robot = {Platform::Ground, "true", "odom: x", "map \"quoted\""};
   auto& s = c.sensors;
-  s.camera = {true, "/rgb", "/depth", "/info", 0.25, 7.5, FeatureType::Xfeat, 600, 0.03};
+  s.camera = {true, "/rgb", "/depth", "/info", 0.25, 7.5, FeatureType::Xfeat, 600, 0.03, {}};
   s.lidar = {true, "/scan", LidarType::Planar, 0.1, 30.0, DeskewMode::False, -0.05, 3.5, 0.12,
              true, {}};
   s.imu.enabled = true;
@@ -1252,6 +1252,12 @@ TEST(ProfileWriter, WritesEveryChoiceAsTheLoaderSpellsIt) {
   EXPECT_EQ(reads_back(c).sensors.lidar.extra_topics, c.sensors.lidar.extra_topics);
   c.sensors.lidar.extra_topics.clear();
   EXPECT_TRUE(reads_back(c).sensors.lidar.extra_topics.empty());
+  c.sensors.camera.features = FeatureType::Orb;
+  c.sensors.camera.extra_cameras = {{"/rear/color", "/rear/depth", "/rear/info"},
+                                    {"/left color", "/left/depth", "/left/info"}};
+  EXPECT_EQ(reads_back(c).sensors.camera.extra_cameras, c.sensors.camera.extra_cameras);
+  c.sensors.camera.extra_cameras.clear();
+  EXPECT_TRUE(reads_back(c).sensors.camera.extra_cameras.empty());
   c.sensors.imu.backup_topic = "/zed/imu";
   EXPECT_EQ(reads_back(c).sensors.imu.backup_topic, "/zed/imu");
 }
@@ -1305,4 +1311,39 @@ TEST(Rules, ExtraLidarsAreOtherThreeDTopics) {
       has_error(load(", type: 2d, extra_topics: [/b]"),
                 "config error: sensors.lidar.extra_topics: only with a 3D LiDAR (type: 3d): "
                 "a planar scanner's sweeps are not merged"));
+}
+
+// More cameras (ADR-0242): each with its three topics, and none another camera's.
+TEST(Rules, ExtraCamerasHaveTheirOwnTopics) {
+  const auto load = [](const std::string& extra) {
+    return load_profile_string(
+        "strataslam: {version: 1}\nrobot: {platform: ground}\nsensors: {camera: {rgb_topic: /c, "
+        "depth_topic: /d, info_topic: /i" +
+        extra + "}}\n");
+  };
+  auto r = load(
+      ", extra_cameras: [{rgb_topic: /c2, depth_topic: /d2, info_topic: /i2}, {rgb_topic: /c3, "
+      "depth_topic: /d3, info_topic: /i3}]");
+  ASSERT_TRUE(r.ok()) << errors_of(r).front();
+  ASSERT_EQ(r.config->sensors.camera.extra_cameras.size(), 2u);
+  EXPECT_EQ(r.config->sensors.camera.extra_cameras[1], (CameraTopics{"/c3", "/d3", "/i3"}));
+  EXPECT_TRUE(load("").config->sensors.camera.extra_cameras.empty());
+  EXPECT_TRUE(load(", extra_cameras: []").ok());
+  EXPECT_TRUE(has_error(load(", extra_cameras: [{rgb_topic: /c2, depth_topic: /d2}]"),
+                        "config error: sensors.camera.extra_cameras[0].info_topic: required"));
+  EXPECT_TRUE(has_error(
+      load(", extra_cameras: [{rgb_topic: /c2, depth_topic: /d, info_topic: /i2}]"),
+      "config error: sensors.camera.extra_cameras[0].depth_topic: \"/d\" is another camera's"));
+  EXPECT_TRUE(
+      has_error(load(", extra_cameras: /c2"),
+                "config error: sensors.camera.extra_cameras: expected a list, one item for each"));
+  EXPECT_TRUE(has_error(load(", extra_cameras: [/c2]"),
+                        "config error: sensors.camera.extra_cameras[0]: expected a map"));
+  EXPECT_TRUE(has_error(load(", extra_cameras: [{rgb_topic: /c2, depth_topic: /d2, info_topic: "
+                             "/i2, depth_max: 3}]"),
+                        "config error: sensors.camera.extra_cameras[0].depth_max: unknown key"));
+  EXPECT_TRUE(has_error(load(", features: xfeat, extra_cameras: [{rgb_topic: /c2, depth_topic: "
+                             "/d2, info_topic: /i2}]"),
+                        "config error: sensors.camera.extra_cameras: only with features: orb: the "
+                        "others come from outside, of one camera"));
 }

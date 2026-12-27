@@ -238,9 +238,9 @@ bool BowVocabulary::operator==(const BowVocabulary& o) const {
 }
 
 void BowDatabase::add(KeyframeId id, SessionId session, Timestamp stamp, const BowVector& vec,
-                      double path_m) {
+                      double path_m, size_t view) {
   const uint32_t idx = static_cast<uint32_t>(entries_.size());
-  entries_.push_back({id, session, stamp, path_m});
+  entries_.push_back({id, session, stamp, path_m, view});
   if (inverted_.size() < vocab_->words()) inverted_.resize(vocab_->words());
   for (const auto& [w, weight] : vec) inverted_[w].push_back({idx, weight});
 }
@@ -261,7 +261,7 @@ std::vector<BowDatabase::Candidate> BowDatabase::query(const BowVector& q, Sessi
     if (e.session == session &&
         ((stamp - e.stamp) * 1e-9 < exclude_recent_s || path_m - e.path_m < exclude_recent_m))
       continue;
-    if (s >= min_score) out.push_back({e.id, s});
+    if (s >= min_score) out.push_back({e.id, s, e.view});
   }
   std::sort(out.begin(), out.end(),
             [](const Candidate& a, const Candidate& b) { return a.score > b.score; });

@@ -26,6 +26,16 @@ struct SimConfig {
   double outlier_ratio = 0.05;  ///< spurious keypoints relative to real ones
   /// Time windows (s) in which the camera delivers empty frames (no keypoints, no depth).
   std::vector<std::pair<double, double>> camera_blackouts;
+  /// More cameras like the first, each where it is mounted (ADR-0242).
+  struct ExtraCamera {
+    gtsam::Pose3 T_base_camera;
+    double late_s = 0.0;  ///< it opens this long after the first one
+    std::vector<std::pair<double, double>> blackouts;
+    /// Really mounted turned from what the system is told by these roll, pitch and yaw (deg, the
+    /// base's axes).
+    Eigen::Vector3d mount_error_deg = Eigen::Vector3d::Zero();
+  };
+  std::vector<ExtraCamera> extra_cameras;
 
   // LiDAR.
   int lidar_beams = 16;  ///< 16 / 32 / 64
@@ -88,6 +98,13 @@ struct SimConfig {
   uint64_t seed = 42;
   int64_t start_stamp_ns = 1'000'000'000'000LL;
 
+  /// The mountings as the system is told them, the extra cameras' included.
+  strataslam::Extrinsics told_extrinsics() const {
+    strataslam::Extrinsics e = extrinsics;
+    for (const auto& c : extra_cameras) e.T_base_extra_cameras.push_back(c.T_base_camera);
+    return e;
+  }
+
   SimConfig() { extrinsics.T_base_camera = strataslam::Extrinsics::ForwardCamera(); }
 };
 
@@ -96,6 +113,7 @@ struct SensorEvent {
   int64_t stamp;
   Type type;
   size_t index;
+  size_t camera = 0;  ///< Rgbd: whose (0 the first, i + 1 the i-th extra)
 };
 
 /// Generates sensor data with exact ground truth from a building and a trajectory. Frames are
@@ -116,7 +134,7 @@ class Simulator {
   strataslam::ImuSample imu(size_t i) const;
   strataslam::BaroSample baro(size_t i) const;
   strataslam::OdomMeasurement odom(size_t i) const;
-  strataslam::RgbdFrame rgbd(size_t i) const;
+  strataslam::RgbdFrame rgbd(size_t i, size_t camera = 0) const;
   strataslam::LidarScan lidar(size_t i) const;
 
   // Ground truth.

@@ -144,7 +144,14 @@ std::string profile_to_yaml(const Config& c) {
     << "    depth_min: " << num(s.camera.depth_min) << "\n"
     << "    depth_max: " << num(s.camera.depth_max) << "\n"
     << "    features: " << (s.camera.features == FeatureType::Xfeat ? "xfeat" : "orb") << "\n"
-    << "    max_features: " << s.camera.max_features << "\n";
+    << "    max_features: " << s.camera.max_features << "\n"
+    << "    extra_cameras: [";
+  for (size_t k = 0; k < s.camera.extra_cameras.size(); ++k) {
+    const CameraTopics& t = s.camera.extra_cameras[k];
+    o << (k ? ", " : "") << "{rgb_topic: " << str(t.rgb_topic)
+      << ", depth_topic: " << str(t.depth_topic) << ", info_topic: " << str(t.info_topic) << "}";
+  }
+  o << "]\n";
   o << "  lidar:\n"
     << "    enabled: " << boolean(s.lidar.enabled) << "\n"
     << "    time_offset: " << num(s.lidar.time_offset) << "\n"
