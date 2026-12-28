@@ -6748,3 +6748,49 @@ tighter bound of the tilt by the IMU: no better.
 **Tests.** `RigTracker.ACameraBehindAGlassDoesNotShortenTheWay` (0.5 m of 1.2 without the ratios),
 `RigPose.NoFurtherFromTheGuessThanTheBodyCanBe`, `RigFrontend.GoesOnAsItWasGoingThroughAMomentWithoutMatches`,
 `RigFrontend.OnTheGroundItDoesNotLeaveItsFloorPlane`.
+
+## ADR-0246 · A landmark is averaged by the precision of each measurement
+
+**Context.** With a camera alone, a gentle ramp (S13, S17: 2.9 degrees, 30 m) came out up to half a metre too high or too
+low. The error is the drift of the pitch: what the translation adds is 6 cm at most. The local map's landmarks were the
+plain mean of their first eight measurements. Driving forward, those are the farthest ones, whose depth is worth the
+least (its noise grows with the square of the range), and the good ones from close never came in.
+
+**Decision.** Each measurement has its covariance: the pixel's noise across the ray, the depth's along it, and 5 cm every
+way for the camera's own place, which is not known better. A landmark is averaged by precision, over up to 30 of them.
+The pose's refinement does not weigh the landmarks by theirs: it made no difference on the ramps, and with several
+cameras the pose was lost while one of them was blind.
+
+**Evidence.** The height along the ramp, odometry alone, 20 runs: 0.144 m rms before, 0.114 weighted. In S13 and S17, with
+ADR-0247, the floors' height error is about half, and the error within a floor went from 28 and 32 mm to 23 and 28. The
+four cameras in the dark (ADR-0245), four runs with 900 to 1050 keypoints: 0.74 m on average, for 0.85. Three hand-held
+recordings with an OAK-D alone are as they were: the error per 3 m (p90) went from 0.35, 0.26 and 0.76 m to 0.34, 0.29
+and 0.63, lost as often.
+
+**Alternatives.** Without the camera's own 5 cm, the measurements from close were believed too much: the error within a
+floor grew by 1 to 5 mm in nearly every run of every scenario with a camera (S01: 0.024 to 0.028 m). With 2 cm, half of
+that. A plain mean of 30 does as well in the simulator and worse on the recordings. A longer local map, or to take the
+floor for flat before and after the ramp: no better.
+
+**Tests.** `Tracker.ALandmarkIsPlacedByItsBestMeasurements`.
+
+## ADR-0247 · Few matches hold the pose when nearly all agree and the body can have moved so
+
+**Context.** Close to a bare wall, as when turning on the landing of a ramp, the camera sees little: 29 matches, all of
+them right, and the tracking was lost, because a pose asked for 30 inliers. It started again in a new session, and the
+ramp's floors were not joined, or joined at the wrong height: every failure of S13 and S17 with a camera.
+
+**Decision.** From 15 inliers a pose holds if they are 70 % of the matches and it is where the body can be from the
+prediction (the reach of ADR-0245, now with one camera too). Not after a gap or a loss, when the prediction is worth
+little, nor with an external odometry, which has its own veto. From 30, as before.
+
+**Evidence.** S13 and S17, seeds 1001-1020: 39 of 40, for 36 in 1.3.0 (the other, 0.26 m for a bound of 0.25). The floors'
+height error went from 0.117 to 0.072 m in S13 (0.186 at most, for 0.251), and from 0.154 to 0.076 in S17 (0.262, for
+0.506). Without the reach, a real ramp got a
+jump of 0.8 m from a handful of wrong matches that agreed.
+
+**What it does not do.** A camera alone still does not map a real ramp outdoors: it sees too little within the reach of its
+depth, and is lost many times (four ramps of 0.8 to 2.6 m, mostly not followed, before and after). That takes the wheel
+odometry or a LiDAR.
+
+**Tests.** `Tracker.FewMatchesHoldThePoseWhenTheyAgree`.

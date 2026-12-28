@@ -112,6 +112,7 @@ places.*
 - **Keep something with texture in sight**, 0.5 to 4 m away. A white wall, a window or a dark room lose the camera.
 - **Come back facing the same way** as the first time: a camera does not recognise a place seen from behind.
   With another one looking back, the robot does.
+- **Ramps** need more than a camera: the wheel odometry (`external_odometry.prior: true`) or a LiDAR.
 - If it gets lost, go back to a place already mapped and stay still for a moment.
 
 **Ctrl+C** saves the map.
