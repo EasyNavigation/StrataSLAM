@@ -453,6 +453,93 @@ TEST(Tracker, ALongerFocalLengthTracksAsWellAsTheReferenceOne) {
   }
 }
 
+namespace {
+CameraIntrinsics vga() {
+  CameraIntrinsics K;
+  K.width = 640;
+  K.height = 480;
+  K.fx = K.fy = 525.0;
+  K.cx = 320.0;
+  K.cy = 240.0;
+  return K;
+}
+}  // namespace
+
+// A stereo camera walks up to a wall, whose far depths it measures long, by the square of the
+// range: the wall's landmarks have to end where the last sights, from close, put them (ADR-0246).
+// Fixed at the plain average of the first eight, from afar, they left the camera 0.20 m off.
+TEST(Tracker, ALandmarkIsPlacedByItsBestMeasurements) {
+  const CameraIntrinsics K = vga();
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<double> ux(-1.0, 1.0), uy(-0.8, 0.8), uz(5.5, 6.0);
+  std::vector<Vector3d> pts(200);
+  for (auto& p : pts) p = Vector3d(ux(rng), uy(rng), uz(rng));
+  const auto desc = random_descriptors(pts.size(), 19);
+  const auto observe = [&](const gtsam::Pose3& T) {
+    VisualObservation o;
+    for (size_t i = 0; i < pts.size(); ++i) {
+      const Vector3d c = T.transformTo(pts[i]);
+      RgbKeypoint k;
+      k.u = static_cast<float>(K.fx * c.x() / c.z() + K.cx);
+      k.v = static_cast<float>(K.fy * c.y() / c.z() + K.cy);
+      k.response = 1.f;
+      k.descriptor = desc[i];
+      o.keypoints.push_back(k);
+      o.p_cam.push_back(c * (1.0 + 0.01 * c.z()));
+    }
+    return o;
+  };
+  const auto at = [](int f) { return gtsam::Pose3(gtsam::Rot3(), {0, 0, 0.1 * f}); };
+  VisualTracker tracker{VisualTrackerConfig()};
+  tracker.initialize(K, observe(at(0)), at(0));
+  VisualTracker::TrackResult r;
+  for (int f = 1; f <= 35; ++f) {
+    r = tracker.track(K, observe(at(f)), at(f), false);
+    ASSERT_TRUE(r.ok) << "frame " << f;
+  }
+  EXPECT_LT((r.T_odom_cam.translation() - at(35).translation()).norm(), 0.19);
+}
+
+// Turning close to a bare wall the camera keeps 20 of its landmarks: all of them agree, and that
+// is enough while the body can have moved so; with 9 of 24 that do not, it is lost, as with too
+// few, or with a motion out of reach or of unknown reach (ADR-0247).
+TEST(Tracker, FewMatchesHoldThePoseWhenTheyAgree) {
+  const CameraIntrinsics K = vga();
+  std::mt19937 rng(5);
+  std::uniform_real_distribution<double> ux(-1.5, 1.5), uy(-1.0, 1.0), uz(3.0, 6.0);
+  std::vector<Vector3d> pts(100);
+  for (auto& p : pts) p = Vector3d(ux(rng), uy(rng), uz(rng));
+  const auto desc = random_descriptors(pts.size(), 17);
+  const auto observe = [&](const gtsam::Pose3& T, size_t n, size_t wrong) {
+    VisualObservation o;
+    for (size_t i = 0; i < n; ++i) {
+      const Vector3d c = T.transformTo(pts[i]);
+      RgbKeypoint k;
+      k.u = static_cast<float>(K.fx * c.x() / c.z() + K.cx);
+      k.v = static_cast<float>(K.fy * c.y() / c.z() + K.cy + (i >= wrong ? 0.0 : i % 2 ? 9 : -9));
+      k.response = 1.f;
+      k.descriptor = desc[i];
+      o.keypoints.push_back(k);
+      o.p_cam.push_back(c);
+    }
+    return o;
+  };
+  const gtsam::Pose3 moved(gtsam::Rot3(), gtsam::Point3(0.05, 0.0, 0.02));
+  const auto track = [&](size_t n, size_t wrong, double reach) {
+    VisualTracker tracker{VisualTrackerConfig()};
+    tracker.initialize(K, observe(gtsam::Pose3(), pts.size(), 0), gtsam::Pose3());
+    return tracker.track(K, observe(moved, n, wrong), gtsam::Pose3(), false, reach, 0.2);
+  };
+  const auto r = track(20, 0, 0.3);
+  ASSERT_TRUE(r.ok);
+  EXPECT_LT((r.T_odom_cam.translation() - moved.translation()).norm(), 0.005);
+  EXPECT_FALSE(track(24, 9, 0.3).ok);
+  EXPECT_FALSE(track(12, 0, 0.3).ok);
+  EXPECT_FALSE(track(20, 0, 0.03).ok);
+  EXPECT_FALSE(track(20, 0, 0.0).ok);
+  EXPECT_TRUE(track(40, 0, 0.0).ok);
+}
+
 TEST(Tracker, SystemReportsKeypointUseOnlyWithCameraOdometry) {
   Config lidar;
   lidar.sensors.lidar.enabled = true;

@@ -27,8 +27,10 @@ inline double pixel_scale(const CameraIntrinsics& K) {
 /// Pixel thresholds are for a focal length of kReferenceFocalPx (see pixel_scale).
 struct VisualTrackerConfig {
   BackprojectionConfig depth;
-  int min_inliers = 30;   ///< below: tracking is Lost
-  int good_inliers = 80;  ///< at or above: Good (between: Degraded)
+  int min_inliers = 30;    ///< below: tracking is Lost, unless
+  int few_inliers = 15;    ///< these many are kept and are
+  double few_share = 0.7;  ///< this share of the matches (ADR-0247)
+  int good_inliers = 80;   ///< at or above: Good (between: Degraded)
   double ransac_reprojection_px = 3.0;
   int ransac_iterations = 200;
   double match_radius_px = 25.0;  ///< guided matching search window
@@ -40,9 +42,10 @@ struct VisualTrackerConfig {
   double keyframe_translation = 0.25;  ///< m
   double keyframe_rotation_deg = 10.0;
   double keyframe_tracked_ratio =
-      0.6;                       ///< new keyframe when tracked points fall below this fraction
-  bool refine_landmarks = true;  ///< average landmark positions over successive measurements
-  int landmark_max_obs = 8;
+      0.6;                            ///< new keyframe when tracked points fall below this fraction
+  bool refine_landmarks = true;       ///< average landmark positions over successive measurements,
+  int landmark_max_obs = 30;          ///< these many, each by its precision (ADR-0246)
+  double landmark_pose_sigma = 0.05;  ///< m, of the camera's own place when it measures one
   bool use_depth_in_refinement = true;  ///< joint reprojection + depth residual refinement
   double pixel_sigma = 0.7;             ///< px, reprojection residual weight
   double depth_sigma_coeff =
@@ -129,9 +132,12 @@ class VisualTracker {
   /// Starts the map from this frame at pose `T_odom_cam` (first frame, or after a reset).
   void initialize(const CameraIntrinsics& K, const VisualObservation& obs,
                   const gtsam::Pose3& T_odom_cam);
-  /// Tracks a frame against the local map starting from the predicted pose.
+  /// Tracks a frame against the local map starting from the predicted pose. The body cannot be
+  /// farther from it than `reach_m` and `reach_rad` (0: not known): a pose that few matches hold
+  /// has to be within.
   TrackResult track(const CameraIntrinsics& K, const VisualObservation& obs,
-                    const gtsam::Pose3& predicted_T_odom_cam, bool widen_search);
+                    const gtsam::Pose3& predicted_T_odom_cam, bool widen_search,
+                    double reach_m = 0.0, double reach_rad = 0.0);
   /// Adds landmarks for the keypoints not matched in the last `track` call and prunes old ones.
   void insert_keyframe(const VisualObservation& obs, const gtsam::Pose3& T_odom_cam);
 

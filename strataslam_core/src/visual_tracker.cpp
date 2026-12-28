@@ -1,5 +1,6 @@
 #include "strataslam/frontend/visual_tracker.hpp"
 
+#include <Eigen/LU>
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -171,7 +172,8 @@ struct VisualTracker::Impl {
     Eigen::Vector3d p;  // odom frame
     Descriptor desc;
     int last_kf;
-    int n_obs = 1;  // measurements averaged into `p`
+    int n_obs = 1;                                  // measurements averaged into `p`
+    Eigen::Matrix3d cov = Eigen::Matrix3d::Zero();  // of `p` (m^2)
     // Of a rig (ADR-0245): who measured it, from where, along what ray and how far.
     int camera = -1;
     Eigen::Vector3d from = Eigen::Vector3d::Zero(), ray = Eigen::Vector3d::Zero();
@@ -186,6 +188,7 @@ struct VisualTracker::Impl {
   VisualTrackerConfig cfg;
   std::vector<Landmark> map;
   bool init = false;
+  CameraIntrinsics K;  // of the last image (one camera)
   int kf_index = 0;
   gtsam::Pose3 last_kf_pose;
   int last_kf_inliers = 0;
@@ -289,16 +292,39 @@ struct VisualTracker::Impl {
     return pairs;
   }
 
-  /// A landmark seen again, where this measurement puts it: a running average over successive depth
-  /// measurements (bounded memory), which averages out the depth noise frozen into a single-shot
-  /// triangulation.
+  /// The covariance in the odometry frame of what a camera at `T_odom_cam` measures at `p`, in its
+  /// own: across the ray by the pixel's noise, along it by the depth's, and everywhere by the
+  /// camera's own place, which no measurement from close is free of (m^2).
+  Eigen::Matrix3d measured(const gtsam::Pose3& T_odom_cam, const Eigen::Vector3d& p,
+                           const CameraIntrinsics& K) const {
+    Eigen::Matrix3d J;  // of the point, by the pixel and the depth
+    J << p.z() / K.fx, 0, p.x() / p.z(), 0, p.z() / K.fy, p.y() / p.z(), 0, 0, 1;
+    const double px = cfg.pixel_sigma * pixel_scale(K),
+                 z = cfg.depth_sigma_coeff * p.z() * p.z() + cfg.depth_sigma_floor;
+    J = T_odom_cam.rotation().matrix() * J;
+    return J * Eigen::Vector3d(px * px, px * px, z * z).asDiagonal() * J.transpose() +
+           cfg.landmark_pose_sigma * cfg.landmark_pose_sigma * Eigen::Matrix3d::Identity();
+  }
+
+  /// A landmark seen again: its place is averaged with where this measurement puts it, each by its
+  /// precision (bounded memory). The first ones, from the farthest, are worth the least (ADR-0246).
   void seen(Landmark& lm, const gtsam::Pose3& T_odom_cam,
-            const std::optional<Eigen::Vector3d>& p_cam) const {
+            const std::optional<Eigen::Vector3d>& p_cam, const CameraIntrinsics& K) const {
     lm.last_kf = kf_index;  // keeps recently seen landmarks alive
-    if (cfg.refine_landmarks && p_cam && lm.n_obs < cfg.landmark_max_obs) {
-      lm.p = (lm.p * lm.n_obs + T_odom_cam.transformFrom(*p_cam)) / (lm.n_obs + 1);
-      ++lm.n_obs;
-    }
+    if (!cfg.refine_landmarks || !p_cam || lm.n_obs >= cfg.landmark_max_obs) return;
+    const Eigen::Matrix3d gain = lm.cov * (lm.cov + measured(T_odom_cam, *p_cam, K)).inverse();
+    lm.p += gain * (T_odom_cam.transformFrom(*p_cam) - lm.p);
+    const Eigen::Matrix3d left = lm.cov - gain * lm.cov;
+    lm.cov = 0.5 * (left + left.transpose());
+    ++lm.n_obs;
+  }
+
+  /// Whether so many inliers hold a pose: `min_inliers`, or fewer when nearly all the matches agree
+  /// and the motion is one the body can have made (`plausible`): close to a bare wall there is
+  /// little else to see (ADR-0247).
+  bool enough(int inliers, int matches, bool plausible) const {
+    return inliers >= cfg.min_inliers ||
+           (plausible && inliers >= cfg.few_inliers && inliers >= cfg.few_share * matches);
   }
 
   bool wants_keyframe(const gtsam::Pose3& T, int inliers) const {
@@ -311,7 +337,7 @@ struct VisualTracker::Impl {
   /// The strongest keypoints of an image that no landmark explains, measured, become landmarks.
   /// Returns how many it tracked.
   int add_landmarks(const VisualObservation& obs, const std::vector<KeypointUse>& used,
-                    const gtsam::Pose3& T_odom_cam, int camera = -1) {
+                    const gtsam::Pose3& T_odom_cam, const CameraIntrinsics& K, int camera = -1) {
     int added = 0;
     std::vector<size_t> order(obs.keypoints.size());
     for (size_t i = 0; i < order.size(); ++i) order[i] = i;
@@ -328,6 +354,7 @@ struct VisualTracker::Impl {
       if (!p_cam || added >= cfg.max_new_landmarks) continue;
       map.push_back({T_odom_cam.transformFrom(*p_cam), obs.keypoints[i].descriptor, kf_index});
       Landmark& lm = map.back();
+      lm.cov = measured(T_odom_cam, *p_cam, K);
       lm.camera = camera;
       lm.from = T_odom_cam.translation();
       lm.range = p_cam->norm();
@@ -420,21 +447,24 @@ bool VisualTracker::initialized() const { return impl_->init; }
 const std::vector<KeypointUse>& VisualTracker::last_keypoint_use() const { return impl_->use; }
 size_t VisualTracker::map_size() const { return impl_->map.size(); }
 
-void VisualTracker::initialize(const CameraIntrinsics&, const VisualObservation& obs,
+void VisualTracker::initialize(const CameraIntrinsics& K, const VisualObservation& obs,
                                const gtsam::Pose3& T) {
   auto& s = *impl_;
   reset();
   s.init = true;
   s.last_kf_pose = T;
   s.use.assign(obs.keypoints.size(), KeypointUse::Unmatched);
+  s.K = K;
   insert_keyframe(obs, T);
   s.last_kf_inliers = static_cast<int>(s.map.size());
 }
 
 VisualTracker::TrackResult VisualTracker::track(const CameraIntrinsics& K,
                                                 const VisualObservation& obs,
-                                                const gtsam::Pose3& pred, bool widen) {
+                                                const gtsam::Pose3& pred, bool widen,
+                                                double reach_m, double reach_rad) {
   auto& s = *impl_;
+  s.K = K;
   TrackResult out;
   out.T_odom_cam = pred;
   const size_t nk = obs.keypoints.size();
@@ -456,7 +486,7 @@ VisualTracker::TrackResult VisualTracker::track(const CameraIntrinsics& K,
     corr.push_back({s.map[li].p, Eigen::Vector2d(obs.keypoints[ki].u, obs.keypoints[ki].v)});
   out.matches = static_cast<int>(corr.size());
   for (const auto& p : pairs) s.use[p.first] = KeypointUse::Rejected;  // until PnP keeps it
-  if (out.matches < s.cfg.min_inliers) return out;
+  if (!s.enough(out.matches, out.matches, reach_m > 0.0)) return out;
 
   const gtsam::Pose3 init_cam_odom = pred.inverse();
   PnPResult pnp = solve_pnp(corr, K, &init_cam_odom, reprojection, s.cfg.ransac_iterations);
@@ -479,11 +509,14 @@ VisualTracker::TrackResult VisualTracker::track(const CameraIntrinsics& K,
                             s.cfg.depth_sigma_floor, 8);
   }
   out.T_odom_cam = T_cam_obj.inverse();
-  out.ok = out.inliers >= s.cfg.min_inliers;
+  const gtsam::Pose3 off = pred.between(out.T_odom_cam);
+  const bool plausible = off.translation().norm() <= reach_m &&
+                         gtsam::Rot3::Logmap(off.rotation()).norm() <= reach_rad;
+  out.ok = s.enough(out.inliers, out.matches, reach_m > 0.0 && plausible);
   if (!out.ok) return out;
   for (int i : pnp.inliers) {
     s.use[pairs[i].first] = KeypointUse::Inlier;
-    s.seen(s.map[pairs[i].second], out.T_odom_cam, obs.p_cam[pairs[i].first]);
+    s.seen(s.map[pairs[i].second], out.T_odom_cam, obs.p_cam[pairs[i].first], K);
   }
   out.want_keyframe = s.wants_keyframe(out.T_odom_cam, out.inliers);
   return out;
@@ -492,7 +525,7 @@ VisualTracker::TrackResult VisualTracker::track(const CameraIntrinsics& K,
 void VisualTracker::insert_keyframe(const VisualObservation& obs, const gtsam::Pose3& T_odom_cam) {
   auto& s = *impl_;
   ++s.kf_index;
-  const int tracked = s.add_landmarks(obs, s.use, T_odom_cam);
+  const int tracked = s.add_landmarks(obs, s.use, T_odom_cam, s.K);
   s.last_kf_pose = T_odom_cam;
   s.last_kf_inliers = std::max(tracked, 1);
   s.prune();
@@ -566,7 +599,7 @@ VisualTracker::RigTrackResult VisualTracker::track(const RigObservation& rig,
                        Eigen::Vector2d(o.keypoints[p.keypoint].u, o.keypoints[p.keypoint].v),
                        o.p_cam[p.keypoint]});
   }
-  if (out.matches < s.cfg.min_inliers) return out;
+  if (!s.enough(out.matches, out.matches, reach_m > 0.0)) return out;
   RigPoseConfig rc;
   rc.reach_m = reach_m;
   rc.reach_rad = reach_rad;
@@ -601,14 +634,14 @@ VisualTracker::RigTrackResult VisualTracker::track(const RigObservation& rig,
   if (!pose.ok) return out;
   out.inliers = static_cast<int>(pose.inliers.size());
   out.T_odom_base = pose.T_obj_base;
-  out.ok = out.inliers >= s.cfg.min_inliers;
+  out.ok = s.enough(out.inliers, out.matches, reach_m > 0.0);
   if (!out.ok) return out;
   // A landmark two cameras see at once is averaged with both.
   for (const int i : pose.inliers) {
     const Pair& p = pairs[i];
     s.rig_use[p.camera][p.keypoint] = KeypointUse::Inlier;
     s.seen(s.map[p.landmark], out.T_odom_base * rig.cameras[p.camera].T_base_cam,
-           rig.obs[p.camera].p_cam[p.keypoint]);
+           rig.obs[p.camera].p_cam[p.keypoint], rig.cameras[p.camera].K);
   }
   for (size_t i = 0; i < all.size(); ++i) {
     const RigCamera& cam = rig.cameras[all[i].camera];
@@ -632,9 +665,10 @@ void VisualTracker::insert_keyframe(const RigObservation& rig, const gtsam::Pose
   // As many as there are cameras: a landmark's may be silent in a later frame.
   for (const auto& c : rig.cameras) s.depths.resize(std::max(s.depths.size(), c.id + 1));
   for (size_t c = 0; c < rig.obs.size(); ++c)
-    tracked += s.add_landmarks(
-        rig.obs[c], c < s.rig_use.size() ? s.rig_use[c] : std::vector<KeypointUse>(),
-        T_odom_base * rig.cameras[c].T_base_cam, static_cast<int>(rig.cameras[c].id));
+    tracked += s.add_landmarks(rig.obs[c],
+                               c < s.rig_use.size() ? s.rig_use[c] : std::vector<KeypointUse>(),
+                               T_odom_base * rig.cameras[c].T_base_cam, rig.cameras[c].K,
+                               static_cast<int>(rig.cameras[c].id));
   s.last_kf_pose = T_odom_base;
   s.last_kf_inliers = std::max(tracked, 1);
   s.prune();

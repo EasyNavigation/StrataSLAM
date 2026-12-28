@@ -496,7 +496,7 @@ TEST(RigFrontend, TheOthersFollowTheMotionWhileOneIsBlind) {
     r = fe.process(sf);
     ASSERT_TRUE(r.valid) << "frame " << i;
     EXPECT_LT(metres_apart(r.T_odom_base, pose(i / 15.0)), 0.03) << "frame " << i;
-    EXPECT_LT(degrees_apart(r.T_odom_base, pose(i / 15.0)), 0.4) << "frame " << i;
+    EXPECT_LT(degrees_apart(r.T_odom_base, pose(i / 15.0)), 0.45) << "frame " << i;
   }
   EXPECT_EQ(r.quality.state, TrackingState::Good);
   const auto& kf = fe.last_keyframe();

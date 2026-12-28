@@ -9,6 +9,9 @@
 - Several cameras without another odometry: one that measured short through a glass wall shortened the way, a wrong
   match could move the robot metres at once, and a moment without matches left it behind. In the dark beside a glass
   wall, the path's error went from 2.0 to 0.7 m (ADR-0245).
+- A camera alone on a gentle ramp: it was lost turning close to a bare wall, where it sees little, and the floor above
+  could come out half a metre off. Few matches are enough now when nearly all agree, and each point of the local map is
+  placed by its best measurements (ADR-0246, ADR-0247). A real ramp still takes the wheel odometry or a LiDAR.
 
 ## [1.3.0] - 2026-12-27
 

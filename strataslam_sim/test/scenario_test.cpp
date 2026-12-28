@@ -573,9 +573,19 @@ TEST(Scenario, ALidarLossOnFloorsBuiltAlikeIsNotPlacedOnAnotherFloor) {
 // it within a metre; S13's fits as well slid along itself and leaves it unplaced (ADR-0170).
 TEST(Scenario, AFloorReachedAcrossAnUnmeasuredTurnIsNotPlacedByIt) {
   for (const std::string id : {"S17", "S13"}) {
-    const ScenarioSpec spec = make_scenario(id, 9105);
+    ScenarioSpec spec = make_scenario(id, 9105);
+    // Blind by the simulator: the wall alone no longer loses the camera there (ADR-0247).
+    double t0 = -1, t1 = -1;
+    for (const auto& s : spec.trajectory->samples())
+      if (s.true_floor < 0 && std::abs(s.omega_body.z()) > 0.2) {
+        if (t0 < 0) t0 = s.t;
+        t1 = s.t;
+      }
+    ASSERT_GT(t0, 0.0) << id;
+    const double turn = (t0 + t1) / 2;
+    spec.sim.camera_blackouts = {{turn - 1.1, turn + 1.1}};
     const ScenarioResult r = run_scenario(spec);
-    // S13's climb measured across the gap is 0.26 m off for its 0.25 m bound, as before: the
+    // S13's climb measured across the gap is 0.3 m off for its 0.25 m bound, as before: the
     // height of a climb while blind, not where the floor is.
     for (const auto& f : r.failures)
       EXPECT_TRUE(f.find("placement") == std::string::npos &&
@@ -583,7 +593,7 @@ TEST(Scenario, AFloorReachedAcrossAnUnmeasuredTurnIsNotPlacedByIt) {
           << id << ": " << f;
     ASSERT_EQ(r.transitions.size(), 1u) << id;
     const auto& t = r.transitions.front();
-    ASSERT_FALSE(t.continuous_tracking) << id << ": the seed no longer loses track in the turn";
+    ASSERT_FALSE(t.continuous_tracking) << id << ": not blind in the turn";
     EXPECT_GE(t.covariance(0, 0), M_PI * M_PI / 4) << id << ": its heading declared known";
     EXPECT_EQ(r.published_placement.count(t.to), 0u) << id << ": floor " << t.to << " published";
     EXPECT_TRUE(t.blind_point.has_value()) << id;
@@ -1349,7 +1359,11 @@ TEST(Scenario, AFrozenImuIsAMissingOne) {
         if (k == key) return v;
       return -1.0;
     };
-    EXPECT_NEAR(value(f, "placement_height_err_m"), value(g, "placement_height_err_m"), 0.05) << at;
+    // After the ride nothing measured, the live height is a guess, a storey off in both: how far
+    // apart the two guesses are is the camera's drift in the cabin.
+    EXPECT_NEAR(value(f, "placement_height_err_m"), value(g, "placement_height_err_m"),
+                at < 100.0 ? 0.05 : 0.2)
+        << at;
     EXPECT_LT(value(f, "published_placement_height_err_m"), 0.15) << at;
     if (at < 100.0) {
       EXPECT_TRUE(f.passed()) << (f.failures.empty() ? "" : f.failures.front());

@@ -87,7 +87,9 @@ struct VisualFrontend::Impl {
   /// The pose is the leading camera's, with several cameras too.
   VisualTracker::TrackResult track(const Seen& seen, const gtsam::Pose3& pred_base, bool widen,
                                    double reach_m, double reach_rad) {
-    if (!seen.rig) return tracker.track(seen.f.K, seen.obs, pred_base * seen.T_base_cam, widen);
+    if (!seen.rig)
+      return tracker.track(seen.f.K, seen.obs, pred_base * seen.T_base_cam, widen, reach_m,
+                           reach_rad);
     const auto r = tracker.track(seen.rig_obs, pred_base, widen, reach_m, reach_rad);
     return {r.ok, r.T_odom_base * seen.T_base_cam, r.matches, r.inliers, r.want_keyframe};
   }
@@ -255,7 +257,8 @@ FrontendResult VisualFrontend::process(const SensorFrame& frame) {
   // A body does not change its velocity by more than so much from one frame to the next: a
   // consensus that says so is of points that are not where they were measured, or not still.
   double reach_m = 0.0, reach_rad = 0.0;
-  if (seen.rig && !gap && !ext_delta && (s.recent.size() == 4 || s.coasted > 0.0)) {
+  if (!gap && !ext_delta && (seen.rig || !s.lost_previous) &&
+      (s.recent.size() == 4 || s.coasted > 0.0)) {
     reach_m = 0.075 + 3.0 * dt + s.coasted;
     reach_rad = 0.075 + 2.25 * dt + s.coasted;
   }
