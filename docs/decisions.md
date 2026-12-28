@@ -6794,3 +6794,61 @@ depth, and is lost many times (four ramps of 0.8 to 2.6 m, mostly not followed, 
 odometry or a LiDAR.
 
 **Tests.** `Tracker.FewMatchesHoldThePoseWhenTheyAgree`.
+
+## ADR-0248 · A hand-held LiDAR tells the floor's slope by its walls
+
+**Context.** A carried rig's odometry drifts by 2 to 6 cm of height a metre walked, as fast as a gentle ramp climbs. Without
+a barometer, a level corridor became a ramp and a floor that is not there. A ground robot has its tilt to tell them
+apart (ADR-0218); a carried one's tilt is the hand's, and the IMU's vertical is only known to about a degree.
+
+**Decision.** A wall is plumb whether its floor is level or a ramp. At each LiDAR keyframe, the normals of the walls in
+sight over the last 4 m give the vertical, and what the floor is off square to it is its slope. It uses neither the
+odometry's attitude nor the IMU. Where the walls do not tell the vertical along the way (a bare corridor), it says nothing.
+- If they say level over the last 4 m, the odometry's climb opens no transition and does not keep one open.
+- If they say so over the last 10 m, what the odometry climbed beyond them is taken out of the height as it is walked.
+- Not above a slope of 12 %: a stair's treads are level. Not with a barometer. Only on the hand-held platform.
+
+**Evidence.** On level floors the slope adds up to 1 to 10 mm a metre, for 20 to 60 of the odometry. `main` and this, several
+values of `min_range` each:
+
+| Recording | Before | After |
+|---|---|---|
+| Hand-held, 4 floors, 8 runs: floors found | 6.1 on average, never 4 | 4.6 on average, 4 in three runs |
+| Hand-held, another building, 8 runs: floors found | 3 to 5 | 3 in all |
+| Elevator-VIGS, 16 sequences, 3 runs: mean and median error | 0.451 and 0.282 m | 0.457 and 0.266 m |
+| Elevator-VIGS: runs with their 2 floors | 44 of 48 | 45 of 48 |
+
+It takes 9 ms a keyframe on average, 20 at most.
+
+**What it does not do.** On one recording the LiDAR slips by some 0.7 m on a stair's landing, which the drift hid by
+chance: the climb reads 2.9 to 3.2 m now, for 3.8 to 4.0 before. Station3 of Elevator-VIGS still gets a third floor.
+
+**Alternatives.** To take the drift out over 4 m, as the first test does: it ate 0.2 to 0.6 m of a real ramp of 4.6 m, in
+eight runs of eight.
+
+**Tests.** `FloorSlope.*`, `FloorManager.ACorridorItsWallsSayIsLevelIsNoRamp`,
+`FloorManager.StairsAfterADriftingCorridorMeasureTheirOwnHeight`,
+`FloorManager.ATransitionOpenedByAPushAndWalkedLevelIsNoRamp`, `FloorManager.AGentleRampItsWallsSeeIsAFloorChange`.
+
+## ADR-0249 · A ride of the IMU's that is walked, contradicted or never braked is no ride
+
+**Context.** Without a barometer, a ride is the double integral of the accelerometer from its push to its brake. A hand's
+movement opens rides too, and some were never dropped. One whose push stayed under a cabin's (0.3 m/s) was held open
+through 118 m of walking and closed as -277 m. Another, opened by a jolt at the head of the stairs, was still open when
+the recording ended: -13.7 m, in place of the 6.9 m climbed. The rule that drops an unbraked ride at the end (ADR-0152) did
+not count when the last sample fell in a gap of the IMU.
+
+**Decision.**
+- 30 m walked end a ride whatever its push: no cabin is that long.
+- A ride against a storey that the odometry, tracking, climbs or descends meanwhile is no ride.
+- A ride not braked when the run ends is dropped, in a gap of the IMU too. If the odometry climbed a storey within the
+  same transition, that is the floor change.
+
+**Evidence.** Eight runs of the recording: three had a ride of more than 10 m, and now none does. Elevator-VIGS, all real
+rides, is the same to the centimetre.
+
+**What it does not do.** A short false ride, of 1.5 to 2 m, still passes for a floor.
+
+**Tests.** `FloorManager.ARideThatNeverHadACabinsPushIsEndedByAWalkLongerThanACabin`,
+`FloorManager.ARideAgainstTheStoreyTheOdometryClimbsIsNoRide`,
+`FloorManager.AnUnbrakedRideTheRunEndsInAnImuGapIsNoRideAndKeepsTheStairsBeforeIt`.

@@ -18,6 +18,7 @@
 
 #include "strataslam/backend/odometry_uncertainty.hpp"
 #include "strataslam/common/version.hpp"
+#include "strataslam/floors/floor_slope.hpp"
 #include "strataslam/floors/ride_heading.hpp"
 #include "strataslam/floors/transition_frame.hpp"
 #include "strataslam/fusion/floor_stacking.hpp"
@@ -125,6 +126,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool imu_trusted = false;  // its samples are used: the TF agreed, or the mounting was learned
   bool imu_learned = false;  // the mounting was learned from the motion (no more checks)
   FrameLean frame_lean;      // the odometry frame's, until then (ADR-0218)
+  FloorSlope floor_slope;    // a hand-held LiDAR's, against its walls (ADR-0248)
+  Eigen::Vector2d slope_from = Eigen::Vector2d::Zero(), slope_way = Eigen::Vector2d::Zero();
   bool provisional_up_said = false;  // rides measured on a provisional vertical (ADR-0157)
   bool gyro_bias_said = false;       // a gyroscope bias left in the integration was said (ADR-0156)
   // Height sensors still sending: a sample since the last frame, and the frame time (the frontend's
@@ -662,7 +665,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     gravity.set_wait_for_turns_bias(cfg.robot.platform != Platform::Ground);
     // Known limitation B-4 (docs/user/troubleshooting.md): a carried rig's odometry height drifts
     // 2-5 cm a metre walked, as fast as a gentle ramp climbs, and the odometry alone cannot tell
-    // them apart; a barometer can.
+    // them apart. A LiDAR that sees walls tells most of it (ADR-0248); a barometer, all.
     if (cfg.multifloor.enabled && cfg.robot.platform == Platform::Handheld &&
         !cfg.sensors.barometer.enabled && log)
       log->log(
@@ -670,7 +673,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
           "floors: a hand-held rig without a barometer: the odometry's height drift (2-5 cm "
           "a metre walked) looks like a gentle ramp, and after a walked climb the floor change "
           "may stay open or the level reached be misplaced (a known limitation, "
-          "docs/user/troubleshooting.md). A barometer tells them apart");
+          "docs/user/troubleshooting.md). A 3D LiDAR tells most of it from the walls it sees; a "
+          "barometer tells them apart");
     keyframe_images =
         ColorImageStore(static_cast<std::size_t>(std::max(1, cfg.fusion.colorize_memory_mb)) << 20);
     if (const auto& b = cfg.sensors.imu.accel_bias)
@@ -4061,6 +4065,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                                corrected.translation() + gtsam::Point3(0, 0, climb_dz + rebase));
     odom_fe->reset(restart);
     frame_lean.restart();
+    floor_slope.restart();
+    slope_way.setZero();
     ++restarts;
     if (imu_mount) imu_mount->new_frame();
     // The frame changed: a transition's poses from before follow it. The turn the gyroscope
@@ -4684,6 +4690,15 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       fs.imu_tilt = up->head<2>() / std::max(up->z(), 0.5);
       fs.heading = r.T_odom_base.rotation().yaw();
     }
+    if (r.valid && cfg.robot.platform == Platform::Handheld) {
+      // The way is that of the last half metre: a scan's own step is the gait's.
+      const Eigen::Vector2d here = fs.position.head<2>();
+      if ((here - slope_from).norm() > 0.5) {
+        slope_way = (here - slope_from).normalized();
+        slope_from = here;
+      }
+      if (!slope_way.isZero()) fs.wall_slope = floor_slope.along(slope_way);
+    }
     if (bridge_to(fs)) {
       // The frame's pose is from before what the steps decided (a ride ended, the frontend
       // restarted): fed now it would be a jump. The next frame goes on, not bridged from here.
@@ -5238,6 +5253,8 @@ void SlamSystem::add_lidar(const LidarScan& given) {
   if (r.quality.state == TrackingState::Good) s.last_good = {scan.stamp, r.T_odom_base};
   s.learn_imu_mounting(r, scan.stamp);
   s.track_motion(r, scan.stamp);
+  if (r.valid && r.is_keyframe && s.cfg.robot.platform == Platform::Handheld)
+    s.floor_slope.add(r.T_odom_base * s.ext.T_base_lidar, s.lidar_fe->last_keyframe_cloud());
   s.feed_manager(r, scan.stamp);
   // A floor change starting while the chain is anchored: the keyframe not added is (ADR-0135).
   if (s.mgr.state() != FloorState::OnFloor || s.pending.active) s.add_skipped();
