@@ -272,11 +272,25 @@ bool FloorManager::ride_measured(const FloorSample& s, double dz_odom) const {
   }
   if (!acc_.unobserved) return false;
   const double dz_imu = imu_delta_z(acc_.imu_onset, acc_.imu_end ? acc_.imu_end : s.stamp);
+  if (climbed_against(s, dz_imu)) return false;
+  return std::abs(dz_imu) >= cfg_.elevator_imu_min &&
+         std::abs(ride_odometry(dz_odom)) < cfg_.elevator_static_ratio * std::abs(dz_imu);
+}
+
+double FloorManager::ride_odometry(double dz_odom) const {
   // What the odometry gained before the IMU took the transition was gained on the floor left, its
   // drift: a camera's 1.8 m of it hid a ride measured at 3.02 m (ADR-0241).
-  if (acc_.ride_alt) dz_odom = std::min(std::abs(dz_odom), std::abs(altitude_ - *acc_.ride_alt));
-  return std::abs(dz_imu) >= cfg_.elevator_imu_min &&
-         std::abs(dz_odom) < cfg_.elevator_static_ratio * std::abs(dz_imu);
+  if (!acc_.ride_alt) return dz_odom;
+  const double since = altitude_ - *acc_.ride_alt;
+  return std::abs(since) < std::abs(dz_odom) ? since : dz_odom;
+}
+
+bool FloorManager::climbed_against(const FloorSample& s, double dz_imu) const {
+  // No ride down while the odometry, tracking, climbs a storey, nor up while it descends one: a
+  // jolt taken for a push, integrated over the stairs walked after it (-13.7 m on a recorded walk
+  // up 5.3 m, ADR-0249).
+  const double dz = ride_odometry(altitude_ - acc_.alt0);
+  return s.tracking_ok && s.vertical_observed && dz * dz_imu < 0 && measured_level_change(dz);
 }
 
 double FloorManager::level_var_between(FloorId a, FloorId b) const {
@@ -728,7 +742,8 @@ FloorManager::Motion FloorManager::update_odometry(const FloorSample& s) {
     const Eigen::Vector2d here = s.position.head<2>();
     if (slope_win_.empty()) {
       path_pos_ = here;
-      slope_win_.emplace_back(walked_ns_, hrun_, altitude_, imu_climb_);
+      slope_win_.emplace_back(walked_ns_, hrun_, altitude_, imu_climb_, wall_climb_, wall_run_,
+                              wall_drift_);
     }
     if (s.imu_tilt) {
       tilt_sum_ += *s.imu_tilt;
@@ -752,18 +767,24 @@ FloorManager::Motion FloorManager::update_odometry(const FloorSample& s) {
         tilt_sum_.setZero();
         tilt_n_ = 0;
       }
+      if (s.wall_slope) {
+        wall_climb_ += *s.wall_slope * step;
+        wall_run_ += step;
+      }
       path_pos_ = here;
       walked_ns_ += std::min(s.stamp - last_walk_, kStandingWindow);
       last_walk_ = s.stamp;
-      slope_win_.emplace_back(walked_ns_, hrun_, altitude_, imu_climb_);
+      slope_win_.emplace_back(walked_ns_, hrun_, altitude_, imu_climb_, wall_climb_, wall_run_,
+                              wall_drift_);
     }
     standing_ = s.stamp - last_walk_ >= kStandingWindow;
     // A slow walk fills a window's run late: the history holds the run of the longest one whatever
     // the time it took, and a window with too little run reaches back for it (ADR-0162).
-    constexpr double kSlopeLookback = 6.0;  // m
+    constexpr double kDriftRun = 10.0;  // m, what a hand-held rig's walls are asked for below
+    const double lookback = cfg_.handheld_platform ? kDriftRun + 1.0 : 6.0;
     while (slope_win_.size() > 2 &&
            (walked_ns_ - std::get<0>(slope_win_.front())) * 1e-9 > cfg_.slope_long_window_s &&
-           hrun_ - std::get<1>(slope_win_[1]) >= kSlopeLookback)
+           hrun_ - std::get<1>(slope_win_[1]) >= lookback)
       slope_win_.pop_front();
     // Where a window of `window_s` starts: its oldest sample, or, without `min_run` in it, as far
     // back as that run takes. At 0.25-0.4 m/s up a ramp the windows of 2 s and 8 s never held their
@@ -817,6 +838,41 @@ FloorManager::Motion FloorManager::update_odometry(const FloorSample& s) {
     } else {
       gentle_ = false;
     }
+    // A hand-held rig's odometry climbs 2 to 6 cm a metre on a level floor, as a gentle ramp does,
+    // and its tilt is the hand's. The floor against its walls tells the two apart (ADR-0248). Not
+    // on stairs, whose treads are level: they are steeper. What the odometry climbs there and the
+    // walls do not is its drift, and is taken out of the height as it is walked: over a corridor
+    // walked with a transition open (the bearer's push, taken for a cabin's) it closed as a ramp.
+    // The veto asks for 4 m of the way, and undoes itself; the drift is taken out over 10: off by 2
+    // to 5 cm a metre over a few of them (a cabin's doors, a ramp's end), the walls took 0.2 to 0.6
+    // m out of a real ramp of 4.6 m.
+    constexpr double kWallsRun = 4.0, kLevelByWalls = 0.012, kNoStairs = 0.12;  // m, m/m
+    level_by_walls_ = false;
+    if (s.wall_slope && !s.baro_height) {
+      const auto raw = [](const auto& p) { return std::get<2>(p) + std::get<6>(p); };
+      // How much more a metre the odometry climbs than the floor, if the walls say it is level.
+      const auto drift_over = [&](double min_run) -> std::optional<double> {
+        const auto it = window_start(0.0, min_run);
+        const double way = run_now - std::get<1>(*it);
+        const double z = fit(0.0, min_run, raw);
+        if (way < min_run || wall_run_ - std::get<5>(*it) <= 0.8 * way || std::abs(z) >= kNoStairs)
+          return std::nullopt;
+        const double w = (wall_climb_ - std::get<4>(*it)) / way;
+        if (std::abs(w) >= std::max(kLevelByWalls, 0.35 * std::abs(z))) return std::nullopt;
+        return z - w;
+      };
+      if (std::abs(fit(cfg_.calm_slope_window_s, 1.0, raw)) < kNoStairs && drift_over(kWallsRun)) {
+        level_by_walls_ = true;
+        if (const auto d = drift_over(kDriftRun)) {
+          const double drift = *d * (hrun_ - wall_seen_);
+          wall_drift_ += drift;
+          altitude_offset_ -= drift;
+          altitude_ -= drift;
+        }
+      }
+    }
+    wall_seen_ = hrun_;
+    if (level_by_walls_) climbing_ = climbing_long_ = false;
     // Under kSureSlope it is the ground outdoors as often as a ramp (a pavement up 1 m in 80 m,
     // before a building's ramp): the floor's reference follows it as it follows drift, and it is a
     // floor change once it has climbed a storey in one go, or while such a one is open.
@@ -877,10 +933,12 @@ FloorManager::Motion FloorManager::update_odometry(const FloorSample& s) {
       log_->log(
           LogLevel::Debug,
           strprintf("alt t=%.1f z=%.2f vz=%.3f run=%.2f climbing=%d state=%d meas=%.3f tilt=%.3f "
-                    "ref=%.2f plain=%.2f gentle=%d by_tilt=%d alt0=%.2f",
+                    "ref=%.2f plain=%.2f gentle=%d by_tilt=%d alt0=%.2f walls=%.2f/%.1f level=%d "
+                    "drift=%.2f",
                     (s.stamp - 1000000000000LL) * 1e-9, altitude_, m.vz, run,
                     climbing_ | (climbing_long_ << 1), int(state_), meas, expect, ref_alt_,
-                    plain_ref_, int(gentle_), int(acc_.by_tilt), acc_.alt0));
+                    plain_ref_, int(gentle_), int(acc_.by_tilt), acc_.alt0, wall_climb_, wall_run_,
+                    int(level_by_walls_), wall_drift_));
     }
     last_pos_dbg_ = s.position;
   }
@@ -1318,9 +1376,12 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
     // braked ended a recorded 23.4 m ride at 17.9).
     constexpr Timestamp kPulseOver = 1'000'000'000;
     const bool stopped_moving = slowed && s.stamp - acc_.last_pulse >= kPulseOver;
-    const bool walked_out = acc_.ride_push >= kRideMinSpeed && acc_.last_pulse != 0 && walking &&
-                            walked >= kWalkedOutM &&
-                            (stopped_moving || gait || walked >= kNoCabinM);
+    // Longer than any cabin, whatever its push: one that never came to a cabin's speed kept the
+    // ride open over 118 m, closed as -277 m by the first calm (ADR-0249).
+    const bool pushed = acc_.ride_push >= kRideMinSpeed && acc_.last_pulse != 0;
+    const bool walked_out =
+        walking &&
+        (walked >= kNoCabinM || (pushed && walked >= kWalkedOutM && (stopped_moving || gait)));
     const bool calm_long_enough =
         acc_.ride_calm_since != 0 && (s.stamp - acc_.ride_calm_since) * 1e-9 >= cfg_.ride_stop_s;
     // A ground robot is carried standing still: driving further than a cabin is deep before the
@@ -1343,7 +1404,7 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
                                            run_win_.front().first));
       // Walked out with the speed it gained: one pulse alone, no ride (its height would be the
       // integral of a speed that never came back to rest).
-      const bool at_rest = calm_long_enough || stopped_moving;
+      const bool at_rest = calm_long_enough || (pushed && stopped_moving);
       if (debug_channel("FLOORS"))
         log_->log(LogLevel::Debug,
                   strprintf("ride ended: %s, %.1fs after the onset",
@@ -1685,12 +1746,17 @@ FloorEvent FloorManager::finish() {
   // Nor one whose height the IMU's gaps leave unknown by more than a storey: nothing of the floor
   // it would reach is mapped (ADR-0239).
   constexpr double kStorey = 2.2;  // m
-  if (acc_.unobserved && !acc_.had_baro && last_sample_.imu_vertical_accel &&
+  // Whether the last sample has the IMU's or falls in one of its gaps (ADR-0249).
+  if (acc_.unobserved && !acc_.had_baro && acc_.last_ride_stamp != 0 &&
       (!ride_braked() || ride_gap_sigma(acc_.imu_onset, last_sample_.stamp) > kStorey)) {
     if (debug_channel("FLOORS"))
       log_->log(LogLevel::Debug,
-                "the run ends during a ride the IMU has not seen brake, or not measured: no level");
-    return end_on_floor(last_sample_, 0.0);
+                "the run ends during a ride the IMU has not seen brake, or not measured: no ride");
+    // The storey the odometry climbed in the same transition stands: 6.9 m of stairs, then a jolt
+    // on the floor they reach.
+    if (!last_sample_.tracking_ok || std::abs(altitude_ - acc_.alt0) < kStorey)
+      return end_on_floor(last_sample_, 0.0);
+    drop_ride();
   }
   return decide_transition(last_sample_, /*forced=*/true);
 }

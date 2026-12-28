@@ -100,6 +100,8 @@ struct FloorSample {
   /// with its heading on the base known. `heading`: the base's yaw in the odometry, rad.
   std::optional<Eigen::Vector2d> imu_tilt;
   double heading = 0.0;
+  /// A hand-held LiDAR: the floor's climb per metre along the way, against its walls (ADR-0248).
+  std::optional<double> wall_slope;
   /// A step between two frames far apart, at the IMU's pace (frames dropped, re-audit C13): its
   /// odometry is the last frame's, held, not measured, and says nothing of whether the base stands.
   bool bridged = false;
@@ -306,6 +308,10 @@ class FloorManager {
   /// The open transition is a ride, as close_transition tells one: the barometer or the IMU
   /// measured a height the odometry did not follow.
   bool ride_measured(const FloorSample& s, double dz_odom) const;
+  /// What the odometry climbed during the ride, without what it had before the IMU took it.
+  double ride_odometry(double dz_odom) const;
+  /// The odometry tracks a storey the other way to the IMU's `dz_imu`: no ride (ADR-0249).
+  bool climbed_against(const FloorSample& s, double dz_imu) const;
   FloorEvent close_transition(const FloorSample& s, bool plateau = false);
   /// The decision of a settled (or forced) transition; nothing when it must keep waiting.
   /// `left_plateau`: decided at the plateau the climb has just left the other way (ADR-0136).
@@ -363,7 +369,8 @@ class FloorManager {
   /// The long window is known calm: walked at least 3 m over it, at under calm_slope_long. Height
   /// gained so is the odometry's drift, not a climb (ADR-0161).
   bool calm_long_ = false;
-  int tilt_n_ = 0;  ///< samples in tilt_sum_
+  bool level_by_walls_ = false;  ///< what the odometry climbs is its drift (ADR-0248)
+  int tilt_n_ = 0;               ///< samples in tilt_sum_
   TransitionType pending_type_ = TransitionType::Unknown;
   FloorId assign_best_ = -1;            ///< and then the nearest of them,
   std::vector<FloorId> assign_rivals_;  ///< and the others
@@ -377,8 +384,11 @@ class FloorManager {
   std::deque<std::pair<Timestamp, double>> run_win_;  ///< horizontal run in a transition, last 3 s
   std::deque<std::pair<Timestamp, double>> odom_vz_win_;  ///< tracked vertical speed, last 6 s
   /// (walked_ns_, cumulative horizontal run, altitude, the climb the IMU's tilt adds up to)
-  std::deque<std::tuple<Timestamp, double, double, double>> slope_win_;
-  Eigen::Vector2d path_pos_ = Eigen::Vector2d::Zero();  ///< the last point of slope_win_
+  /// and what the walls say the floor climbed, over how much of the run, and the drift taken out.
+  std::deque<std::tuple<Timestamp, double, double, double, double, double, double>> slope_win_;
+  double wall_climb_ = 0, wall_run_ = 0, wall_drift_ = 0;  ///< m, the last three of slope_win_
+  double wall_seen_ = 0;                                   ///< hrun_ at the last sample
+  Eigen::Vector2d path_pos_ = Eigen::Vector2d::Zero();     ///< the last point of slope_win_
   Eigen::Vector2d tilt_ref_ = Eigen::Vector2d::Zero();  ///< the IMU's tilt on a floor, base frame
   Eigen::Vector2d tilt_sum_ = Eigen::Vector2d::Zero();  ///< since path_pos_
   double tilt_run_ = 0;                                 ///< m walked that tilt_ref_ is the mean of

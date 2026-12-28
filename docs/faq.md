@@ -8,7 +8,8 @@
 **What should I add for buildings with several floors?** On ramps a ground robot's 3D LiDAR is usually enough. In a
 stairwell the LiDAR alone can drift in height: add an IMU. In an elevator the sensor moves with the cabin and sees
 nothing move, so the ride has to be measured: with an IMU, with a barometer, or best with both. Hand-held, add a
-barometer: a carried rig's height drifts as fast as a gentle ramp climbs.
+barometer: a carried rig's height drifts as fast as a gentle ramp climbs, and a 3D LiDAR tells the two apart only where
+it sees walls on several sides.
 
 **My robot has wheel odometry. Does it help?** Yes, give it as `external_odometry` with `prior: true`. It carries the
 robot along corridors where the LiDAR has nothing ahead to hold on to, and past elevator doors that slide in front of

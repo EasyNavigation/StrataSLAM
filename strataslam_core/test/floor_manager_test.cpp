@@ -29,6 +29,7 @@ struct Rig {
   std::optional<Vector3d> up;    // FloorSample::up_axis
   std::optional<Eigen::Vector2d> imu_tilt;  // FloorSample::imu_tilt
   double heading = 0.0;                     // FloorSample::heading
+  std::optional<double> wall_slope;         // FloorSample::wall_slope
 
   explicit Rig(FloorManagerConfig c = {}) : mgr(c) {}
 
@@ -47,6 +48,7 @@ struct Rig {
     s.up_axis = up;
     s.imu_tilt = imu_tilt;
     s.heading = heading;
+    s.wall_slope = wall_slope;
     const FloorEvent e = mgr.update(s);
     if (e.kind != FloorEvent::Kind::None) events.push_back(e);
     floors.push_back(mgr.floor());
@@ -733,6 +735,87 @@ TEST(FloorManager, AHandHeldRigUpAGentleRampOfALevelsHeightReachesIt) {
   r.walk(25);
   EXPECT_EQ(r.mgr.num_floors(), 2u);
   EXPECT_EQ(r.mgr.floor(), 1);
+}
+
+namespace {
+/// A hand-held rig walks `run` m at 1 m/s, its odometry climbing `odom` a metre and bobbing with
+/// the steps, the floor `floor` a metre by the walls, a little noisy.
+void walk_by_walls(Rig& r, double run, double odom, std::optional<double> floor, double z0) {
+  std::mt19937 rng(3);
+  std::normal_distribution<double> noise(0.0, 0.01);
+  const double x0 = r.pos.x();
+  const int n = static_cast<int>(run / kDt);
+  for (int i = 1; i <= n; ++i) {
+    const double x = i * kDt;
+    if (floor) r.wall_slope = *floor + noise(rng);
+    r.step({x0 + x, 0, z0 + odom * x + 0.02 * std::sin(11.0 * x)});
+  }
+  r.wall_slope.reset();
+}
+FloorManagerConfig by_hand() {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  c.handheld_platform = true;
+  return c;
+}
+}  // namespace
+
+// 60 m of a level corridor by a hand-held rig whose odometry climbs 4 cm a metre: 2.4 m, a ramp to
+// a floor that is not there. The walls say it is level (ADR-0248).
+TEST(FloorManager, ACorridorItsWallsSayIsLevelIsNoRamp) {
+  Rig blind(by_hand()), r(by_hand());
+  for (Rig* k : {&blind, &r}) {
+    k->stand(3);
+    walk_by_walls(*k, 60.0, 0.04, k == &r ? std::optional<double>(0.0) : std::nullopt, 1.2);
+    k->stand(5);
+    k->walk(12);
+  }
+  EXPECT_EQ(blind.mgr.num_floors(), 2u);  // what the walls are for
+  EXPECT_EQ(r.mgr.num_floors(), 1u);
+  EXPECT_EQ(r.count(FloorEvent::Kind::TransitionStarted), 0);
+  EXPECT_NEAR(r.mgr.altitude(), 0.0, 0.5);  // of 2.4 m, the first 10 m's: 0.4
+}
+
+// The same corridor before the stairs: the storey is that of the stairs, their treads level by the
+// walls too, and none of the corridor's drift on either side.
+TEST(FloorManager, StairsAfterADriftingCorridorMeasureTheirOwnHeight) {
+  Rig r(by_hand());
+  r.stand(3);
+  walk_by_walls(r, 40.0, 0.04, 0.0, 1.2);
+  r.wall_slope = 0.0;
+  r.climb(3.2, 6.0, true);
+  walk_by_walls(r, 40.0, 0.04, 0.0, r.pos.z());
+  ASSERT_EQ(r.mgr.num_floors(), 2u);
+  EXPECT_NEAR(r.mgr.level_altitude(1), 3.2, 0.25);
+  // Of 3.2 m of drift, that of the first 10 m of each leg.
+  EXPECT_NEAR(r.mgr.altitude(), 3.2 + 0.8, 0.4);
+}
+
+// A transition the bearer's push opened, which the odometry's drift along the corridor then made a
+// ramp of (a recorded walk: 1.7 m in 70 m).
+TEST(FloorManager, ATransitionOpenedByAPushAndWalkedLevelIsNoRamp) {
+  Rig r(by_hand());
+  r.stand(20);
+  for (int i = 0; i < 12; ++i) r.step(r.pos, std::nullopt, 0.8);
+  ASSERT_EQ(r.count(FloorEvent::Kind::TransitionStarted), 1);
+  walk_by_walls(r, 60.0, 0.03, 0.0, 1.2);
+  r.stand(5);
+  r.walk(12);
+  EXPECT_EQ(r.mgr.num_floors(), 1u);
+}
+
+// A real gentle ramp is a ramp by its walls too: the drift on it hides none of it.
+TEST(FloorManager, AGentleRampItsWallsSeeIsAFloorChange) {
+  for (const double drift : {0.0, 0.02}) {
+    SCOPED_TRACE(drift);
+    Rig r(by_hand());
+    r.stand(3);
+    walk_by_walls(r, 10.0, 0.0, 0.0, 1.2);
+    walk_by_walls(r, 40.0, 0.06 + drift, 0.06, r.pos.z());
+    walk_by_walls(r, 30.0, 0.0, 0.0, r.pos.z());
+    ASSERT_EQ(r.mgr.num_floors(), 2u);
+    EXPECT_NEAR(r.mgr.level_altitude(1), 2.4 + 40 * drift, 0.3);
+  }
 }
 
 // Re-audit C7 (MULTI-02 = MULTI-17, ADR-0162): a ramp walked at 0.25 m/s, 3 m up over 30 m, then
@@ -1940,6 +2023,70 @@ TEST(FloorManager, ALoneBrakeTakenForAPushIsEndedByAWalkLongerThanACabin) {
     r.step(p += Vector3d(kDt, 0, 0), std::nullopt, 0.3 * std::sin(2 * M_PI * 1.3 * i * kDt));
   for (const auto& e : r.events) EXPECT_NE(e.type, TransitionType::Elevator) << e.delta_z;
   EXPECT_FALSE(r.mgr.in_unobserved_transition()) << "the transition is the odometry's again";
+}
+
+// A walk whose IMU opens a ride with a push that never comes to a cabin's: the walk ends it all the
+// same, and its integral over 60 m is no floor (ADR-0249; -277 m on a recorded walk).
+TEST(FloorManager, ARideThatNeverHadACabinsPushIsEndedByAWalkLongerThanACabin) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  c.handheld_platform = true;
+  Rig r(c);
+  for (int i = 0; i < 200; ++i) r.step(r.pos, std::nullopt, -0.2);  // what the bias left
+  Vector3d p = r.pos;
+  for (int i = 0; i < 300; ++i) r.step(p += Vector3d(kDt, 0, 0), std::nullopt, -0.3);
+  ASSERT_EQ(r.count(FloorEvent::Kind::TransitionStarted), 1);
+  for (int i = 0; i < 300; ++i) r.step(p += Vector3d(kDt, 0, 0), std::nullopt, -0.15);
+  for (int i = 0; i < 200; ++i) r.step(p, std::nullopt, 0.0);
+  for (const auto& e : r.events) EXPECT_NE(e.type, TransitionType::Elevator) << e.delta_z;
+  EXPECT_EQ(r.mgr.num_floors(), 1u);
+}
+
+// A jolt down taken for a push, then stairs up that the odometry tracks, and the run ends: up by
+// the stairs' height, not down by what the jolt integrates to (ADR-0249).
+TEST(FloorManager, ARideAgainstTheStoreyTheOdometryClimbsIsNoRide) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  c.handheld_platform = true;
+  Rig r(c);
+  for (int i = 0; i < 30; ++i) r.step(r.pos, std::nullopt, 0.0);
+  for (int i = 0; i < 20; ++i) r.step(r.pos, std::nullopt, -0.7);
+  ASSERT_EQ(r.count(FloorEvent::Kind::TransitionStarted), 1);
+  const Vector3d p0 = r.pos;
+  for (int i = 1; i <= 180; ++i)
+    r.step(p0 + Vector3d(0.05 * i, 0, 4.0 * i / 180), std::nullopt, 0.0);
+  if (r.mgr.state() == FloorState::InTransition) r.events.push_back(r.mgr.finish());
+  const FloorEvent* e = r.ended();
+  ASSERT_NE(e, nullptr);
+  EXPECT_NE(e->type, TransitionType::Elevator);
+  EXPECT_NEAR(e->delta_z, 4.0, 0.5);
+  EXPECT_EQ(r.mgr.floor(), 1);
+}
+
+// The run ends in a gap of the IMU, during what a jolt opened as a ride: no ride, and the stairs
+// climbed just before the jolt are the floor change (ADR-0249).
+TEST(FloorManager, AnUnbrakedRideTheRunEndsInAnImuGapIsNoRideAndKeepsTheStairsBeforeIt) {
+  for (const double rise : {0.0, 4.0}) {
+    SCOPED_TRACE(rise);
+    FloorManagerConfig c;
+    c.floor_height_prior.reset();
+    c.handheld_platform = true;
+    Rig r(c);
+    for (int i = 0; i < 30; ++i) r.step(r.pos, std::nullopt, 0.0);
+    const Vector3d p0 = r.pos;
+    for (int i = 1; rise > 0 && i <= 80; ++i)
+      r.step(p0 + Vector3d(0.1 * i, 0, rise * i / 80), std::nullopt, 0.0);
+    for (int i = 0; i < 10; ++i) r.step(r.pos, std::nullopt, 0.0);
+    for (int i = 0; i < 20; ++i) r.step(r.pos, std::nullopt, -0.7);
+    ASSERT_TRUE(r.mgr.in_unobserved_transition());
+    for (int i = 0; i < 100; ++i) r.step(r.pos, std::nullopt, 0.0);
+    r.step(r.pos);
+    ASSERT_EQ(r.mgr.state(), FloorState::InTransition);
+    const FloorEvent e = r.mgr.finish();
+    EXPECT_NE(e.type, TransitionType::Elevator);
+    EXPECT_NEAR(e.delta_z, rise, 0.5);
+    EXPECT_EQ(r.mgr.floor(), rise > 0 ? 1 : 0);
+  }
 }
 
 // A cabin that starts gently (under the departure threshold) and brakes hard. The IMU takes the

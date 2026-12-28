@@ -371,7 +371,8 @@ TEST(FloorRevisit, TheFloorsArePlacedOnlineByTheirTransitions) {
   const auto back = w.slam->online_placement();
   EXPECT_NE(back.version, two.version) << "the way back is fused too";
   ASSERT_TRUE(back.map_from_floor.count(1));
-  EXPECT_NEAR(back.map_from_floor.at(1).z(), 3.0, 0.3);
+  // 3 m up by one way and 3 + kDrop down by the other, to the same floor: between the two.
+  EXPECT_NEAR(back.map_from_floor.at(1).z(), 3.0 + kDrop / 2, 0.3);
 }
 
 // Re-audit PERF-04 (ADR-0202): a save during the run takes what the map is made of and makes it in
