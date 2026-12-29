@@ -1309,12 +1309,14 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
     // been kept settle_s: the plateau starts some 2 s after the last step (the slope windows), and
     // a turn on a landing is over by then. Not the 2.5 x of a close without a prior: a corridor of
     // 6 m walked at 1 m/s and its level were lost, the whole excursion no floor change. Up to a
-    // landing, a wait there and back down is a level, as it was before.
+    // landing, a wait there and back down is a level, as it was before. The time counts while the
+    // height is seen: in a confined stairwell it is held, and a slip of the odometry out of it
+    // closed a level at half a flight (ADR-0254).
     if (acc_.plateau_since != 0 && !acc_.unobserved && s.tracking_ok) {
       const double climb = acc_.plateau_alt - acc_.alt0;
       const double away = altitude_ - acc_.plateau_alt;
       if (away * climb < 0 && valid_level_change(climb) && landing_possible(climb, climb) &&
-          (s.stamp - acc_.plateau_since) * 1e-9 >= cfg_.settle_s) {
+          acc_.plateau_seen * 1e-9 >= cfg_.settle_s) {
         if (debug_channel("FLOORS"))
           log_->log(LogLevel::Debug,
                     strprintf("plateau left the other way: %.2f m up from the start, %.2f m away",
@@ -1334,12 +1336,17 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
     acc_.plateau_held_since = 0;
   } else if (acc_.plateau_since == 0 && calm) {
     acc_.plateau_since = s.stamp;
+    acc_.plateau_seen = 0;
     acc_.plateau_h0 = acc_.s_h;
     acc_.plateau_alt = altitude_;
     acc_.plateau_baro = s.baro_height;
     acc_.plateau_ground = s.ground_z ? s.ground_z : ground_now();
   }
-  if (acc_.plateau_since != 0 && !held) acc_.plateau_last = s.stamp;
+  if (acc_.plateau_since != 0 && !held) {
+    if (s.vertical_observed && acc_.plateau_last >= acc_.plateau_since)
+      acc_.plateau_seen += s.stamp - acc_.plateau_last;
+    acc_.plateau_last = s.stamp;
+  }
   // A ride the IMU measures ends when the cabin stops: braked and the acceleration calm. Closed
   // there, with the height integrated up to there (the zero-velocity update at that end removes a
   // constant bias exactly): the odometry's calm comes much later on a person who walks out of the

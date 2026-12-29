@@ -260,6 +260,7 @@ class FloorManager {
     /// The barometric height at that moment.
     std::optional<double> plateau_baro;
     Timestamp plateau_last = 0;  ///< the last sample on it
+    Timestamp plateau_seen = 0;  ///< how long of it the odometry saw the height (ADR-0254)
     /// The floor seen under a hand-held rig when the plateau started (ADR-0150).
     std::optional<double> plateau_ground;
     /// A hand-held rig left the plateau's height over the floor it started on: since then the

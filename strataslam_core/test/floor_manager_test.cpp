@@ -1330,6 +1330,27 @@ TEST(FloorManager, WithoutAPriorAWaitOnTheLandingIsNoFloor) {
     }
 }
 
+// A narrow stairwell hides the height for some seconds (it is held), and out of it the odometry
+// slips 0.5 m down: no level was there to be left, and the climb goes on to its floor (ADR-0254).
+TEST(FloorManager, AHeightHeldInANarrowStairwellIsNoPlateauLeft) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  c.handheld_platform = true;
+  Rig r(c);
+  r.stand(3);
+  r.walk(4);
+  r.climb(2.1, 6.0, /*stepped=*/true);
+  for (int i = 0; i < static_cast<int>(6.0 / kDt); ++i)
+    r.step(r.pos + Vector3d(0.6 * kDt, 0, 0), std::nullopt, std::nullopt, true, /*confined=*/true);
+  r.climb(-0.5, 1.0, /*stepped=*/false);
+  r.climb(2.2, 6.0, /*stepped=*/true);
+  r.walk(14);
+  r.stand(6);
+  ASSERT_EQ(r.count(FloorEvent::Kind::TransitionEnded), 1);
+  EXPECT_NEAR(r.ended()->delta_z, 3.8, 0.3);
+  EXPECT_EQ(r.mgr.num_floors(), 2u);
+}
+
 // Without a prior, a level reached by stairs and left the other way after a corridor shorter than
 // plateau_travel_m, down other stairs, was a level: a landing lies between two flights the same
 // way. Closed where it was, at its height, and the way down is a transition of its own (ADR-0136).
