@@ -430,6 +430,7 @@ class FloorManager {
   Timestamp push_onset(Timestamp over_since) const;
   double az_spread(Timestamp from, Timestamp to) const;
   std::optional<Timestamp> push_before(Timestamp onset, double v_brake) const;
+  bool walked_through(Timestamp from, Timestamp to) const;
   Eigen::Vector3d last_pos_ = Eigen::Vector3d::Zero();
   Timestamp lost_since_ = 0;
   Acc acc_;

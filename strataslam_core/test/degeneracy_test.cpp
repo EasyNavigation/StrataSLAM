@@ -613,3 +613,43 @@ TEST(LidarDegeneracy, AScanThatJumpsFartherThanABodyMovesDoesNotOverruleTheWheel
   EXPECT_LT(after, 0.05);
   EXPECT_GT(after_unbounded, 0.06) << "the case needs the bound";
 }
+
+// ADR-0251: a LiDAR carried by hand, its IMU gone silent, that sees nothing for some seconds (an
+// elevator's cabin nearer than `min_range`) while the hand pitches it by 20 deg. The map went on at
+// the attitude from before, and the level corridor out of the cabin climbed 0.3 m a metre.
+class LidarLoss : public ::testing::TestWithParam<bool> {};
+TEST_P(LidarLoss, CarriedByHandWithoutAnImuItGoesOnLevelByTheFloorInSight) {
+  const bool imu = GetParam();  // one that goes silent before the loss, or none
+  RayWorld w;
+  w.half_width = 4.0;
+  for (double px = -6; px < 40; px += 4) w.boxes.push_back({{px, 3.0, -1}, {px + 0.8, 4.0, 1.5}});
+  Config cfg;
+  cfg.robot.platform = Platform::Handheld;
+  cfg.sensors.lidar.enabled = true;
+  cfg.sensors.camera.enabled = false;
+  cfg.sensors.lidar.max_range = w.range;
+  cfg.sensors.lidar.deskew = DeskewMode::False;
+  cfg.sensors.imu.enabled = imu;
+  SlamSystem slam(cfg, Extrinsics());
+  Timestamp t = 1'000'000'000LL;
+  std::vector<double> z;
+  double x = 0.0;
+  const auto see = [&](double pitch, bool blind) {
+    LidarScan s = w.scan(gtsam::Pose3(gtsam::Rot3::Pitch(pitch), gtsam::Point3(x, 0, 0)), t);
+    for (int k = 0; imu && t < 3'000'000'000LL && k < 20; ++k)
+      slam.add_imu({t + k * 5'000'000LL, Vector3d(0, 0, 9.81), Vector3d::Zero()});
+    if (blind) s.points.resize(20);
+    slam.add_lidar(s);
+    t += 100'000'000LL;
+  };
+  for (int i = 0; i < 30; ++i, x += 0.05) see(0.0, false);
+  for (int i = 0; i < 50; ++i) see(0.35 * i / 50, true);
+  const double from = x;
+  for (int i = 0; i < 150; ++i, x += 0.08) {
+    see(0.35, false);
+    if (const auto T = slam.current_pose_odom(); T && i > 10) z.push_back(T->z());
+  }
+  ASSERT_GT(z.size(), 100u);
+  EXPECT_LT(std::abs(z.back() - z.front()), 0.03 * (x - from));
+}
+INSTANTIATE_TEST_SUITE_P(NoneOrSilent, LidarLoss, ::testing::Bool());

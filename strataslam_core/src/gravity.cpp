@@ -2,6 +2,7 @@
 
 #include <Eigen/Eigenvalues>
 #include <cmath>
+#include <map>
 #include <random>
 
 #include "strataslam/sensors/barometer.hpp"
@@ -124,6 +125,50 @@ std::optional<Eigen::Vector3d> estimate_up_from_ground_plane(
   if (n.dot(best_normal.dot(up) < 0 ? -best_normal : best_normal) < std::cos(2.0 * M_PI / 180.0))
     return std::nullopt;
   return n.normalized();
+}
+
+std::optional<Eigen::Vector3d> estimate_up_tilted(const std::vector<Eigen::Vector3f>& points,
+                                                  const Eigen::Vector3d& expected_up,
+                                                  uint64_t seed) {
+  constexpr size_t kPoints = 6000;  // enough for a plane, whatever the LiDAR
+  constexpr int kAround = 8;
+  constexpr double kOff = 25.0, kReach = 15.0;                   // deg: 40 in all
+  constexpr double kBin = 0.05, kMinBelow = 0.3, kUnder = 0.15;  // m
+  constexpr double kMaxUnder = 0.02;                             // of the scan
+  std::vector<Eigen::Vector3f> pts;
+  const size_t step = std::max<size_t>(1, points.size() / kPoints);
+  for (size_t i = 0; i < points.size(); i += step) pts.push_back(points[i]);
+  const Eigen::Vector3d up = expected_up.normalized(), side = up.unitOrthogonal();
+  std::optional<Eigen::Vector3d> best;
+  size_t best_count = 0;
+  for (int k = -1; k < kAround; ++k) {
+    Eigen::Vector3d guess = up;
+    if (k >= 0) {
+      const Eigen::Vector3d axis = Eigen::AngleAxisd(2.0 * M_PI * k / kAround, up) * side;
+      guess = Eigen::AngleAxisd(kOff * M_PI / 180.0, axis) * up;
+    }
+    const auto n = estimate_up_from_ground_plane(pts, guess, seed, kReach);
+    if (!n) continue;
+    std::map<int, size_t> heights;  // of the points under the sensor, by bins
+    for (const auto& p : pts)
+      if (const double h = n->dot(p.cast<double>()); h < -kMinBelow)
+        ++heights[static_cast<int>(std::floor(h / kBin))];
+    size_t count = 0, under = 0;
+    int floor_bin = 0;
+    for (const auto& [bin, c] : heights)
+      if (c > count) {
+        count = c;
+        floor_bin = bin;
+      }
+    for (const auto& [bin, c] : heights)
+      if ((floor_bin - bin) * kBin > kUnder) under += c;
+    if (static_cast<double>(under) > kMaxUnder * static_cast<double>(pts.size())) continue;
+    if (count > best_count) {
+      best_count = count;
+      best = n;
+    }
+  }
+  return best;
 }
 
 }  // namespace strataslam
