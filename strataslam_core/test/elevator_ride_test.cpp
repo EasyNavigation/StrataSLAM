@@ -115,6 +115,10 @@ struct Ride {
   /// > 0: the IMU's samples of this many scans come before the scans (a live node whose threads
   /// take turns, or that keeps the frames for the wheels).
   size_t imu_ahead = 0;
+  int imu_per_scan = 20;       ///< the IMU's samples between two scans (20: 100 Hz)
+  double pitch = 0;            ///< rad, the rig's
+  double last_pitch = 0;       ///< at the scan before
+  bool only_uprights = false;  ///< the scans see no floor: nothing holds their height
   std::vector<LidarScan> waiting;
   std::function<void()> after_scan;  ///< called after every scan (a save during the run, say)
 
@@ -145,21 +149,26 @@ struct Ride {
   /// A scan (5 Hz) with the IMU (100 Hz) and the barometer since the last one.
   void scan() {
     const Timestamp stamp = 1'000'000'000LL + static_cast<Timestamp>(std::llround(t * 1e9));
-    for (int k = 19; k >= 0; --k) {
+    for (int k = imu_per_scan - 1; k >= 0; --k) {
       ImuSample m;
-      m.stamp = stamp - k * 10'000'000LL;
-      m.accel = R_base_imu.unrotate(Vector3d(0, 0, kStandardGravity + imu_scale * az));
+      m.stamp = stamp - k * (200'000'000LL / imu_per_scan);
+      const double tilt = pitch - (pitch - last_pitch) * k / imu_per_scan;
+      m.accel = R_base_imu.unrotate(
+          gtsam::Rot3::Pitch(tilt).unrotate(Vector3d(0, 0, kStandardGravity + imu_scale * az)));
       m.gyro = R_base_imu.unrotate(
-          Vector3d(0, 0, gyro_scale * std::remainder(yaw - last_yaw, 2 * M_PI) / 0.2 + gyro_bias));
+          Vector3d(0, (pitch - last_pitch) / 0.2,
+                   gyro_scale * std::remainder(yaw - last_yaw, 2 * M_PI) / 0.2 + gyro_bias));
       if (!imu_silent) slam->add_imu(m);
     }
     last_yaw = yaw;
+    last_pitch = pitch;
     jump += drift;
     const double h = floor_z;  // the barometer's height
     if (baro)
       slam->add_baro(
           {stamp, 101325.0 * std::exp(-h * kStandardGravity / (kDryAirGasConstant * 288.15))});
-    const gtsam::Pose3 base(gtsam::Rot3::Yaw(yaw), gtsam::Point3(x, y, floor_z + kSensor));
+    const gtsam::Pose3 base(gtsam::Rot3::Yaw(yaw) * gtsam::Rot3::Pitch(pitch),
+                            gtsam::Point3(x, y, floor_z + kSensor));
     truth[stamp] = base;
     if (wheels) slam->add_odom({stamp, gtsam::Pose3(base.rotation(), gtsam::Point3(x, y, 0))});
     const gtsam::Pose3 sensor(base.rotation() * gtsam::Rot3::Yaw(twist),
@@ -173,7 +182,9 @@ struct Ride {
     for (const auto& p : cabin(floor_z, doors_closed)) see(p + Vector3d(0, y, 0));
     if (!doors_closed)
       for (const auto& p : halls)
-        if (std::abs(p.z() - floor_z) < 3.2) see(p);  // a hall's slab hides the other one
+        if (std::abs(p.z() - floor_z) < 3.2 &&  // a hall's slab hides the other one
+            !(only_uprights && (p.z() <= 0.0 || p.z() > 3.0)))
+          see(p);
     if (blind) s.points.resize(std::min<size_t>(s.points.size(), 3));
     if (imu_ahead == 0) {
       if (!scans_lost) slam->add_lidar(s);
@@ -718,6 +729,38 @@ TEST(ElevatorRide, ScansThatComeSecondsLateAreNoImuOnAnotherClock) {
   }
   EXPECT_NEAR(dz[0], kStorey, 0.15);
   EXPECT_NEAR(dz[1], dz[0], 0.02);
+}
+
+// A hand-held rig is lifted 1 m and tilted 20 deg where its scans see walls alone: their height is
+// the accelerometer's (ADR-0132). The scans come three seconds late, in bursts: with the IMU's last
+// 600 samples kept, 2.4 s of this one, they found none of their own, and the vertical they were
+// given was the one of three seconds later, with the rig tilted already (ADR-0257; on a recording
+// the odometry went down 1.2 m as the rig was put on a table 0.24 m lower).
+TEST(ElevatorRide, ScansThatComeSecondsLateTakeTheirHeightFromTheImuOfTheirMoment) {
+  for (const size_t late : {size_t{0}, size_t{15}}) {
+    SCOPED_TRACE(late);
+    Ride r(/*with_baro=*/false, kStorey, /*threads=*/1, {}, nullptr, false, Platform::Handheld);
+    r.imu_per_scan = 50;
+    r.stand(4);
+    const auto start = r.slam->current_pose_odom();
+    ASSERT_TRUE(start.has_value());
+    r.imu_ahead = late;
+    r.stand(1);
+    r.only_uprights = true;
+    double v = 0;
+    for (int k = 0; k < 10; ++k) {  // 2 s: up at 1 m/s^2, then braking as it tilts
+      r.az = k < 5 ? 1.0 : -1.0;
+      r.floor_z += v * 0.2 + 0.5 * r.az * 0.04;
+      v += r.az * 0.2;
+      if (k >= 5) r.pitch += 4.0 * M_PI / 180.0;
+      r.scan();
+    }
+    ASSERT_NEAR(r.floor_z, 1.0, 1e-9);
+    const auto pose = r.slam->current_pose_odom();
+    ASSERT_TRUE(pose.has_value());
+    EXPECT_NEAR(pose->z() - start->z(), 1.0, 0.1);
+    EXPECT_NEAR(pose->rotation().pitch() * 180.0 / M_PI, 20.0, 1.5);
+  }
 }
 
 // The odometry blind from before the ride to after it (re-audit C4: a camera's frames dark from 2.2
