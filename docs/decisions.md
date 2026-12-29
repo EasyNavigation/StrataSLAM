@@ -7048,3 +7048,30 @@ other hand-held walks and the 16 real recordings of Elevator-VIGS, with its ride
 **Tests.** `FloorManager.AClimbThroughANarrowStairIsAllCounted`,
 `FloorManager.AJumpOverAGapInANarrowSpaceIsNoClimb`,
 `FloorManager.WhatTheOdometryDriftsInACabinWalkedThroughIsNoClimb`.
+
+## ADR-0259 · The IMU too asks for a second registration
+
+**Context.** A scan that comes into sight of what the map has not is registered again to what is near, once it leaves its
+prediction by more than a body can move (ADR-0250), 0.3 m at 10 Hz. On the landing of that record, in two runs of eight,
+the scan went up 0.22 m, and the ones after it 0.4 more, while the bearer walked down. The way down read 2.9 m of 3.8,
+and the floor it returns to was taken for a new one.
+
+**Decision.** The scan is registered again too when its height is over 0.15 m from the one the IMU carries from the last
+second (ADR-0132), if that second's scans lie within 0.03 m of it (RMS). As before, the second registration is kept only
+if clearly more of the scan's points lie on the map.
+
+**Alternatives.** The IMU's height in place of the scan's: its offset and the tilt's error would go into every height,
+and the scan has the last word on where it is. A bound of 0.1 or 0.2 m gives the same way down; 0.1 asks three times as
+often, for nothing. Asking wherever the heights had been: in a stairwell seen by 16 beams (GEODE's Stairs_Alpha) they
+jump by 0.2 to 0.8 m from scan to scan, the IMU's height is made of them, and the way down read up to 1.7 m shorter, or
+was not told at all in two runs of eight.
+
+**Evidence.** The record of ADR-0250 at eight `min_range`: the first way down, 2.84 to 3.94 m, reads 3.77 to 4.01, and
+the floors are right in eight runs, not six. The three other hand-held walks keep their floors, and one run of another
+loses one it had invented. The 12 runs of the Summit are the same. GEODE's three stairwells, 22 runs: Alpha and Beta keep
+their floors and, but for a few decimetres in five runs, their heights; Gamma, which has no reference and already climbs
+30 m in some runs, returns to its first floor in four of eight, not five. Elevator-VIGS, 48 runs: five change, and one,
+Residential3, goes from 0.80 to 1.73 m; over nine settings of that recording two change, one for the worse and one for
+the better.
+
+**Tests.** `LidarFrontend.AScanThatSeesWhatTheMapHasNotDoesNotJumpToIt`.
