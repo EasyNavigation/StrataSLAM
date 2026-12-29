@@ -459,8 +459,9 @@ struct LidarFrontend::Impl {
            (t - vwin.back().t) * 1e-9 <= cfg.imu_vertical_carry_s;
   }
 
-  /// The height at `t` from the window's fit of z - P(t) = c + v (t - t0), P carried to `t`.
-  double vertical_fit(Timestamp t) const {
+  /// The height at `t` from the window's fit of z - P(t) = c + v (t - t0), P carried to `t`; in
+  /// `scatter` how far the window's heights lie from that fit (RMS, m).
+  double vertical_fit(Timestamp t, double* scatter = nullptr) const {
     const Timestamp t0 = vwin.front().t;
     double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
     for (const auto& w : vwin) {
@@ -474,6 +475,11 @@ struct LidarFrontend::Impl {
     const double den = n * sxx - sx * sx;
     const double v = den > 0 ? (n * sxy - sx * sy) / den : 0.0;
     const double c = (sy - v * sx) / n;
+    if (scatter) {
+      double sq = 0;
+      for (const auto& w : vwin) sq += std::pow(w.z - w.p - c - v * (w.t - t0) * 1e-9, 2);
+      *scatter = std::sqrt(sq / n);
+    }
     return c + v * (t - t0) * 1e-9 + imu_p;
   }
 
@@ -1131,9 +1137,26 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
   // that have nothing to match. Registered again to what is near, it is there if more of its points
   // lie on the map (ADR-0250). Only with a gyroscope: without one the turn is a guess, and the
   // simulator's stairs tilted the map.
+  // So too where its height leaves the IMU's: on a landing it slipped 0.22 m in a scan, which a
+  // body can do, and the IMU had not felt (ADR-0259). The IMU's height is the last second's scans'
+  // carried on: where those jump about, it tells nothing.
+  const auto off_the_imu = [&] {
+    constexpr double kOff = 0.15;      // m: over a scan the two differ by a few centimetres
+    constexpr double kScatter = 0.03;  // m, a fifth of it
+    if (!frame.vertical_accel || s.imu_stamp <= 0 || frame.stamp <= s.imu_stamp || res.confined ||
+        !s.vertical_fit_ok(frame.stamp))
+      return false;
+    const double dt = (frame.stamp - s.imu_stamp) * 1e-9;
+    const double a = *frame.vertical_accel - s.az_offset;
+    double scatter = 0.0;
+    const double z = s.vertical_fit(frame.stamp, &scatter) + s.imu_v * dt + 0.5 * a * dt * dt;
+    const gtsam::Pose3 base = from_iso(r.T_target_source) * s.T_base_lidar.inverse();
+    return scatter < kScatter && std::abs(base.z() - z) > kOff;
+  };
   if (s.cfg.max_acceleration > 0 && frame.gyro_delta &&
-      from_iso(r.T_target_source).range(pred_lidar) >
-          s.cfg.max_acceleration * since_pose * since_pose) {
+      (from_iso(r.T_target_source).range(pred_lidar) >
+           s.cfg.max_acceleration * since_pose * since_pose ||
+       off_the_imu())) {
     const double near = std::min(kNearM, s.cfg.max_correspondence);
     // Turned as the gyroscope measured, its position only: the near points turned it too, by
     // degrees in a scan.
