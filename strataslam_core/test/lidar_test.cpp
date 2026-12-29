@@ -755,12 +755,12 @@ TEST(LidarFrontend, AScanThatSeesWhatTheMapHasNotDoesNotJumpToIt) {
   std::mt19937 rng(3);
   std::uniform_real_distribution<float> u(-4.0F, 4.0F), h(-1.2F, 2.0F);
   std::normal_distribution<float> noise(0.0F, 0.005F);
-  const auto scan_of = [&](bool steps) {
+  const auto scan_of = [&](float steps) {
     std::vector<Vector3f> pts;
     for (int i = 0; i < 6000; ++i) {
       const float x = u(rng), y = u(rng);
-      const bool up = steps && static_cast<int>(std::floor(x)) % 2 == 0;
-      pts.emplace_back(x, y, (up ? 0.0F : -1.2F) + noise(rng));
+      const bool up = static_cast<int>(std::floor(x)) % 2 == 0;
+      pts.emplace_back(x, y, -1.2F + (up ? steps : 0.0F) + noise(rng));
     }
     for (int i = 0; i < 2000; ++i) {
       const float side = i % 4 < 2 ? 4.0F : -4.0F, along = u(rng), z = h(rng);
@@ -771,7 +771,8 @@ TEST(LidarFrontend, AScanThatSeesWhatTheMapHasNotDoesNotJumpToIt) {
     }
     return pts;
   };
-  const auto height = [&](double max_acceleration, bool gyro) {
+  const auto height = [&](double max_acceleration, bool gyro, float steps = 1.2F,
+                          bool accelerometer = false, float shaking = 0.0F) {
     LidarFrontendConfig cfg;
     cfg.max_acceleration = max_acceleration;
     LidarFrontend fe{cfg};
@@ -779,9 +780,12 @@ TEST(LidarFrontend, AScanThatSeesWhatTheMapHasNotDoesNotJumpToIt) {
     SensorFrame f;
     f.lidar = &scan;
     if (gyro) f.gyro_delta = gtsam::Rot3();
+    if (accelerometer) f.vertical_accel = 0.0;
     FrontendResult r;
-    for (int i = 0; i < 6; ++i) {
-      scan.points = scan_of(i == 5);
+    for (int i = 0; i < 10; ++i) {
+      scan.points = scan_of(i == 9 ? steps : 0.0F);
+      if (i > 0 && i < 7)
+        for (Vector3f& p : scan.points) p.z() += i % 2 ? shaking : -shaking;
       scan.stamp = f.stamp = 1'000'000'000LL + i * 100'000'000LL;
       r = fe.process(f);
       EXPECT_TRUE(r.valid);
@@ -791,6 +795,11 @@ TEST(LidarFrontend, AScanThatSeesWhatTheMapHasNotDoesNotJumpToIt) {
   EXPECT_GT(std::abs(height(0.0, true)), 0.3) << "what the first registration alone does";
   EXPECT_NEAR(height(30.0, true), 0.0, 0.05);
   EXPECT_GT(std::abs(height(30.0, false)), 0.3) << "nothing bounds its turn: as before";
+  // Lower steps, a jump that a body can make: only the accelerometer tells (ADR-0259).
+  EXPECT_GT(std::abs(height(30.0, true, 0.9F)), 0.2);
+  EXPECT_NEAR(height(30.0, true, 0.9F, true), 0.0, 0.03);
+  // Where the scans' own heights jump about, it has nothing to tell by.
+  EXPECT_GT(std::abs(height(30.0, true, 0.9F, true, 0.06F)), 0.15);
 }
 
 // ---------------- A planar scanner (lidar.type: 2d, ADR-0066) ----------------
