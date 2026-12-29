@@ -9,6 +9,10 @@
 - LiDAR scans or images that arrive over 2 s late, from a driver, a network or a recorder that stalls, took the IMU's
   data of the scans after them. A walk could be measured as an elevator ride and a climb lost, with warnings of an IMU
   without data that had it all (ADR-0255).
+- LiDAR scans that arrive seconds late were held upright, and their height carried, with the IMU's data of a later
+  moment or with none: the map could go down a metre as a hand-held rig was tilted or put down (ADR-0257).
+- On a hand-held rig, the height climbed in a stair as narrow as an elevator's cabin was lost, and the floor above was
+  taken for a new one (ADR-0258).
 - A hand-held LiDAR without an IMU could close a floor at half a flight, in a stairwell too narrow to see its height
   (ADR-0254).
 - The floor's slope against the walls of a hand-held LiDAR (ADR-0248) takes about a quarter of the time (ADR-0256).

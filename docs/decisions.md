@@ -7002,3 +7002,49 @@ faster search, saved a fifth.
 A KITTI scan takes 55 to 57 ms for 66 to 72.
 
 **Tests.** `FloorSlope.*`.
+
+## ADR-0257 · A late scan is given the IMU of its own moment
+
+**Context.** Where a scan does not see the floor, its height is the IMU's (ADR-0132). At the end of the walk of ADR-0255
+the rig is taken into an office and put on a table, 0.24 m lower by its IMU, and the odometry went down 0.9 to 1.2 m. Its
+scans come 3 s late, in bursts. The IMU's last 600 samples are kept, 2.4 s of that one: a late scan found none of its
+own, and the height was the registration's. The vertical it was held to was the IMU's at its last sample, 3 s later, with
+the rig tilted by 20 deg in between.
+
+**Decision.** The samples that no frame has reached yet are kept, up to 10 s of them. For a frame more than 0.7 s behind
+the IMU, the vertical is turned back to the frame's moment by the gyroscope, and what is read at rest is read there. Less
+than that is the sensors' own delays: nothing changes.
+
+**Evidence.** The end of that walk, in six runs that differ in `min_range`: put on the table, the rig went down 0.9 to
+1.2 m in four of them, and goes down 0.22 to 0.39 m in all six. The other hand-held walks, Elevator-VIGS, the Summit's
+recordings and GEODE's stairs, whose scans are not late, give the same results.
+
+**Tests.** `ElevatorRide.ScansThatComeSecondsLateTakeTheirHeightFromTheImuOfTheirMoment` fails without either half.
+
+## ADR-0258 · A climb through a narrow stair counts whole
+
+**Context.** In a confined space the odometry tracks the cabin, and the height is held until the scans are out of it
+(ADR-0060). A stair can be as narrow as a cabin. On the walk of ADR-0255 the scans of a landing and of the flight after
+it were taken for a cabin's for 7 s, and the 1.2 to 1.6 m climbed in them were lost: 8.4 m by the odometry were a climb
+of 6.7, which ended on a floor that is not there.
+
+**Decision.** A hand-held rig is on a stair, not in a cabin, once it has gone over 2 m from where the space began, its
+height by over a quarter of that, and no ride was felt. Its height then counts from the beginning of the space. What
+the odometry does while no scan comes was not walked, and does not count.
+
+**Alternatives.** The odometry's change of height alone: beside a real cabin, in a narrow corridor, it was 0.5 m off in
+4.6 m walked, by the ground truth.
+
+**Evidence.** That walk, in eight runs that differ in `min_range`, with ADR-0257:
+
+| | before | this |
+|---|---|---|
+| The last climb | 5.4 to 7.2 m | 7.9 to 8.6 m |
+| Every floor right to the end | 4 runs of 8 | 6 of 8 |
+
+In the other two the first way down comes out 0.9 m short, and the floor it returns to is taken for a new one. Three
+other hand-held walks and the 16 real recordings of Elevator-VIGS, with its rides in cabins, give the same results.
+
+**Tests.** `FloorManager.AClimbThroughANarrowStairIsAllCounted`,
+`FloorManager.AJumpOverAGapInANarrowSpaceIsNoClimb`,
+`FloorManager.WhatTheOdometryDriftsInACabinWalkedThroughIsNoClimb`.
