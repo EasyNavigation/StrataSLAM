@@ -6818,7 +6818,8 @@ values of `min_range` each:
 | Elevator-VIGS, 16 sequences, 3 runs: mean and median error | 0.451 and 0.282 m | 0.457 and 0.266 m |
 | Elevator-VIGS: runs with their 2 floors | 44 of 48 | 45 of 48 |
 
-It takes 9 ms a keyframe on average, 20 at most.
+It takes 4 to 25 ms a keyframe on average by the LiDAR and the place (hand-held walks and Elevator-VIGS), and 45 with a
+64-beam one outdoors (KITTI).
 
 **What it does not do.** Station3 of Elevator-VIGS still gets a third floor. On one recording a climb came out 0.7 m
 short: the LiDAR slipped on the landing, which the drift had hidden (ADR-0250).

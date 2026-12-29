@@ -1,6 +1,6 @@
 # Benchmarks and sanity runs
 
-The figures of StrataSLAM **1.3.1** (2026-12-28).
+The figures of StrataSLAM **1.3.2** (2026-12-29).
 Those of an earlier version are in this page [at its tag](https://github.com/EasyNavigation/StrataSLAM/tags).
 
 TUM RGB-D and KITTI are here as regression checks of the generic pipeline (visual odometry, LiDAR SLAM with loop
@@ -26,10 +26,11 @@ against the OXTS GPS/INS solution. KITTI is CC BY-NC-SA 3.0: used for evaluation
 
 | Drive | Length | Scans | ATE RMSE | ATE max | Loops | Time per scan |
 | --- | --- | --- | --- | --- | --- | --- |
-| 2011_09_30_drive_0027 (odometry 07) | 692 m | 1106 | 0.41 m | 0.78 m | 1 | 54 ms (1 thread; 71 ms on the nightly's slower machine) |
+| 2011_09_30_drive_0027 (odometry 07) | 692 m | 1106 | 0.41 m | 0.78 m | 1 | 74 ms (1 thread; 82 ms on the nightly's slower machine) |
 
 The loop closure is the revisit near the end of the drive. Scan Context is configured for buildings (50 m range), not
-tuned for this drive.
+tuned for this drive. The time per scan was 54 ms in 1.3.1: the drive runs as a hand-held rig, whose keyframes now
+also measure the floor's slope against its walls (ADR-0248), about 45 ms each with 64 beams.
 
 ## Performance budgets (Google Benchmark, `strataslam_benchmarks`)
 
@@ -38,10 +39,10 @@ Not measured on Jetson-class hardware (not available here).
 
 | Benchmark | This host | The nightly's machine (GitHub) | Budget |
 |---|---|---|---|
-| ORB extraction, 640×480, 783 features | 12.6 ms | 15.4 ms | ≤ 33 ms |
-| Visual tracking (simulated RGB-D, per frame) | 0.46 ms | 0.72 ms | — |
-| LiDAR frontend (64 beams, GICP, per scan) | 4.0 ms | 6.7 ms | ≤ 50 ms |
-| iSAM2 update (per keyframe, 400-keyframe chain) | 0.038 ms | 0.038 ms | ≤ 20 ms |
+| ORB extraction, 640×480, 783 features | 12.7 ms | 15.2 ms | ≤ 33 ms |
+| Visual tracking (simulated RGB-D, per frame) | 0.50 ms | 0.57 ms | — |
+| LiDAR frontend (64 beams, GICP, per scan) | 4.3 ms | 5.9 ms | ≤ 50 ms |
+| iSAM2 update (per keyframe, 400-keyframe chain) | 0.032 ms | 0.030 ms | ≤ 20 ms |
 
 The ORB benchmark warms OpenCV up outside the timed loop: the first call in a process costs about 2 s
 (initialisation of its backends), which a single measured iteration reported once as the cost of an extraction.
@@ -53,15 +54,15 @@ image processing), so it is a lower bound for real images.
 
 What these microbenchmarks do not show: the ORB input is a synthetic 640x480 image, the
 LiDAR one a 64 x 360 simulated scan registered with 4 threads, and the iSAM2 chain has no loop closures. On real data
-the LiDAR frontend is slower: the KITTI drive above (64 beams, about 120 000 points per scan) takes 52 ms per scan
+the LiDAR frontend is slower: the KITTI drive above (64 beams, about 120 000 points per scan) takes 74 ms per scan
 with one thread, over the 50 ms budget, which real 64-beam scans meet only with several threads.
 
 ## Quality gates
 
 Measured by the CI (`.github/workflows/core.yml` and `lint.yml`).
 
-- Line coverage of `strataslam_core` (gcovr, `scripts/check_coverage.py`, job `coverage`): geometry 97.1 %,
-  backend/factors 94.7 %, floors 93.9 %, config 97.4 %, overall 94.1 % (gates: 85 % per module, 65 % overall).
-- All 662 core tests pass under ASan + UBSan (`-DSTRATASLAM_ENABLE_SANITIZERS=ON`, job `sanitizers`), with no
+- Line coverage of `strataslam_core` (gcovr, `scripts/check_coverage.py`, job `coverage`): geometry 97.6 %,
+  backend/factors 94.7 %, floors 94.2 %, config 97.4 %, overall 94.2 % (gates: 85 % per module, 65 % overall).
+- All 676 core tests pass under ASan + UBSan (`-DSTRATASLAM_ENABLE_SANITIZERS=ON`, job `sanitizers`), with no
   sanitizer report.
 - clang-tidy (`.clang-tidy`, job `lint-cpp`): no warning on `strataslam_core/src`.
