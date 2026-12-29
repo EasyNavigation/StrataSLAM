@@ -977,9 +977,31 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
   /// At each frame: which of the IMU and the barometer sent since the previous one.
   void note_fresh(Timestamp stamp) {
+    if (prev_imu && *prev_imu <= stamp + kClocksApart) imu_on_frames_clock = true;
     if (imu_arrived || reached(prev_imu, stamp)) imu_fresh_at = stamp;
     if (baro_arrived || reached(prev_baro, stamp)) baro_fresh_at = stamp;
     imu_arrived = baro_arrived = false;
+  }
+  static constexpr Timestamp kClocksApart = 2'000'000'000;  // ns
+  /// A frame comes late when the IMU is this far past its stamp (ADR-0257). Less than that is the
+  /// sensors' own delays, and the IMU's last sample is taken as the frame's.
+  static constexpr Timestamp kLate = 700'000'000;  // ns
+  bool frame_late(Timestamp stamp) const {
+    return imu_on_frames_clock && !imu_buf.empty() && imu_buf.back().stamp - stamp > kLate;
+  }
+  /// The last sample a frame's own time reaches.
+  std::deque<ImuSample>::const_reverse_iterator imu_at(Timestamp stamp) const {
+    auto it = imu_buf.rbegin();
+    if (frame_late(stamp))
+      while (it != imu_buf.rend() && it->stamp > stamp) ++it;
+    return it;
+  }
+  /// Up in the base frame at a frame's stamp: the tracker's is at the IMU's last sample, and the
+  /// rig may have turned since a late frame was taken: turned back by the gyroscope.
+  std::optional<Eigen::Vector3d> up_at(Timestamp stamp, std::optional<Eigen::Vector3d> up) const {
+    if (!up || !frame_late(stamp)) return up;
+    if (const auto turn = gyro_delta(stamp, imu_buf.back().stamp)) return turn->rotate(*up);
+    return up;
   }
   static constexpr Timestamp kImuFresh = 1'000'000'000, kBaroFresh = 2'000'000'000;  // ns
   bool imu_fresh(Timestamp stamp) const {
@@ -1014,7 +1036,12 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     ImuSample m = raw;
     m.accel *= imu_sign * imu_scale;
     imu_buf.push_back(m);
-    while (imu_buf.size() > 600) imu_buf.pop_front();
+    // Those no frame has reached yet are kept past that: a scan 3 s late found none of its own, and
+    // the LiDAR's height went without the IMU's (ADR-0257).
+    constexpr Timestamp kKeepUnused = 10'000'000'000;
+    while (imu_buf.size() > 600 && (imu_buf.front().stamp <= last_pose_stamp ||
+                                    m.stamp - imu_buf.front().stamp > kKeepUnused))
+      imu_buf.pop_front();
     if (cfg.multifloor.enabled && cfg.sensors.imu.floor_changes) {
       // Without frames for that long (a sensor down) a ride's acceleration is long over.
       constexpr Timestamp kKeepSinceUpdate = 600'000'000'000;
@@ -1709,12 +1736,12 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (imu_buf.empty()) return std::nullopt;
     Eigen::Vector3d a = Eigen::Vector3d::Zero();
     size_t n = 0;
-    for (auto it = imu_buf.rbegin();
-         it != imu_buf.rend() && imu_buf.back().stamp - it->stamp <= window; ++it, ++n)
+    const auto last = imu_at(frame_stamp);
+    if (last == imu_buf.rend()) return std::nullopt;
+    for (auto it = last; it != imu_buf.rend() && last->stamp - it->stamp <= window; ++it, ++n)
       a += it->accel;
     // Cut at the full scale, the rest of a vibration has another mean (ADR-0187).
-    if (n < 20 || a.norm() < 1e-6 ||
-        saturated_between(imu_buf.back().stamp - window, imu_buf.back().stamp) > 0)
+    if (n < 20 || a.norm() < 1e-6 || saturated_between(last->stamp - window, last->stamp) > 0)
       return std::nullopt;
     return (ext.T_base_imu.rotation().matrix() * a).normalized();
   }
@@ -1726,7 +1753,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // for at rest, its prior 10 deg off (ADR-0166). The odometry's acceleration within the prior's
     // sigma.
     if (!base_still_for(tuning.backend.gravity_sigma)) return std::nullopt;
-    std::vector<ImuSample> w(imu_buf.end() - 40, imu_buf.end());
+    const auto last = imu_at(frame_stamp).base();
+    if (last - imu_buf.begin() < 40) return std::nullopt;
+    std::vector<ImuSample> w(last - 40, last);
     const auto g = estimate_gravity_from_imu(w, 0.03, 0.15);
     if (!g) return std::nullopt;
     return ext.T_base_imu.rotation().matrix() * g->up_body;  // IMU frame -> base frame
@@ -1818,7 +1847,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// (from, to]: the LiDAR frontend's vertical between two scans (ADR-0132). None without samples
   /// or before the IMU's gravity can be trusted.
   std::optional<double> vertical_accel_between(Timestamp from, Timestamp to) const {
-    const auto up = gravity.up();
+    const auto up = up_at(to, gravity.up());
     if (!up || to <= from) return std::nullopt;
     const Eigen::Matrix3d R_bi = ext.T_base_imu.rotation().matrix();
     double sum = 0;
@@ -1845,7 +1874,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   void attitude_up(SensorFrame& f) {
     constexpr double kDoubtDeg = 3.0;  // a Summit XL's was 2.6 deg off after a second
     constexpr double kDoubtS = 3.0 * GravityTracker::kConvergeTauS;
-    f.up_base = gravity.up();
+    f.up_base = up_at(f.stamp, gravity.up());
     if (f.up_base || !provisional_bounds()) return;
     const auto up = gravity.up_provisional();
     if (up && provisional_in_doubt) {
@@ -1880,7 +1909,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const FloorSample prev = *last_floor_sample;
     if (next.stamp - prev.stamp <= kBridgeAfter || next.stamp <= prev.stamp) return false;
     const auto trusted = gravity.up();
-    const auto up = trusted ? trusted : gravity.up_provisional();
+    const auto up = up_at(next.stamp, trusted ? trusted : gravity.up_provisional());
     if (!up) return false;
     const Eigen::Matrix3d R_bi = ext.T_base_imu.rotation().matrix();
     for (Timestamp t = prev.stamp + kBridgeStep; t + kBridgeStep / 2 < next.stamp;
@@ -1927,14 +1956,12 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // provisional up measures the rides: without it an elevator in the first half minute went
     // unmeasured and its two floors were one, in silence (VERIFY-01, ADR-0157).
     const auto trusted = gravity.up();
-    const auto up = trusted ? trusted : gravity.up_provisional();
+    const auto up = up_at(stamp, trusted ? trusted : gravity.up_provisional());
     // An IMU whose clock runs seconds ahead of the frames' has no sample at the frame's stamp:
     // taken as they come, as before. Frames that come seconds late look the same for as long as
     // they do: those of a clock that was seen to be the IMU's still have theirs waiting (ADR-0255).
-    constexpr Timestamp kClocksApart = 2'000'000'000;  // ns
     const bool ahead =
         !imu_since_update.empty() && imu_since_update.back().stamp > stamp + kClocksApart;
-    if (!imu_since_update.empty() && !ahead) imu_on_frames_clock = true;
     const bool clocks_apart =
         ahead && (!imu_on_frames_clock || imu_since_update.front().stamp > stamp + kClocksApart);
     auto end = std::upper_bound(imu_since_update.begin(), imu_since_update.end(), stamp,
@@ -4005,10 +4032,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       // The last second of IMU, if the robot was really at rest (strict: a robot that just stopped
       // walking or a cabin that starts moving still accelerates by a few tenths of m/s^2).
       std::vector<ImuSample> w;
-      for (auto it = imu_buf.rbegin();
-           it != imu_buf.rend() && (imu_buf.back().stamp - it->stamp) * 1e-9 <= 1.0; ++it)
+      const auto last = imu_at(frame_stamp);
+      for (auto it = last; it != imu_buf.rend() && (last->stamp - it->stamp) * 1e-9 <= 1.0; ++it)
         w.push_back(*it);
-      if (w.size() >= kMinRestSamples && (imu_buf.back().stamp - w.back().stamp) * 1e-9 >= 0.8)
+      if (w.size() >= kMinRestSamples && (w.front().stamp - w.back().stamp) * 1e-9 >= 0.8)
         if (const auto g = estimate_gravity_from_imu(w, 0.02, 0.15)) {
           up_base = ext.T_base_imu.rotation().matrix() * g->up_body;
           up_from_imu = true;
