@@ -26,11 +26,11 @@ against the OXTS GPS/INS solution. KITTI is CC BY-NC-SA 3.0: used for evaluation
 
 | Drive | Length | Scans | ATE RMSE | ATE max | Loops | Time per scan |
 | --- | --- | --- | --- | --- | --- | --- |
-| 2011_09_30_drive_0027 (odometry 07) | 692 m | 1106 | 0.41 m | 0.78 m | 1 | 74 ms (1 thread; 82 ms on the nightly's slower machine) |
+| 2011_09_30_drive_0027 (odometry 07) | 692 m | 1106 | 0.41 m | 0.78 m | 1 | 56 ms (1 thread) |
 
 The loop closure is the revisit near the end of the drive. Scan Context is configured for buildings (50 m range), not
-tuned for this drive. The time per scan was 54 ms in 1.3.1: the drive runs as a hand-held rig, whose keyframes now
-also measure the floor's slope against its walls (ADR-0248), about 45 ms each with 64 beams.
+tuned for this drive. The time per scan was 54 ms in 1.3.1 and 74 in 1.3.2: the drive runs as a hand-held rig, whose
+keyframes also measure the floor's slope against its walls (ADR-0248), about 9 ms each with 64 beams since ADR-0256.
 
 ## Performance budgets (Google Benchmark, `strataslam_benchmarks`)
 
@@ -54,7 +54,7 @@ image processing), so it is a lower bound for real images.
 
 What these microbenchmarks do not show: the ORB input is a synthetic 640x480 image, the
 LiDAR one a 64 x 360 simulated scan registered with 4 threads, and the iSAM2 chain has no loop closures. On real data
-the LiDAR frontend is slower: the KITTI drive above (64 beams, about 120 000 points per scan) takes 74 ms per scan
+the LiDAR frontend is slower: the KITTI drive above (64 beams, about 120 000 points per scan) takes 56 ms per scan
 with one thread, over the 50 ms budget, which real 64-beam scans meet only with several threads.
 
 ## Quality gates

@@ -6939,3 +6939,66 @@ is the same to the millimetre.
 the odometry had lost by then is not given back.
 
 **Tests.** `LidarWalls.WithoutAnImuTheyHoldTheVertical`, `FloorSlope.UpIsWhereTheWallsStand`.
+
+## ADR-0254 · A height held in a narrow stairwell is no plateau left
+
+**Context.** A plateau of a climb that the odometry leaves the other way is a floor of its own, once it was kept
+`settle_s`. In a narrow stairwell a LiDAR does not see the height, which is held where it was (`vertical_observed` false).
+On a recorded walk with the IMU off, a half landing was held 5 s, the odometry slipped down as it came out of it, and a
+level that is not there was closed at half a flight.
+
+**Decision.** That time counts only while the odometry sees the height.
+
+**Evidence.** The end of that walk, with the IMU off: a level at the half landing in one run of two, and in none of 16.
+
+**Tests.** `FloorManager.AHeightHeldInANarrowStairwellIsNoPlateauLeft`.
+
+## ADR-0255 · Scans that come seconds late are not on another clock
+
+**Context.** Each frame takes the IMU's samples up to its own stamp (ADR-0198), except from an IMU over 2 s ahead of it,
+which was taken for one on another clock: the frame had them all. In the last minute of a recorded walk the scans were
+written in bursts, up to 3 s late. The first scan of a burst took 3 s of IMU and those after it had none. The walk was
+measured as an elevator ride, the stairs climbed just before it were dropped, and the IMU, which had no gap, was said to
+be without data 13 times. The same can happen live, with a driver or a network that stalls.
+
+**Decision.** Once a frame has come with the IMU less than 2 s ahead, the two are on one clock: a late frame takes the
+samples up to its stamp. The IMU is taken as it comes only if no frame ever came so, or if its oldest sample waiting is
+over 2 s ahead too (its clock jumped). An IMU or a barometer whose samples have reached the frame's stamp is not silent,
+though none came since the frame before.
+
+**Evidence.** That walk, in eight runs that differ in `min_range`:
+
+| | before | this |
+|---|---|---|
+| Warnings of an IMU without data | 13 a run | none |
+| The last climb lost to a ride that was not | 3 runs of 8 | none |
+| Every floor right to the end | 2 runs of 8 | 4 of 8 |
+
+In three of the others the last climb comes out 0.5 to 1.5 m short, and in the fourth the first way down 0.9 m: the floor
+it returns to is taken for a new one. Of 69 recordings looked at, no other has scans this late.
+
+**Tests.** `ElevatorRide.ScansThatComeSecondsLateAreNoImuOnAnotherClock`.
+
+## ADR-0256 · The walls' patches are taken once
+
+**Context.** The floor's slope against the walls (ADR-0248) looked at the points of the last five keyframes at each one,
+though four had been looked at before. It took 32 ms a keyframe with a 64-beam LiDAR.
+
+**Decision.** The flat patches of a view, their place and their normal, are found when it comes and kept with it. While
+there are fewer than five views the older ones are taken again, as the points of the new one fill them in.
+
+**Alternatives.** At most 20 000 points a keyframe changed which walls were seen. The same result to the bit, with a
+faster search, saved a fifth.
+
+**Evidence.** KITTI's error is the same to the tenth of a millimetre. Time a keyframe, on average, on one thread:
+
+| Recording | Before | This |
+|---|---|---|
+| KITTI, 64 beams, outdoors | 32.5 ms | 9.2 ms |
+| Elevator-VIGS, Campus1 | 16.8 ms | 4.4 ms |
+| Hand-held walk, 2026-11-10 | 10.0 ms | 2.6 ms |
+| Hand-held walk, 2026-11-17 | 9.7 ms | 2.5 ms |
+
+A KITTI scan takes 55 to 57 ms for 66 to 72.
+
+**Tests.** `FloorSlope.*`.
