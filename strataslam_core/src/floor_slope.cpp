@@ -3,8 +3,8 @@
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
 #include <algorithm>
+#include <array>
 #include <cmath>
-#include <memory>
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #pragma GCC diagnostic ignored "-Wsign-compare"
@@ -30,45 +30,62 @@ constexpr double kFloorScale = 0.03;  // m
 double weight(double r) { return 1.0 / ((1.0 + r * r) * (1.0 + r * r)); }
 }  // namespace
 
-void FloorSlope::add(const gtsam::Pose3& T, const std::vector<Eigen::Vector3f>& cloud) {
-  floor_.reset();
-  views_.emplace_back();
-  for (const auto& p : cloud) views_.back().emplace_back(T.transformFrom(p.cast<double>().eval()));
-  if (views_.size() > kViews) views_.pop_front();
-  const Eigen::Vector3d& o = T.translation();
+/// The flat patches around the last view's points, by their neighbours in all the views: a patch is
+/// taken once, and stays while its view does. Of the first views, too sparse on their own, they are
+/// taken again until there are enough.
+void FloorSlope::take_patches(const Eigen::Vector3d& o) {
+  const bool again = views_.size() < kViews;
   std::vector<Eigen::Vector4d> pts;
-  for (const auto& w : views_)
-    for (const auto& p : w)
-      if ((p - o).norm() < kRange) pts.emplace_back(p.x() - o.x(), p.y() - o.y(), p.z() - o.z(), 1);
+  std::vector<View*> of;  // the view of each point whose patch is taken, the last ones
+  for (auto& v : views_) {
+    const bool take = again || &v == &views_.back();
+    if (take) v.patches.clear();
+    for (const auto& p : v.points)
+      if ((p - o).norm() < kRange) {
+        pts.emplace_back(p.x() - o.x(), p.y() - o.y(), p.z() - o.z(), 1);
+        if (take) of.push_back(&v);
+      }
+  }
   if (pts.size() < 300) return;
-  const auto pc = std::make_shared<small_gicp::PointCloud>(pts);
-  const small_gicp::KdTree<small_gicp::PointCloud> tree(pc);
-
-  std::vector<Eigen::Vector3d> walls, floor;
-  std::vector<size_t> id(kNeighbors);
-  std::vector<double> d2(kNeighbors);
-  for (const auto& p : pts) {
-    const size_t n = tree.knn_search(p, kNeighbors, id.data(), d2.data());
-    if (n < kNeighbors || d2[n - 1] > 1.2 * 1.2) continue;
-    Eigen::Vector3d m = Eigen::Vector3d::Zero();
-    for (size_t k = 0; k < n; ++k) m += pts[id[k]].head<3>();
-    m /= static_cast<double>(n);
-    Eigen::Matrix3d C = Eigen::Matrix3d::Zero();
-    for (size_t k = 0; k < n; ++k) {
-      const Eigen::Vector3d q = pts[id[k]].head<3>() - m;
-      C += q * q.transpose() / static_cast<double>(n);
-    }
-    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> es(C);
+  const small_gicp::PointCloud pc(pts);
+  const small_gicp::UnsafeKdTree<small_gicp::PointCloud> tree(pc);
+  std::array<size_t, kNeighbors> id;
+  std::array<double, kNeighbors> d2;
+  Eigen::Matrix<double, 3, kNeighbors> q;
+  Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> es;
+  for (size_t k = 0, i = pts.size() - of.size(); i < pts.size(); ++i, ++k) {
+    if (tree.knn_search<kNeighbors>(pts[i], id.data(), d2.data()) < kNeighbors ||
+        d2.back() > 1.2 * 1.2)
+      continue;
+    for (int j = 0; j < kNeighbors; ++j) q.col(j) = pts[id[static_cast<size_t>(j)]].head<3>();
+    q.colwise() -= q.rowwise().mean().eval();
+    es.computeDirect(q.lazyProduct(q.transpose()) / static_cast<double>(kNeighbors));
     const Eigen::Vector3d& l = es.eigenvalues();
     // A flat patch: thin, and spread both ways (a ring's points alone lie on a line).
     if (l(0) > 0.02 * l(1) || l(1) < 0.05 * l(2) || l(0) > 0.03 * 0.03) continue;
-    const Eigen::Vector3d nrm = es.eigenvectors().col(0);
-    if (std::abs(nrm.z()) < 0.15)
-      walls.push_back(nrm);
-    else if (std::abs(nrm.z()) > 0.975 && p.z() < -0.3 && p.z() > -2.6 &&
-             p.head<2>().norm() < kFloorRange)
-      floor.push_back(p.head<3>());
+    of[k]->patches.push_back({pts[i].head<3>() + o, es.eigenvectors().col(0)});
   }
+}
+
+void FloorSlope::add(const gtsam::Pose3& T, const std::vector<Eigen::Vector3f>& cloud) {
+  floor_.reset();
+  views_.emplace_back();
+  for (const auto& p : cloud)
+    views_.back().points.push_back(T.transformFrom(p.cast<double>().eval()));
+  if (views_.size() > kViews) views_.pop_front();
+  const Eigen::Vector3d& o = T.translation();
+  take_patches(o);
+  std::vector<Eigen::Vector3d> walls, floor;
+  for (const auto& v : views_)
+    for (const auto& [at, normal] : v.patches) {
+      const Eigen::Vector3d p = at - o;
+      if (p.norm() >= kRange) continue;
+      if (std::abs(normal.z()) < 0.15)
+        walls.push_back(normal);
+      else if (std::abs(normal.z()) > 0.975 && p.z() < -0.3 && p.z() > -2.6 &&
+               p.head<2>().norm() < kFloorRange)
+        floor.push_back(p);
+    }
 
   // The vertical (lean.x, lean.y, 1) square to the walls' normals, outliers let go.
   if (walls.size() >= 60) {
@@ -151,8 +168,10 @@ std::optional<Eigen::Vector3d> FloorSlope::up() const {
 }
 
 void FloorSlope::moved(const gtsam::Pose3& M) {
-  for (auto& v : views_)
-    for (auto& p : v) p = M.transformFrom(p);
+  for (auto& v : views_) {
+    for (auto& p : v.points) p = M.transformFrom(p);
+    for (auto& f : v.patches) f = {M.transformFrom(f.at), M.rotation().rotate(f.normal)};
+  }
   // A wall's normal n turned a little: n.z + n.xy . lean is zero for the lean turned as well.
   const Eigen::Vector3d z = M.rotation().matrix() * Eigen::Vector3d::UnitZ();
   const Eigen::Vector2d turned = z.head<2>() / z.z();

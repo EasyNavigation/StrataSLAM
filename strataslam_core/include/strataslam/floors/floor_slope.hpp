@@ -36,7 +36,16 @@ class FloorSlope {
     Eigen::Vector2d b;            // the lean they ask for, by it
     Eigen::Matrix2d agree, seen;  // the normals that agree on it, and all, by their direction
   };
-  std::deque<std::vector<Eigen::Vector3d>> views_;  // the last keyframes, odometry frame
+  struct Patch {
+    Eigen::Vector3d at, normal;
+  };
+  struct View {
+    std::vector<Eigen::Vector3d> points;
+    std::vector<Patch> patches;  // the flat ones around them
+  };
+  void take_patches(const Eigen::Vector3d& o);
+
+  std::deque<View> views_;  // the last keyframes, odometry frame
   std::deque<Walls> walls_;
   std::optional<Eigen::Vector2d> floor_;  // its gradient in the odometry frame, m/m
 };
