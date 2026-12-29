@@ -567,6 +567,17 @@ const std::vector<float>& LidarFrontend::last_keyframe_intensity() const {
 
 void LidarFrontend::request_keyframe() { impl_->force_kf = true; }
 
+void LidarFrontend::moved(const gtsam::Pose3& M) {
+  auto& s = *impl_;
+  for (auto& kf : s.keyframes) kf.T_odom_lidar = M * kf.T_odom_lidar;
+  for (auto& r : s.recent) r.pose = M * r.pose;
+  if (s.still_refused) s.still_refused->second = M * s.still_refused->second;
+  s.T_odom_base = M * s.T_odom_base;
+  s.last_keyframe_pose = M * s.last_keyframe_pose;
+  s.moving.moved(M);
+  if (s.map_cloud) s.rebuild_map(s.T_odom_base * s.T_base_lidar);
+}
+
 void LidarFrontend::reset(const gtsam::Pose3& T_init) {
   auto& s = *impl_;
   s.keyframes.clear();
