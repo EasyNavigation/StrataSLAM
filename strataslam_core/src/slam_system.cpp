@@ -186,6 +186,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // them, and 10 min at most: in `mode: single|planar` it never does and the samples grew by 39 MB
   // an hour (audit ROB-09).
   std::deque<ImuSample> imu_since_update;
+  bool imu_on_frames_clock = false;  // its samples came with frames of their stamp (ADR-0255)
   // The floor manager's last sample: frames far apart (scans the node dropped, a slow frontend)
   // are bridged from it at the IMU's pace (bridge_to).
   std::optional<FloorSample> last_floor_sample;
@@ -969,10 +970,15 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     prev = stamp;
     return ok;
   }
+  /// The sensor's samples have reached a frame's stamp: frames that come late, several at once,
+  /// have none between them and yet nothing is missing (ADR-0255).
+  static bool reached(const std::optional<Timestamp>& last, Timestamp stamp) {
+    return last && *last >= stamp;
+  }
   /// At each frame: which of the IMU and the barometer sent since the previous one.
   void note_fresh(Timestamp stamp) {
-    if (imu_arrived) imu_fresh_at = stamp;
-    if (baro_arrived) baro_fresh_at = stamp;
+    if (imu_arrived || reached(prev_imu, stamp)) imu_fresh_at = stamp;
+    if (baro_arrived || reached(prev_baro, stamp)) baro_fresh_at = stamp;
     imu_arrived = baro_arrived = false;
   }
   static constexpr Timestamp kImuFresh = 1'000'000'000, kBaroFresh = 2'000'000'000;  // ns
@@ -1923,12 +1929,17 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const auto trusted = gravity.up();
     const auto up = trusted ? trusted : gravity.up_provisional();
     // An IMU whose clock runs seconds ahead of the frames' has no sample at the frame's stamp:
-    // taken as they come, as before.
+    // taken as they come, as before. Frames that come seconds late look the same for as long as
+    // they do: those of a clock that was seen to be the IMU's still have theirs waiting (ADR-0255).
     constexpr Timestamp kClocksApart = 2'000'000'000;  // ns
+    const bool ahead =
+        !imu_since_update.empty() && imu_since_update.back().stamp > stamp + kClocksApart;
+    if (!imu_since_update.empty() && !ahead) imu_on_frames_clock = true;
+    const bool clocks_apart =
+        ahead && (!imu_on_frames_clock || imu_since_update.front().stamp > stamp + kClocksApart);
     auto end = std::upper_bound(imu_since_update.begin(), imu_since_update.end(), stamp,
                                 [](Timestamp t, const ImuSample& m) { return t < m.stamp; });
-    if (!imu_since_update.empty() && imu_since_update.back().stamp > stamp + kClocksApart)
-      end = imu_since_update.end();
+    if (clocks_apart) end = imu_since_update.end();
     const std::vector<ImuSample> taken(imu_since_update.begin(), end);
     imu_since_update.erase(imu_since_update.begin(), end);
     if (taken.empty() || !up) return std::nullopt;
@@ -3381,6 +3392,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   void watch_height_sensors(Timestamp stamp) {
     constexpr Timestamp kSilence = 2'000'000'000;
     if (watch_start == 0) watch_start = stamp;
+    imu_since_frame = imu_since_frame || reached(prev_imu, stamp);
+    baro_since_frame = baro_since_frame || reached(prev_baro, stamp);
     const auto watch = [&](bool enabled, bool& since, Timestamp& last, bool& silent,
                            const char* name) {
       if (!enabled) return;

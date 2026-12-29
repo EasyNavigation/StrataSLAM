@@ -696,6 +696,30 @@ TEST(ElevatorRide, ARideIsMeasuredTheSameWithTheImuAheadOfTheScans) {
   EXPECT_NEAR(dz[1], dz[0], 0.02);
 }
 
+// The scans come three seconds late, in bursts (a recording of a hand-held rig, whose last minute's
+// scans were written so): the IMU is over 2 s ahead and was taken for one on another clock, all of
+// it by the burst's first scan. A walk was then an elevator ride, and the scans after it had an
+// IMU without data. Nothing is missing: the ride is measured the same and nobody complains.
+TEST(ElevatorRide, ScansThatComeSecondsLateAreNoImuOnAnotherClock) {
+  std::vector<double> dz;
+  for (const size_t late : {size_t{0}, size_t{15}}) {
+    auto messages = std::make_shared<Messages>();
+    Ride r(/*with_baro=*/false, kStorey, /*threads=*/1, {}, messages);
+    r.stand(2);
+    r.imu_ahead = late;
+    r.elevator(kStorey);
+    r.stand(6);
+    EXPECT_FALSE(messages->said("IMU: no data for")) << late;
+    const auto& tr = r.slam->transitions();
+    ASSERT_EQ(tr.size(), 1u) << late;
+    EXPECT_EQ(tr[0].type, TransitionType::Elevator);
+    ASSERT_TRUE(tr[0].delta_z.has_value());
+    dz.push_back(*tr[0].delta_z);
+  }
+  EXPECT_NEAR(dz[0], kStorey, 0.15);
+  EXPECT_NEAR(dz[1], dz[0], 0.02);
+}
+
 // The odometry blind from before the ride to after it (re-audit C4: a camera's frames dark from 2.2
 // s before the ride to 3 s after it): the walk into the cabin is not measured, and the floor
 // reached is that far off. The transition says so: no continuous tracking, its place known to as
