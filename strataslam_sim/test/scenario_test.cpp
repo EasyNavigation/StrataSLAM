@@ -769,7 +769,7 @@ TEST(Scenario, StairsWhoseHeightA16BeamLidarLosesDoNotDrawTwoFloorsAsOne) {
 // height still floor 0's, and the climb on to floor 2 is a floor of its own, not floor 1 reached
 // again: a level is placed from the level the transition left, not at the altitude (AUD-007).
 TEST(Scenario, ALossRelocalizedOnAnotherFloorClimbsOnFromThatFloor) {
-  ScenarioSpec spec = make_scenario("S11", 50);  // a seed relocalized there
+  ScenarioSpec spec = make_scenario("S11", 53);  // a seed relocalized there
   BuildingConfig bc;
   bc.seed = 42;
   bc.num_floors = 3;
