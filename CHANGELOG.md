@@ -6,6 +6,12 @@
 
 - A hand-held LiDAR without an IMU, or once its IMU has gone silent, keeps its map upright by the walls it sees: level
   corridors after a stair went down some 14 m that were not (ADR-0253).
+- LiDAR scans or images that arrive over 2 s late, from a driver, a network or a recorder that stalls, took the IMU's
+  data of the scans after them. A walk could be measured as an elevator ride and a climb lost, with warnings of an IMU
+  without data that had it all (ADR-0255).
+- A hand-held LiDAR without an IMU could close a floor at half a flight, in a stairwell too narrow to see its height
+  (ADR-0254).
+- The floor's slope against the walls of a hand-held LiDAR (ADR-0248) takes about a quarter of the time (ADR-0256).
 
 ## [1.3.2] - 2026-12-29
 
