@@ -297,6 +297,7 @@ class FloorManager {
     bool lost_event = false;  ///< the odometry has been lost for longer than tracking_loss_timeout
   };
   void ingest_height_sensors(const FloorSample& s);
+  bool climbs_confined(const FloorSample& s);
   Motion update_odometry(const FloorSample& s);
   FloorEvent update_on_floor(const FloorSample& s, const Motion& m);
   FloorEvent update_in_transition(const FloorSample& s, const Motion& m);
@@ -358,7 +359,15 @@ class FloorManager {
   Timestamp last_tracked_ = 0;  ///< stamp of the last sample with valid odometry
   FloorId near_level_ = -1;     ///< the last transition's FloorEvent::near_level, until another
   bool started_ = false;
-  bool vertical_hidden_ = false;   // the last tracked samples did not observe the vertical
+  bool vertical_hidden_ = false;  // the last tracked samples did not observe the vertical
+  /// The confined space the odometry is in (climbs_confined).
+  struct Confined {
+    std::optional<Eigen::Vector3d> from;                ///< where it began
+    bool ride = false;                                  ///< a ride was felt in it: a cabin
+    bool climb = false;                                 ///< a stair: its height counts
+    std::deque<std::pair<Timestamp, double>> alt_hist;  ///< alt_hist_, were it one
+  };
+  Confined confined_;
   bool assign_ambiguous_ = false;  ///< the last assign_level found two levels it could be
   bool gentle_ = false;            ///< climbing by the odometry and by the IMU's tilt alike
   bool standing_ = false;          ///< the base has not left 5 cm for a second

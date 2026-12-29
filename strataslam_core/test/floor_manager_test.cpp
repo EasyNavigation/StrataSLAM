@@ -2365,6 +2365,77 @@ TEST(FloorManager, OutOfAConfinedSpaceTheHeightGoesOnFromWhereItWasHeld) {
   EXPECT_EQ(r.mgr.floor(), 0);
 }
 
+// A hand-held rig up a stair whose middle is as narrow as a cabin: the scans call it a confined
+// space, and the 1.4 m climbed in it were held back (on a recorded walk, 7 s of a climb of 8.4 m,
+// which came out 6.7 and closed on a floor that is not there). Walked further than a cabin is deep,
+// with no ride felt, the height is the body's.
+TEST(FloorManager, AClimbThroughANarrowStairIsAllCounted) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  c.handheld_platform = true;
+  Rig r(c);
+  const auto climb = [&](double rise, double run, bool confined) {  // at 0.6 m/s, the IMU calm
+    const int n = static_cast<int>(std::lround(run / (0.6 * kDt)));
+    for (int i = 0; i < n; ++i)
+      r.step(r.pos + Vector3d(run / n, 0, rise / n), std::nullopt, 0.0, true, confined);
+  };
+  climb(0.0, 6.0, false);
+  climb(1.3, 2.4, false);
+  climb(1.4, 3.0, true);
+  climb(1.3, 2.4, false);
+  climb(0.0, 30.0, false);
+  const FloorEvent* e = r.ended();
+  ASSERT_NE(e, nullptr);
+  EXPECT_EQ(e->type, TransitionType::Stairs);
+  EXPECT_NEAR(e->delta_z, 4.0, 0.15);
+  EXPECT_EQ(r.mgr.floor(), 1);
+}
+
+// The scans stop for 20 s in a narrow space and the odometry comes back 1 m lower, 1.5 m away
+// (on a recorded walk, a level 0.75 m off to the end): nobody was seen to walk that.
+TEST(FloorManager, AJumpOverAGapInANarrowSpaceIsNoClimb) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  c.handheld_platform = true;
+  Rig r(c);
+  const auto walk = [&](double metres, bool confined) {
+    for (int i = 0; i < static_cast<int>(std::lround(metres / (0.6 * kDt))); ++i)
+      r.step(r.pos + Vector3d(0.6 * kDt, 0, 0), std::nullopt, 0.0, true, confined);
+  };
+  walk(6.0, false);
+  walk(1.0, true);
+  r.t += 20'000'000'000;
+  r.pos += Vector3d(1.5, 0, -1.0);
+  walk(1.5, true);
+  walk(30.0, false);
+  EXPECT_EQ(r.count(FloorEvent::Kind::TransitionStarted), 0);
+  EXPECT_EQ(r.mgr.floor(), 0);
+}
+
+// A cabin walked through from door to door, 2.4 m, after the ride the IMU felt in it: what its
+// registration drifted (0.6 m) is no climb.
+TEST(FloorManager, WhatTheOdometryDriftsInACabinWalkedThroughIsNoClimb) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  c.handheld_platform = true;
+  Rig r(c);
+  for (int i = 0; i < 50; ++i) r.step(r.pos, std::nullopt, 0.0);
+  const auto cabin = [&](double az, double seconds, double vx, double vz) {
+    for (int i = 0; i < static_cast<int>(std::lround(seconds / kDt)); ++i)
+      r.step(r.pos + Vector3d(vx * kDt, 0, vz * kDt), std::nullopt, az, true, true);
+  };
+  cabin(0.0, 3.0, 0.4, 0.0);
+  cabin(0.6, 1.5, 0.0, 0.05);  // 0.9 m/s for 4.5 s: 4.05 m up
+  cabin(0.0, 3.0, 0.0, 0.1);
+  cabin(-0.6, 1.5, 0.0, 0.05);
+  cabin(0.0, 3.0, 0.4, 0.05);
+  r.walk(12.0);
+  const FloorEvent* e = r.ended();
+  ASSERT_NE(e, nullptr);
+  EXPECT_EQ(e->type, TransitionType::Elevator);
+  EXPECT_NEAR(e->delta_z, 4.05, 0.2);
+}
+
 // A ground robot's base vibrates as it drives: on a Summit XL the 1 s mean of the vertical
 // acceleration stayed at -0.1 to -0.35 m/s^2 for 27 s of driving, which opened a ride and closed it
 // as a 3.4 m elevator. A cabin carries a ground robot standing still: while it drives, the IMU

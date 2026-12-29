@@ -664,7 +664,44 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
   return ev;
 }
 
-FloorEvent FloorManager::update(const FloorSample& s) {
+/// Whether a hand-held rig in a confined space is on a narrow stair and not in a cabin: with no
+/// ride felt it has gone further than a cabin is deep, and its height with it as steep as a stair.
+/// That height is the body's, from where the space began (ADR-0258).
+bool FloorManager::climbs_confined(const FloorSample& s) {
+  constexpr double kCabinDepth = 2.0;  // m
+  constexpr double kStair = 0.25;      // m/m, its landings included: over a ramp's or a drift's
+  if (!cfg_.handheld_platform || !s.tracking_ok) return false;
+  if (s.vertical_observed) {
+    confined_ = Confined();
+    return false;
+  }
+  // What the odometry does unseen (the scans stop for a while) was not walked: from there anew, at
+  // the height held.
+  constexpr Timestamp kGap = 1'000'000'000;
+  const bool gap = last_tracked_ != 0 && s.stamp - last_tracked_ > kGap;
+  if (gap) altitude_offset_ = altitude_ - s.position.z();
+  if (gap || !confined_.from) {
+    confined_.from = s.position;
+    confined_.climb = false;
+    confined_.alt_hist.clear();
+  }
+  confined_.ride |= in_unobserved_transition();
+  if (confined_.ride) return false;
+  if (confined_.climb) return true;
+  const double altitude = s.position.z() + altitude_offset_;
+  push(confined_.alt_hist, s.stamp, altitude, 1.0);
+  const double gone = (s.position - *confined_.from).head<2>().norm();
+  confined_.climb = gone > kCabinDepth && std::abs(altitude - altitude_) > kStair * gone;
+  if (confined_.climb) {
+    vertical_hidden_ = false;
+    alt_hist_ = confined_.alt_hist;  // climbed step by step, not at once
+  }
+  return confined_.climb;
+}
+
+FloorEvent FloorManager::update(const FloorSample& sample) {
+  FloorSample s = sample;
+  if (climbs_confined(s)) s.vertical_observed = true;
   last_sample_ = s;
   ingest_height_sensors(s);
   const Motion m = update_odometry(s);
