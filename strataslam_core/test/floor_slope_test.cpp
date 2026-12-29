@@ -127,4 +127,9 @@ TEST(FloorSlope, UpIsWhereTheWallsStand) {
   ASSERT_TRUE(fs.up());
   EXPECT_LT(std::acos(std::min(1.0, fs.up()->z())), 0.012);
   EXPECT_NEAR(*fs.along(Eigen::Vector2d::UnitX()), *along, 0.005);
+  // What the keyframes before saw moved as well: the next one goes on with it.
+  fs.add(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(5, 0.2, 1.2)), {});
+  ASSERT_TRUE(fs.up());
+  EXPECT_LT(std::acos(std::min(1.0, fs.up()->z())), 0.012);
+  EXPECT_NEAR(*fs.along(Eigen::Vector2d::UnitX()), *along, 0.005);
 }
