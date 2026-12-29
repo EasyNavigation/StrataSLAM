@@ -324,6 +324,7 @@ std::optional<Observability> translation_against(const Cloud& map, const Tree& t
   return o;
 }
 
+constexpr double kNearM = 0.4;      // m, the reach of a scan registered again where it was due
 constexpr double kOnSurface = 0.1;  // m, a scan's point this near a surface of the map lies on it
 
 /// How many of the scan's points lie on the map's surfaces at a pose: near the plane of the nearest
@@ -1114,6 +1115,27 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
                                         s.cfg.threads, planar)
                : align_gicp(*s.map_cloud, *sp.first, *s.map_tree, to_iso(pred_lidar),
                             s.cfg.max_correspondence, s.cfg.max_iterations, s.cfg.threads, planar);
+  // Further from the prediction than a body can move in a scan: the scan came into sight of what it
+  // had not seen (a landing's upper flight), and matched up to `max_correspondence` away the points
+  // that have nothing to match. Registered again to what is near, it is there if more of its points
+  // lie on the map (ADR-0250). Only with a gyroscope: without one the turn is a guess, and the
+  // simulator's stairs tilted the map.
+  if (s.cfg.max_acceleration > 0 && frame.gyro_delta &&
+      from_iso(r.T_target_source).range(pred_lidar) >
+          s.cfg.max_acceleration * since_pose * since_pose) {
+    const double near = std::min(kNearM, s.cfg.max_correspondence);
+    // Turned as the gyroscope measured, its position only: the near points turned it too, by
+    // degrees in a scan.
+    const auto again =
+        align_gicp_translation(*s.map_cloud, *sp.first, *s.map_tree, to_iso(gyro_pred()), near,
+                               s.cfg.max_iterations, s.cfg.threads, planar);
+    const auto on_map = [&](const Eigen::Isometry3d& T) {
+      return points_on_map(*s.map_cloud, *s.map_tree, *sp.first, T, s.cfg.scan_voxel);
+    };
+    // Counts of points: a difference under twice their square root is chance.
+    const double far = on_map(r.T_target_source);
+    if (on_map(again.T_target_source) > far + 2.0 * std::sqrt(far)) r = again;
+  }
   // The scan's turn about the vertical against the gyroscope's, which errs by hundredths of a
   // degree in a scan. A registration that turns by many degrees the gyroscope did not see snapped
   // to a wrong match: a ground robot backing into an elevator cabin turned 21 deg in one scan,

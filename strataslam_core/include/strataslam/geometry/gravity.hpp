@@ -40,4 +40,10 @@ std::optional<Eigen::Vector3d> estimate_up_from_ground_plane(
     const std::vector<Eigen::Vector3f>& points, const Eigen::Vector3d& expected_up, uint64_t seed,
     double max_tilt_deg = 25.0, double inlier_threshold = 0.04, int iterations = 300);
 
+/// The same for a sensor tilted by up to 40 deg from `expected_up`, about any axis: the floor may
+/// be ahead of it, over its horizon. It is the floor if next to nothing is seen below it.
+std::optional<Eigen::Vector3d> estimate_up_tilted(const std::vector<Eigen::Vector3f>& points,
+                                                  const Eigen::Vector3d& expected_up,
+                                                  uint64_t seed);
+
 }  // namespace strataslam

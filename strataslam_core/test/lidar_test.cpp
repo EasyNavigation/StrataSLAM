@@ -748,6 +748,51 @@ TEST(LidarFrontend, ADegenerateRegistrationJumpsInNoDirectionFurtherThanAnAccele
   EXPECT_NEAR(bounded.head<2>().norm(), 0.0, 0.05);
 }
 
+// ADR-0250: a sensor standing still comes into sight of steps 1.2 m over the floor it knows (a
+// landing's upper flight, a door that opens). Nothing of the map matches them; the registration
+// matched them to the floor under them, and halfway down the scan was on nothing.
+TEST(LidarFrontend, AScanThatSeesWhatTheMapHasNotDoesNotJumpToIt) {
+  std::mt19937 rng(3);
+  std::uniform_real_distribution<float> u(-4.0F, 4.0F), h(-1.2F, 2.0F);
+  std::normal_distribution<float> noise(0.0F, 0.005F);
+  const auto scan_of = [&](bool steps) {
+    std::vector<Vector3f> pts;
+    for (int i = 0; i < 6000; ++i) {
+      const float x = u(rng), y = u(rng);
+      const bool up = steps && static_cast<int>(std::floor(x)) % 2 == 0;
+      pts.emplace_back(x, y, (up ? 0.0F : -1.2F) + noise(rng));
+    }
+    for (int i = 0; i < 2000; ++i) {
+      const float side = i % 4 < 2 ? 4.0F : -4.0F, along = u(rng), z = h(rng);
+      if (i % 2)
+        pts.emplace_back(side + noise(rng), along, z);
+      else
+        pts.emplace_back(along, side + noise(rng), z);
+    }
+    return pts;
+  };
+  const auto height = [&](double max_acceleration, bool gyro) {
+    LidarFrontendConfig cfg;
+    cfg.max_acceleration = max_acceleration;
+    LidarFrontend fe{cfg};
+    LidarScan scan;
+    SensorFrame f;
+    f.lidar = &scan;
+    if (gyro) f.gyro_delta = gtsam::Rot3();
+    FrontendResult r;
+    for (int i = 0; i < 6; ++i) {
+      scan.points = scan_of(i == 5);
+      scan.stamp = f.stamp = 1'000'000'000LL + i * 100'000'000LL;
+      r = fe.process(f);
+      EXPECT_TRUE(r.valid);
+    }
+    return r.T_odom_base.z();
+  };
+  EXPECT_GT(std::abs(height(0.0, true)), 0.3) << "what the first registration alone does";
+  EXPECT_NEAR(height(30.0, true), 0.0, 0.05);
+  EXPECT_GT(std::abs(height(30.0, false)), 0.3) << "nothing bounds its turn: as before";
+}
+
 // ---------------- A planar scanner (lidar.type: 2d, ADR-0066) ----------------
 
 namespace {

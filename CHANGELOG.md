@@ -2,17 +2,19 @@
 
 ## [Unreleased]
 
-### Changed
+### Fixed
 
 - A hand-held 3D LiDAR without a barometer takes fewer long corridors for a ramp. The odometry's height drifts by a few
   centimetres a metre walked; where the walls show that the floor is level, that drift is taken out of the height. It
   takes about 10 ms more per keyframe. A bare corridor, or outdoors, stays as it was (ADR-0248).
-
-### Fixed
-
 - Without a barometer, the movement of the hand could be measured as an elevator ride of tens or hundreds of metres. It
   is no ride if the bearer walks 30 m through it, if the odometry climbs a storey the other way, or if the recording
   ends before it brakes, and the stairs climbed just before it count (ADR-0249).
+- A hand-held LiDAR with an IMU could slip by almost a metre on a stair's landing, where a new flight comes into sight at
+  once, and the climb came out short (ADR-0250).
+- An IMU that goes silent was taken for one that had not turned. If a hand-held LiDAR was then lost, its map went on
+  tilted, and level corridors climbed tens of metres. It restarts level by the floor it sees (ADR-0251).
+- Without a barometer, the steps of a walk could pass for a short elevator ride, and add a floor (ADR-0252).
 
 ## [1.3.1] - 2026-12-28
 

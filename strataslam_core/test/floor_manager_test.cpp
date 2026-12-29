@@ -2114,6 +2114,26 @@ TEST(FloorManager, ARideWhosePushWasUnderTheThresholdIsFoundBackFromItsBrake) {
   EXPECT_NEAR(e->delta_z, 0.5 * 0.72 * 4.0 + 0.72 * 8.0 + 0.5 * 0.72 * 1.6, 0.6);
 }
 
+// The 1 s means of a walk sway both ways, and two of them answer each other as a push and a brake
+// do. Whoever rides a cabin stands in it: through steps, they are no ride (a recorded walk on one
+// floor gained a floor 1.6 m down).
+TEST(FloorManager, APushAndABrakeWalkedThroughAreNoRide) {
+  int gained = 0;
+  for (int seed = 0; seed < 200; ++seed) {
+    FloorManagerConfig c;
+    c.handheld_platform = true;
+    c.floor_height_prior.reset();
+    Rig r(c);
+    std::mt19937 rng(seed);
+    std::normal_distribution<double> step(0.0, 1.0);  // m/s^2
+    for (int i = 0; i < 30; ++i) r.step(r.pos, std::nullopt, 0.0);
+    for (int i = 0; i < 600; ++i)  // a minute's walk at 1 m/s
+      r.step(r.pos + Vector3d(kDt, 0, 0), std::nullopt, step(rng));
+    gained += r.mgr.num_floors() > 1;
+  }
+  EXPECT_EQ(gained, 0);
+}
+
 // The odometry moves in the cabin as it brakes. The ride does not end there as a walk out of it:
 // it ends when the cabin has stopped.
 TEST(FloorManager, ARideIsNotWalkedOutOfWhileTheCabinBrakes) {

@@ -6820,8 +6820,8 @@ values of `min_range` each:
 
 It takes 9 ms a keyframe on average, 20 at most.
 
-**What it does not do.** On one recording the LiDAR slips by some 0.7 m on a stair's landing, which the drift hid by
-chance: the climb reads 2.9 to 3.2 m now, for 3.8 to 4.0 before. Station3 of Elevator-VIGS still gets a third floor.
+**What it does not do.** Station3 of Elevator-VIGS still gets a third floor. On one recording a climb came out 0.7 m
+short: the LiDAR slipped on the landing, which the drift had hidden (ADR-0250).
 
 **Alternatives.** To take the drift out over 4 m, as the first test does: it ate 0.2 to 0.6 m of a real ramp of 4.6 m, in
 eight runs of eight.
@@ -6847,8 +6847,63 @@ not count when the last sample fell in a gap of the IMU.
 **Evidence.** Eight runs of the recording: three had a ride of more than 10 m, and now none does. Elevator-VIGS, all real
 rides, is the same to the centimetre.
 
-**What it does not do.** A short false ride, of 1.5 to 2 m, still passes for a floor.
+**What it does not do.** A short false ride, of 1.5 to 2 m, could still pass for a floor (ADR-0252).
 
 **Tests.** `FloorManager.ARideThatNeverHadACabinsPushIsEndedByAWalkLongerThanACabin`,
 `FloorManager.ARideAgainstTheStoreyTheOdometryClimbsIsNoRide`,
 `FloorManager.AnUnbrakedRideTheRunEndsInAnImuGapIsNoRideAndKeepsTheStairsBeforeIt`.
+
+## ADR-0250 · A LiDAR scan that jumps is registered again to what is near
+
+**Context.** From a stair's landing, a hand-held LiDAR sees at once a flight that is not in the map. Its points matched
+the flight below, up to 1.5 m away, and pulled the pose down 0.88 m in 0.1 s. The climb then read 2.9 to 3.2 m of 3.9.
+
+**Decision.** A registration that leaves its prediction by more than the platform can accelerate in a scan (0.3 m at 10
+Hz) is repeated, turned as the gyroscope measured and moving only its position, with the points matched within 0.4 m.
+The second is kept if clearly more of the scan's points lie on the map's surfaces (71 % against 48 % in that case).
+Without a gyroscope it is not repeated.
+
+**Evidence.** The climb now reads 3.8 to 3.95 m and the way down 3.7 to 3.8, in five runs. Elevator-VIGS, 48 runs: a
+mean error of 0.462 m, and 0.457 without this; the difference is a tenth of what one run differs from another. The
+Summit's floor changes are the same.
+
+**Alternatives.** To let the near points turn the scan too: they turned it by degrees, and Elevator-VIGS lost its two
+floors in 7 runs of 42 (3 without this). On the simulator's stairs, without a gyroscope, the map tilted. To keep the
+turn of the scan before: it was 3 degrees off on the landing, and the climb read 2.9 to 3.1 m again.
+
+**Tests.** `LidarFrontend.AScanThatSeesWhatTheMapHasNotDoesNotJumpToIt`.
+
+## ADR-0251 · Lost without a gyroscope, a hand-held LiDAR restarts level
+
+**Context.** In one recording the IMU goes silent after 177 of 473 s. The bearer then rides an elevator whose cabin is
+nearer than `min_range`, and the odometry is lost. It restarted at the attitude from before the loss, while the hand had
+turned the rig meanwhile. The map went on 17 to 35 degrees tilted, and level corridors read as climbs of up to 75 m. An
+old IMU sample was also taken for the present gravity.
+
+**Decision.** A gyroscope covers a loss only if its samples reach its end: one gone silent read as a body that had not
+turned. Without one, a hand-held LiDAR restarts with the floor it sees as its level, sought up to 40 degrees off, and
+waits up to 10 s for one to be in sight. An IMU silent for half a second says nothing of the gravity.
+
+**Evidence.** Five runs of the recording: the restart is level in all (within 1 degree of the floor it sees). The false
+climbs of up to 75 m are gone, and three runs read a plausible walk: some 8 m up, 3 to 4 down, 4 up.
+
+**What it does not do.** In the other two runs the attitude drifts later, on the stairs, with no IMU to hold it, and
+they descend some 14 m that were not. A ride with neither IMU, barometer nor tracking is not measured by anything: its
+floor is placed by what is walked after it.
+
+**Tests.** `LidarLoss.CarriedByHandWithoutAnImuItGoesOnLevelByTheFloorInSight`.
+
+## ADR-0252 · A ride that is walked through is no ride
+
+**Context.** A cabin that starts gently is found back from its brake: an opposite push is looked for in the
+accelerometer's history. The means of a walk sway both ways, and two of them answered each other. A walk on one floor
+gained a floor 1.6 m below.
+
+**Decision.** Whoever rides a cabin stands in it. If steps jolt the rig in most of the seconds from that push to that
+brake, there is no ride.
+
+**Evidence.** The steps spread the acceleration by 1.4 to 2.1 m/s^2 in that walk, and a real ride in the same recording
+by 0.05 to 0.38. The recording has its 4 floors in the three runs. Of 200 simulated walks, 6 gained a floor before and
+none does now. Elevator-VIGS, all real rides, is the same to the centimetre.
+
+**Tests.** `FloorManager.APushAndABrakeWalkedThroughAreNoRide`.

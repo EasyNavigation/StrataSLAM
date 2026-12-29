@@ -111,6 +111,16 @@ std::optional<Timestamp> FloorManager::push_before(Timestamp onset, double v_bra
   return std::nullopt;
 }
 
+/// The steps of a walk jolted the rig over most of [from, to]: whoever rides a cabin stands in it
+/// (ADR-0252). Second by second: over longer windows the push and the brake spread it themselves.
+bool FloorManager::walked_through(Timestamp from, Timestamp to) const {
+  constexpr Timestamp kSecond = 1'000'000'000;
+  int walked = 0, seconds = 0;
+  for (Timestamp t = from; t + kSecond <= to; t += kSecond, ++seconds)
+    walked += az_spread(t, t + kSecond) >= kCabinSpread;
+  return 2 * walked > seconds;
+}
+
 /// Where the push that kept the 1 s mean beyond the threshold from `over_since` began: back from
 /// there while the 1 s mean still stands clear of the rest level before it, and 1 s before where it
 /// stops. The rest level is a low quantile of the 1 s means over the last seconds (a push lasts a
@@ -1419,7 +1429,8 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
         // The pulse was the brake of a ride whose push stayed under the departure threshold
         // (0.23 m/s^2 at most on recorded rides): found back in the history, the ride is measured
         // from it to the end of the brake.
-        if (const auto start = push_before(acc_.imu_onset, acc_.pulse1_v)) {
+        const auto start = push_before(acc_.imu_onset, acc_.pulse1_v);
+        if (start && !walked_through(*start, acc_.pulse1_end)) {
           acc_.imu_onset = *start;
           acc_.imu_end = acc_.pulse1_end + static_cast<Timestamp>(1.0e9);
           if (debug_channel("FLOORS"))

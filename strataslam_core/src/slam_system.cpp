@@ -314,6 +314,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::optional<gtsam::Pose3> last_pose;
   std::optional<gtsam::Pose3> last_kf_pose;
   Timestamp lost_since = 0;
+  bool unlevelled = false;        ///< restarted with a tilt not known (ADR-0251)
+  Timestamp seen_unlevelled = 0;  ///< the first scan followed since; 0: none
   double speed_at_loss =
       0.0;  // m/s, how fast the scans moved when the tracking was lost (scan_speed)
   // Last pose the frontend tracked as Good: a loss is usually preceded by a few Degraded frames
@@ -1097,9 +1099,12 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     return out;
   }
 
-  /// The gyroscope's record covers `from` to `to`.
+  /// The gyroscope's record covers `from` to `to`, but for its last samples still on their way. One
+  /// gone silent read as a body that had not turned (ADR-0251).
   bool gyro_covers(Timestamp from, Timestamp to) const {
-    return !gyro_att.empty() && from != 0 && to > from && from >= gyro_att.front().first;
+    constexpr Timestamp kOnTheWay = 500'000'000;  // ns
+    return !gyro_att.empty() && from != 0 && to > from && from >= gyro_att.front().first &&
+           to - gyro_last <= kOnTheWay;
   }
 
   /// What the body turned from `from` to `to` by the gyroscope (in the body frame at `from`), when
@@ -3981,7 +3986,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     std::optional<Eigen::Vector3d> up_base;
     const char* source = "the IMU";
     bool up_from_imu = false;
-    if (cfg.sensors.imu.enabled && imu_buf.size() >= 2) {
+    constexpr Timestamp kImuFresh = 500'000'000;  // ns: an IMU gone silent says nothing of now
+    if (cfg.sensors.imu.enabled && imu_buf.size() >= 2 &&
+        frame_stamp - imu_buf.back().stamp < kImuFresh) {
       // The last second of IMU, if the robot was really at rest (strict: a robot that just stopped
       // walking or a cabin that starts moving still accelerates by a few tenths of m/s^2).
       std::vector<ImuSample> w;
@@ -4113,6 +4120,43 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     return c;
   }
 
+  /// A hand turned the rig while it was lost, and without a gyroscope nothing says how much: the
+  /// map went on 17 to 35 deg tilted, and a level corridor climbed 50 m (ADR-0251). `r`, the first
+  /// scan the restarted odometry follows, is taken again with the floor in it for level. With none
+  /// in sight it is not taken, until kWaitForFloor.
+  void level_restart(const SensorFrame& f, FrontendResult& r) {
+    if (!unlevelled) return;
+    if (!r.valid || !last_pose) {
+      seen_unlevelled = 0;  // blind still
+      return;
+    }
+    constexpr Timestamp kWaitForFloor = 10'000'000'000;  // ns
+    if (seen_unlevelled == 0) seen_unlevelled = f.stamp;
+    const Eigen::Matrix3d R_bl = ext.T_base_lidar.rotation().matrix();
+    const auto up = estimate_up_tilted(f.lidar->points, R_bl.transpose() * Eigen::Vector3d::UnitZ(),
+                                       cfg.runtime.seed);
+    if (up) {
+      const gtsam::Rot3 R = level_to(last_pose->rotation(), R_bl * *up);
+      log->log(
+          LogLevel::Info,
+          strprintf("lost without a gyroscope: restarted level by the floor in sight, %.1f "
+                    "deg from the attitude before",
+                    gtsam::Rot3::Logmap(last_pose->rotation().between(R)).norm() * 180.0 / M_PI));
+      last_pose = gtsam::Pose3(R, last_pose->translation());
+      odom_fe->reset(*last_pose);
+      r = odom_fe->process(f);
+      unlevelled = false;
+    } else if (f.stamp - seen_unlevelled < kWaitForFloor) {
+      odom_fe->reset(*last_pose);
+      r = FrontendResult{};
+    } else {
+      log->log(LogLevel::Warn,
+               "lost without a gyroscope and no floor in sight: the map goes on at the attitude "
+               "from before, and may be tilted");
+      unlevelled = false;
+    }
+  }
+
   void handle_lost(Timestamp stamp) {
     add_skipped();      // ADR-0135
     last_fe_stamp = 0;  // the next rotation for the IMU mounting starts at the next valid pose
@@ -4176,6 +4220,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       // Lost in the middle of stairs or a ramp: the climb did not stop while the camera was blind.
       if (!restart_frontend(mgr.climb_rate() * (stamp - blind_since) * 1e-9)) {
         pending.turn_unmeasured = true;
+        if (cfg.robot.platform == Platform::Handheld && odom_fe == lidar_fe.get())
+          unlevelled = true;
         if (pending.blind_turns++ == 0) {
           pending.blind_at = last_pose;
           pending.blind_reach = blind_reach_from(blind_since, stamp);
@@ -5201,6 +5247,7 @@ void SlamSystem::add_lidar(const LidarScan& given) {
     const StageTimer tracking(s.stages.tracking);
     return s.lidar_fe->process(f);
   }();
+  s.level_restart(f, r);
   s.note_tracking();
   s.check_frontend(r);
   if (r.confined) s.last_confined = scan.stamp;
