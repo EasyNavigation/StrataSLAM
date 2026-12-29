@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A hand-held LiDAR without an IMU, or once its IMU has gone silent, keeps its map upright by the walls it sees: level
+  corridors after a stair went down some 14 m that were not (ADR-0253).
+
 ## [1.3.2] - 2026-12-29
 
 ### Fixed

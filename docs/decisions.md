@@ -6908,3 +6908,34 @@ by 0.05 to 0.38. The recording has its 4 floors in the three runs. Of 200 simula
 none does now. Elevator-VIGS, all real rides, is the same to the centimetre.
 
 **Tests.** `FloorManager.APushAndABrakeWalkedThroughAreNoRide`.
+
+## ADR-0253 · Without an IMU, a hand-held LiDAR is held upright by the walls
+
+**Context.** The IMU's gravity bounds a LiDAR's roll and pitch. Without one, or once it goes silent (ADR-0251), nothing
+does. In two of five runs of a recorded walk the odometry leaned some 3 degrees on a flight of stairs, and the level
+corridors after it went down 14 m that were not. The walls told the vertical all along (ADR-0248).
+
+**Decision.** At each keyframe of a hand-held LiDAR without a working IMU, the odometry's frame is turned about the body
+until the walls of the last 4 m stand plumb, by a degree a keyframe at most and only from half a degree on. The walls
+count if they stand both ways (one way at least 5 % of the other), if 45 % of the upright normals agree each way, and if
+the floor is in sight. The local map turns with it, so the registration goes on as it was.
+
+**Alternatives.** Turning from one degree on left the runs further apart (9.5 to 13.1 m at the end) and KITTI worse
+(0.63 m). Without asking the walls to agree, hedges and cars took KITTI from 0.41 to 0.46 m. Without asking it each way,
+four odd corners at the brow of a ramp leaned an exact odometry by 3 degrees. On a stair, where the scans slip on the
+treads, turning the map lost two simulated climbs: hence the floor in sight.
+
+**Evidence.** Height at the end of the walk, whose IMU goes silent after 177 s, in five runs that differ in `min_range`:
+
+| | before | this |
+|---|---|---|
+| The walk whose IMU goes silent | 0.6, -1.9, 11.8, 15.5 and 13.0 m | 12.0, 11.7, 12.4, 13.3 and 12.3 m |
+| Another walk with its IMU ignored, 2 runs | 13.7 and 12.3 m | 8.6 and 9.6 m |
+
+In the second, the floor it comes back to is 0.5 m off the start, and the last flight still opens a level too many. KITTI
+is the same to the millimetre.
+
+**What it does not do.** Outdoors, on the stairs themselves and in a bare corridor nothing holds the tilt. The height
+the odometry had lost by then is not given back.
+
+**Tests.** `LidarWalls.WithoutAnImuTheyHoldTheVertical`, `FloorSlope.UpIsWhereTheWallsStand`.

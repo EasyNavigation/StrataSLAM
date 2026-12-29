@@ -157,6 +157,8 @@ class LidarFrontend final : public OdometryFrontend {
   TrackingQuality quality() const override;
   void reset(const gtsam::Pose3& T_init) override;
   void request_keyframe() override;
+  /// Moves the odometry's frame, the local map and the last pose with it: `T` becomes `M * T`.
+  void moved(const gtsam::Pose3& M);
 
   /// Downsampled scan (lidar frame) of the last keyframe, for the backend; empty if not a keyframe.
   const std::vector<Eigen::Vector3f>& last_keyframe_cloud() const;

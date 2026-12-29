@@ -15,9 +15,9 @@ namespace {
 /// faces look along it every 3 m unless `bare`. The cloud a LiDAR 1.2 m over the floor at `x` has
 /// of it, in its frame.
 std::vector<Eigen::Vector3f> corridor(const gtsam::Pose3& T_world_lidar, double slope, bool bare,
-                                      std::mt19937& rng) {
+                                      std::mt19937& rng, double sigma = 0.01) {
   std::uniform_real_distribution<double> u(0.0, 1.0);
-  std::normal_distribution<double> noise(0.0, 0.01);
+  std::normal_distribution<double> noise(0.0, sigma);
   const double x0 = T_world_lidar.x();
   std::vector<Eigen::Vector3f> cloud;
   const auto add = [&](const Vector3d& p) {
@@ -88,4 +88,43 @@ TEST(FloorSlope, SaysNothingWithoutAFloorNorAfterARestart) {
   EXPECT_TRUE(fs.along(Eigen::Vector2d::UnitX()));  // the views before still show it
   fs.restart();
   EXPECT_FALSE(fs.along(Eigen::Vector2d::UnitX()));
+}
+
+// Up is where the walls stand, once enough of them tell it both ways and the floor is in sight;
+// the frame turned by it, they stand plumb in it.
+TEST(FloorSlope, UpIsWhereTheWallsStand) {
+  std::mt19937 rng(3);
+  const gtsam::Pose3 lean(gtsam::Rot3::RzRyRx(0.03, -0.05, 0.0), gtsam::Point3(1, 2, 3));
+  const auto after = [&](bool bare, bool street) {
+    FloorSlope fs;
+    for (double x = 0; x <= 5.0; x += 0.5) {
+      const gtsam::Pose3 T(gtsam::Rot3(), gtsam::Point3(x, 0.2, 1.2));
+      auto cloud = corridor(T, 0, bare, rng, 0.005);
+      if (street) {  // hedges and cars: upright, each its own way
+        std::uniform_real_distribution<double> u(-1.0, 1.0);
+        for (int k = 0; k < 60; ++k) {
+          const Vector3d c(6.0 * u(rng), 1.5 * u(rng), 0.6 * u(rng));
+          const double az = M_PI * u(rng), tilt = 0.14 * u(rng);
+          const Vector3d side(-std::sin(az), std::cos(az), 0);
+          const Vector3d high(tilt * std::cos(az), tilt * std::sin(az), 1);
+          for (int i = 0; i < 100; ++i)
+            cloud.push_back((c + 0.4 * u(rng) * side + 0.4 * u(rng) * high).cast<float>());
+        }
+      }
+      fs.add(lean * T, cloud);
+    }
+    return fs;
+  };
+  FloorSlope fs = after(false, false);
+  const auto up = fs.up();
+  ASSERT_TRUE(up);
+  const Vector3d truth = lean.rotation().matrix() * Vector3d::UnitZ();
+  EXPECT_LT(std::acos(up->dot(truth)), 0.012);
+  EXPECT_FALSE(after(true, false).up()) << "a bare corridor";
+  EXPECT_FALSE(after(false, true).up()) << "a street";
+  const auto along = fs.along(Eigen::Vector2d::UnitX());
+  fs.moved(lean.inverse());
+  ASSERT_TRUE(fs.up());
+  EXPECT_LT(std::acos(std::min(1.0, fs.up()->z())), 0.012);
+  EXPECT_NEAR(*fs.along(Eigen::Vector2d::UnitX()), *along, 0.005);
 }

@@ -23,12 +23,18 @@ class FloorSlope {
   /// Empty when the floor was not seen or the walls in sight do not tell the vertical along it: a
   /// bare corridor's say nothing of its own direction.
   std::optional<double> along(const Eigen::Vector2d& way) const;
+  /// Up in the odometry frame, by the walls of the last metres; empty unless they tell it both ways
+  /// and agree, with the floor in sight (on a stair the scans slip on the treads).
+  std::optional<Eigen::Vector3d> up() const;
+  /// The odometry's frame moved: what stood at `p` stands at `M * p`.
+  void moved(const gtsam::Pose3& M);
 
  private:
   struct Walls {
     Eigen::Vector2d at;
-    Eigen::Matrix2d A;  // what the walls' normals tell of the vertical's lean, and
-    Eigen::Vector2d b;  // the lean they ask for, by it
+    Eigen::Matrix2d A;            // what the walls' normals tell of the vertical's lean, and
+    Eigen::Vector2d b;            // the lean they ask for, by it
+    Eigen::Matrix2d agree, seen;  // the normals that agree on it, and all, by their direction
   };
   std::deque<std::vector<Eigen::Vector3d>> views_;  // the last keyframes, odometry frame
   std::deque<Walls> walls_;

@@ -653,3 +653,37 @@ TEST_P(LidarLoss, CarriedByHandWithoutAnImuItGoesOnLevelByTheFloorInSight) {
   EXPECT_LT(std::abs(z.back() - z.front()), 0.03 * (x - from));
 }
 INSTANTIATE_TEST_SUITE_P(NoneOrSilent, LidarLoss, ::testing::Bool());
+
+// ADR-0253: with no IMU nothing held the roll and pitch of a LiDAR carried by hand. Its map here
+// starts 4 deg off, with no floor in sight to level it by, and the level corridor climbed 0.07 m a
+// metre. The walls and pillars it passes are plumb: the odometry is turned until they are.
+TEST(LidarWalls, WithoutAnImuTheyHoldTheVertical) {
+  RayWorld w;
+  w.half_width = 3.0;
+  for (double px = -6; px < 40; px += 3) w.boxes.push_back({{px, 2.0, -1}, {px + 0.8, 3.0, 1.5}});
+  Config cfg;
+  cfg.robot.platform = Platform::Handheld;
+  cfg.sensors.lidar.enabled = true;
+  cfg.sensors.camera.enabled = false;
+  cfg.sensors.lidar.max_range = w.range;
+  cfg.sensors.lidar.deskew = DeskewMode::False;
+  cfg.sensors.imu.enabled = false;
+  SlamSystem slam(cfg, Extrinsics());
+  Timestamp t = 1'000'000'000LL;
+  double start_z = 0;
+  const double pitch = 4.0 * M_PI / 180.0;
+  for (int i = 0; i < 250; ++i) {
+    LidarScan s = w.scan(gtsam::Pose3(gtsam::Rot3::Pitch(pitch), gtsam::Point3(0.08 * i, 0, 0)), t);
+    if (i < 5)
+      s.points.erase(std::remove_if(s.points.begin(), s.points.end(),
+                                    [](const auto& p) { return p.z() < -0.2f; }),
+                     s.points.end());
+    slam.add_lidar(s);
+    t += 100'000'000LL;
+    if (i == 125) start_z = slam.current_pose_odom()->z();
+  }
+  const auto T = slam.current_pose_odom();
+  ASSERT_TRUE(T);
+  EXPECT_LT(std::abs(T->z() - start_z), 0.02 * 0.08 * 124);
+  EXPECT_NEAR(T->rotation().pitch(), pitch, 0.015);
+}

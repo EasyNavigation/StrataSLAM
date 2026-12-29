@@ -46,6 +46,11 @@ class MovingPoints {
   std::vector<Eigen::Vector3f> standing(const std::vector<Eigen::Vector3f>& points) const;
   /// Whether what moved in the last scan judged stood where `p` is, as seen from the sensor.
   bool went_along(const Eigen::Vector3f& p) const;
+  /// The odometry's frame moved: what stood at `p` stands at `M * p`.
+  void moved(const gtsam::Pose3& M) {
+    for (auto& v : views_) v.pose = M * v.pose;
+    stopped_at_ = M * stopped_at_;
+  }
   void clear() {
     views_.clear();
     judged_.clear();

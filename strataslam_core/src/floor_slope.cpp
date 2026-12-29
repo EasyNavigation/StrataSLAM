@@ -19,7 +19,11 @@ constexpr double kRange = 15.0;      // m around the sensor
 constexpr double kFloorRange = 8.0;  // m, in plan
 constexpr double kWallsRun = 4.0;    // m of the way whose walls tell the vertical
 constexpr int kNeighbors = 14;
-constexpr double kWallScale = 0.02;   // rad, a wall's normal off its own
+constexpr double kWallScale = 0.02;  // rad, a wall's normal off its own
+// Of the upright normals in sight, those that agree on the vertical when they are a building's
+// walls: 45 to 64 % on a recorded walk, 26 to 41 % on a street (hedges, cars, trees).
+constexpr double kPlumbShare = 0.45;
+constexpr double kOtherWay = 0.05;    // of the walls one way, those that must stand the other
 constexpr double kFloorScale = 0.03;  // m
 
 /// Tukey-like weight of a residual, in units of its scale.
@@ -68,7 +72,8 @@ void FloorSlope::add(const gtsam::Pose3& T, const std::vector<Eigen::Vector3f>& 
 
   // The vertical (lean.x, lean.y, 1) square to the walls' normals, outliers let go.
   if (walls.size() >= 60) {
-    Walls w{o.head<2>(), Eigen::Matrix2d::Zero(), Eigen::Vector2d::Zero()};
+    Walls w{o.head<2>(), Eigen::Matrix2d::Zero(), Eigen::Vector2d::Zero(), Eigen::Matrix2d::Zero(),
+            Eigen::Matrix2d::Zero()};
     Eigen::Vector2d lean = Eigen::Vector2d::Zero();
     for (int it = 0; it < 12; ++it) {
       w.A.setZero();
@@ -79,6 +84,11 @@ void FloorSlope::add(const gtsam::Pose3& T, const std::vector<Eigen::Vector3f>& 
         w.b -= g * n.z() * n.head<2>();
       }
       lean = (w.A + 1e-3 * Eigen::Matrix2d::Identity()).ldlt().solve(w.b);
+    }
+    for (const auto& n : walls) {
+      const Eigen::Matrix2d N = n.head<2>() * n.head<2>().transpose();
+      w.seen += N;
+      if (std::abs(n.z() + n.head<2>().dot(lean)) < kWallScale) w.agree += N;
     }
     walls_.push_back(w);
   }
@@ -121,6 +131,33 @@ std::optional<double> FloorSlope::along(const Eigen::Vector2d& way) const {
   const double sigma = kWallScale * std::sqrt(20.0 * way.dot(ldlt.solve(way)));
   if (sigma > 0.02) return std::nullopt;
   return (*floor_ + ldlt.solve(b)).dot(way);
+}
+
+std::optional<Eigen::Vector3d> FloorSlope::up() const {
+  Eigen::Matrix2d A = 1e-3 * Eigen::Matrix2d::Identity();
+  Eigen::Vector2d b = Eigen::Vector2d::Zero();
+  Eigen::Matrix2d agree = Eigen::Matrix2d::Zero(), seen = Eigen::Matrix2d::Zero();
+  for (const auto& w : walls_) A += w.A, b += w.b, agree += w.agree, seen += w.seen;
+  const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> es(A);
+  if (!floor_ || kWallScale * std::sqrt(20.0 / es.eigenvalues()(0)) > 0.02) return std::nullopt;
+  // Each way: a corridor's side walls agree, and a few odd corners spoke for the way along it.
+  if (es.eigenvalues()(0) < kOtherWay * es.eigenvalues()(1)) return std::nullopt;
+  for (int k = 0; k < 2; ++k) {
+    const Eigen::Vector2d v = es.eigenvectors().col(k);
+    if (v.dot(agree * v) < kPlumbShare * v.dot(seen * v)) return std::nullopt;
+  }
+  const Eigen::Vector2d lean = A.ldlt().solve(b);
+  return Eigen::Vector3d(lean.x(), lean.y(), 1.0).normalized();
+}
+
+void FloorSlope::moved(const gtsam::Pose3& M) {
+  for (auto& v : views_)
+    for (auto& p : v) p = M.transformFrom(p);
+  // A wall's normal n turned a little: n.z + n.xy . lean is zero for the lean turned as well.
+  const Eigen::Vector3d z = M.rotation().matrix() * Eigen::Vector3d::UnitZ();
+  const Eigen::Vector2d turned = z.head<2>() / z.z();
+  for (auto& w : walls_) w.b += w.A * turned;
+  if (floor_) *floor_ -= turned;
 }
 
 }  // namespace strataslam

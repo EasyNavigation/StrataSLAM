@@ -4157,6 +4157,31 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
   }
 
+  /// Without an IMU nothing holds a hand-held LiDAR's roll and pitch, and a level corridor went
+  /// down 5 m in 80 m. Its walls are plumb: where they tell the vertical both ways, the odometry's
+  /// frame is turned about the body until its own is theirs, a little a keyframe (ADR-0253).
+  void level_by_walls(FrontendResult& r, Timestamp stamp) {
+    if (cfg.robot.platform != Platform::Handheld || !lidar_fe || (imu_trusted && imu_fresh(stamp)))
+      return;
+    const auto up = floor_slope.up();
+    if (!up) return;
+    constexpr double kEnough = 0.5 * M_PI / 180.0, kStep = 1.0 * M_PI / 180.0;
+    const double off = std::acos(std::clamp(up->z(), -1.0, 1.0));
+    if (off < kEnough) return;
+    const Eigen::Vector3d axis = up->cross(Eigen::Vector3d::UnitZ()).normalized();
+    const gtsam::Rot3 R(Eigen::AngleAxisd(std::min(off, kStep), axis).toRotationMatrix());
+    const gtsam::Point3 at = r.T_odom_base.translation();
+    const gtsam::Pose3 M(R, at - R.rotate(at));
+    lidar_fe->moved(M);
+    floor_slope.moved(M);
+    r.T_odom_base = M * r.T_odom_base;
+    if (last_pose) last_pose = r.T_odom_base;
+    if (last_good && last_good->first == stamp) last_good->second = r.T_odom_base;
+    if (debug_channel("ALT"))
+      log->log(LogLevel::Debug,
+               strprintf("walls: levelled, the odometry was %.2f deg off", off * 180.0 / M_PI));
+  }
+
   void handle_lost(Timestamp stamp) {
     add_skipped();      // ADR-0135
     last_fe_stamp = 0;  // the next rotation for the IMU mounting starts at the next valid pose
@@ -5302,6 +5327,7 @@ void SlamSystem::add_lidar(const LidarScan& given) {
   s.track_motion(r, scan.stamp);
   if (r.valid && r.is_keyframe && s.cfg.robot.platform == Platform::Handheld)
     s.floor_slope.add(r.T_odom_base * s.ext.T_base_lidar, s.lidar_fe->last_keyframe_cloud());
+  if (r.valid && r.is_keyframe) s.level_by_walls(r, scan.stamp);
   s.feed_manager(r, scan.stamp);
   // A floor change starting while the chain is anchored: the keyframe not added is (ADR-0135).
   if (s.mgr.state() != FloorState::OnFloor || s.pending.active) s.add_skipped();
