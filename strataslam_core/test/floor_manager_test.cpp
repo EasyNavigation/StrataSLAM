@@ -2155,6 +2155,32 @@ TEST(FloorManager, APushAndABrakeWalkedThroughAreNoRide) {
   EXPECT_EQ(gained, 0);
 }
 
+// A robot with legs, on a hand-held profile, takes a few steps and stands for a minute, once and
+// again: what the steps leave in the speed, integrated over the stand, read as a ride of 5.5 m.
+// Weak steps never push it as a cabin does, and strong ones jolt it (ADR-0263).
+TEST(FloorManager, AFewStepsAndALongStandAreNoRide) {
+  for (double strength : {0.5, 0.8})  // m/s^2
+    for (double rest : {0.05, -0.05}) {
+      int gained = 0;
+      for (int seed = 0; seed < 60; ++seed) {
+        FloorManagerConfig c;
+        c.handheld_platform = true;
+        c.floor_height_prior.reset();
+        Rig r(c);
+        std::mt19937 rng(seed);
+        std::normal_distribution<double> jolt(0.0, strength);
+        for (int i = 0; i < 30; ++i) r.step(r.pos, std::nullopt, 0.0);
+        for (int k = 0; k < 2; ++k) {
+          for (int i = 0; i < 80; ++i)
+            r.step(r.pos + Vector3d(0.05, 0, 0), std::nullopt, jolt(rng));
+          for (int i = 0; i < 700; ++i) r.step(r.pos, std::nullopt, rest);
+        }
+        gained += r.mgr.num_floors() > 1;
+      }
+      EXPECT_LE(gained, 4) << "steps of " << strength << ", at rest " << rest;
+    }
+}
+
 // The odometry moves in the cabin as it brakes. The ride does not end there as a walk out of it:
 // it ends when the cabin has stopped.
 TEST(FloorManager, ARideIsNotWalkedOutOfWhileTheCabinBrakes) {

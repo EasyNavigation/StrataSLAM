@@ -201,6 +201,37 @@ double FloorManager::imu_delta_z(Timestamp onset, Timestamp end) const {
   return dz;
 }
 
+/// Steps, of a person or of a robot with legs, jolted the rig in the second up to `t`: they take
+/// the acceleration up and down several times, and the push of a cabin once (ADR-0263).
+bool FloorManager::jolted(Timestamp t) const {
+  constexpr Timestamp kSecond = 1'000'000'000;
+  constexpr double kUpAndDown = 2.5;  // of its range, what the acceleration covers in all
+  double covered = 0, lo = 0, hi = 0, last = 0;
+  int n = 0;
+  for (auto it = az_hist_.rbegin(); it != az_hist_.rend() && it->first >= t - kSecond; ++it) {
+    if (it->first > t) continue;
+    covered += n ? std::abs(it->second - last) : 0.0;
+    last = it->second;
+    lo = n ? std::min(lo, last) : last;
+    hi = n++ ? std::max(hi, last) : last;
+  }
+  return covered > kUpAndDown * (hi - lo) && az_spread(t - kSecond, t) >= kCabinSpread;
+}
+
+/// The height of the ride the IMU measures, up to its end or to now: none without a cabin's push or
+/// brake in it, clear of steps (a few steps of a robot with legs and a stand of 70 s read -5.5 m;
+/// ADR-0263).
+double FloorManager::ride_dz(const FloorSample& s) const {
+  const double dz = imu_delta_z(acc_.imu_onset, acc_.imu_end ? acc_.imu_end : s.stamp);
+  if (acc_.smooth_top >= kRideMinSpeed) return dz;
+  if (debug_channel("FLOORS") && std::abs(dz) >= cfg_.elevator_imu_min)
+    log_->log(
+        LogLevel::Debug,
+        strprintf("no ride: %.2f m, push=%.2f brake=%.2f m/s, %.2f at once and clear of steps", dz,
+                  acc_.ride_push, acc_.ride_brake, acc_.smooth_top));
+  return 0.0;
+}
+
 /// How far imu_delta_z may be off for the gaps in the IMU's samples. A cabin accelerates at up to
 /// about 1 m/s^2, so a gap in its push or its brake hides up to its length of that; the speed
 /// missed is carried for the rest of the ride, half of it taken back by the zero-velocity update:
@@ -281,7 +312,7 @@ bool FloorManager::ride_measured(const FloorSample& s, double dz_odom) const {
             std::abs(dz_odom) < cfg_.elevator_static_ratio * std::abs(dz_baro));
   }
   if (!acc_.unobserved) return false;
-  const double dz_imu = imu_delta_z(acc_.imu_onset, acc_.imu_end ? acc_.imu_end : s.stamp);
+  const double dz_imu = ride_dz(s);
   if (climbed_against(s, dz_imu)) return false;
   return std::abs(dz_imu) >= cfg_.elevator_imu_min &&
          std::abs(ride_odometry(dz_odom)) < cfg_.elevator_static_ratio * std::abs(dz_imu);
@@ -532,9 +563,7 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
       have_baro && std::abs(dz_baro) >= cfg_.elevator_baro_min &&
       (odom_drifted || std::abs(dz_odom) < cfg_.elevator_static_ratio * std::abs(dz_baro));
   // Without a barometer: the IMU's double-integrated vertical motion, with the odometry static.
-  const double dz_imu = acc_.unobserved && !have_baro
-                            ? imu_delta_z(acc_.imu_onset, acc_.imu_end ? acc_.imu_end : s.stamp)
-                            : 0.0;
+  const double dz_imu = acc_.unobserved && !have_baro ? ride_dz(s) : 0.0;
   const bool elevator_imu = acc_.unobserved && !have_baro && ride_measured(s, dz_odom);
   const bool elevator = elevator_baro || elevator_imu;
   if (debug_channel("FLOORS"))
@@ -1261,6 +1290,10 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
         const double along = acc_.ride_sign * a1;
         if (along > kPulseAccel) acc_.ride_push += along * dt;
         if (along < -kPulseAccel) acc_.ride_brake -= along * dt;
+        const bool smooth = std::abs(along) > kPulseAccel && !jolted(t);
+        acc_.smooth_pulse =
+            !smooth ? 0.0 : (along * acc_.smooth_pulse < 0 ? 0.0 : acc_.smooth_pulse) + along * dt;
+        acc_.smooth_top = std::max(acc_.smooth_top, std::abs(acc_.smooth_pulse));
       }
     };
     if (acc_.last_ride_stamp == 0) {
@@ -1562,7 +1595,7 @@ void FloorManager::drop_ride() {
   acc_.unobserved = false;
   acc_.az_over_since = 0;
   acc_.imu_end = 0;
-  acc_.ride_push = acc_.ride_brake = 0;
+  acc_.ride_push = acc_.ride_brake = acc_.smooth_pulse = acc_.smooth_top = 0;
   acc_.ride_sign = 0;
   acc_.ride_calm_since = 0;
   acc_.last_ride_stamp = acc_.last_pulse = 0;
@@ -1610,9 +1643,7 @@ FloorEvent FloorManager::decide_transition(const FloorSample& s, bool forced, bo
   FloorEvent ev;
   const double dz_odom = altitude_ - acc_.alt0;
   const double dz_baro = (acc_.had_baro && s.baro_height) ? (*s.baro_height - acc_.baro0) : 0.0;
-  const double dz_imu = (acc_.unobserved && !acc_.had_baro)
-                            ? imu_delta_z(acc_.imu_onset, acc_.imu_end ? acc_.imu_end : s.stamp)
-                            : 0.0;
+  const double dz_imu = acc_.unobserved && !acc_.had_baro ? ride_dz(s) : 0.0;
   double dz = std::abs(dz_baro) > std::abs(dz_odom) ? dz_baro : dz_odom;
   if (std::abs(dz_imu) > std::abs(dz) ||
       (acc_.unobserved && !acc_.had_baro && ride_measured(s, dz_odom)))
