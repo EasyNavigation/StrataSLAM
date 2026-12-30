@@ -110,7 +110,8 @@ lint_cpp() {
 
 ruff_check() { ruff check .; }
 mypy_check() { (cd strataslam_tools && python3 -m mypy strataslam_tools); }
-docs_links() { python3 scripts/check_links.py; }
+# The Spanish pages that no longer match the English ones are said, and refuse nothing.
+docs_links() { python3 scripts/check_translations.py; python3 scripts/check_links.py; }
 license() { python3 scripts/license_audit.py; }
 
 step "format-cpp (clang-format-18)" format_cpp

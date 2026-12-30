@@ -29,6 +29,8 @@ body { display: flex; flex-direction: column; background: #0a1a40; color: #f0f4f
 <div id="view"><div id="message">Loading the map…</div></div>
 <div id="bar"><div id="views" role="group" aria-label="What is shown"></div></div>
 <script type="module">
+import {say, sayPage} from '../../javascripts/spanish.mjs';
+sayPage();
 // index.html?map=<name>[&view=<n>] shows <name>.js, what the map has, and <name>.bin, its points.
 const message = document.getElementById('message');
 const query = new URLSearchParams(location.search), name = query.get('map') || '';
@@ -37,7 +39,7 @@ try {
   const [T, {OrbitControls}, {default: M}, data] = await Promise.all([
     import('three'), import('../building_3d/OrbitControls.js'), import(`./${name}.js`),
     fetch(`${name}.bin`).then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })]);
-  document.title = `${M.title} · StrataSLAM`;
+  document.title = `${say(M.title)} · StrataSLAM`;
   const PATH = '#ffc82e', view = document.getElementById('view'), bar = document.getElementById('bar');
   const renderer = new T.WebGLRenderer({antialias: true});
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -127,7 +129,7 @@ try {
   const entry = (tag, colour, text, line) => {
     const e = document.createElement(tag);
     if (colour) { const i = document.createElement('i'); i.style.background = colour; if (line) i.className = 'line'; e.append(i); }
-    e.append(text);
+    e.append(say(text));
     bar.append(e);
     return e;
   };
@@ -140,7 +142,7 @@ try {
   };
   if (M.views.length > 1) for (const v of M.views) {
     const b = document.createElement('button');
-    b.textContent = v.label;
+    b.textContent = say(v.label);
     b.addEventListener('click', () => show(v));
     document.getElementById('views').append(b);
   }
@@ -203,7 +205,7 @@ try {
 } catch (error) {
   console.error(error);
   if (!message.isConnected) document.getElementById('view').replaceChildren(message);
-  message.textContent = 'This browser cannot show the 3D view (it needs WebGL 2).';
+  message.textContent = say('This browser cannot show the 3D view (it needs WebGL 2).');
 }
 </script>
 </body>

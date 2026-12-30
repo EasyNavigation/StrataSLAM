@@ -97,7 +97,9 @@ the rule. Fix it and push again to the same branch. The checks run again on thei
   without a tool's `Co-Authored-By` or "Generated with" lines.
 - **A new dependency goes in [THIRD_PARTY.md](THIRD_PARTY.md)** with its licence. That page lists the licences that
   are allowed. GPL, AGPL and non-commercial licences are not.
-- **English** in code, comments, commit messages and documentation.
+- **English** in code, comments, commit messages and documentation. The site is in Spanish too (`docs/**/*.es.md`): you
+  need not touch it. Until the translation follows, the Spanish page says that the English one has changed; if you do
+  translate it, `scripts/check_translations.py --mark <page>` says so.
 - **Small pull requests.** One change per pull request is reviewed faster than several together.
 
 ## Reporting a bug
