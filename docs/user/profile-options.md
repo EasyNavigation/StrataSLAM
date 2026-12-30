@@ -26,7 +26,7 @@ sensors:
   lidar: {topic: /points}
 ```
 
-It is for a hand-held LiDAR, because that is the default platform. For a robot on wheels, say so too:
+It is for a hand-held LiDAR, because that is the default platform. For a robot on wheels or legs, say so too:
 `robot: {platform: ground}`.
 
 ### Turning a sensor on
@@ -44,7 +44,7 @@ settings for another day. Some options are required only while their sensor is o
 
 | Option | Required | Values | Default | What it does |
 | --- | --- | --- | --- | --- |
-| `platform` | no | `handheld`, `ground`, `aerial` | `handheld` | What carries the sensors. **Set it to `ground` for a robot on wheels**: the default is a person walking. It changes what motion is believed and what `auto` chooses elsewhere |
+| `platform` | no | `handheld`, `ground`, `aerial` | `handheld` | What carries the sensors. **Set it to `ground` for a robot on wheels or legs**: the default is a person walking. It changes what motion is believed and what `auto` chooses elsewhere |
 | `base_frame` | no | a TF frame | `base_link` | The robot's own frame. Every sensor needs a TF from it |
 | `odom_frame` | no | a TF frame | `odom` | The frame of the odometry, which never jumps |
 | `map_frame` | no | a TF frame | `map` | The frame of the building |

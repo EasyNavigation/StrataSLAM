@@ -15,6 +15,11 @@ it sees walls on several sides.
 robot along corridors where the LiDAR has nothing ahead to hold on to, and past elevator doors that slide in front of
 it.
 
+**My robot walks. Which profile?** `robot.platform: ground`, as for one on wheels. With `handheld`, its steps and stops
+can be taken for elevator rides. In our tests on public recordings of an ANYmal and a Go2, with a 3D LiDAR and an IMU, a
+stair of one storey down and back came out as its two floors. A route over many ramps and stairs is harder: its plan was
+right to about half a metre, but floors were missing or repeated.
+
 **And only one floor?** It works as any 3D SLAM. Set `multifloor.mode: single` and it never looks for another.
 
 **Two LiDARs, several cameras, or a spare IMU?** `sensors.lidar.extra_topics` merges more 3D LiDARs into the first one;
