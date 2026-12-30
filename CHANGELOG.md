@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-30
+
 ### Added
 
 - `strataslam profile` writes a robot's profile from a rosbag, or from what the live robot publishes: it finds the sensors
