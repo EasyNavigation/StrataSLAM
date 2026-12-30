@@ -3,6 +3,13 @@
 </p>
 
 <p align="center">
+  <b><a href="https://easynavigation.github.io/StrataSLAM/">Website</a></b> ·
+  <a href="https://easynavigation.github.io/StrataSLAM/user/install/">Install</a> ·
+  <a href="https://easynavigation.github.io/StrataSLAM/tutorials/">Tutorials</a> ·
+  <a href="https://easynavigation.github.io/StrataSLAM/media/building_3d/">3D maps</a>
+</p>
+
+<p align="center">
   <a href="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/core.yml"><img src="https://img.shields.io/github/actions/workflow/status/EasyNavigation/StrataSLAM/core.yml?branch=main&label=core&logo=githubactions&logoColor=white" alt="core"></a>
   <a href="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/ros-jazzy.yml"><img src="https://img.shields.io/github/actions/workflow/status/EasyNavigation/StrataSLAM/ros-jazzy.yml?branch=main&label=ROS%202%20Jazzy&logo=ros&logoColor=white" alt="ROS 2 Jazzy"></a>
   <a href="https://github.com/EasyNavigation/StrataSLAM/actions/workflows/ros-lyrical.yml"><img src="https://img.shields.io/github/actions/workflow/status/EasyNavigation/StrataSLAM/ros-lyrical.yml?branch=main&label=ROS%202%20Lyrical&logo=ros&logoColor=white" alt="ROS 2 Lyrical"></a>
@@ -13,7 +20,7 @@
 
 <p align="center">
   <a href="https://github.com/EasyNavigation/StrataSLAM/releases/latest"><img src="https://img.shields.io/github/v/release/EasyNavigation/StrataSLAM?label=release&color=2b7489" alt="latest release"></a>
-  <a href="https://easynavigation.github.io/StrataSLAM/"><img src="https://img.shields.io/badge/docs-website-005ac8?logo=readthedocs&logoColor=white" alt="documentation site"></a>
+  <a href="https://easynavigation.github.io/StrataSLAM/"><img src="https://img.shields.io/github/actions/workflow/status/EasyNavigation/StrataSLAM/docs.yml?branch=main&label=docs&logo=materialformkdocs&logoColor=white" alt="docs"></a>
   <a href="docs/user/install.md"><img src="https://img.shields.io/badge/ROS%202-Jazzy%20%7C%20Lyrical-22314E?logo=ros&logoColor=white" alt="ROS 2 Jazzy | Lyrical"></a>
   <img src="https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white" alt="C++17">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
