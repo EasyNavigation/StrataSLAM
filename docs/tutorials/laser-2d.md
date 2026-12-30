@@ -72,7 +72,7 @@ ros2 run tf2_ros tf2_echo base_link <that frame>
   [the camera's tutorial](camera.md#1-the-camera).
 
 There is a template with everything commented, `ground_scan_camera_imu.yaml`, and
-[a form that writes the profile](../user/profile-builder.md).
+[a form that writes the profile](../user/profile-builder.md#with-a-form).
 
 ## 3. Check it, and map
 

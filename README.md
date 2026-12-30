@@ -63,7 +63,7 @@ source /opt/ros/jazzy/setup.bash
 src/StrataSLAM/scripts/install_deps.sh ros          # apt: GTSAM, Eigen, yaml-cpp, OpenCV, libpng, libjpeg, pybind11, GTest
 colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release
 source install/setup.bash
-strataslam --help                                   # the command line: doctor, map, fuse, export, eval, ...
+strataslam --help                                   # the command line: profile, doctor, map, fuse, export, eval, ...
 ```
 
 **Every new terminal** needs the workspace sourced before `strataslam`, `ros2 launch strataslam_ros` or
@@ -78,7 +78,8 @@ maps a simulated two-storey building from a rosbag the simulator writes.
 
 ## Running with ROS 2
 
-Everything is configured by one YAML profile. Copy the template of your kind of robot and set its topics and frames
+Everything is configured by one YAML profile. `strataslam profile my_bag` writes it from a recording, or from the live
+robot without one ([how](docs/user/profile-command.md)). Or copy the template of your kind of robot and set its topics and frames
 ([profiles](docs/user/profiles.md)): `ground_camera`, `ground_lidar`, `ground_lidar_camera_imu`,
 `ground_lidar_camera_imu_baro` (every sensor, elevators), `handheld_camera_imu`,
 `aerial_lidar_camera_imu` or `aerial_lidar_imu` (a drone outdoors).

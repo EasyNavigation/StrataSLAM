@@ -4,6 +4,7 @@ Everything is in one command, `strataslam`. This is what each part is for and wh
 
 | Command | What it is for | When |
 | --- | --- | --- |
+| [`profile`](profile-command.md) | Writes your profile from a rosbag, or from the live robot | The first time, or with new sensors |
 | [`doctor`](doctor.md) | Says whether the sensors, the transforms and the clocks are right, and how to fix what is not | Before the first map, and when a map is bad |
 | [`map`](mapping.md) | Maps live with a profile | The short form of the launch file |
 | [`fuse`](fusion.md) | Puts the floors together into one building | After mapping several floors |

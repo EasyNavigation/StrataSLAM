@@ -23,7 +23,7 @@ not, publish it with the robot's description or with `static_transform_publisher
 
 ## 2. Write the profile
 
-Copy the template [closest to your robot](../user/profiles.md) and change the topics and the frames. For a ground robot
+`strataslam profile` [writes it from what the robot publishes](../user/profile-command.md). Or copy the template [closest to your robot](../user/profiles.md) and change the topics and the frames. For a ground robot
 with a LiDAR, an IMU and its wheels' odometry, this is enough:
 
 ```yaml

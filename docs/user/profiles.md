@@ -7,7 +7,7 @@ This page helps you write yours. For what each option does, whether it is requir
 see [every option of the profile](profile-options.md).
 
 !!! tip "In a hurry?"
-    [Make your profile](profile-builder.md): say what your robot has and copy the result.
+    [Make your profile](profile-builder.md): from a rosbag with one command, or with a form.
 
 ## 1. Copy the closest template
 

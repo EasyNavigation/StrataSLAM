@@ -2,8 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- `strataslam profile` writes a robot's profile from a rosbag, or from what the live robot publishes: it finds the sensors
+  that can be used, asks what no topic says, tells what it leaves out and why, and checks the result (ADR-0260).
+
 ### Fixed
 
+- `strataslam doctor` took a frame written with a slash before its name (`/zed2_link`) for another one, and said that the
+  transform was missing; TF takes them for the same.
 - A hand-held LiDAR without an IMU, or once its IMU has gone silent, keeps its map upright by the walls it sees: level
   corridors after a stair went down some 14 m that were not (ADR-0253).
 - LiDAR scans or images that arrive over 2 s late, from a driver, a network or a recorder that stalls, took the IMU's

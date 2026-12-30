@@ -45,7 +45,7 @@ Aerial photo: PNOA, CC BY 4.0 [scne.es](https://www.scne.es). Building outlines:
 -   **One YAML profile**
 
     Copy the template of your kind of robot, set its topics and frames: [profiles](user/profiles.md).
-    Or [make it with a form](user/profile-builder.md).
+    Or [have it made](user/profile-builder.md), from a rosbag or with a form.
 
 -   **`strataslam doctor`**
 

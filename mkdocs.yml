@@ -63,7 +63,7 @@ nav:
       - Overview: user/README.md
       - Install and build: user/install.md
       - Write a profile: user/profiles.md
-      - "Make your profile: a form": user/profile-builder.md
+      - Make your profile: user/profile-builder.md
       - Every option of the profile: user/profile-options.md
       - Every option of the launch: user/launch-options.md
       - How a run works: user/mapping.md
@@ -72,6 +72,7 @@ nav:
       - Troubleshooting: user/troubleshooting.md
   - Tools:
       - Overview: user/tools.md
+      - "profile: write it from a rosbag": user/profile-command.md
       - "doctor: check your setup": user/doctor.md
       - "fuse: put the floors together": user/fusion.md
       - "export: clouds and grids": user/export.md

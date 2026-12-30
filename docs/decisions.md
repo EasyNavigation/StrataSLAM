@@ -7075,3 +7075,24 @@ Residential3, goes from 0.80 to 1.73 m; over nine settings of that recording two
 the better.
 
 **Tests.** `LidarFrontend.AScanThatSeesWhatTheMapHasNotDoesNotJumpToIt`.
+
+## ADR-0260 · A profile written from a recording
+
+**Context.** The profile is the first thing a new user writes, and the topics, the frames and which of two IMUs will do are
+where it goes wrong. All of it is in a recording. The web form (`profile_builder.mjs`) asks for it instead.
+
+**Decision.** `strataslam profile` reads the first seconds of a rosbag2, or listens to the live robot, and writes the
+profile. It takes a sensor only if it can be used (its rate, its units, its transform to the base), and says why it leaves
+the others out. It asks what no message says: what carries the sensors and what the place is like. Then it runs the
+doctor's checks on what it read. It writes the same YAML as the form, and a test holds them together.
+
+**Alternatives.** Reading the recording in the web page: large files, and messages of types the page would have to
+know; ROS 2 is there already on the computer that maps. Measuring `min_range` from the points that go along with the
+robot: a recording starts standing still, when everything does.
+
+**Evidence.** Eleven recordings (Summit, Tiago, two hand-held rigs, NUFR-M3F, GEODE, VBR, Odyssey, a rig with four cameras),
+in 1 to 3 s each: the core accepts the eleven profiles. Maps made with four of them as they were written: a Summit's two
+elevator rides read 2.77 and 3.54 m, as with the profile tuned by hand; a walk up a storey, 4.0 m; and two recordings of
+one floor stay on one.
+
+**Tests.** `strataslam_tools/tests/test_profile_maker.py`.
