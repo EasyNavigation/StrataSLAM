@@ -32,6 +32,8 @@
 - A LiDAR that sends half a sweep in each scan (a Livox at 20 Hz) was taken to be in an elevator's cabin in the open, each
   time the half that looks at the floor came (ADR-0262).
 - The floor's slope against the walls of a hand-held LiDAR (ADR-0248) takes about a quarter of the time (ADR-0256).
+- With `platform: handheld` and no barometer, the steps of a legged robot, or of a person, followed by a long stand could be
+  taken for an elevator ride of several metres (ADR-0263).
 
 ## [1.3.2] - 2026-12-29
 

@@ -274,6 +274,8 @@ class FloorManager {
     int ride_sign = 0;              ///< an IMU-measured ride: +1 up, -1 down, 0 not known yet
     double ride_push = 0;           ///< m/s, its acceleration along that sign (the cabin starting)
     double ride_brake = 0;          ///< m/s, its acceleration against it (the cabin braking)
+    double smooth_pulse = 0;  ///< m/s, signed: what the pulse under way gained, clear of steps
+    double smooth_top = 0;    ///< m/s, the most that one gained
     Timestamp last_ride_stamp = 0;  ///< its last sample
     Timestamp last_pulse = 0;       ///< its last pulse (a cabin starting or braking)
     double ride_s_h0 = 0;           ///< m, the horizontal run when it started
@@ -441,6 +443,8 @@ class FloorManager {
   double az_spread(Timestamp from, Timestamp to) const;
   std::optional<Timestamp> push_before(Timestamp onset, double v_brake) const;
   bool walked_through(Timestamp from, Timestamp to) const;
+  bool jolted(Timestamp t) const;
+  double ride_dz(const FloorSample& s) const;
   Eigen::Vector3d last_pos_ = Eigen::Vector3d::Zero();
   Timestamp lost_since_ = 0;
   Acc acc_;

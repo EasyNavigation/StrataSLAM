@@ -7143,3 +7143,26 @@ before; leaving one does not change.
 with `handheld` from 3.00 to 0.02, and the third floor it invented is gone. The 30 recordings above are the same.
 
 **Tests.** `LidarFrontend.HalfASweepThatSeesOnlyWhatIsNearIsNoConfinedSpace`.
+
+## ADR-0263 · A ride has a cabin's push, clear of steps
+
+**Context.** With `platform: handheld` an IMU without a barometer measures the rides that the odometry does not see. On a
+legged robot (GrandTour's ANYmal) its steps opened such rides, and what they left in the speed was integrated through the
+minute it then stood: rides of -1.7, -7.3 and -5.5 m in two recordings without an elevator, with their floors.
+
+**Decision.** The height of a ride counts only if it holds a cabin's push or its brake: 0.3 m/s gained at once, with no
+second of it jolted by steps. Steps take the acceleration up and down several times in a second, and a cabin once.
+
+**Alternatives.** No ride if steps jolted most of it: a real ride of a hand-held recording was lost, 2.9 m that became a
+stair of -12.4, because the person had walked for 28 s before the cabin left. The same over the seconds that moved the
+rig, or a push of 0.3 m/s in all: the walk before the ride counts too.
+
+**Limits.** Steps can still gain that at once by chance. With `platform: ground`, the one for a robot with legs, no ride is
+taken from the IMU against what the odometry drives, and none was invented.
+
+**Evidence.** The two recordings have no invented ride left; the height's error (RMS, against the total station) goes from
+8.1 to 0.8 m in one and stays at 2.2 in the other. Every real ride stays: the 16 recordings of Elevator-VIGS, 10 of the
+Summit and GEODE and four hand-held walks are the same.
+
+**Tests.** `FloorManager.AFewStepsAndALongStandAreNoRide`: of 240 simulated walks with stands, 147 gained a floor before and 10
+do now.
