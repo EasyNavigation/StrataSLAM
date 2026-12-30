@@ -2109,6 +2109,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const auto lk = level_kf.find(in.floor);
     if (lk == level_kf.end() || backend.floor_of(lk->second) != in.floor) return;
     const auto& g = backend.floor(in.floor);
+    const auto now = backend.floor_pose(in.floor, in.session, in.T_odom_base);
+    if (!now) return;
     // How much higher the floor is where `T_odom_base` stands on it, if it was mapped there.
     const auto above = [&](const gtsam::Pose3& T_odom_base) {
       constexpr double kThere = 1.0;   // m, in plan
@@ -2116,6 +2118,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       const auto here = backend.floor_pose(in.floor, in.session, T_odom_base);
       double nearest = kThere;
       std::optional<double> up;
+      if (!here) return up;
       for (const KeyframeId k : g.keyframe_ids()) {
         const Eigen::Vector3d d = g.pose(k).translation() - here->translation();
         if (d.head<2>().norm() >= nearest || std::abs(d.z()) >= kStorey) continue;
@@ -2130,10 +2133,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (k.session == in.session) up = above(k.T_odom_base);
     }
     const bool mapped = up.has_value();
-    const double dz = mapped ? *up
-                             : g.pose(lk->second).z() -
-                                   backend.floor_pose(in.floor, in.session, in.T_odom_base)->z();
+    const double level = g.pose(lk->second).z();
+    const double dz = up.value_or(level - now->z());
     backend.level_floor_session(in.floor, in.session, dz);
+    if (mapped) mgr.arrived_above(now->z() + dz - level);
     log->log(LogLevel::Info, strprintf("floor %d reached again: its %s, %+.2f m from the "
                                        "odometry's height",
                                        in.floor, mapped ? "height there" : "level", dz));

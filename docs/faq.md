@@ -15,10 +15,10 @@ it sees walls on several sides.
 robot along corridors where the LiDAR has nothing ahead to hold on to, and past elevator doors that slide in front of
 it.
 
-**My robot walks. Which profile?** `robot.platform: ground`, as for one on wheels. With `handheld`, its steps and stops
-can be taken for elevator rides. In our tests on public recordings of an ANYmal and a Go2, with a 3D LiDAR and an IMU, a
-stair of one storey down and back came out as its two floors. A route over many ramps and stairs is harder: its plan was
-right to about half a metre, but floors were missing or repeated.
+**My robot walks. Which profile?** `robot.platform: ground`, as for one on wheels. Give it the robot's own odometry too, as
+`external_odometry` with `prior: true`: on stairs the legs measure the height better than the scans. In our tests on public
+recordings of an ANYmal, with a 3D LiDAR and an IMU, over ramps and several flights of stairs, the heights were then right to
+0.1-0.3 m. A floor reached again by a way the robot had not seen can be repeated: `strataslam fuse` proposes to join the two.
 
 **And only one floor?** It works as any 3D SLAM. Set `multifloor.mode: single` and it never looks for another.
 
