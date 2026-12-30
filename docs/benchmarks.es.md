@@ -1,5 +1,5 @@
 ---
-english: f0e9b701f6e0
+english: ca3ce1250b1a
 ---
 
 # Mediciones y pruebas de control
@@ -31,7 +31,7 @@ SE(3) con la solución GPS/INS del OXTS. KITTI es CC BY-NC-SA 3.0: se usa para e
 
 | Recorrido | Longitud | Barridos | RMSE del ATE | ATE máximo | Bucles | Tiempo por barrido |
 | --- | --- | --- | --- | --- | --- | --- |
-| 2011_09_30_drive_0027 (odometry 07) | 692 m | 1106 | 0.41 m | 0.78 m | 1 | 56 ms (1 hilo) |
+| 2011_09_30_drive_0027 (odometry 07) | 692 m | 1106 | 0.41 m | 0.78 m | 1 | 56 ms (1 hilo; 65 ms en la máquina de la comprobación nocturna, más lenta) |
 
 El cierre de bucle es la vuelta a un lugar conocido cerca del final del recorrido. Scan Context está configurado para
 edificios (50 m de alcance), no ajustado para este recorrido. El tiempo por barrido era de 54 ms en la 1.3.1 y de 74 en la
@@ -45,10 +45,10 @@ Equipo: x86-64 de 20 hilos a un máximo de 5.2 GHz, compilación Release, con el
 
 | Medición | Este equipo | La máquina de la comprobación nocturna (GitHub) | Límite |
 |---|---|---|---|
-| Extracción ORB, 640×480, 783 puntos | 11.8 ms | 15.2 ms | ≤ 33 ms |
-| Seguimiento visual (RGB-D simulado, por imagen) | 0.45 ms | 0.57 ms | — |
-| Frontend LiDAR (64 haces, GICP, por barrido) | 3.7 ms | 5.9 ms | ≤ 50 ms |
-| Actualización de iSAM2 (por fotograma clave, cadena de 400 fotogramas clave) | 0.032 ms | 0.030 ms | ≤ 20 ms |
+| Extracción ORB, 640×480, 783 puntos | 11.8 ms | 13.5 ms | ≤ 33 ms |
+| Seguimiento visual (RGB-D simulado, por imagen) | 0.45 ms | 0.56 ms | — |
+| Frontend LiDAR (64 haces, GICP, por barrido) | 3.7 ms | 5.1 ms | ≤ 50 ms |
+| Actualización de iSAM2 (por fotograma clave, cadena de 400 fotogramas clave) | 0.032 ms | 0.029 ms | ≤ 20 ms |
 
 La medición de ORB calienta OpenCV fuera del bucle cronometrado: la primera llamada de un proceso cuesta unos 2 s
 (inicialización de sus backends), y una única iteración medida llegó a darlos como el coste de una extracción.
@@ -68,7 +68,7 @@ barrido con un hilo, por encima del límite de 50 ms, que los barridos reales de
 Los mide la comprobación automática (`.github/workflows/core.yml` y `lint.yml`).
 
 - Cobertura de líneas de `strataslam_core` (gcovr, `scripts/check_coverage.py`, tarea `coverage`): geometry 97.6 %,
-  backend/factors 94.7 %, floors 94.2 %, config 97.4 %, total 94.2 % (mínimos: 85 % por módulo, 65 % en total).
-- Las 676 pruebas de la biblioteca principal pasan con ASan + UBSan (`-DSTRATASLAM_ENABLE_SANITIZERS=ON`, tarea
+  backend/factors 94.7 %, floors 94.4 %, config 97.4 %, total 94.3 % (mínimos: 85 % por módulo, 65 % en total).
+- Las 692 pruebas de la biblioteca principal pasan con ASan + UBSan (`-DSTRATASLAM_ENABLE_SANITIZERS=ON`, tarea
   `sanitizers`), sin ningún aviso de estas herramientas.
 - clang-tidy (`.clang-tidy`, tarea `lint-cpp`): ningún aviso en `strataslam_core/src`.

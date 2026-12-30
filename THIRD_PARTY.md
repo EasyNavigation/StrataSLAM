@@ -57,6 +57,7 @@ artifacts loads it today.
 | ruff | ruff | 0.17.3 (pinned) | MIT | Python lint (CI) | pip | active |
 | MkDocs | mkdocs | 1.6.1 (pinned) | BSD-2-Clause | Documentation site (CI) | pip | active |
 | Material for MkDocs | mkdocs-material | 9.8.3 (pinned) | MIT | Documentation site (CI); its style sheets and scripts are in the published pages | pip | active |
+| mkdocs-static-i18n | mkdocs-static-i18n | 1.3.1 (pinned) | MIT | The Spanish pages of the documentation site (CI) | pip | active |
 | mypy | mypy | 1.9.0 (pinned) | MIT | Python type checks (CI) | pip | active |
 | numpy | numpy, python3-numpy | >= 1.26, < 2 with ROS 2 Jazzy (tested 1.26.4) | BSD-3-Clause | Python evaluation | pip / apt | active |
 | PyYAML | pyyaml, python3-yaml | 6.0 (tested 6.0.1) | MIT | Profiles and map metadata in the CLI and the doctor | pip / apt | active |
@@ -93,6 +94,7 @@ artifacts loads it today.
 | --- | --- | --- | --- |
 | `strataslam_ros/vocabularies/tum_rgbd.bin` | TUM RGB-D fr1/xyz and fr2/xyz, 892 colour images (ORB cluster centres and word weights; no image) | CC BY 4.0, attribution in `strataslam_ros/vocabularies/README.md` | `fusion.vocabulary: default` (ADR-0054); rebuilt byte for byte by `scripts/train_default_vocabulary.sh` |
 | `docs/media/building_3d/three.*.min.js`, `OrbitControls.js` | three.js r180, unchanged | MIT, `docs/media/building_3d/three.LICENSE.txt` | The 3D view on the home page of the documentation site; not part of any package |
+| `docs/javascripts/katex/` | KaTeX 0.19.5, unchanged (`katex.min.js`, `katex.min.css` and its `woff2` fonts) | MIT, `docs/javascripts/katex/LICENSE.txt` | The formulas of the documentation site; not part of any package |
 | `docs/media/building_3d/ground.jpg`, `docs/media/building_3d.jpg`, `docs/media/gnss_aerial.jpg` | PNOA aerial photo, Instituto Geográfico Nacional | CC BY 4.0 scne.es | Pictures of the documentation |
 | `docs/media/building_3d/scene.js` (outlines) | INSPIRE buildings, Dirección General del Catastro | Reuse with attribution, given in the view and under the picture | The building in that 3D view |
 

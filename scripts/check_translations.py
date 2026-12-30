@@ -56,6 +56,12 @@ def code(text: str) -> list[str]:
     return [re.sub(r"[ \t]*(#(?!include)|// ).*", "", b).strip() for b in blocks]
 
 
+def formulas(text: str) -> list[str]:
+    """What a page writes between $ or $$, outside its code."""
+    text = re.sub(r"^[ ]*```.*?^[ ]*```|`[^`\n]*`", "", text, flags=re.MULTILINE | re.DOTALL)
+    return [a or b for a, b in re.findall(r"\$\$(.+?)\$\$|\$([^$\n]+)\$", text, re.DOTALL)]
+
+
 def check(page: Path) -> list[str]:
     path = page.with_name(page.name[: -len(".md")] + ".es.md")
     if not path.exists():
@@ -70,6 +76,8 @@ def check(page: Path) -> list[str]:
         found.append(f"{len(level[1])} headings, {len(level[0])} in English, or of other levels")
     if code(en) != code(es):
         found.append("a command or a profile is not the one in English")
+    if formulas(en) != formulas(es):
+        found.append("a formula is not the one in English")
     for what, pattern in (("table rows", r"^\s*\|"), ("links", r"\]\("), ("pictures", r"!\[")):
         n = [len(re.findall(pattern, t, re.MULTILINE)) for t in (en, es)]
         if n[0] != n[1]:

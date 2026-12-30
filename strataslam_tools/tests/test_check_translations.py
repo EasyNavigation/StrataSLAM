@@ -84,3 +84,15 @@ def test_what_a_translation_lost_is_said(pages, change, said):
 def test_a_page_without_translation_is_said(pages):
     (pages / "y.md").write_text("# Y\n")
     assert tr.check(pages / "y.md") == ["not translated"]
+
+
+def test_a_formula_that_differs_is_said_and_a_dollar_in_code_is_none(pages):
+    en, es = "\n`$HOME/$x$` and $a^2$\n\n$$\nb = 1\n$$\n", "\n`$HOME/$y$` y $a^2$\n\n$$\nb = 1\n$$\n"
+    (pages / "x.md").write_text(ENGLISH + en)
+    path = pages / "x.es.md"
+    text = path.read_text() + es
+    path.write_text(text)
+    tr.mark(path)
+    assert tr.check(pages / "x.md") == []
+    path.write_text(path.read_text().replace("b = 1", "b = 2"))
+    assert tr.check(pages / "x.md") == ["a formula is not the one in English"]
