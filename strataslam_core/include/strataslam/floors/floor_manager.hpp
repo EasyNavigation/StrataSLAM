@@ -250,6 +250,7 @@ class FloorManager {
     /// m of height gained while the long window was known calm: the odometry's drift on a floor,
     /// which update_on_floor follows and a transition kept open adds up (ADR-0161).
     double creep = 0;
+    bool drift_told = false;  ///< said that a plateau is no level for it (once a transition)
     /// Altitude where it last settled at a floor's height, waiting to be walked on (ADR-0239).
     std::optional<double> settled_alt;
     /// Altitude when the IMU took over a transition the odometry had opened (ADR-0241).

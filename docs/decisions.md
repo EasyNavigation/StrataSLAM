@@ -7178,7 +7178,7 @@ ride, and a space where a ride was felt stayed a cabin although the ride was the
 been felt.
 
 **Limits.** What the registration itself measures short stays so: up to a quarter of some of the ANYmal's flights, with 16
-beams, while the flights of a Go2 are right to 0.1 m.
+beams, while the flights of a Go2 are right to 0.1 m. ADR-0265 takes it from the robot's odometry.
 
 **Evidence.** With `platform: ground`, against a total station and against the robot's own LiDAR and inertial odometry:
 
@@ -7195,3 +7195,52 @@ recordings and four hand-held walks. The 694 core tests and the 102 simulated on
 
 **Tests.** `FloorManager.AClimbThroughANarrowStairIsAllCounted`,
 `FloorManager.AClimbThroughANarrowStairCountsAfterARideThatWasNone`.
+
+## ADR-0265 · On stairs, a legged robot's own odometry measures the climb
+
+**Context.** The scans of an ANYmal with 16 beams measured some flights up to a quarter short, by an amount that changed
+with every setting, while the odometry of its legs, which steps on every tread, was within 3 % of each. Neither the robot's
+body in the scan, the deskew, the inertial unit nor the bound of the tilt explained it.
+
+**Decision.** With `external_odometry` and `prior: true`, while that odometry climbs or goes down as on stairs over the last
+second (0.1 m/s, and a fifth of the way walked) and the base is tilted by over 10 degrees, the height of each scan is the
+previous one's plus the climb of that odometry. The rest of the pose is the registration's. A ramp of a building is under
+that tilt. Wheel odometry is in the plane and never climbs, so nothing changes with it.
+
+**Not done.** The height of the odometry everywhere: on level ground it drifts, and applied to every slope it made the maps
+worse (a sixth level in ARC-3).
+
+**Evidence.** The three ANYmal recordings of GrandTour with `platform: ground`, each with the LiDAR's minimum range as it is,
+5 and 10 cm longer (nine runs), with ADR-0266: the error of the height (RMS), mean of the three, against the total station and
+against the dataset's LiDAR and inertial odometry (DLIO, which drifts by some 0.3 m itself):
+
+| | before | this |
+|---|---|---|
+| SPX-1 | 0.38 and 0.42 m | 0.15 and 0.24 |
+| CON-3 | 0.30 and 0.74 m | 0.12 and 0.41 |
+| ARC-3 | 0.72 and 0.65 m | 0.32 and 0.33 |
+
+The Go2's recording has no such odometry and stays as it was.
+
+**Tests.** `LidarFrontend.OnStairsALeggedRobotsOwnOdometryMeasuresTheClimb`, `LidarFrontend.OffStairsTheClimbIsTheScans`.
+
+## ADR-0266 · A floor reached again takes the height of the place the robot comes back to
+
+**Context.** ADR-0092 puts the robot that comes back to a floor at the height of the floor's first keyframe. A floor is not
+flat: in GrandTour's CON-3 the ANYmal leaves the ground floor 1 m over where it started, up a few steps, comes back by the
+same stairs, and was put on the lower part: 1 m too low for the rest of the run, with the loop closures there refused.
+
+**Decision.** Of the keyframes of the climb, from the last to the first, the one that passes within 1 m in plan of a
+keyframe the floor already has, under 1.5 m from it in height (more is another flight over the same place), gives the
+height. With none, the floor's first keyframe does, as before.
+
+**Limits.** A robot that comes back through a part of the floor it has never seen opens a level of its own if the heights do
+not agree: at the end of ARC-3 it does, 6 m from its start. Nothing measures there that it is the same floor;
+`strataslam fuse` proposes it, to be confirmed with `same_level`.
+
+**Evidence.** On the ANYmal alone, over ADR-0265: CON-3 from 0.47 to 0.12 m against the total station, ARC-3 the same against
+it and 0.37 to 0.33 m against DLIO. Of the 16 Elevator-VIGS walks one changes (Office4, 0.43 to 0.37 m), of the ten Summit XL
+and GEODE recordings one (E4b, its top floor 0.04 m lower), the four hand-held ones none. The 698 core tests and the 102
+simulated ones pass.
+
+**Tests.** `FloorRevisit.AFloorReachedAgainTakesTheHeightOfThePlaceItComesBackTo`.

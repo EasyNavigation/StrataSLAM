@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
 
 #include "strataslam/sensors/barometer.hpp"
 
@@ -1754,7 +1755,7 @@ FloorEvent FloorManager::decide_transition(const FloorSample& s, bool forced, bo
         return l != left && std::abs(climbed - (l - left)) <= 0.25 * std::abs(l - left);
       });
       if (known || std::abs(climbed) >= cfg_.plateau_min_change) return close_transition(s, true);
-      if (std::abs(dz) >= cfg_.plateau_min_change)
+      if (std::abs(dz) >= cfg_.plateau_min_change && !std::exchange(acc_.drift_told, true))
         log_->log(
             LogLevel::Info,
             strprintf("a plateau %.2f m from the floor left, %.2f m of it gained walking at a "

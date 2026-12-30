@@ -286,11 +286,11 @@ void Backend::level_floor_session(FloorId floor, SessionId session, double dz) {
   level_shift_[{floor, session}] = dz;
 }
 
-std::optional<double> Backend::floor_height(FloorId floor, SessionId session,
-                                            const gtsam::Pose3& T_odom_base) const {
+std::optional<gtsam::Pose3> Backend::floor_pose(FloorId floor, SessionId session,
+                                                const gtsam::Pose3& T_odom_base) const {
   const auto it = graphs_.find(floor);
   if (it == graphs_.end()) return std::nullopt;
-  return it->second->T_odom_floor().between(corrected(session, T_odom_base)).z();
+  return it->second->T_odom_floor().between(corrected(session, T_odom_base));
 }
 
 Result<void> Backend::verify_loop_allowed(KeyframeId a, KeyframeId b) const {
