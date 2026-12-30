@@ -1,7 +1,7 @@
 # Come back to a mapped building
 
 A robot that works in a building needs its place on the map made before, not a new map. Here the robot of
-[the previous tutorial](real-building.md) comes back to the same floors in another recording, starting it does not know
+[the 3D LiDAR tutorial](real-building.md) comes back to the same floors in another recording, starting it does not know
 where.
 
 ![The robot, a yellow dot, on the saved plans of the three floors: it is not placed at first, then it drives on floor 1, rides to floor 2 and returns to floor 1](../media/tutorial_localize.webp)

@@ -115,7 +115,7 @@ against 4.10 and 7.75 m here.
 | `fused/fusion_report.yaml` | how each floor was placed, and how sure it is |
 
 Every file is described in the [map format](../data_format.md). Next: [come back to this building](localize.md) with
-another day's recording.
+another recording.
 
 ## With your own robot
 
