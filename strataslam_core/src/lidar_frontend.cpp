@@ -392,7 +392,9 @@ struct LidarFrontend::Impl {
   bool initialized = false;
   bool force_kf = false;
   bool confined = false;  // the last scan saw a confined space (kept across restarts)
-  MovingPoints moving;    // what earlier scans saw through (ADR-0232)
+  // Whether each scan of the last sweep saw only what is near.
+  std::deque<std::pair<Timestamp, bool>> near;
+  MovingPoints moving;  // what earlier scans saw through (ADR-0232)
   // When and where (in plan) the scans last came out of a confined space; 0 once the base is away.
   Timestamp left_confined = 0;
   Eigen::Vector2d left_confined_at = Eigen::Vector2d::Zero();
@@ -1022,7 +1024,14 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
   // as far, since the door of a cabin, half open, still shows mostly the cabin and the registration
   // turns wrong there) is sampled twice as finely: a cabin of 1.5 m is about a hundred cells of
   // 0.4 m, and below that the scan is not tracked at all.
-  res.confined = confined_scan(pts, s.confined ? 2.0 * s.cfg.confined_range : s.cfg.confined_range);
+  // In once every scan of a sweep is: a LiDAR that sweeps at 10 Hz and sends 20 scans a second sees
+  // the floor by it in one and the room in the next (a Go2's Mid-360, in an open hall).
+  constexpr Timestamp kSweep = 90'000'000;  // ns: at 10 Hz, the scan alone
+  s.near.emplace_back(frame.stamp, confined_scan(pts, s.cfg.confined_range));
+  while (frame.stamp - s.near.front().first > kSweep) s.near.pop_front();
+  res.confined = s.confined ? confined_scan(pts, 2.0 * s.cfg.confined_range)
+                            : std::all_of(s.near.begin(), s.near.end(),
+                                          [](const auto& scan) { return scan.second; });
   if (s.confined && !res.confined) {
     s.left_confined = frame.stamp;
     s.left_confined_at = s.T_odom_base.translation().head<2>();
@@ -1189,6 +1198,7 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     const bool after_confined = s.left_confined > 0;
     const gtsam::Rot3 turn = s.T_odom_base.rotation().between(
         (from_iso(r.T_target_source) * s.T_base_lidar.inverse()).rotation());
+    res.turns = {since_pose, gtsam::Rot3::Logmap(*frame.gyro_delta), gtsam::Rot3::Logmap(turn)};
     const double gyro_yaw = frame.gyro_delta->yaw();
     const double yaw_off = std::abs(std::remainder(turn.yaw() - gyro_yaw, 2.0 * M_PI));
     const double bound_deg = after_confined ? s.cfg.gyro_gate_deg : s.cfg.gyro_snap_deg;

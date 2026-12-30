@@ -29,6 +29,7 @@
 #include "strataslam/mapping/colorize.hpp"
 #include "strataslam/mapping/voxel_grid.hpp"
 #include "strataslam/sensors/barometer.hpp"
+#include "strataslam/sensors/gyro_scale.hpp"
 #include "strataslam/sensors/imu_mount.hpp"
 #include "strataslam/sensors/input_checks.hpp"
 #include "strataslam/sensors/odom_gate.hpp"
@@ -141,6 +142,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   Timestamp imu_watch_start = 0;
   bool imu_gappy = false;
   double imu_sign = 1.0, imu_scale = 1.0;
+  double gyro_scale = 1.0;  // of the gyroscope's rates, by its turns (ADR-0261)
+  GyroScale gyro_turns;
   Timestamp imu_frame = 0, baro_frame = 0, watch_start = 0;
   // Refused inputs (ADR-0100), and the stamp of the previous sample or frame of each stream.
   InputRejections rejected;
@@ -1035,6 +1038,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   void use_imu(const ImuSample& raw, bool track_gravity = true, bool accel_valid = true) {
     ImuSample m = raw;
     m.accel *= imu_sign * imu_scale;
+    m.gyro *= gyro_scale;
     imu_buf.push_back(m);
     // Those no frame has reached yet are kept past that: a scan 3 s late found none of its own, and
     // the LiDAR's height went without the IMU's (ADR-0257).
@@ -1121,7 +1125,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         const bool past = it == gyro_preview.end();
         const Eigen::Vector3d& rate = past ? std::prev(it)->second : it->second;
         const Timestamp end = past ? target : std::min(it->first, target);
-        const Eigen::Vector3d w = (R * rate - bias) * ((end - t) * 1e-9);
+        const Eigen::Vector3d w = (gyro_scale * R * rate - bias) * ((end - t) * 1e-9);
         if (w.norm() > 0) q = q * Eigen::Quaterniond(Eigen::AngleAxisd(w.norm(), w.normalized()));
         t = end;
         if (!past && t >= it->first) ++it;
@@ -1389,6 +1393,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     y += strprintf("  accel_sign: %.0f\n  accel_scale: %.5f\n", imu_sign, imu_scale);
     const Eigen::Vector3d b = accel_bias.value_or(Eigen::Vector3d::Zero());
     y += strprintf("  accel_bias: [%.4f, %.4f, %.4f]\n", b.x(), b.y(), b.z());
+    y += strprintf("  gyro_scale: %.5f\n", gyro_scale);
     const Eigen::Vector3d g = gravity.gyro_bias();
     y += strprintf("  gyro_bias_base: [%.5f, %.5f, %.5f]\n", g.x(), g.y(), g.z());
     if (turns_off_deg) y += strprintf("  turns_from_tf_deg: %.2f\n", *turns_off_deg);
@@ -1699,6 +1704,42 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                        e->accel_sign < 0 ? ", accelerometer reports gravity pointing down" : "",
                        e->accel_scale));
     remount(e->R_base_imu, e->accel_sign, e->accel_scale);
+  }
+
+  /// The gyroscope reads every turn some percent short or long of what the LiDAR's odometry does
+  /// (ADR-0261): its rates are put right from now on, and its record with them. A LiDAR measures
+  /// angles; a camera's turn is as good as its focal length, and does not correct a gyroscope.
+  void learn_gyro_scale(const FrontendResult::Turns& t) {
+    const auto reads = gyro_turns.add(t.dt, t.gyro, t.lidar);
+    if (!reads) return;
+    const bool first = gyro_scale == 1.0;
+    const double k = 1.0 / *reads;
+    gyro_turns.rescale(k);
+    imu_mount->rescale_gyro(k);
+    gyro_scale *= k;
+    gravity.rescale_gyro(k);
+    ride_heading.rescale(k);
+    for (auto& m : imu_buf) m.gyro *= k;
+    // The record: each of its steps, turned `k` times as much about its axis.
+    const auto step = [k](const Eigen::Quaterniond& a, const Eigen::Quaterniond& b) {
+      const Eigen::AngleAxisd turn((a.conjugate() * b).normalized());
+      return Eigen::Quaterniond(Eigen::AngleAxisd(k * turn.angle(), turn.axis()));
+    };
+    if (!gyro_att.empty()) {
+      Eigen::Quaterniond before = gyro_att.front().second, now = before;
+      for (auto& [at, q] : gyro_att) {
+        now = (now * step(before, q)).normalized();
+        before = q;
+        q = now;
+      }
+      gyro_q = (now * step(before, gyro_q)).normalized();
+    }
+    log->log(first ? LogLevel::Warn : LogLevel::Debug,
+             strprintf("IMU: its gyroscope reads %.1f %% %s than the LiDAR turns: its rates "
+                       "are multiplied by %.3f from now on. Check the gyroscope's range or units "
+                       "in its driver (ADR-0261)",
+                       100.0 * std::abs(1.0 - 1.0 / gyro_scale), gyro_scale > 1.0 ? "less" : "more",
+                       gyro_scale));
   }
 
   /// The IMU goes on as mounted so on the base, with that sign and scale: what is held of it is
@@ -5363,6 +5404,7 @@ void SlamSystem::add_lidar(const LidarScan& given) {
     ++s.unobserved_scans;
   }
   if (r.quality.state == TrackingState::Good) s.last_good = {scan.stamp, r.T_odom_base};
+  if (r.turns && s.imu_mount) s.learn_gyro_scale(*r.turns);
   s.learn_imu_mounting(r, scan.stamp);
   s.track_motion(r, scan.stamp);
   if (r.valid && r.is_keyframe && s.cfg.robot.platform == Platform::Handheld)

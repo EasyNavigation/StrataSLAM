@@ -24,6 +24,11 @@
   the slips too small to be told by their speed (ADR-0259).
 - A hand-held LiDAR without an IMU could close a floor at half a flight, in a stairwell too narrow to see its height
   (ADR-0254).
+- An IMU whose gyroscope reads every turn short or long bent the map in elevators and narrow stairwells, where the heading
+  is the gyroscope's: up to 7 m in a recording of a legged robot. Its scale is now measured against the LiDAR's turns,
+  corrected and said (ADR-0261).
+- A LiDAR that sends half a sweep in each scan (a Livox at 20 Hz) was taken to be in an elevator's cabin in the open, each
+  time the half that looks at the floor came (ADR-0262).
 - The floor's slope against the walls of a hand-held LiDAR (ADR-0248) takes about a quarter of the time (ADR-0256).
 
 ## [1.3.2] - 2026-12-29

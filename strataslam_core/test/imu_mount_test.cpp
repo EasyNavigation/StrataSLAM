@@ -18,6 +18,7 @@
 #include "strataslam/config/config.hpp"
 #include "strataslam/pipeline/slam_system.hpp"
 #include "strataslam/sensors/barometer.hpp"
+#include "strataslam/sensors/gyro_scale.hpp"
 
 using namespace strataslam;
 using Eigen::Vector3d;
@@ -153,6 +154,129 @@ TEST(ImuMount, AnErrorOfTheTurnsAloneIsNotAGyroscopesBias) {
   const auto turning = drive(1.0, bias, /*stops=*/false);
   EXPECT_FALSE(turning.gyro_bias_quiet.has_value());
   EXPECT_NEAR(turning.bias_left(Vector3d::Zero()), 0.02, 0.001);
+}
+
+/// Scans at 10 Hz of a body that turns `turns` deg at a time, `rate` deg/s and one way then the
+/// other, swaying by `sway` deg as a hand does; the gyroscope reads `reads` of it and the
+/// registration errs by `error` deg a scan and follows `follows` of the sway. What is said of the
+/// gyroscope, and at which second.
+std::optional<std::pair<double, double>> scale_said(double reads, double sway, double error,
+                                                    double follows = 1.0, double cabin_from = 1e9,
+                                                    double seconds = 180.0, double turns = 90.0) {
+  GyroScale scale;
+  std::mt19937 rng(5);
+  std::normal_distribution<double> noise(0.0, error * M_PI / 180.0);
+  const double deg = M_PI / 180.0, leg = turns / 30.0 + 4.0;  // 30 deg/s, and 4 s straight on
+  const auto yaw = [&](double t) {
+    const double n = std::floor(t / leg);
+    const double done = turns * std::clamp((t - n * leg) * 30.0 / turns, 0.0, 1.0);
+    return deg * (std::fmod(n, 2.0) == 0.0 ? done : turns - done);
+  };
+  const auto swayed = [&](double t) -> Vector3d {
+    return deg * sway * Vector3d(std::sin(5 * t), std::cos(4 * t), std::sin(6 * t));
+  };
+  for (double t = 0.1; t < seconds; t += 0.1) {
+    const Vector3d walk(0, 0, yaw(t) - yaw(t - 0.1)), hand = swayed(t) - swayed(t - 0.1);
+    Vector3d lidar = walk + follows * hand + Vector3d(noise(rng), noise(rng), noise(rng));
+    if (t > cabin_from) lidar.z() *= -0.3;  // the registration follows the cabin's walls
+    if (const auto said = scale.add(0.1, reads * (walk + hand), lidar)) return std::pair(*said, t);
+  }
+  return std::nullopt;
+}
+
+// A gyroscope that reads every turn 10 % short (an ANYmal's, in three public recordings), or 6 %
+// long, is told within a couple of minutes; one within a sound one's 1 % is not (ADR-0261).
+TEST(GyroScale, AGyroscopeThatReadsShortOrLongIsToldByTheTurns) {
+  for (const double reads : {0.90, 1.06}) {
+    const auto said = scale_said(reads, /*sway=*/2.0, /*error=*/0.3);
+    ASSERT_TRUE(said) << reads;
+    EXPECT_NEAR(said->first, reads, 0.03);  // its first estimate
+    EXPECT_LT(said->second, 120.0);
+  }
+  for (const double reads : {0.99, 1.0, 1.01}) EXPECT_FALSE(scale_said(reads, 2.0, 0.3)) << reads;
+}
+
+// What is the registration's own error does not make a sound gyroscope wrong: the sway of a hand
+// that it smooths (7 recordings of 16 read 3 to 7 % long by the sum of the motions), a cabin whose
+// walls it follows, turns that jump by degrees. And a body that hardly turns says nothing.
+TEST(GyroScale, ARegistrationThatErrsDoesNotMakeAGyroscopeWrong) {
+  EXPECT_FALSE(scale_said(1.0, /*sway=*/8.0, /*error=*/0.3, /*follows=*/0.7));
+  EXPECT_FALSE(scale_said(1.0, 2.0, 0.3, 1.0, /*cabin_from=*/120.0));
+  EXPECT_FALSE(scale_said(1.0, 2.0, 0.3, 1.0, /*cabin_from=*/0.0));  // from the start
+  EXPECT_FALSE(scale_said(1.0, 2.0, /*error=*/3.0));
+  EXPECT_FALSE(scale_said(0.9, 2.0, 0.3, 1.0, 1e9, 180.0, /*turns=*/10.0));
+}
+
+// A first estimate a little off follows the stretches that come. The gyroscope's turn about the
+// vertical alone (a ground robot's, before its heading is learned) is no shorter for the body's
+// tilt.
+TEST(GyroScale, OnceWrongItFollowsTheTurnsAndATiltDoesNotShortenIt) {
+  GyroScale scale;
+  double k = 1.0;
+  for (int i = 0; i < 6000; ++i) {
+    const double sign = i % 100 < 50 ? 1 : -1, off = i < 1000 ? 0.98 : 1.0;
+    const Vector3d lidar(0.01, 0.01 * sign, 0.05 * sign);
+    if (const auto reads = scale.add(0.1, k * Vector3d(0, 0, 0.9 * off * 0.05 * sign), lidar)) {
+      k /= *reads;
+      scale.rescale(1.0 / *reads);
+    }
+    if (i == 999) {
+      EXPECT_NEAR(k, 1 / (0.9 * 0.98), 0.001);
+    }
+  }
+  EXPECT_NEAR(k, 1 / 0.9, 0.006);
+}
+
+// Put right, it is not said again, and stretches from before and after count alike; a gap in the
+// scans starts a stretch again.
+TEST(GyroScale, PutRightItIsNotSaidAgain) {
+  GyroScale scale;
+  double k = 1.0;
+  int said = 0;
+  for (int i = 0; i < 2000; ++i) {
+    const Vector3d turn(0, 0, 0.05 * (i % 100 < 50 ? 1 : -1));
+    if (const auto reads = scale.add(0.1, k * 0.9 * turn, turn)) {
+      ++said;
+      EXPECT_NEAR(*reads, 0.9, 1e-9);
+      k /= *reads;
+      scale.rescale(1.0 / *reads);
+    }
+  }
+  EXPECT_EQ(said, 1);
+  GyroScale gaps;
+  for (int i = 0; i < 2000; ++i)
+    EXPECT_FALSE(gaps.add(i % 5 ? 0.1 : 1.0, Vector3d(0, 0, 0.045), Vector3d(0, 0, 0.05)));
+}
+
+// The turns already paired are put right with those to come: the bias of a gyroscope of another
+// scale, turning one way, is its own.
+TEST(ImuMount, TheTurnsPairedBeforeTheScaleArePutRightToo) {
+  const auto bias_of = [](bool rescaled) {
+    ImuMount mount{gtsam::Rot3()};
+    const double hz = 100.0;
+    Timestamp last = 0;
+    Vector3d turned = Vector3d::Zero();
+    for (int i = 0; i <= 60 * 100; ++i) {
+      const Timestamp stamp = static_cast<Timestamp>(i / hz * 1e9);
+      const Vector3d w(0, 0, 0.5 + 0.05 * std::sin(0.3 * i / hz));
+      ImuSample s;
+      s.stamp = stamp;
+      s.gyro = 0.9 * w + Vector3d(0, 0, 0.01);
+      s.accel = Vector3d(0, 0, kStandardGravity);
+      mount.add_imu(s);
+      if (i > 0) turned += w / hz;
+      if (rescaled && i == 30 * 100) mount.rescale_gyro(1.0 / 0.9);
+      if (stamp - last >= 1'000'000'000) {
+        mount.add_base_rotation(last, stamp, turned, Vector3d::UnitZ());
+        turned.setZero();
+        last = stamp;
+      }
+    }
+    const auto e = mount.estimate();
+    return e ? e->gyro_bias.z() : 1.0;
+  };
+  EXPECT_NEAR(bias_of(true), 0.01 / 0.9, 0.001);
+  EXPECT_GT(std::abs(bias_of(false) - 0.01), 0.02);  // the test means something
 }
 
 // What the turns cannot resolve does not make the TF wrong: a right TF fits, with noise and turns
@@ -1330,6 +1454,7 @@ struct HandheldRig {
   std::vector<Vector3d> world;
   Vector3d accel_offset = Vector3d::Zero();  ///< the accelerometer's own offset (m/s^2)
   Vector3d gyro_offset = Vector3d::Zero();   ///< the gyroscope's own bias (rad/s), in run_path
+  double gyro_reads = 1.0;                   ///< of the body's rate, by the gyroscope, in run_path
   double vibration = 0;  ///< white noise on the accelerometer, per sample (m/s^2)
   std::mt19937 vibration_rng{8};
   /// `accel_bias`: the profile's calibration of it; `floor`: a floor under the walls; `bias_auto`:
@@ -1400,9 +1525,10 @@ struct HandheldRig {
   }
   /// `seconds` of IMU (200 Hz) and scans along `T_world_base(t)`, the IMU's rate and specific
   /// force taken from the path itself (it moves: the accelerations show the IMU's heading).
-  void run_path(double seconds, const std::function<gtsam::Pose3(double)>& T_world_base) {
+  void run_path(double seconds, const std::function<gtsam::Pose3(double)>& T_world_base,
+                double from_s = 0.0) {
     constexpr double h = 1e-3;
-    for (int i = 0; i <= static_cast<int>(seconds * 1000); ++i) {
+    for (int i = static_cast<int>(from_s * 1000); i <= static_cast<int>(seconds * 1000); ++i) {
       const double t = i * 1e-3;
       const Timestamp stamp = 1'000'000'000LL + static_cast<Timestamp>(i) * 1'000'000LL;
       const gtsam::Pose3 T = T_world_base(t);
@@ -1412,7 +1538,8 @@ struct HandheldRig {
         ImuSample s;
         s.stamp = stamp;
         s.gyro =
-            gtsam::Rot3::Logmap(Ta.rotation().between(Tb.rotation())) / (2.0 * h) + gyro_offset;
+            gyro_reads * gtsam::Rot3::Logmap(Ta.rotation().between(Tb.rotation())) / (2.0 * h) +
+            gyro_offset;
         s.accel = T.rotation().matrix().transpose() * (a + Vector3d(0, 0, kStandardGravity));
         slam->add_imu(s);
       }
@@ -1572,6 +1699,51 @@ TEST(ImuMount, AGyroscopeBiasLeftInIsSaidAndTheMountingNotConfirmed) {
   clean.run_path(25.0, swaying_eight);
   EXPECT_TRUE(clean.said("IMU: mounting confirmed by the motion"));
   EXPECT_FALSE(clean.said("that the integration does not take off"));
+}
+
+// In a cabin the heading is the gyroscope's. One that reads 10 % short left it 9 deg off after a
+// quarter turn (an ANYmal's in a stairwell as narrow as a cabin: 20 deg in 10 s, the floor above 7
+// m off): its rates are put right by the turns before (ADR-0261).
+TEST(ImuMount, AGyroscopeThatReadsShortIsPutRightBeforeACabinNeedsIt) {
+  const auto off_after_a_turn_in_a_cabin = [](double reads, bool* said, std::string* cal) {
+    HandheldRig rig(std::nullopt, /*floor=*/true);
+    rig.scan_period_ms = 200;
+    rig.gyro_reads = reads;
+    rig.run_path(25.0, swaying_eight);
+    *said = rig.said("than the LiDAR turns");
+    *cal = rig.slam->snapshot().calibration_yaml;
+    // The cabin closes about the body where it is, and the body turns a quarter in it.
+    const gtsam::Pose3 at = swaying_eight(25.0);
+    const double yaw0 = at.rotation().yaw();
+    std::mt19937 rng(6);
+    rig.world.clear();
+    const Vector3d c = at.translation();
+    box(rig.world, rng, c + Vector3d(-0.8, -0.7, -1.2), c + Vector3d(0.8, 0.7, 1.2), 150);
+    face(rig.world, rng, c + Vector3d(-0.8, -0.7, -1.2), {1.6, 0, 0}, {0, 1.4, 0}, 150);
+    const auto cabin = [&](double t) {
+      const double u = std::clamp((t - 26.0) / 3.0, 0.0, 1.0);
+      const double level = std::clamp(26.0 - t, 0.0, 1.0);
+      return gtsam::Pose3(
+          gtsam::Rot3::RzRyRx(level * at.rotation().roll(), level * at.rotation().pitch(),
+                              yaw0 + M_PI / 2 * u * u * (3 - 2 * u)),
+          c);
+    };
+    rig.run_path(25.4, cabin, 25.2);
+    const double before =
+        rig.slam->current_pose_odom()->rotation().yaw() - cabin(25.4).rotation().yaw();
+    rig.run_path(29.0, cabin, 25.6);
+    const double after =
+        rig.slam->current_pose_odom()->rotation().yaw() - cabin(29.0).rotation().yaw();
+    return std::abs(std::remainder(after - before, 2 * M_PI)) * 180 / M_PI;
+  };
+  bool said = false;
+  std::string cal;
+  EXPECT_LT(off_after_a_turn_in_a_cabin(0.9, &said, &cal), 1.0);
+  EXPECT_TRUE(said);
+  EXPECT_NE(cal.find("gyro_scale: 1.1"), std::string::npos) << cal;
+  EXPECT_LT(off_after_a_turn_in_a_cabin(1.0, &said, &cal), 1.0);
+  EXPECT_FALSE(said);
+  EXPECT_NE(cal.find("gyro_scale: 1.0000"), std::string::npos) << cal;
 }
 
 // The same walk with the offset calibrated in the profile: the IMU agrees with the floors.

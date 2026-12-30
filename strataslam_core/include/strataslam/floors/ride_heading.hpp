@@ -44,6 +44,8 @@ class RideHeading {
 
   /// The gyroscope's rate about the base's vertical (rad/s), bias and all, in order of stamp.
   void gyro(Timestamp stamp, double rate);
+  /// The rates come multiplied by `k` from now on: what they had turned is, too (ADR-0261).
+  void rescale(double k);
   /// The wheels stood still from `from` to `to`, the scans' stamps, in order; before `mark(to)`.
   void still(Timestamp from, Timestamp to);
   /// Keeps what the gyroscope had turned, and the wheels rested, by a scan's stamp.

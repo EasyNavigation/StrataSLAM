@@ -78,6 +78,13 @@ struct FrontendResult {
   /// observed weakly (the registration's weakest translation, when `Degraded`), base frame,
   /// [rot, trans], as a sum of unit projectors (ADR-0103). Empty from a scan the wheels carried.
   std::optional<Eigen::Matrix<double, 6, 6>> unobserved;
+  /// LiDAR: how much this scan turned since the one before by the registration alone, whichever of
+  /// it and the gyroscope the pose took, and by the gyroscope: rotation vectors, base frame.
+  struct Turns {
+    double dt = 0;  ///< s
+    Eigen::Vector3d gyro, lidar;
+  };
+  std::optional<Turns> turns;
 };
 
 /// Common interface of the odometry frontends (visual, LiDAR, external).

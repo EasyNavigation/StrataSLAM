@@ -79,6 +79,7 @@ add_library(strataslam_core SHARED
   src/transition.cpp
   src/transition_frame.cpp
   src/ride_heading.cpp
+  src/gyro_scale.cpp
   src/live_output.cpp)
 add_library(strataslam::core ALIAS strataslam_core)
 set_target_properties(strataslam_core PROPERTIES EXPORT_NAME core)  # installed as strataslam::core, same as in-tree

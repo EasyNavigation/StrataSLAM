@@ -88,6 +88,21 @@ TEST(RideHeading, AHeadingLostByTheDoorIsNotTheFloors) {
   EXPECT_NEAR(std::remainder(*turn - Walk::kFloors, 2 * M_PI) / kDeg, 0.0, 0.5);
 }
 
+// A gyroscope that reads 10 % short is put right half-way (ADR-0261): what it had turned is too,
+// and the scale learned from both halves is that of the whole.
+TEST(RideHeading, RatesPutRightOnTheWayAreOneRecord) {
+  Walk w;
+  w.scale_error = 0.10;
+  w.bias = w.bias_moving = 0.0;
+  w.walk(20, 1.0);
+  w.ride.rescale(1.0 / 0.9);
+  w.scale_error = 0.0;
+  w.walk(4, 1.0);
+  const auto error = w.ride.error(w.runs, 0.0);
+  ASSERT_TRUE(error);
+  EXPECT_NEAR(error->scale, 0.0, 0.002);
+}
+
 TEST(RideHeading, TurningTheSameWayAllAlongDoesNotTakeTheScaleForARate) {
   Walk w;
   for (int k = 0; k < 480; ++k) {

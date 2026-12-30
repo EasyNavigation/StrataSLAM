@@ -95,6 +95,9 @@ class ImuMount {
   /// The accelerometer's force is cut at its full scale (ADR-0187): the size of its mean is not the
   /// force's, with the samples at the full scale or without them, so its scale is not learned (1).
   void scale_unmeasurable() { scale_unmeasurable_ = true; }
+  /// The gyroscope's rates are to be multiplied by `k` (its scale learned, ADR-0261), those already
+  /// paired too; `recent()` keeps them as received.
+  void rescale_gyro(double k);
   /// Once the base has turned `min_turn_deg` in all (and the gyroscope followed it).
   std::optional<Estimate> estimate() const;
   /// Mean specific force so far, IMU frame (gravity, once the robot's own accelerations average
@@ -130,6 +133,7 @@ class ImuMount {
   void pair_motion(const Turn& t);
   void pair_ready();
   std::deque<ImuSample> recent_;  // for the gyro integral over each odometry interval
+  double gyro_scale_ = 1.0;       // rescale_gyro
   std::deque<Turn> waiting_;      // odometry turns the IMU does not cover yet
   Eigen::Vector3d accel_sum_ = Eigen::Vector3d::Zero();
   size_t n_accel_ = 0;
@@ -274,6 +278,11 @@ class GravityTracker {
     bias_ = dR * bias_;
     gyro_sum_ = dR * gyro_sum_;
     // The turn stays: the odometry gives it in the base frame, the samples' frame from now on.
+  }
+  /// The gyroscope's rates multiplied by `k` from now on (its scale learned, ADR-0261).
+  void rescale_gyro(double k) {
+    bias_ *= k;
+    gyro_sum_ *= k;
   }
   /// The base's own acceleration by the odometry (base frame, m/s^2): its turn's w x v and its
   /// change of speed, at `stamp`, for the samples within kTurnHold of it; a ground robot's only (on
