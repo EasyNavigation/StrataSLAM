@@ -53,7 +53,7 @@ def anchors(text: str) -> list[str]:
 def code(text: str) -> list[str]:
     """The commands and profiles of a page: blocks of code, without their comments, which are translated."""
     blocks = re.findall(r"^[ ]*```(?:bash|yaml|python|cpp|xml|cmake)\n(.*?)^[ ]*```", text, re.MULTILINE | re.DOTALL)
-    return [re.sub(r"[ \t]*#.*", "", b).strip() for b in blocks]
+    return [re.sub(r"[ \t]*(#(?!include)|// ).*", "", b).strip() for b in blocks]
 
 
 def check(page: Path) -> list[str]:

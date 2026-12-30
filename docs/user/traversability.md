@@ -86,7 +86,7 @@ described in the [map format](../data_format.md).
 - A high `transient` is not always something that moved: the edges of walls and furniture have it too, as the rays
   sometimes touch them and sometimes pass beside them.
 - Stairs up beside the route are told tread by tread: lethal for a robot on wheels, and for a robot that climbs them as
-  its `max_step`, `max_slope` and `max_roughness` say. Stairs down are openings.
+  its `max_step`, `max_slope_deg` and `max_roughness` say. Stairs down are openings.
 - Ramps down that the robot passed by without driving them are followed from the ground it saw, if they are gentle (12
   degrees at most) and larger than some 10 m². Smaller or steeper ones, and ramps that go up, stay lethal: drive them
   while you map if your robot has to use them. Of a ramp seen only from farther than 15 m its steps and slope are not

@@ -182,7 +182,7 @@ too: the node and the viewer then run on the bag's `/clock` (without one, the no
 Offline there is no loss, and the result is identical run after run whatever `runtime.threads` is: the LiDAR
 registration groups its sums the same way with one thread or twenty (ADR-0048), so the map does not depend on the
 machine's number of cores either. It supports LiDAR (3D point clouds, or the sweeps of a 2D scanner with
-`lidar.type: 2d`), camera, IMU, barometer and external odometry. Each colour image (or feature frame
+`lidar.type: 2d`), camera, IMU, barometer, GNSS and external odometry. Each colour image (or feature frame
 with `features_topic:=`) is paired with the depth image of the closest stamp within 25 ms and with the latest
 `camera_info`. Use the colour camera's `camera_info`: some drivers publish the depth one without K, and the node then
 warns and drops the frames. The log ends with the number of messages, LiDAR scans and camera frames processed.

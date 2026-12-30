@@ -18,7 +18,7 @@ If the robot only needs to know where it is, do not add to the map: [localize on
 
 ## 2. The profile
 
-Copy the profile the map was made with and change its `output`:
+Copy the profile the map was made with to `~/summit/summit_continue.yaml` and change its `output`:
 
 ```yaml
 output:
