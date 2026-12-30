@@ -97,3 +97,9 @@
   #profile-builder:has(form) { grid-template-columns: minmax(0, 1fr); }
   #profile-builder .result { position: static; }
 }
+
+/* A formula wider than the page scrolls on its own. */
+.md-typeset div.arithmatex {
+  overflow-x: auto;
+  overflow-y: hidden;
+}

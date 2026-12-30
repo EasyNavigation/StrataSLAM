@@ -95,6 +95,7 @@ extra_css:
   - stylesheets/strataslam.css
 extra_javascript:
   - javascripts/embed_3d.js
+  - javascripts/math.mjs
   - javascripts/profile_builder.mjs
 markdown_extensions:
   - admonition
@@ -102,6 +103,7 @@ markdown_extensions:
   - md_in_html
   - tables
   - toc: {permalink: true}
+  - pymdownx.arithmatex: {generic: true}
   - pymdownx.details
   - pymdownx.superfences
   - pymdownx.highlight: {anchor_linenums: true}
