@@ -51,6 +51,12 @@ std::optional<RideHeading::Turned> RideHeading::turned(Timestamp stamp) const {
   return out;
 }
 
+void RideHeading::rescale(double k) {
+  now_.angle *= k;
+  for (auto& r : record_) r.angle *= k;
+  for (auto& [stamp, r] : at_) r.angle *= k;
+}
+
 void RideHeading::still(Timestamp from, Timestamp to) {
   if (to <= from) return;
   rested_ += static_cast<double>(to - from) * 1e-9;

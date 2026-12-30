@@ -7096,3 +7096,50 @@ elevator rides read 2.77 and 3.54 m, as with the profile tuned by hand; a walk u
 one floor stay on one.
 
 **Tests.** `strataslam_tools/tests/test_profile_maker.py`.
+
+## ADR-0261 · A gyroscope that reads every turn short
+
+**Context.** Where the LiDAR's own turn cannot be trusted, in a cabin or a stairwell as narrow, the heading is the
+gyroscope's. The gyroscope of a legged robot (GrandTour's ANYmal, three recordings) reads 10 % short on its three axes,
+against the robot's own odometry and against the LiDAR. Its map bent by 10 to 35 degrees at each narrow stairwell, and
+the plan ended up to 7 m off. Its bias was estimated already, its scale taken for right.
+
+**Decision.** `GyroScale` compares, over stretches of 20 degrees of net turn, the gyroscope with what the registration
+alone measured, along the axis of each: only what both leave off right counts. The median of eight stretches or more, off
+by over 3 % beyond three times its error, puts the rates right from there on, with a warning, and follows the stretches
+that come. `calibration.yaml` keeps the factor. A stretch where the two are over a quarter apart is the registration's
+error and does not count. Only a LiDAR does this: a camera's turn is as good as its focal length.
+
+**Alternatives.** Not giving the heading to the gyroscope in a stairwell, told from a cabin by the distance walked or
+climbed: no rule told them apart in every recording, and in the cabins of Elevator-VIGS the LiDAR's turn is 20 to 90
+degrees wrong while more of its points lie on the map. The slope of all the motion, second by second, instead of net
+turns: the registration smooths a hand's sway, and it called 7 of the 16 gyroscopes of Elevator-VIGS 3 to 7 % long; the
+reference trajectory puts them within 0.15 %. A key of the profile: whoever has such a gyroscope does not know it.
+
+**Limits.** It takes a minute or so of walking with turns; what was mapped before stays as it was. A backup IMU is taken
+to read as the first. The heights of a legged robot on stairs are not this one's matter: they change either way.
+
+**Evidence.** The three recordings with `platform: ground`, at three `min_range`, against a total station. The plan's error
+(RMS) goes from 6.56 to 0.45 m, from 0.97 to 0.10, and stays at 0.14 where no stairwell is narrow; the height's, from
+1.22 to 0.75 m, from 0.27 to 0.56 and from 0.32 to 0.38. The factor learned is 1.10 to 1.15 at first. It is learned in no
+other recording: 16 of Elevator-VIGS, 10 of the Summit and GEODE and four hand-held walks keep their floors, keyframes
+and heights.
+
+**Tests.** `GyroScale.*`, `ImuMount.AGyroscopeThatReadsShortIsPutRightBeforeACabinNeedsIt`,
+`ImuMount.TheTurnsPairedBeforeTheScaleArePutRightToo`, `RideHeading.RatesPutRightOnTheWayAreOneRecord`.
+
+## ADR-0262 · A confined space is seen by a whole sweep
+
+**Context.** A scan whose points are all near is a cabin's, and its turn is the gyroscope's. A Livox Mid-360 at 20 Hz sends
+half a sweep in each scan: on a legged robot (a Go2) the half that looks at the floor is all near in an open hall, and
+the space was "confined" at every other scan.
+
+**Decision.** A confined space is entered once every scan of the last 0.09 s is near. At 10 Hz that is the scan alone, as
+before; leaving one does not change.
+
+**Alternatives.** Two scans in a row at any rate: a cabin entered at 10 Hz would be known a scan later.
+
+**Evidence.** JEPLO's Long_Stairs, at three `min_range`: with `platform: ground` the plan's error goes from 0.04 to 0.02 m;
+with `handheld` from 3.00 to 0.02, and the third floor it invented is gone. The 30 recordings above are the same.
+
+**Tests.** `LidarFrontend.HalfASweepThatSeesOnlyWhatIsNearIsNoConfinedSpace`.

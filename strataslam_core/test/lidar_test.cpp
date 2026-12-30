@@ -505,6 +505,36 @@ TEST(LidarFrontend, InAConfinedSpaceTheRotationIsTheGyroscopesAndTheTranslationI
   EXPECT_LT((r.T_odom_base.translation() - Vector3d(0.10, 0, 0)).norm(), 0.05);
 }
 
+// A LiDAR that sweeps at 10 Hz and sends 20 scans a second (a Livox Mid-360 on a Go2) sees the
+// floor by the robot in one scan and the hall in the next: no confined space. A cabin is one in
+// both.
+TEST(LidarFrontend, HalfASweepThatSeesOnlyWhatIsNearIsNoConfinedSpace) {
+  const std::vector<Vector3f> hall =
+      sample_room({-9, -7, -1.2}, {8, 8, 2.5}, 12, 5,
+                  {{{3, 2, -1.2}, {4, 4, 1}}, {{-6, -5, -1.2}, {-5, -2, 0.5}}});
+  std::vector<Vector3f> near;
+  for (const auto& p : hall)
+    if (p.norm() < 2.5) near.push_back(p);
+  ASSERT_GT(near.size(), 100U);
+  const auto confined = [](const std::vector<Vector3f>& even, const std::vector<Vector3f>& odd) {
+    LidarFrontendConfig cfg;
+    cfg.min_range = 0.3;
+    LidarFrontend fe{cfg};
+    LidarScan scan;
+    SensorFrame f;
+    f.lidar = &scan;
+    int n = 0;
+    for (int i = 0; i < 20; ++i) {
+      scan.points = i % 2 ? odd : even;
+      scan.stamp = f.stamp = 1'000'000'000LL + i * 50'000'000LL;
+      n += fe.process(f).confined;
+    }
+    return n;
+  };
+  EXPECT_EQ(confined(hall, near), 0);
+  EXPECT_EQ(confined(cabin(), cabin()), 20);
+}
+
 namespace {
 
 /// Where a frontend puts the sensor after a turn of 0.1 rad and a step of 0.22 m in a room, the

@@ -105,7 +105,7 @@ void ImuMount::pair(const Turn& turn) {
   for (size_t i = 0; i + 1 < recent_.size(); ++i) {
     const Timestamp a = std::max(recent_[i].stamp, turn.t0),
                     b = std::min(recent_[i + 1].stamp, turn.t1);
-    if (b > a) rotvec_imu += recent_[i].gyro * ((b - a) * 1e-9);
+    if (b > a) rotvec_imu += gyro_scale_ * recent_[i].gyro * ((b - a) * 1e-9);
   }
   const double dt = (turn.t1 - turn.t0) * 1e-9;
   B_ += turn.rotvec_base * rotvec_imu.transpose();
@@ -121,6 +121,14 @@ void ImuMount::pair(const Turn& turn) {
     quiet_.emplace_back(turn.rotvec_base / dt, rotvec_imu / dt);
     if (quiet_.size() > kKeepQuiet) quiet_.pop_front();
   }
+}
+
+void ImuMount::rescale_gyro(double k) {
+  gyro_scale_ *= k;
+  B_ *= k;
+  Q_ *= k;
+  imu_energy_ *= k * k;
+  for (auto& [base, imu] : quiet_) imu *= k;
 }
 
 void ImuMount::pair_motion(const Turn& m) {
