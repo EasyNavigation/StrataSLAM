@@ -34,6 +34,8 @@
 - The floor's slope against the walls of a hand-held LiDAR (ADR-0248) takes about a quarter of the time (ADR-0256).
 - With `platform: handheld` and no barometer, the steps of a legged robot, or of a person, followed by a long stand could be
   taken for an elevator ride of several metres (ADR-0263).
+- The height that a robot with legs climbs in a stair as narrow as an elevator's cabin was lost, and with it whole floors
+  (ADR-0264).
 
 ## [1.3.2] - 2026-12-29
 

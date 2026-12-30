@@ -2396,24 +2396,50 @@ TEST(FloorManager, OutOfAConfinedSpaceTheHeightGoesOnFromWhereItWasHeld) {
 // which came out 6.7 and closed on a floor that is not there). Walked further than a cabin is deep,
 // with no ride felt, the height is the body's.
 TEST(FloorManager, AClimbThroughANarrowStairIsAllCounted) {
+  for (const bool handheld : {true, false}) {  // or a robot with legs
+    FloorManagerConfig c;
+    c.floor_height_prior.reset();
+    c.handheld_platform = handheld;
+    c.ground_platform = !handheld;
+    Rig r(c);
+    const auto climb = [&](double rise, double run, bool confined) {  // at 0.6 m/s, the IMU calm
+      const int n = static_cast<int>(std::lround(run / (0.6 * kDt)));
+      for (int i = 0; i < n; ++i)
+        r.step(r.pos + Vector3d(run / n, 0, rise / n), std::nullopt, 0.0, true, confined);
+    };
+    climb(0.0, 6.0, false);
+    climb(1.3, 2.4, false);
+    climb(1.4, 3.0, true);
+    climb(1.3, 2.4, false);
+    climb(0.0, 30.0, false);
+    const FloorEvent* e = r.ended();
+    ASSERT_NE(e, nullptr);
+    EXPECT_EQ(e->type, TransitionType::Stairs);
+    EXPECT_NEAR(e->delta_z, 4.0, 0.15);
+    EXPECT_EQ(r.mgr.floor(), 1);
+  }
+}
+
+// The steps of a robot with legs open a ride in a narrow stair. Told to be none as the robot walks
+// on, it is no cabin either: the climb counts from where the space began (ADR-0264).
+TEST(FloorManager, AClimbThroughANarrowStairCountsAfterARideThatWasNone) {
   FloorManagerConfig c;
   c.floor_height_prior.reset();
-  c.handheld_platform = true;
+  c.ground_platform = true;
   Rig r(c);
-  const auto climb = [&](double rise, double run, bool confined) {  // at 0.6 m/s, the IMU calm
-    const int n = static_cast<int>(std::lround(run / (0.6 * kDt)));
+  const auto climb = [&](double rise, double run, bool confined, double push, double jolt) {
+    const int n = static_cast<int>(std::lround(run / (0.6 * kDt)));  // at 0.6 m/s
     for (int i = 0; i < n; ++i)
-      r.step(r.pos + Vector3d(run / n, 0, rise / n), std::nullopt, 0.0, true, confined);
+      r.step(r.pos + Vector3d(run / n, 0, rise / n), std::nullopt,
+             i < 20 ? push : (i % 2 ? jolt : -jolt), true, confined);
   };
-  climb(0.0, 6.0, false);
-  climb(1.3, 2.4, false);
-  climb(1.4, 3.0, true);
-  climb(1.3, 2.4, false);
-  climb(0.0, 30.0, false);
+  climb(0.0, 6.0, false, 0.0, 0.0);
+  climb(2.6, 6.0, true, 0.5, 1.0);  // 1 m/s gained as the space begins, and the steps
+  climb(1.3, 2.4, false, 0.0, 0.0);
+  climb(0.0, 30.0, false, 0.0, 0.0);
   const FloorEvent* e = r.ended();
   ASSERT_NE(e, nullptr);
-  EXPECT_EQ(e->type, TransitionType::Stairs);
-  EXPECT_NEAR(e->delta_z, 4.0, 0.15);
+  EXPECT_NEAR(e->delta_z, 3.9, 0.15);
   EXPECT_EQ(r.mgr.floor(), 1);
 }
 
