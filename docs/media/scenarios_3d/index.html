@@ -42,6 +42,8 @@ body { display: flex; flex-direction: column; background: #0a1a40; color: #f0f4f
   <label id="apartLabel">floors apart<input type="range" id="apart" min="0" max="1" step="0.01" value="0.5"></label>
 </div>
 <script type="module">
+import {say, sayPage, spanish} from '../../javascripts/spanish.mjs';
+sayPage();
 // index.html[?scenario=S03]: the simulated buildings of the scenario tests (scenarios.js), each with its walk.
 const message = document.getElementById('message'), $ = id => document.getElementById(id);
 try {
@@ -59,7 +61,7 @@ try {
   sun.position.set(-3, -5, 8);
   scene.add(sun);
   const draw = () => renderer.render(scene, camera);
-  for (const s of all) which.add(new Option(`${s.id} · ${s.title}`, s.id));
+  for (const s of all) which.add(new Option(`${s.id} · ${say(s.title)}`, s.id));
 
   const cube = new T.BoxGeometry(2, 2, 2), edges = new T.EdgesGeometry(cube);
   let now = null, building = null, lines = [], walking = 0;
@@ -126,19 +128,19 @@ try {
     cancelAnimationFrame(walking);
     walking = 0;
     robot.visible = false;
-    $('play').textContent = 'Walk it';
+    $('play').textContent = say('Walk it');
   };
   const show = id => {
     stop();
     now = all.find(s => s.id === id) || all[0];
     now.levels = Math.max(1, now.top);
     which.value = now.id;
-    $('hard').textContent = now.hard;
+    $('hard').textContent = say(now.hard);
     const link = document.createElement('a');
-    link.textContent = 'all its figures';
-    link.href = `../../scenarios/#${now.anchor}`;
+    link.textContent = say('all its figures');
+    link.href = `../../${spanish() ? 'es/' : ''}scenarios/#${now.anchor}`;
     link.target = '_top';
-    $('result').replaceChildren(`${now.floors === 1 ? '1 floor' : `${now.floors} floors`} visited, as many found; path off by ${(100 * now.ate).toFixed(1)} cm (RMS, floor by floor) · `, link);
+    $('result').replaceChildren([now.floors === 1 ? say('1 floor') : `${now.floors} ${say('floors')}`, say(' visited, as many found; path off by '), (100 * now.ate).toFixed(1), say(' cm (RMS, floor by floor) · ')].join(''), link);
     $('apartLabel').style.display = now.levels > 1 ? '' : 'none';
     build();
     frame();
@@ -153,7 +155,7 @@ try {
   $('apart').addEventListener('input', () => { build(); draw(); });
   $('play').addEventListener('click', () => {
     if (walking) { stop(); draw(); return; }
-    $('play').textContent = 'Stop';
+    $('play').textContent = say('Stop');
     robot.visible = true;
     const began = performance.now(), along = [0];
     for (let i = 1; i < now.truth.length; i++) along.push(along[i - 1] + Math.max(0.02, Math.hypot(...now.truth[i].map((v, j) => v - now.truth[i - 1][j]))));
@@ -188,7 +190,7 @@ try {
 } catch (error) {
   console.error(error);
   if (!message.isConnected) $('view').replaceChildren(message);
-  message.textContent = 'This browser cannot show the 3D view (it needs WebGL 2).';
+  message.textContent = say('This browser cannot show the 3D view (it needs WebGL 2).');
 }
 </script>
 </body>

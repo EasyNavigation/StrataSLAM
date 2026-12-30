@@ -1,6 +1,8 @@
 // The form of docs/user/profile-builder.md. `profile` writes the YAML of some choices: scripts/check_profile_builder.mjs
 // checks it against samples that the core's tests load, so what the page writes is what this version accepts.
 
+import {say} from "./spanish.mjs";
+
 export const CAMERAS = {
   realsense: {
     label: "Intel RealSense D435i",
@@ -129,7 +131,7 @@ export function profile(c) {
   add("", "output:", '  map_dir: "~/strataslam_maps/{date}_{time}"');
   if (c.fine) add("  # m between the points of the saved clouds", "  voxel_size: 0.02");
   if (c.place === "floors") add("  # puts the floors together at the end", "  fuse_on_save: true");
-  return out.join("\n") + "\n";
+  return out.map((line) => line.replace(/# .*/, say)).join("\n") + "\n";
 }
 
 // ---- The form ----
@@ -144,16 +146,16 @@ function mount(root) {
   };
   const field = (name, label, input, shown = () => true) => {
     input.id = `pb-${name}`;
-    const error = make("small", {className: "error", id: `pb-${name}-error`}), row = make("div", {className: "field"}, make("label", {htmlFor: input.id}, label), input, error);
+    const error = make("small", {className: "error", id: `pb-${name}-error`}), row = make("div", {className: "field"}, make("label", {htmlFor: input.id}, say(label)), input, error);
     input.setAttribute("aria-describedby", error.id);
     input.addEventListener("input", () => { c[name] = input.type === "checkbox" ? input.checked : input.value; changed(name); });
     fields[name] = {row, input, error, shown};
     return row;
   };
   const write = (name, label, shown) => field(name, label, make("input", {type: "text", spellcheck: false, autocomplete: "off", autocapitalize: "off"}), shown);
-  const pick = (name, label, options, shown) => field(name, label, make("select", {}, ...options.map(([value, t]) => make("option", {value}, t))), shown);
+  const pick = (name, label, options, shown) => field(name, label, make("select", {}, ...options.map(([value, t]) => make("option", {value}, say(t)))), shown);
   const tick = (name, label, shown) => { const row = field(name, label, make("input", {type: "checkbox"}), shown); row.classList.add("tick"); return row; };
-  const group = (title, ...rows) => make("fieldset", {}, make("legend", {}, title), ...rows);
+  const group = (title, ...rows) => make("fieldset", {}, make("legend", {}, say(title)), ...rows);
 
   const form = make("form", {},
     group("The robot",
@@ -172,7 +174,7 @@ function mount(root) {
       write("rgb", "Colour image", () => c.camera), write("depth", "Depth aligned to it", () => c.camera), write("info", "Its camera_info", () => c.camera),
       pick("cameras", "How many cameras", ["1", "2", "3", "4"].map((n) => [n, n]), () => c.camera),
       ...EXTRAS.flatMap((n) => [["rgb", "colour image"], ["depth", "depth aligned to it"], ["info", "camera_info"]]
-        .map(([t, label]) => write(t + n, `Camera ${n}: ${label}`, () => extras(c).includes(n))))),
+        .map(([t, label]) => write(t + n, `${say("Camera")} ${n}: ${say(label)}`, () => extras(c).includes(n))))),
     group("Other sensors",
       tick("imu", "IMU"), write("imuTopic", "Its topic", () => c.imu), tick("baro", "Barometer"), write("baroTopic", "Its topic", () => c.baro),
       tick("odom", "Wheel odometry, or another one"), write("odomTopic", "Its topic", () => c.odom), tick("gnss", "GPS"), write("gnssTopic", "Its topic", () => c.gnss)),
@@ -180,10 +182,10 @@ function mount(root) {
   form.addEventListener("submit", (event) => event.preventDefault());
 
   const code = make("code"), notes = make("ul", {className: "notes"});
-  const button = (label) => make("button", {type: "button", className: "md-button"}, label);
+  const button = (label) => make("button", {type: "button", className: "md-button"}, say(label));
   const copy = button("Copy"), save = button("Download"), status = make("span", {role: "status"});
   copy.addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText(profile(c)); status.textContent = "Copied"; } catch { status.textContent = "Select the text and copy it"; }
+    try { await navigator.clipboard.writeText(profile(c)); status.textContent = say("Copied"); } catch { status.textContent = say("Select the text and copy it"); }
   });
   save.addEventListener("click", () => {
     const url = URL.createObjectURL(new Blob([profile(c)], {type: "application/yaml"}));
@@ -226,15 +228,15 @@ function mount(root) {
     for (const [name, f] of Object.entries(fields)) {
       f.row.hidden = !f.shown();
       if (f.input.type === "checkbox") f.input.checked = c[name]; else if (f.input.value !== c[name]) f.input.value = c[name];
-      f.error.textContent = errors[name] || "";
+      f.error.textContent = say(errors[name] || "");
       f.input.setAttribute("aria-invalid", String(Boolean(errors[name])));
     }
     for (const o of fields.lidar.input.options) o.disabled = o.value === "2d" && c.platform !== "ground";
     for (const o of fields.place.input.options) o.disabled = o.value === "planar" && c.platform !== "ground";
-    code.textContent = bad ? "# Correct what is marked in red" : profile(c);
+    code.textContent = bad ? say("# Correct what is marked in red") : profile(c);
     copy.disabled = save.disabled = bad;
     status.textContent = "";
-    notes.replaceChildren(...advice.map((a) => make("li", {}, a)));
+    notes.replaceChildren(...advice.map((a) => make("li", {}, say(a))));
     notes.hidden = !advice.length;
   }
   root.replaceChildren(form, make("div", {className: "result"}, make("div", {className: "actions"}, copy, save, status), make("pre", {}, code), notes));

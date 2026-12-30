@@ -30,6 +30,9 @@ jobs:
       - run: pip install -r docs/requirements.txt
       # What the page that makes profiles writes, against the samples the core's tests load.
       - run: node scripts/check_profile_builder.mjs
+      # The Spanish texts of that page and of the 3D views; and the translated pages, whose delay is said, not refused.
+      - run: node scripts/check_spanish.mjs
+      - run: python3 scripts/check_translations.py
       - run: mkdocs build --strict -d site
         env:
           NO_MKDOCS_2_WARNING: "1"

@@ -11,7 +11,61 @@ exclude_docs: |
   release_checklist.md
   *.json
 hooks:
+  - site_hooks/spanish.py
   - site_hooks/repo_links.py
+plugins:
+  - search
+  - i18n:
+      docs_structure: suffix
+      fallback_to_default: true
+      languages:
+        - {locale: en, name: English, default: true, build: true}
+        - locale: es
+          name: Español
+          build: true
+          site_description: SLAM 3D abierto de varias plantas para ROS 2
+          copyright: StrataSLAM se publica con licencia Apache-2.0
+          nav_translations:
+            "Home": "Inicio"
+            "User guide": "Guía de uso"
+            "Overview": "Resumen"
+            "Install and build": "Instalar y compilar"
+            "Write a profile": "Escribir un perfil"
+            "Make your profile": "Crear tu perfil"
+            "Every option of the profile": "Todas las opciones del perfil"
+            "Every option of the launch": "Todas las opciones de arranque"
+            "How a run works": "Cómo funciona una ejecución"
+            "Watch a run": "Ver una ejecución"
+            "Use a saved map again": "Volver a usar un mapa"
+            "Troubleshooting": "Solución de problemas"
+            "Tools": "Herramientas"
+            "profile: write it from a rosbag": "profile: hacerlo desde un rosbag"
+            "doctor: check your setup": "doctor: comprobar tu montaje"
+            "fuse: put the floors together": "fuse: unir las plantas"
+            "export: clouds and grids": "export: nubes y mapas de ocupación"
+            "traversability: where it can go": "traversability: por dónde puede ir"
+            "eval: measure the error": "eval: medir el error"
+            "imu-noise: an IMU's noise": "imu-noise: el ruido de una IMU"
+            "vocab: train a vocabulary": "vocab: entrenar un vocabulario"
+            "Tutorials": "Tutoriales"
+            "In simulation": "En simulación"
+            "Map with a 3D LiDAR": "Mapear con un LiDAR 3D"
+            "Map with a 2D laser": "Mapear con un láser 2D"
+            "Map with a camera": "Mapear con una cámara"
+            "Map live, with your robot": "Mapear en vivo, con tu robot"
+            "Come back to a building": "Volver a un edificio"
+            "Go on with a map": "Continuar un mapa"
+            "Place it on the Earth (GNSS)": "Situarlo en la Tierra (GNSS)"
+            "Navigate with the map": "Navegar con el mapa"
+            "Turn it into a NavMap": "Convertirlo en un NavMap"
+            "FAQ": "Preguntas frecuentes"
+            "Results": "Resultados"
+            "Scenarios": "Escenarios"
+            "Benchmarks": "Mediciones"
+            "Reference": "Referencia"
+            "Map format": "Formato del mapa"
+            "Design decisions": "Decisiones de diseño (en inglés)"
+            "Pose4 mathematics": "Matemáticas de Pose4"
 theme:
   name: material
   logo: media/icon.svg

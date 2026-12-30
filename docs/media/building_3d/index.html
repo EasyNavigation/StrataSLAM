@@ -30,6 +30,8 @@ body { display: flex; flex-direction: column; background: #0a1a40; color: #f0f4f
 <small>Aerial photo: PNOA, CC BY 4.0 scne.es · Building outlines: Dirección General del Catastro</small>
 </div>
 <script type="module">
+import {say, sayPage} from '../../javascripts/spanish.mjs';
+sayPage();
 const message = document.getElementById('message');
 try {
   const [T, {OrbitControls}, {default: S}, points] = await Promise.all([
@@ -146,7 +148,7 @@ try {
 } catch (error) {
   console.error(error);
   if (!message.isConnected) document.getElementById('view').replaceChildren(message);
-  message.textContent = 'This browser cannot show the 3D view (it needs WebGL 2).';
+  message.textContent = say('This browser cannot show the 3D view (it needs WebGL 2).');
 }
 </script>
 </body>
