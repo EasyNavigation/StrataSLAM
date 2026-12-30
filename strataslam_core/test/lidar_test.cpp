@@ -1369,6 +1369,46 @@ gtsam::Pose3 with_still_wheels(int n, const std::function<std::vector<Vector3f>(
 
 }  // namespace
 
+namespace {
+
+/// How far up the frontend puts a robot that goes 0.3 m/s up and as much forward by the scans for
+/// 3 s, its nose up by `tilt_deg`, when its own odometry has it climb at `odom_rate` (m/s).
+double climbed_by_scans_of_a_climb(double tilt_deg, double odom_rate) {
+  const gtsam::Rot3 nose_up = gtsam::Rot3::Pitch(-tilt_deg * M_PI / 180.0);
+  LidarFrontend fe{LidarFrontendConfig{}};
+  fe.reset(gtsam::Pose3(nose_up, Vector3d(0, 0, 1.0)));
+  LidarScan scan;
+  SensorFrame f;
+  f.lidar = &scan;
+  FrontendResult r;
+  for (int i = 0; i <= 30; ++i) {
+    const double t = 0.1 * i;
+    const gtsam::Pose3 seen_from(nose_up, Vector3d(0.3 * t, 0, 1.0 + 0.3 * t));
+    scan.points = transform_points(room(), seen_from.inverse().matrix());
+    scan.stamp = f.stamp = 1'000'000'000LL + static_cast<Timestamp>(i) * 100'000'000LL;
+    const OdomMeasurement o{f.stamp, gtsam::Pose3(nose_up, Vector3d(0.3 * t, 0, odom_rate * t))};
+    f.odom = &o;
+    r = fe.process(f);
+    EXPECT_TRUE(r.valid) << i;
+  }
+  return r.T_odom_base.z() - 1.0;
+}
+
+}  // namespace
+
+// On stairs the height is the odometry's of a robot with legs, which measures every step: the
+// scans of an ANYmal measured up to a quarter of a flight short (ADR-0265). Here the scans climb
+// 0.9 m and the legs 1.2, all but the first half second of them on the odometry's height.
+TEST(LidarFrontend, OnStairsALeggedRobotsOwnOdometryMeasuresTheClimb) {
+  EXPECT_NEAR(climbed_by_scans_of_a_climb(20, 0.4), 1.2, 0.08);
+}
+
+// Level, or with wheels whose odometry is in the plane, the height is the scans'.
+TEST(LidarFrontend, OffStairsTheClimbIsTheScans) {
+  EXPECT_NEAR(climbed_by_scans_of_a_climb(0, 0.4), 0.9, 0.05);
+  EXPECT_NEAR(climbed_by_scans_of_a_climb(20, 0.0), 0.9, 0.05);
+}
+
 // ADR-0206: wheels stuck at a reading while the robot drives, or is turned, do not hold it where
 // they say: the scans see it move, and the pose is theirs.
 TEST(LidarFrontend, WheelsStuckDoNotHoldARobotThatMoves) {

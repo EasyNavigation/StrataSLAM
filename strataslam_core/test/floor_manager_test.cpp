@@ -4,8 +4,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <random>
+#include <string>
+#include <vector>
 
+#include "strataslam/common/logging.hpp"
 #include "strataslam/sensors/barometer.hpp"
 
 using namespace strataslam;
@@ -14,6 +18,12 @@ using Eigen::Vector3d;
 namespace {
 
 constexpr double kDt = 0.1;  // 10 Hz samples
+
+/// Keeps what is logged.
+struct Lines : Logger {
+  std::vector<std::string> lines;
+  void log(LogLevel, const std::string& m) override { lines.push_back(m); }
+};
 
 /// Feeds signals into a manager and records events.
 struct Rig {
@@ -689,6 +699,28 @@ TEST(FloorManager, AHandHeldRigsDriftAfterAFewStepsIsNoLevel) {
   EXPECT_EQ(r.mgr.num_floors(), 1u);
   EXPECT_EQ(r.mgr.floor(), 0);
   EXPECT_EQ(r.mgr.state(), FloorState::OnFloor);
+}
+
+// The same drift of a robot, which stays in the transition its steps opened: said once, not at
+// every scan of the plateau (ten times a second in a legged robot's recording).
+TEST(FloorManager, APlateauThatIsDriftIsSaidOnce) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  Rig r(c);
+  const auto log = std::make_shared<Lines>();
+  r.mgr.set_logger(log);
+  r.stand(3);
+  r.walk(5);
+  r.climb(0.45, 1.5, false);
+  r.climb(0.75, 45.0, false);
+  r.walk(25);
+  r.stand(8);
+  EXPECT_EQ(r.mgr.num_floors(), 1u);
+  EXPECT_EQ(std::count_if(log->lines.begin(), log->lines.end(),
+                          [](const std::string& l) {
+                            return l.find("gained walking at a floor's slope") != l.npos;
+                          }),
+            1);
 }
 
 // Drift the other way is not added to the climb (ADR-0161): 1.1 m up a stair, then a slow walk (0.3

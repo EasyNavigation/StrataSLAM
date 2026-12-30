@@ -2100,16 +2100,43 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// matched only through the uncertainty its transitions gathered: stairs that closed on a
   /// landing, 3.3 m down a 4.6 m flight (1.05 m from the level), would put the landing on the
   /// floor and the floor itself, reached a moment later, 3.3 m under it.
+  ///
+  /// A floor is not flat: where the robot comes back over a place of it already mapped (the last
+  /// one of the climb, the latest first), the height is that place's (ADR-0266). A legged robot
+  /// left a floor 1 m over its first keyframe, up a few steps, came back by the same stairs and was
+  /// put 1 m under them.
   void level_arrival(const KeyframeInput& in) {
     const auto lk = level_kf.find(in.floor);
     if (lk == level_kf.end() || backend.floor_of(lk->second) != in.floor) return;
-    const auto raw = backend.floor_height(in.floor, in.session, in.T_odom_base);
-    if (!raw) return;
-    const double dz = backend.floor(in.floor).pose(lk->second).z() - *raw;
+    const auto& g = backend.floor(in.floor);
+    // How much higher the floor is where `T_odom_base` stands on it, if it was mapped there.
+    const auto above = [&](const gtsam::Pose3& T_odom_base) {
+      constexpr double kThere = 1.0;   // m, in plan
+      constexpr double kStorey = 1.5;  // m: more is another flight over the same place
+      const auto here = backend.floor_pose(in.floor, in.session, T_odom_base);
+      double nearest = kThere;
+      std::optional<double> up;
+      for (const KeyframeId k : g.keyframe_ids()) {
+        const Eigen::Vector3d d = g.pose(k).translation() - here->translation();
+        if (d.head<2>().norm() >= nearest || std::abs(d.z()) >= kStorey) continue;
+        nearest = d.head<2>().norm();
+        up = d.z();
+      }
+      return up;
+    };
+    auto up = above(in.T_odom_base);
+    for (auto id = transit_kfs.rbegin(); !up && id != transit_kfs.rend(); ++id) {
+      const auto& k = backend.keyframe(*id);
+      if (k.session == in.session) up = above(k.T_odom_base);
+    }
+    const bool mapped = up.has_value();
+    const double dz = mapped ? *up
+                             : g.pose(lk->second).z() -
+                                   backend.floor_pose(in.floor, in.session, in.T_odom_base)->z();
     backend.level_floor_session(in.floor, in.session, dz);
-    log->log(LogLevel::Info, strprintf("floor %d reached again: its level, %+.2f m from the "
+    log->log(LogLevel::Info, strprintf("floor %d reached again: its %s, %+.2f m from the "
                                        "odometry's height",
-                                       in.floor, dz));
+                                       in.floor, mapped ? "height there" : "level", dz));
   }
 
   /// A LiDAR keyframe on a route already mapped (ADR-0135): a keyframe of this session and floor,

@@ -175,10 +175,40 @@ std::vector<Vector3d> corridor_unlike() {
   return w;
 }
 
+/// Height of a floor in two parts joined by a gentle ramp, 0.5 m from one to the other, and of the
+/// ramp from the upper part to the floor above, 3 m up.
+double split_level(double x) {
+  if (x < -6) return 0;
+  if (x < 2) return 0.5 * (x + 6) / 8;
+  if (x < 20) return 0.5;
+  if (x < 29) return 0.5 + kSlope * (x - 20);
+  return 3.5;
+}
+
+/// The corridor over `split_level`, 3 m wide and high, with fins at random places.
+std::vector<Vector3d> split_level_corridor() {
+  std::vector<Vector3d> w;
+  std::mt19937 rng(17);
+  constexpr double a = -18, b = 48;
+  face(w, rng, {a, -1.5, 0}, {b - a, 0, 0}, {0, 3, 0}, kDensity, split_level);
+  face(w, rng, {a, -1.5, 0}, {b - a, 0, 0}, {0, 0, 3}, kDensity, split_level);
+  face(w, rng, {a, 1.5, 0}, {b - a, 0, 0}, {0, 0, 3}, kDensity, split_level);
+  face(w, rng, {a, -1.5, 0}, {0, 3, 0}, {0, 0, 3}, kDensity, split_level);
+  face(w, rng, {b, -1.5, 0}, {0, 3, 0}, {0, 0, 3}, kDensity, split_level);
+  std::uniform_real_distribution<double> gap(1.0, 4.0), depth(0.4, 1.0), side(0, 1);
+  for (double x = a + 2; x < b - 2; x += gap(rng)) {
+    const double sd = side(rng) < 0.5 ? -1.0 : 1.0, d = depth(rng);
+    for (const double dx : {0.0, 0.3})
+      face(w, rng, {x + dx, sd * 1.5, 0}, {0, -sd * d, 0}, {0, 0, 3}, 6 * kDensity, split_level);
+  }
+  return w;
+}
+
 struct Walk {
   std::shared_ptr<Messages> messages = std::make_shared<Messages>();
   std::unique_ptr<SlamSystem> slam;
   std::vector<Vector3d> world;
+  std::function<double(double)> ground = surface;  ///< height of the walking surface at x
   double noise = 0;  ///< m, standard deviation of each point's range noise
   std::mt19937 rng{11};
   double t = 0;
@@ -220,7 +250,7 @@ struct Walk {
   }
   /// A scan (5 Hz) of the world within 12 m, the sensor 1.2 m above the walking surface.
   void scan() {
-    const gtsam::Pose3 T(gtsam::Rot3::Yaw(yaw), gtsam::Point3(x, 0, surface(x) + carry));
+    const gtsam::Pose3 T(gtsam::Rot3::Yaw(yaw), gtsam::Point3(x, 0, ground(x) + carry));
     LidarScan s;
     s.stamp = 1'000'000'000LL + static_cast<Timestamp>(std::llround(t * 1e9));
     if (imu_sends) {
@@ -311,6 +341,29 @@ TEST(FloorRevisit, AFloorReachedAgainByLongerStairsIsPutBackOnItByThePlace) {
   EXPECT_EQ(w.slam->transitions()[1].to, 0) << "back on floor 0, not on a level below it";
   EXPECT_EQ(w.slam->current_floor(), 0);
   EXPECT_EQ(w.slam->floor_status().num_floors, 2u);
+}
+
+// A floor is not flat (ADR-0266): mapped from its lower part, left from the upper one, 0.5 m over
+// it, and reached again there by the same way. It was put at the height of the floor's first
+// keyframe, 0.5 m under the place it had come back to.
+TEST(FloorRevisit, AFloorReachedAgainTakesTheHeightOfThePlaceItComesBackTo) {
+  Walk w(true, false, false, Platform::Ground);
+  w.world = split_level_corridor();
+  w.ground = split_level;
+  w.x = -14;
+  w.yaw = 0;
+  w.stand(2);
+  w.walk_to(42);
+  w.stand(6);
+  w.turn_round();
+  w.walk_to(4);
+  w.stand(6);
+  const auto& tr = w.slam->transitions();
+  ASSERT_EQ(tr.size(), 2u);
+  ASSERT_EQ(tr[1].to, 0);
+  const FloorGraph& f0 = w.slam->backend().floor(0);
+  const double back = f0.pose(tr[1].kf_after).z() - f0.pose(f0.keyframe_ids().front()).z();
+  EXPECT_NEAR(back, 0.5, 0.1);
 }
 
 TEST(FloorRevisit, AtTheEndOfTheRunTheOpenTransitionReachesTheFloorItsPlaceIsOn) {

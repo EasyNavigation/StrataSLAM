@@ -98,10 +98,10 @@ class Backend {
   /// keyframes of `session` that join `floor` from now on are raised by `dz` in its frame (lowered
   /// when negative), the odometry between them unchanged. Replaces an earlier shift of the pair.
   void level_floor_session(FloorId floor, SessionId session, double dz);
-  /// The height in `floor`'s frame at which a keyframe of `session` at `T_odom_base` would join it,
+  /// The pose in `floor`'s frame at which a keyframe of `session` at `T_odom_base` would join it,
   /// before any level_floor_session shift; none while the floor has no graph.
-  std::optional<double> floor_height(FloorId floor, SessionId session,
-                                     const gtsam::Pose3& T_odom_base) const;
+  std::optional<gtsam::Pose3> floor_pose(FloorId floor, SessionId session,
+                                         const gtsam::Pose3& T_odom_base) const;
 
   /// A new session's odometry starts after `blind_s` seconds in which it saw nothing (a tracking
   /// loss), or 0 when it was restarted at a pose it followed (a ride the odometry did not see the

@@ -436,6 +436,7 @@ struct LidarFrontend::Impl {
     while (!settled_off.empty() && now - settled_off.front().first > kKeep) settled_off.pop_front();
   }
   std::optional<OdomMeasurement> last_ext;  // the robot's odometry at the previous scan
+  std::deque<OdomMeasurement> ext_recent;   // and over the last second
   std::optional<Timestamp> still_since;     // the wheels and the gyroscope still since (ADR-0206)
   // The scans saw it move all the same: where they put it since, and since when it is there.
   std::optional<std::pair<Timestamp, gtsam::Pose3>> still_refused;
@@ -940,6 +941,21 @@ gtsam::Pose3 level_lidar(const gtsam::Pose3& T_ol, const gtsam::Pose3& T_base_li
   return gtsam::Pose3(level_to(R_base, up_target) * T_base_lidar.rotation(), T_ol.translation());
 }
 
+constexpr Timestamp kClimbNs = 1'000'000'000;  // the robot's odometry over a second (ADR-0265)
+
+/// The robot's odometry climbs or goes down as on stairs over `recent` (its last second), the base
+/// tilted as on them. Wheels measured in the plane never climb.
+bool on_stairs(const std::deque<OdomMeasurement>& recent, const gtsam::Rot3& R_odom_base) {
+  constexpr double kMinS = 0.5, kRate = 0.1, kSlope = 0.2;  // s, m/s, m per m in plan
+  constexpr double kTilt = 10.0 * M_PI / 180.0;             // a ramp of a building is under it
+  if (recent.size() < 3) return false;
+  const double dt = (recent.back().stamp - recent.front().stamp) * 1e-9;
+  const Eigen::Vector3d d = recent.back().pose.translation() - recent.front().pose.translation();
+  return dt > kMinS && std::abs(d.z()) >= kRate * dt &&
+         std::abs(d.z()) > kSlope * d.head<2>().norm() &&
+         R_odom_base.matrix()(2, 2) < std::cos(kTilt);
+}
+
 }  // namespace
 
 FrontendResult LidarFrontend::process(const SensorFrame& frame) {
@@ -954,6 +970,10 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     ext_delta = s.last_ext->pose.between(frame.odom->pose);
     ext_dt = (frame.odom->stamp - s.last_ext->stamp) * 1e-9;
   }
+  if (!ext_delta) s.ext_recent.clear();
+  if (frame.odom) s.ext_recent.push_back(*frame.odom);
+  while (!s.ext_recent.empty() && s.ext_recent.back().stamp - s.ext_recent.front().stamp > kClimbNs)
+    s.ext_recent.pop_front();
   s.last_ext = frame.odom ? std::optional<OdomMeasurement>(*frame.odom) : std::nullopt;
   // A ground robot standing still by its wheels and its gyroscope, for `still_for_s` (ADR-0206).
   bool still = false;
@@ -1459,6 +1479,15 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     }
   } else {
     s.vwin.clear();  // no IMU, a cabin (the IMU feels the ride), or a gap: start again
+  }
+  if (ext_delta && on_stairs(s.ext_recent, new_base.rotation())) {
+    // On stairs the climb is the odometry's of the robot (ADR-0265): its legs measure it step by
+    // step, and the scans, few points of them on the vertical, by up to a quarter short.
+    const double climbed =
+        s.ext_recent.back().pose.z() - std::prev(s.ext_recent.end(), 2)->pose.z();
+    new_base = gtsam::Pose3(new_base.rotation(), Eigen::Vector3d(new_base.x(), new_base.y(),
+                                                                 s.T_odom_base.z() + climbed));
+    T_ol = new_base * s.T_base_lidar;
   }
   if (s.cfg.confined_holds_height && res.confined && !s.cfg.ground_contact &&
       q.up_facing < s.cfg.vertical_facing) {
