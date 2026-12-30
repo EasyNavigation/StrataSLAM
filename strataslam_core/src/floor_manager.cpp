@@ -693,13 +693,13 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
   return ev;
 }
 
-/// Whether a hand-held rig in a confined space is on a narrow stair and not in a cabin: with no
+/// Whether the rig in a confined space is on a narrow stair and not in a cabin: with no
 /// ride felt it has gone further than a cabin is deep, and its height with it as steep as a stair.
-/// That height is the body's, from where the space began (ADR-0258).
+/// That height is the body's, from where the space began (ADR-0258, ADR-0264).
 bool FloorManager::climbs_confined(const FloorSample& s) {
   constexpr double kCabinDepth = 2.0;  // m
   constexpr double kStair = 0.25;      // m/m, its landings included: over a ramp's or a drift's
-  if (!cfg_.handheld_platform || !s.tracking_ok) return false;
+  if (cfg_.aerial_platform || !s.tracking_ok) return false;
   if (s.vertical_observed) {
     confined_ = Confined();
     return false;
@@ -714,11 +714,11 @@ bool FloorManager::climbs_confined(const FloorSample& s) {
     confined_.climb = false;
     confined_.alt_hist.clear();
   }
+  const double altitude = s.position.z() + altitude_offset_;
+  push(confined_.alt_hist, s.stamp, altitude, 1.0);
   confined_.ride |= in_unobserved_transition();
   if (confined_.ride) return false;
   if (confined_.climb) return true;
-  const double altitude = s.position.z() + altitude_offset_;
-  push(confined_.alt_hist, s.stamp, altitude, 1.0);
   const double gone = (s.position - *confined_.from).head<2>().norm();
   confined_.climb = gone > kCabinDepth && std::abs(altitude - altitude_) > kStair * gone;
   if (confined_.climb) {
@@ -1010,11 +1010,11 @@ FloorManager::Motion FloorManager::update_odometry(const FloorSample& s) {
           LogLevel::Debug,
           strprintf("alt t=%.1f z=%.2f vz=%.3f run=%.2f climbing=%d state=%d meas=%.3f tilt=%.3f "
                     "ref=%.2f plain=%.2f gentle=%d by_tilt=%d alt0=%.2f walls=%.2f/%.1f level=%d "
-                    "drift=%.2f",
+                    "drift=%.2f raw=%.2f seen=%d",
                     (s.stamp - 1000000000000LL) * 1e-9, altitude_, m.vz, run,
                     climbing_ | (climbing_long_ << 1), int(state_), meas, expect, ref_alt_,
                     plain_ref_, int(gentle_), int(acc_.by_tilt), acc_.alt0, wall_climb_, wall_run_,
-                    int(level_by_walls_), wall_drift_));
+                    int(level_by_walls_), wall_drift_, s.position.z(), int(s.vertical_observed)));
     }
     last_pos_dbg_ = s.position;
   }
@@ -1604,6 +1604,7 @@ void FloorManager::drop_ride() {
   acc_.pulse1_end = 0;
   acc_.pulse1_v = 0;
   acc_.gait_since = 0;
+  confined_.ride = false;  // what was felt was no cabin: it may be a narrow stair (ADR-0264)
 }
 
 bool FloorManager::base_still(const FloorSample& s) const {

@@ -7166,3 +7166,32 @@ Summit and GEODE and four hand-held walks are the same.
 
 **Tests.** `FloorManager.AFewStepsAndALongStandAreNoRide`: of 240 simulated walks with stands, 147 gained a floor before and 10
 do now.
+
+## ADR-0264 · A robot climbs a narrow stair too
+
+**Context.** In a space as narrow as a cabin the height is held, and what is climbed in a stair as narrow was lost;
+ADR-0258 counts it on a hand-held rig. A robot with legs climbs the same stairs: the ANYmal of GrandTour's ARC-3 went up
+or down 5 m in four such stretches, and three of its flights came out 1 to 3 m short. In one of them its steps opened a
+ride, and a space where a ride was felt stayed a cabin although the ride was then told to be none: 2.2 m.
+
+**Decision.** ADR-0258 holds on every platform but an aerial one. A ride told to be none leaves the space as if it had not
+been felt.
+
+**Limits.** What the registration itself measures short stays so: up to a quarter of some of the ANYmal's flights, with 16
+beams, while the flights of a Go2 are right to 0.1 m.
+
+**Evidence.** With `platform: ground`, against a total station and against the robot's own LiDAR and inertial odometry:
+
+| | before | this |
+|---|---|---|
+| ARC-3, height (RMS) | 1.24 and 0.94 m | 0.69 and 0.65 |
+| ARC-3, plan (RMS) | 0.29 and 0.44 m | 0.14 and 0.16 |
+| ARC-3, floors, of 4 | 3, one of them two real ones | 5, the first one twice |
+| CON-3, height (RMS) | 0.45 and 0.77 m | 0.64 and 0.88 |
+| CON-3, floors, of 2 | 3 | 2 |
+
+SPX-1 and the Go2's recording stay as they were. So do the 16 Elevator-VIGS walks, the ten Summit XL and GEODE
+recordings and four hand-held walks. The 694 core tests and the 102 simulated ones pass.
+
+**Tests.** `FloorManager.AClimbThroughANarrowStairIsAllCounted`,
+`FloorManager.AClimbThroughANarrowStairCountsAfterARideThatWasNone`.
