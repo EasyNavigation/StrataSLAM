@@ -580,7 +580,7 @@ Profile options away from the defaults: `sensors.camera.enabled: true`, `sensors
 | --- | --- |
 | floor_accuracy | 1 |
 | floor_accuracy_all | 1 |
-| ate_rmse_m | 0.054695 |
+| ate_rmse_m | 0.0546895 |
 | ate_worst_floor_m | 0.0815032 |
 | map_coverage | 1 |
 | keyframes | 753 |
@@ -594,12 +594,12 @@ Profile options away from the defaults: `sensors.camera.enabled: true`, `sensors
 | false_loops | 0 |
 | loop_err_worst_m | 0.378343 |
 | loop_err_worst_deg | 1.80051 |
-| placement_err_m | 0.530104 |
-| placement_rot_deg | 0.386761 |
+| placement_err_m | 0.53014 |
+| placement_rot_deg | 0.386814 |
 | placement_height_err_m | 0.498108 |
-| published_placement_err_m | 0.152296 |
-| published_placement_rot_deg | 0.698487 |
-| published_placement_height_err_m | 0.0765924 |
+| published_placement_err_m | 0.152278 |
+| published_placement_rot_deg | 0.698451 |
+| published_placement_height_err_m | 0.076627 |
 | unplaced_floors | 0 |
 | unplaced_fused_placed | 0 |
 | unplaced_fused_err_m | 0 |
@@ -608,9 +608,9 @@ Profile options away from the defaults: `sensors.camera.enabled: true`, `sensors
 | gap_fused_err_m | 0 |
 | gap_fused_rot_deg | 0 |
 | true_levels | 4 |
-| output_jump_max_m | 0.676104 |
-| output_jump_p99_m | 0.00601652 |
-| output_jump_max_yaw_deg | 0.751077 |
+| output_jump_max_m | 0.671081 |
+| output_jump_p99_m | 0.00601671 |
+| output_jump_max_yaw_deg | 0.751075 |
 | output_floor_change_jump_m | 9.05279 |
 | output_floor_change_jump_vertical_m | 9.05279 |
 

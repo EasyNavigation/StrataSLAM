@@ -1,5 +1,5 @@
 ---
-english: 18614118b027
+english: 47a1307262a1
 ---
 
 # Todas las opciones del perfil
@@ -250,6 +250,8 @@ imposibles.
   `base_frame`.
 - **Con un LiDAR escribe `prior: true`**, o no se usa, y la comprobación del perfil avisa. Ayuda en los ascensores, en
   los pasillos largos y en los giros rápidos.
+- **En un robot que camina** escribe también `prior: true`. En las escaleras la altura del mapa es entonces la de esta
+  odometría: las patas la miden mejor que los barridos. En el resto del recorrido sigue siendo la del LiDAR.
 
 ## `sensors.gnss`
 
