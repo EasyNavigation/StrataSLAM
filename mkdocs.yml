@@ -13,8 +13,10 @@ exclude_docs: |
 hooks:
   - site_hooks/spanish.py
   - site_hooks/repo_links.py
+  - site_hooks/search_by_language.py
 plugins:
-  - search
+  # Words end at a sign of punctuation too, so that "map," is found as "map"; a dot inside a number is part of it.
+  - search: {separator: '[\s\-,:;!?¡¿=\[\]()"`/…«»]+|\.(?!\d)|&[lg]t;|&quot;'}
   - i18n:
       docs_structure: suffix
       fallback_to_default: true
