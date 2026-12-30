@@ -1,4 +1,4 @@
-"""The `strataslam` command line: doctor, map, fuse, export, traversability, eval, vocab train, imu-noise."""
+"""The `strataslam` command line: profile, doctor, map, fuse, export, traversability, eval, vocab train, imu-noise."""
 
 from __future__ import annotations
 
@@ -64,6 +64,22 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         return 3
     print(text)
     return code
+
+
+def cmd_profile(args: argparse.Namespace) -> int:
+    from strataslam_tools import profile_maker
+
+    if args.bag and not Path(args.bag).exists():
+        print(f"strataslam profile: no such bag: {args.bag}", file=sys.stderr)
+        return 3
+    try:
+        return profile_maker.run(args.bag, args.out, args.platform, args.place, args.seconds, args.force, False if args.no_ask else None)
+    except ImportError as e:
+        print(f"strataslam profile {_NO_ROS} ({e})", file=sys.stderr)
+        return 3
+    except (OSError, ValueError, RuntimeError) as e:
+        print(f"strataslam profile: {e}", file=sys.stderr)
+        return 3
 
 
 def cmd_map(args: argparse.Namespace) -> int:
@@ -263,6 +279,16 @@ def cmd_imu_noise(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="strataslam", description="Multi-floor 3D SLAM tools")
     sub = p.add_subparsers(dest="command", required=True)
+
+    w = sub.add_parser("profile", help="write a profile from what a rosbag or the live robot publishes")
+    w.add_argument("bag", nargs="?", help="rosbag2 to read; without it, the live robot")
+    w.add_argument("--out", default="my_robot.yaml", help="the file to write (default my_robot.yaml)")
+    w.add_argument("--platform", choices=["ground", "handheld", "aerial"], default="", help="what carries the sensors (asked if not given)")
+    w.add_argument("--place", choices=["floors", "planar", "single"], default="", help="several floors, one flat floor, or one level with slopes")
+    w.add_argument("--seconds", type=float, default=10.0, help="how much of it is read or heard (default 10)")
+    w.add_argument("--no-ask", action="store_true", help="ask nothing: take what it would suggest")
+    w.add_argument("--force", action="store_true", help="write over a file that exists")
+    w.set_defaults(func=cmd_profile)
 
     d = sub.add_parser("doctor", help="validate sensors, TF and synchronization")
     d.add_argument("profile")

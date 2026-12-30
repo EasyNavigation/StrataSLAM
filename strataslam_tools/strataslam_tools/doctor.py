@@ -128,10 +128,12 @@ class TfGraph:
                 T = np.eye(4)
                 T[:3, :3] = R
                 T[:3, 3] = [t.transform.translation.x, t.transform.translation.y, t.transform.translation.z]
-                self.edges[(t.header.frame_id, t.child_frame_id)] = (T, is_static)
+                # tf2 takes `/zed2_link` and `zed2_link` for the same frame.
+                self.edges[(t.header.frame_id.lstrip("/"), t.child_frame_id.lstrip("/"))] = (T, is_static)
 
     def path(self, a: str, b: str) -> tuple[Mat, bool] | None:
         """Transform of frame b expressed in frame a, and whether every edge is static."""
+        a, b = a.lstrip("/"), b.lstrip("/")
         if a == b:
             return np.eye(4), True
         frontier: list[tuple[str, Mat, bool]] = [(a, np.eye(4), True)]
@@ -523,8 +525,32 @@ def _stamp_s(msg: Any) -> float | None:
     return None if h is None else h.stamp.sec + h.stamp.nanosec * 1e-9
 
 
-def collect_from_bag(bag_path: str, topics: set[str], max_samples: int = 400) -> DoctorData:
-    """Reads a rosbag2 (the first `max_samples` messages of each topic are kept as samples)."""
+def _samples_kept(topic_type: str, most: int = 400) -> int:
+    """Images and clouds are large, and no check looks at more than ten."""
+    return 10 if topic_type.split("/")[-1] in ("Image", "PointCloud2") else most
+
+
+def _end_together(data: DoctorData) -> None:
+    """Images read up to a moment end at the same stamp: where one stream started a frame later, a cut that leaves as many
+    of both would read as an offset of a whole frame (`mean_offset`)."""
+    images = [t for t in data.topics.values() if t.type.endswith("/Image") and t.header_stamps]
+    end = min((max(t.header_stamps) for t in images), default=0.0)
+    for t in images:
+        t.header_stamps = [s for s in t.header_stamps if s <= end + 1e-3]
+
+
+def bag_topics(bag_path: str) -> dict[str, str]:
+    """The topics of a rosbag2 that have messages, and their types."""
+    import rosbag2_py
+
+    reader = rosbag2_py.SequentialReader()
+    reader.open(rosbag2_py.StorageOptions(uri=bag_path), rosbag2_py.ConverterOptions("", ""))
+    return {t.topic_metadata.name: t.topic_metadata.type for t in reader.get_metadata().topics_with_message_count if t.message_count}
+
+
+def collect_from_bag(bag_path: str, topics: set[str], max_samples: int = 400, seconds: float | None = None) -> DoctorData:
+    """Reads a rosbag2 (the first `max_samples` messages of each topic are kept as samples). With `seconds`, only its
+    start: that long, or up to six times as long for a sensor or a /tf_static that comes later."""
     import rosbag2_py
     from rclpy.serialization import deserialize_message
     from rosidl_runtime_py.utilities import get_message
@@ -536,8 +562,14 @@ def collect_from_bag(bag_path: str, topics: set[str], max_samples: int = 400) ->
     data = DoctorData()
     wanted = topics | {"/tf_static", "/tf"}
     msg_cls = {n: get_message(types[n]) for n in wanted if n in types}
+    reader.set_filter(rosbag2_py.StorageFilter(topics=list(msg_cls)))
+    unheard, t0 = {n for n in msg_cls if n != "/tf"}, None
     while reader.has_next():
         name, raw, t_ns = reader.read_next()
+        t0 = t_ns if t0 is None else t0
+        unheard.discard(name)
+        if seconds is not None and (t_ns - t0) * 1e-9 > seconds * (6 if unheard else 1):
+            break
         if name not in msg_cls:
             continue
         msg = deserialize_message(raw, msg_cls[name])
@@ -551,9 +583,26 @@ def collect_from_bag(bag_path: str, topics: set[str], max_samples: int = 400) ->
             if s is not None:
                 td.header_stamps.append(s)
             td.recv_times.append(t_ns * 1e-9)
-            if len(td.samples) < max_samples:
+            if len(td.samples) < _samples_kept(types[name], max_samples):
                 td.samples.append(msg)
+    if seconds is not None:
+        _end_together(data)
     return data
+
+
+def live_topics(seconds: float = 2.0) -> dict[str, str]:
+    """The topics being published now, and their types."""
+    import rclpy
+
+    rclpy.init()
+    node = rclpy.create_node("strataslam_profile")
+    end = time.time() + seconds
+    while time.time() < end:
+        rclpy.spin_once(node, timeout_sec=0.1)
+    out = {name: types[0] for name, types in node.get_topic_names_and_types() if node.count_publishers(name)}
+    node.destroy_node()
+    rclpy.shutdown()
+    return out
 
 
 def collect_live(topics: dict[str, str], seconds: float = 6.0) -> DoctorData:
@@ -574,7 +623,7 @@ def collect_live(topics: dict[str, str], seconds: float = 6.0) -> DoctorData:
             if s is not None:
                 td.header_stamps.append(s)
             td.recv_times.append(time.time())
-            if len(td.samples) < 400:
+            if len(td.samples) < _samples_kept(topics[name]):
                 td.samples.append(msg)
         return cb
 

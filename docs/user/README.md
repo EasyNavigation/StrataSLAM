@@ -7,7 +7,7 @@ and a GNSS receiver as options, and is configured with a single YAML profile. Be
 for navigation (nav2), and [layers of what the ground is like](traversability.md) with the costmap of a robot's limits.
 
 1. [Install and build](install.md)
-2. [Write a profile](profiles.md), and [every option it can have](profile-options.md)
+2. [Write a profile](profiles.md), or [have it written from a rosbag](profile-command.md), and [every option it can have](profile-options.md)
 3. [Check your setup with `strataslam doctor`](doctor.md)
 4. [How a run works](mapping.md), [every option of the launch](launch-options.md), and [how to watch it](viewers.md)
 5. [Using a saved map again](saved-maps.md)
