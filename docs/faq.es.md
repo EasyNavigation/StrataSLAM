@@ -1,5 +1,5 @@
 ---
-english: 1194213f7565
+english: 060a05edf8cf
 ---
 
 # Preguntas y respuestas
@@ -19,11 +19,11 @@ rampa suave, y un LiDAR 3D solo distingue una cosa de la otra donde ve paredes a
 por los pasillos en los que el LiDAR no tiene delante nada a lo que agarrarse, y al pasar ante puertas de ascensor que
 se deslizan delante de él.
 
-**Mi robot camina. ¿Qué perfil uso?** `robot.platform: ground`, como para uno con ruedas. Con `handheld`, sus pasos y
-sus paradas se pueden confundir con viajes en ascensor. En nuestras pruebas con grabaciones públicas de un ANYmal y un
-Go2, con un LiDAR 3D y una IMU, bajar y volver a subir una escalera de una planta dio sus dos plantas. Un recorrido por
-muchas rampas y escaleras es más difícil: el plano salió bien, con un error de alrededor de medio metro, pero faltaban
-plantas o salían repetidas.
+**Mi robot camina. ¿Qué perfil uso?** `robot.platform: ground`, como para uno con ruedas. Dale también la odometría del
+propio robot, como `external_odometry` con `prior: true`: en las escaleras las patas miden la altura mejor que los barridos.
+En nuestras pruebas con grabaciones públicas de un ANYmal, con un LiDAR 3D y una IMU, por rampas y varios tramos de escalera,
+las alturas salieron así con un error de 0.1-0.3 m. Una planta a la que se vuelve por un camino que el robot no había visto
+puede salir repetida: `strataslam fuse` propone unir las dos.
 
 **¿Y con una sola planta?** Funciona como cualquier SLAM 3D. Pon `multifloor.mode: single` y nunca buscará otra.
 

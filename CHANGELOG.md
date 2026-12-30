@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-30
+
 ### Fixed
 
 - With `platform: handheld` and no barometer, the steps of a legged robot, or of a person, followed by a long stand could be

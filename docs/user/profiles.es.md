@@ -1,5 +1,5 @@
 ---
-english: 427c8248c17a
+english: b9d26227f016
 ---
 
 # Escribir un perfil
@@ -68,7 +68,7 @@ Lee el perfil, mira los topics, sus frecuencias, los relojes y las transformacio
 | --- | --- |
 | Mapear cualquier cosa | una cámara RGB-D, un LiDAR 3D, o un escáner 2D en un robot terrestre |
 | Ir en ascensor | una IMU o un barómetro; mejor, los dos |
-| Subir escaleras con un LiDAR | una IMU; si va llevado a mano, también un barómetro |
+| Subir escaleras con un LiDAR | una IMU; si va llevado a mano, también un barómetro; en un robot que camina, su propia odometría, con `prior: true` |
 | Recorrer pasillos largos en los que cada metro parece igual | la odometría de ruedas, con `prior: true` |
 | Tener el mapa en color | una cámara |
 | Seguir el movimiento solo con cámaras, ante paredes blancas y en los giros | varias cámaras RGB-D que miren a sitios distintos |
