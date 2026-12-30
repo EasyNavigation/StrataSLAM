@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- With `platform: handheld` and no barometer, the steps of a legged robot, or of a person, followed by a long stand could be
+  taken for an elevator ride of several metres (ADR-0263).
+- The height that a robot with legs climbs in a stair as narrow as an elevator's cabin was lost, and with it whole floors
+  (ADR-0264).
+- A legged robot whose odometry is given with `prior: true` could measure its flights of stairs up to a quarter short: on
+  stairs the height is now its odometry's (ADR-0265).
+- A robot that came back to a floor with parts at different heights was put at the height of the first one it had mapped,
+  up to 1 m off. It takes the height of the place it comes back to (ADR-0266), and going down from there to the lower part
+  no longer opens a level (ADR-0267).
+- The notice that a plateau is drift and not a level was logged at every scan. It is said once per floor change.
+
 ## [1.4.0] - 2026-12-30
 
 ### Added
@@ -32,15 +45,6 @@
 - A LiDAR that sends half a sweep in each scan (a Livox at 20 Hz) was taken to be in an elevator's cabin in the open, each
   time the half that looks at the floor came (ADR-0262).
 - The floor's slope against the walls of a hand-held LiDAR (ADR-0248) takes about a quarter of the time (ADR-0256).
-- With `platform: handheld` and no barometer, the steps of a legged robot, or of a person, followed by a long stand could be
-  taken for an elevator ride of several metres (ADR-0263).
-- The height that a robot with legs climbs in a stair as narrow as an elevator's cabin was lost, and with it whole floors
-  (ADR-0264).
-- A legged robot whose odometry is given with `prior: true` could measure its flights of stairs up to a quarter short: on
-  stairs the height is now its odometry's (ADR-0265).
-- A robot that came back to a floor with parts at different heights was put at the height of the first one it had mapped,
-  up to 1 m off. It takes the height of the place it comes back to (ADR-0266).
-- The notice that a plateau is drift and not a level was logged at every scan. It is said once per floor change.
 
 ## [1.3.2] - 2026-12-29
 

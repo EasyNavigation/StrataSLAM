@@ -241,6 +241,8 @@ motions.
   `base_frame`.
 - **With a LiDAR write `prior: true`**, or it is not used, and the profile's check warns. It helps in elevators, in long
   corridors and in fast turns.
+- **On a robot that walks** also write `prior: true`. On stairs the map's height is then this odometry's: the legs measure
+  it better than the scans. Everywhere else it stays the LiDAR's.
 
 ## `sensors.gnss`
 

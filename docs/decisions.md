@@ -7207,8 +7207,11 @@ second (0.1 m/s, and a fifth of the way walked) and the base is tilted by over 1
 previous one's plus the climb of that odometry. The rest of the pose is the registration's. A ramp of a building is under
 that tilt. Wheel odometry is in the plane and never climbs, so nothing changes with it.
 
-**Not done.** The height of the odometry everywhere: on level ground it drifts, and applied to every slope it made the maps
-worse (a sixth level in ARC-3).
+**Not done.** Gentler slopes. That odometry measures a ramp of 5 % better than the scans do (2.4 m down for the 2.2 of the
+reference, the map 1.8), but on ramps and landings it makes the maps worse. Three rules (over 4 degrees and 8 %, over 1.5
+degrees and 4 %, and over 4 % with any tilt), nine runs each: 0.22 to 0.26 m of error against the total station instead of
+0.19, and CON-3's landings became levels in two or three runs of each. A first descent of ARC-3, by a ramp, stays 0.45 m
+short.
 
 **Evidence.** The three ANYmal recordings of GrandTour with `platform: ground`, each with the LiDAR's minimum range as it is,
 5 and 10 cm longer (nine runs), with ADR-0266: the error of the height (RMS), mean of the three, against the total station and
@@ -7244,3 +7247,20 @@ and GEODE recordings one (E4b, its top floor 0.04 m lower), the four hand-held o
 simulated ones pass.
 
 **Tests.** `FloorRevisit.AFloorReachedAgainTakesTheHeightOfThePlaceItComesBackTo`.
+
+## ADR-0267 · A floor is left from the height of the place the robot came back to
+
+**Context.** What a floor change measures is added to the level of the floor left. On coming back to a floor over a part of
+it that is above its level (ADR-0266), that is not where the robot stands: in one of three runs of CON-3 the ANYmal came
+back 0.6 m over the ground floor's level, went down 1.1 m of steps to where it had started, and that opened a third level.
+
+**Decision.** The floor manager is told how far over the level the place it came back to is. A height that reaches no known
+level is then also measured from there, and when it reaches the level of the floor itself the robot has not left it.
+
+**Not done.** The height of a floor first reached from such a part is still counted from the level: no recording has one.
+
+**Evidence.** CON-3 has its two floors in the three runs, 0.04 m of height error against the total station instead of 0.12 in
+the one that changes. The Elevator-VIGS, Summit XL, GEODE and hand-held recordings stay as with ADR-0266. The 699 core tests
+and the 102 simulated ones pass.
+
+**Tests.** `FloorManager.GoingDownFromTheUpperPartOfAFloorToItsLevelIsNoNewLevel`.

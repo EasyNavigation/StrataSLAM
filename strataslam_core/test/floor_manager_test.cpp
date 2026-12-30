@@ -723,6 +723,41 @@ TEST(FloorManager, APlateauThatIsDriftIsSaidOnce) {
             1);
 }
 
+// A floor in two parts (ADR-0267): the robot starts on the lower one, goes up 3 m from the upper
+// one, 0.6 m over it, comes back to the upper one, and goes down the 1.1 m of steps between that
+// and the lower one's deepest part. Known to stand 0.6 m over its floor's level, it is on its floor
+// all the way; measured from the level, the steps reach one 1.1 m under it.
+TEST(FloorManager, GoingDownFromTheUpperPartOfAFloorToItsLevelIsNoNewLevel) {
+  for (const bool known : {false, true}) {
+    FloorManagerConfig c;
+    c.floor_height_prior.reset();
+    Rig r(c);
+    r.stand(3);
+    r.walk(10);
+    r.climb(3.5, 7.0, true);
+    r.walk(25);
+    r.climb(-3.0, 6.0, true);
+    r.walk(25);
+    ASSERT_EQ(r.mgr.num_floors(), 2u);
+    ASSERT_EQ(r.mgr.floor(), 0);
+    if (known) r.mgr.arrived_above(0.6);
+    r.walk(5);
+    r.climb(-1.1, 2.2, true);
+    r.walk(25);
+    r.stand(5);
+    EXPECT_EQ(r.mgr.num_floors(), known ? 2u : 3u);
+    EXPECT_EQ(r.mgr.floor(), known ? 0 : 2);
+    // And up again to the floor above, 3 m over the upper part.
+    if (!known) continue;
+    r.climb(1.1, 2.2, true);
+    r.walk(10);
+    r.climb(3.0, 6.0, true);
+    r.walk(25);
+    EXPECT_EQ(r.mgr.num_floors(), 2u);
+    EXPECT_EQ(r.mgr.floor(), 1);
+  }
+}
+
 // Drift the other way is not added to the climb (ADR-0161): 1.1 m up a stair, then a slow walk (0.3
 // m/s, so the plateau is lived on late) along a floor whose odometry height sinks 0.25 m over 12 m.
 // The plateau is 0.94 m up when lived on, under plateau_min_change: no level. Counting the sinking

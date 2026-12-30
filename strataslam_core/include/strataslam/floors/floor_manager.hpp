@@ -212,6 +212,10 @@ class FloorManager {
   /// The level the last transition reached was its `near_level` after all (ADR-0073): the new level
   /// it opened is withdrawn. Only that level, and only until the next transition starts.
   bool revise_arrival(FloorId level);
+  /// The robot has come back to its floor over a place mapped before, `rise` m above the floor's
+  /// level (below it when negative): a floor has parts at different heights (ADR-0267). What the
+  /// next transition measures is told from there too.
+  void arrived_above(double rise) { arrival_rise_ = rise; }
   /// A saved map's levels (ADR-0146), before the first sample: their heights above level 0 (the
   /// first is 0), the level each was first reached from (-1 for level 0) and the variance of that
   /// transition (m^2). False, and nothing changed, when they do not make a level tree.
@@ -223,6 +227,7 @@ class FloorManager {
   /// Re-assigns the current floor (after a relocalization).
   void set_floor(FloorId f) {
     floor_ = f;
+    arrival_rise_ = 0.0;
     state_ = FloorState::OnFloor;
   }
 
@@ -407,8 +412,9 @@ class FloorManager {
   double tilt_run_ = 0;                                 ///< m walked that tilt_ref_ is the mean of
   double tilt_now_ = 0;                                 ///< how far from it the base is tilted, m/m
   double imu_climb_ = 0;
-  double plain_ref_ = 0;    ///< ref_alt_ had it followed the climbs only the IMU's tilt tells
-  double arrival_alt_ = 0;  ///< altitude on arriving at this floor (ADR-0240)
+  double plain_ref_ = 0;     ///< ref_alt_ had it followed the climbs only the IMU's tilt tells
+  double arrival_alt_ = 0;   ///< altitude on arriving at this floor (ADR-0240)
+  double arrival_rise_ = 0;  ///< and how far over the floor's level that was (ADR-0267)
   Timestamp plain_stamp_ = 0;
   double gentle_from_ = 0;   ///< the altitude that climb started at
   double gentle_run_ = 0;    ///< hrun_ there

@@ -504,6 +504,7 @@ void FloorManager::place_on_level(FloorId f) {
   altitude_offset_ += level - altitude_;
   altitude_ = level;
   ref_alt_ = plain_ref_ = arrival_alt_ = level;
+  arrival_rise_ = 0.0;
   alt_hist_.clear();
   slope_win_.clear();
   climbing_long_ = false;
@@ -526,6 +527,7 @@ FloorId FloorManager::open_new_floor() {
   floor_ = static_cast<FloorId>(levels_.size() - 1);
   state_ = FloorState::OnFloor;
   ref_alt_ = plain_ref_ = arrival_alt_ = altitude_;
+  arrival_rise_ = 0.0;
   slope_win_.clear();
   climbing_long_ = false;
   climbing_ = false;
@@ -632,9 +634,13 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
     //   a ramp in two parts, the first of 0.7 m.
     const double band =
         cfg_.floor_height_prior ? 0.5 * *cfg_.floor_height_prior : cfg_.min_vertical_change;
-    const double whole_way = levels_.at(static_cast<size_t>(from)) + altitude_ - arrival_alt_;
+    //   Or what it goes down from a part of the floor over its level, back to that level: no floor
+    //   change (ADR-0267).
+    const double whole_way =
+        levels_.at(static_cast<size_t>(from)) + arrival_rise_ + altitude_ - arrival_alt_;
     if (const auto l = near(whole_way, tolerance());
-        l != levels_.end() && std::abs(*l - target) < band && l - levels_.begin() != from)
+        l != levels_.end() && std::abs(*l - target) < band &&
+        (l - levels_.begin() != from || arrival_rise_ != 0.0))
       arrival = *l;
     // - A climb measures short (7 to 20 % by hand), and with the storey's height known the level it
     //   reached is that many storeys away.
@@ -686,7 +692,11 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
   ev.delta_z = dz;
   floor_ = to;
   state_ = FloorState::OnFloor;
-  ref_alt_ = plain_ref_ = arrival_alt_ = altitude_;
+  ref_alt_ = plain_ref_ = altitude_;
+  if (to != from || arrival_rise_ == 0.0) {
+    arrival_alt_ = altitude_;
+    arrival_rise_ = 0.0;
+  }
   slope_win_.clear();
   climbing_long_ = false;  // the altitude may have been re-based: the old climb says nothing now
   climbing_ = false;
@@ -747,6 +757,7 @@ void FloorManager::ingest_height_sensors(const FloorSample& s) {
     const double start = levels_.at(static_cast<size_t>(floor_));
     altitude_offset_ = s.tracking_ok ? start - s.position.z() : start;
     ref_alt_ = plain_ref_ = arrival_alt_ = start;
+    arrival_rise_ = 0.0;
     levels_[0] = 0.0;
   }
   if (s.ground_z) {
@@ -1877,6 +1888,7 @@ FloorEvent FloorManager::mark_floor_change(TransitionType type, FloorId target, 
   floor_ = to;
   state_ = FloorState::OnFloor;
   ref_alt_ = plain_ref_ = arrival_alt_ = altitude_;
+  arrival_rise_ = 0.0;
   alt_hist_.clear();
   slope_win_.clear();
   climbing_long_ = false;

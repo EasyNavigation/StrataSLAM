@@ -64,7 +64,7 @@ It reads the profile, looks at the topics, their rates, the clocks and the trans
 | --- | --- |
 | Map anything | an RGB-D camera, a 3D LiDAR, or a 2D scanner on a ground robot |
 | Ride elevators | an IMU or a barometer; best, both |
-| Climb stairs with a LiDAR | an IMU; carried by hand, a barometer too |
+| Climb stairs with a LiDAR | an IMU; carried by hand, a barometer too; on a robot that walks, its own odometry, with `prior: true` |
 | Cross long corridors where every metre looks the same | the wheel odometry, with `prior: true` |
 | Have the map in colour | a camera |
 | Follow the motion with cameras alone, past white walls and turns | several RGB-D cameras, looking different ways |
