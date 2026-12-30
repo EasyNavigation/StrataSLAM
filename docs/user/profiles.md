@@ -29,7 +29,7 @@ commented with its default, so you only have to uncomment what you need.
 
 Go through these in order. The rest can stay as it is.
 
-1. **`robot.platform`**: `ground`, `handheld` or `aerial`. Left out, it is `handheld`.
+1. **`robot.platform`**: `ground` for a robot on wheels or legs, `handheld` or `aerial`. Left out, it is `handheld`.
 2. **`robot.base_frame`**: your robot's frame. TF has to join it to every sensor.
 3. **The topics** of each sensor. A section you delete, or with `enabled: false`, is a sensor you do not have.
 4. **`multifloor.floor_height_prior`**: the height from one floor to the next if you know it, or `null` if you do not.
