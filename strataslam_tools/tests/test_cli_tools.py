@@ -132,12 +132,33 @@ def test_a_map_whose_files_disagree_is_invalid(tmp_path: Path) -> None:
             "type,from,to,measurement,info_dim,information\nodometry,0,1,1;0;0;0;0;0;1,2,2.5\n"),
         "a transition with a number that is not": lambda r: (r / "transitions.yaml").write_text(
             "transitions:\n  - {type: stairs, from: 0, to: 0, delta_z: 3, covariance: [], at_to: [1, .inf, 0]}\n"),
+        "is no type of edge": lambda r: (r / "floor_000" / "edges.csv").write_text(
+            "type,from,to,measurement,info_dim,information\nbogus,0,1,1;0;0;0;0;0;1,1,2.5\n"),
+        "keyframe 999999 is not in the map": lambda r: (r / "transitions.yaml").write_text(
+            "transitions:\n  - {type: stairs, from: 7, to: 0, kf_before: 5, kf_after: 999999}\n"),
+        "gravity must be three finite": lambda r: (r / "floor_000" / "metadata.yaml").write_text(
+            "floor_id: 0\ngravity: [0, .nan, -1]\n"),
+        "floor_id must be a whole number": lambda r: (r / "floor_000" / "metadata.yaml").write_text("floor_id: one\n"),
+        "altitude_m must be a finite number": lambda r: (r / "floor_000" / "metadata.yaml").write_text(
+            "floor_id: 0\naltitude_m: high\n"),
+        "placement must be": lambda r: (r / "floor_000" / "metadata.yaml").write_text(
+            "floor_id: 0\nplacement: {theta: 0, t: [0, 0, .inf]}\n"),
+        "calibration.yaml: missing": lambda r: (r / "manifest.yaml").write_text(
+            (r / "manifest.yaml").read_text() + "calibration: calibration.yaml\n"),
+        "floors must be a list": lambda r: (r / "manifest.yaml").write_text("strataslam_version: x\nformat_version: 1\n"),
+        "each with its dir": lambda r: (r / "manifest.yaml").write_text("format_version: 1\nfloors:\n  - {id: 0}\n"),
+        "manifest.yaml: not YAML": lambda r: (r / "manifest.yaml").write_text("format_version: 1\nfloors:\n  - {id: 0, d"),
+        "transitions must be a list": lambda r: (r / "transitions.yaml").write_text("transitions: 3\n"),
     }
     for i, (said, damage) in enumerate(cases.items()):
         root = make_map(tmp_path / f"map{i}")
         damage(root)
         problems = mapio.validate_map(root)
         assert any(said in p for p in problems), (said, problems)
+    # A floor left without keyframes is not saved, the transition to it is (and `mode: single` has one floor).
+    root = make_map(tmp_path / "left")
+    (root / "transitions.yaml").write_text("transitions:\n  - {type: ramp, from: 0, to: 7, kf_before: 1, kf_after: 5}\n")
+    assert mapio.validate_map(root) == []
     (tmp_path / "empty").mkdir()
     (tmp_path / "empty" / "manifest.yaml").write_text("")
     assert "not a YAML map" in mapio.validate_map(tmp_path / "empty")[0]

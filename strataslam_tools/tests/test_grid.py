@@ -79,6 +79,25 @@ def test_the_height_band_decides_what_is_an_obstacle(tmp_path: Path) -> None:
     assert pixel(y, read_pgm(root / "export" / "floor_000.pgm"), 0.0, 0.5) < 128
 
 
+def test_the_band_of_a_base_high_above_the_ground_is_taken_from_the_ground(tmp_path: Path) -> None:
+    # Carried at 1.2 m: the walls, 0.3 m high, are obstacles and the lamp, 1.3 m over the base, is not (ADR-0275).
+    root = room_map(tmp_path / "m")
+    assert grid.ground_under_base(grid.floor_rays(root / "floor_000")) == 0.0
+    for path in (root / "floor_000" / "clouds").iterdir():
+        pts, _ = mapio.read_pcd(path)
+        mapio.write_pcd(path, pts - [0.0, 0.0, 1.2])
+    assert grid.ground_under_base(grid.floor_rays(root / "floor_000")) == pytest.approx(-1.2, abs=0.05)
+    assert cli.main(["export", str(root), "--format", "grid"]) == 0
+    y = yaml.safe_load((root / "export" / "floor_000.yaml").read_text())
+    img = read_pgm(root / "export" / "floor_000.pgm")
+    assert pixel(y, img, 2.0, 0.3) == 0
+    assert pixel(y, img, 0.0, 0.5) != 0 and pixel(y, img, 0.0, 1.0) != 0
+    # As asked, from the base: the lamp is one.
+    assert cli.main(["export", str(root), "--format", "grid", "--min-height", "0.05"]) == 0
+    y = yaml.safe_load((root / "export" / "floor_000.yaml").read_text())
+    assert pixel(y, read_pgm(root / "export" / "floor_000.pgm"), 0.0, 0.5) < 128
+
+
 def test_a_cell_crossed_more_than_hit_is_free() -> None:
     # Something seen once at (1, 0) and then seen through four times (a person who walked away): free.
     def ray(x: float, h: float, h0: float | None = None) -> grid.Rays:  # from the origin along x, at height h
