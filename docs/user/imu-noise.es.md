@@ -1,11 +1,13 @@
 ---
-english: 74130897a52b
+english: 38ad87e14629
 ---
 
 # Medir el ruido de una IMU (desviación de Allan)
 
 El bloque `sensors.imu.noise` de un perfil (`accel_noise_density`, `gyro_noise_density`,
-`accel_random_walk`, `gyro_random_walk`) se mide con una grabación de la IMU en reposo:
+`accel_random_walk`, `gyro_random_walk`) se mide con una grabación de la IMU en reposo. Hoy el mapa sale igual diga lo
+que diga ese bloque: StrataSLAM mide por sí mismo el ruido de la IMU mientras funciona. Los números te dicen lo buena que
+es la IMU, para comparar dos o para dárselos a otro programa.
 
 ```bash
 ros2 bag record -o imu_still /oak/imu                 # quieta 2-3 h como mínimo (6 h para el paseo aleatorio)

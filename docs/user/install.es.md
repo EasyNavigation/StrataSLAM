@@ -1,5 +1,5 @@
 ---
-english: 38529f8afb0f
+english: f3b0fecc95f0
 ---
 
 # Instalar y compilar
@@ -56,7 +56,7 @@ La primera compilación descarga small_gicp en un commit fijo (FetchContent): ne
 minutos (unos 2 minutos con 20 hilos, 10 o más en un portátil).
 
 Ejecuta las pruebas con `colcon test && colcon test-result --verbose` (las de ROS 2 generan rosbags con el simulador, así
-que tardan varios minutos; `colcon test` devuelve 0 aunque fallen pruebas, `colcon test-result` no). Tres pruebas de
+que tardan varios minutos; `colcon test` devuelve 0 aunque fallen pruebas, `colcon test-result` no). Cuatro pruebas de
 Python comprueban que Open3D lee las nubes que escribe StrataSLAM; se saltan si Open3D no está instalado
 (`pip install open3d`).
 
@@ -96,7 +96,7 @@ rosbag2_py); `imu-noise` con un CSV, no. `strataslam vocab train` necesita el es
 - XFeat (puntos aprendidos, con ONNX Runtime) no se compila; se usa ORB.
 - Sanitizers: `-DSTRATASLAM_ENABLE_SANITIZERS=ON`. Cobertura: `-DSTRATASLAM_ENABLE_COVERAGE=ON` y después
   `scripts/check_coverage.py`.
-- Las pruebas de `strataslam_tools` se saltan lo que necesita una dependencia opcional que falta (Open3D en las tres
+- Las pruebas de `strataslam_tools` se saltan lo que necesita una dependencia opcional que falta (Open3D en las cuatro
   pruebas de compatibilidad de las nubes, Rerun en la de la vista en vivo, los programas de la biblioteca principal
   `strataslam_write_sample_clouds` y `strataslam_eval_tool`). Con `STRATASLAM_TEST_STRICT=1`, como en la comprobación
   automática, cada una de ellas es un fallo.

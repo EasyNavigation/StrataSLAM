@@ -1,5 +1,5 @@
 ---
-english: b9d26227f016
+english: 3349993f1546
 ---
 
 # Escribir un perfil
@@ -83,6 +83,12 @@ both` permite que el LiDAR también los reconozca, lo que ayuda a un robot que v
 | --- | --- | --- | --- | --- |
 | Intel RealSense D435i | `realsense2_camera` 4.x: `ros2 launch realsense2_camera rs_launch.py camera_namespace:=/ align_depth.enable:=true enable_gyro:=true enable_accel:=true unite_imu_method:=2` (tal como viene, el driver pone los topics bajo `/camera/camera/` y desactiva la profundidad alineada y la IMU) | `/camera/color/image_raw`<br>`/camera/aligned_depth_to_color/image_raw`<br>`/camera/color/camera_info` | de 0.3 a 6 m | `/camera/imu`, con el ruido por defecto |
 | Luxonis OAK-D Lite | [oak_d_camera](https://github.com/jmguerreroh/oak_d_camera): `ros2 launch oak_d_camera camera.launch.py use_color:=true use_depth:=true use_imu:=true` (720p o menos) | `/oak/color/image`<br>`/oak/stereo/depth`<br>`/oak/color/camera_info` | de 0.4 a 6 m | `/oak/imu`, con `accel_noise_density: 1.57e-3` y `gyro_noise_density: 1.22e-4`, de su hoja de datos. Llevada a mano, `robot.base_frame: oak_base_frame` |
+| Stereolabs ZED 2, en un Robotnik Summit XL | `zed_wrapper`: `ros2 launch zed_wrapper zed_camera.launch.py camera_model:=zed2 camera_name:=zed2` (sus últimas versiones dan otros nombres a los topics: míralos con `ros2 topic list`) | `/zed2/zed_node/left/image_rect_color`<br>`/zed2/zed_node/depth/depth_registered`<br>`/zed2/zed_node/left/camera_info` | de 0.3 a 8 m | La del robot |
+| Orbbec Astra, en la cabeza de un PAL Tiago | El del propio robot | `/head_front_camera/rgb/image_raw`<br>`/head_front_camera/depth/image_raw`<br>`/head_front_camera/rgb/camera_info` | de 0.4 a 6 m | La del robot |
+| Cuatro Intel RealSense D455, que miran hacia delante, la izquierda, la derecha y atrás | Ninguno: dos [grabaciones públicas](https://github.com/seungsang07/multi-rgbd-inertial-dataset), convertidas a ROS 2, con los `camera_info` y las TF escritos a partir de su calibración | `/camera_front/color/image_raw`<br>`/camera_front/aligned_depth_to_color/image_raw`<br>`/camera_front/color/camera_info`<br>y los mismos con `left`, `right` y `rear`, en [`extra_cameras`](profile-options.md#sensorscamera) | de 0.3 a 6 m | Una aparte, en `/imu`, con el ruido por defecto |
+
+También se ha probado la primera Kinect de Microsoft, con las imágenes de las grabaciones públicas TUM RGB-D, leídas de sus
+ficheros y no a través de ROS.
 
 Cualquier otra cámara RGB-D funciona si su driver da la imagen en color, la profundidad alineada con ella y el
 `camera_info`.

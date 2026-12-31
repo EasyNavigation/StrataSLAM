@@ -32,6 +32,10 @@ Everything goes to `<map_dir>/export/`:
 | `--min-height` | `0.05` | What lies lower than this above the robot's base is not an obstacle |
 | `--max-height` | `2.0` | Nor what lies higher. Set it to your robot's height |
 
+Where the base stands well above the ground (a sensor carried in the hand, a drone), the defaults are 0.2 and 2.0 m above
+the ground instead. A height that you give is always from the base. The `heights` in the `.yaml` are the ones used, from the
+base.
+
 A building of three floors 100 m long takes some minutes. If the defaults suit you, there is no need to wait: each map is
 saved with that grid, `floor_<k>/occupancy.pgm`.
 

@@ -1,5 +1,5 @@
 ---
-english: 4dce16e87adc
+english: 2c6f97fcb96f
 ---
 
 # Mapear
@@ -122,7 +122,8 @@ en sus perfiles.
 `~/save_map`, `~/new_session`, `~/mark_floor_change` (dile que acabas de cambiar de planta, con un tipo de transición
 opcional: `target_floor` es la planta a la que llegas, una ya mapeada, o -1 para una nueva, una planta más arriba, o
 más abajo con `below: true`; una planta que no existe se rechaza), `~/discard_map` (no guardar el mapa cuando se pare
-el nodo; un `~/save_map` explícito sí guarda). `~/save_map` durante la ejecución escribe el mapa tal como está y deja
+el nodo; un `~/save_map` explícito sí guarda). También responden mientras se procesa
+un rosbag (`bag:=`). `~/save_map` durante la ejecución escribe el mapa tal como está y deja
 la ejecución como estaba: un cambio de planta aún en curso (un viaje en ascensor, unas escaleras) todavía no está en
 ese mapa, y el nodo dice cuántos fotogramas clave deja fuera; el mapa que se guarda cuando el nodo se para sí lo tiene.
 

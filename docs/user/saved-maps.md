@@ -24,8 +24,8 @@ The run is then placed on that floor only, and if it starts in a part of it not 
 linked to the floor's last saved keyframe as after a short loss, until the loops of three of its keyframes agree on where
 it is (ADR-0223). It supports maps made with the
 LiDAR's odometry, continued with the LiDAR's odometry; a map from the camera's odometry is refused. The run is placed on
-the map by the LiDAR, whatever `fusion.loop_closure_from` says: the camera's places are saved but not loaded (the map
-has no intrinsics). With a camera and a LiDAR the loops are the camera's by default, and then the run's later loops with
+the map by the LiDAR, whatever `fusion.loop_closure_from` says: the camera's places of the
+map loaded are kept in the new one, but not searched (the map has no intrinsics). With a camera and a LiDAR the loops are the camera's by default, and then the run's later loops with
 the loaded keyframes are not searched: set `loop_closure_from: both` to have them. A map is loaded as a whole: a large
 one takes as much memory as the run that made it.
 

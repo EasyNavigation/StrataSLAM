@@ -1,5 +1,5 @@
 ---
-english: 673879469c5f
+english: c87ba490fda9
 ---
 
 # Formato de los datos del mapa (versión 1)
@@ -56,7 +56,8 @@ vuelve a poner primero el mapa anterior (ADR-0214).
 │   └── transitions.yaml cada escalera y cada rampa: type, from, to, rise, run, mean_slope_deg, steepest_slope_deg
 └── fused/               lo escribe `strataslam fuse`, o el nodo al guardar con output.fuse_on_save (opcional)
     ├── floor_transforms.yaml   T_map_floor de cada planta (Pose4: yaw, x, y, z) y su covarianza
-    ├── fusion_report.yaml      restricciones usadas/rechazadas, avisos, candidatas a mismo nivel
+    ├── fusion_report.yaml      restricciones usadas/rechazadas, avisos, candidatas a mismo nivel, y `map`: las plantas, los
+    │                           fotogramas clave y la última marca de tiempo del mapa del que salió
     ├── georef.yaml             el mapa en la Tierra con las plantas ya unidas (con ficheros gps.csv)
     └── global_cloud.pcd        las nubes de todas las plantas en el marco del mapa (PCD binario; ADR-0039)
 ```
@@ -90,7 +91,8 @@ no hay ninguno, ni en los mapas escritos antes de la 1.0.0. Dónde saltó el rob
 Mapas de ocupación (ADR-0193): con `output.grid` (activado por defecto) el nodo escribe, junto a los ficheros de cada
 planta, su mapa de ocupación tal como lo lee el map_server de nav2: `occupancy.pgm` (0 ocupado ... 254 libre, 205
 desconocido) y `occupancy.yaml`, en el marco de la planta, con los puntos entre 0.05 y 2.0 m por encima de la base del
-fotograma clave que los vio, en celdas de 0.05 m, el mismo mapa que `strataslam export --format grid` con sus valores por
+fotograma clave que los vio (entre 0.2 y 2.0 m por encima del suelo si la base va muy por encima de él; `heights`, en el
+YAML, da las dos alturas usadas, medidas desde la base, ADR-0275), en celdas de 0.05 m, el mismo mapa que `strataslam export --format grid` con sus valores por
 defecto (una planta cuyo mapa de ocupación necesitaría más de 1 GB para hacerse recibe celdas el doble de grandes, o más:
 el YAML lo dice). `free_thresh` es 0.196: un lector toma 205 como 0.19608 ocupado, y con el 0.25 de los mapas de
 ocupación escritos antes de la 1.0.0 lo que nunca se vio se carga como libre (pon 0.196 en su YAML, o vuelve a escribir
@@ -215,4 +217,15 @@ ninguno de ellos.
 
 ## Aristas
 
-Mira el ADR-0005 en `decisions.md`.
+`edges.csv` tiene una fila por arista: la pose del fotograma clave `to` vista desde el fotograma clave `from`.
+
+- `type`: `odometry` (de un fotograma clave al siguiente), `bridge` (a través de una pérdida corta, o donde una sesión se
+  unió a la planta) o `loop`. Un mapa con cualquier otro se rechaza.
+- `measurement`: siete números separados por `;`: `x;y;z;qx;qy;qz;qw`, en metros y un cuaternión unitario.
+- `info_dim`: 6.
+- `information`: los 21 números del triángulo superior de la matriz de información 6x6, fila a fila, separados por `;`. En
+  ella va primero la rotación, alrededor de x, y, z (rad), y luego la traslación (m), todo en el marco de `to` (el `Pose3` de
+  GTSAM).
+
+Un fotograma clave de `transitions.yaml` (`kf_before`, `kf_after`) tiene que estar en el mapa si lo está su planta. Mira el
+ADR-0005 en `decisions.md`.

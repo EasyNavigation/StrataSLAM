@@ -1,5 +1,5 @@
 ---
-english: c8dc6c916247
+english: cd254dee2815
 ---
 
 # Las herramientas
@@ -15,7 +15,7 @@ Todo está en un solo comando, `strataslam`. Esto es para qué sirve cada parte 
 | [`export`](export.md) | Copia las nubes o hace mapas de ocupación en el formato que quieras | Para llevarte el mapa a otro sitio |
 | [`traversability`](traversability.md) | Dice por dónde puede ir tu robot, planta a planta | Para Nav2, o para un NavMap |
 | [`eval`](eval.md) | Mide el error respecto a una referencia conocida | Para comparar ajustes |
-| [`imu-noise`](imu-noise.md) | Mide el ruido de una IMU | Una vez por IMU, si quieres ajustarla |
+| [`imu-noise`](imu-noise.md) | Mide el ruido de una IMU | Si quieres saber lo buena que es tu IMU |
 | [`vocab`](vocabulary.md) | Entrena el vocabulario con el que una cámara reconoce los lugares | Con una cámara, en sitios que no se parecen a una oficina |
 
 `strataslam <command> --help` lista sus opciones. Hay dos más, que no son nuestras pero funcionan con los mapas de

@@ -2,6 +2,55 @@
 
 ## [Unreleased]
 
+### Fixed
+
+Sensors that fail or are mounted elsewhere:
+
+- One IMU sample stamped some seconds ahead, or a clock set back, made the LiDAR go on without the gyroscope for those
+  seconds, with metres of error (ADR-0268).
+- An IMU whose vibration, scale or unit hides gravity measured no elevator, in silence, and a tracking loss in a cabin
+  could merge two floors. It is said, and such a loss may be another floor (ADR-0269).
+- With a camera, a slow elevator (0.25 m/s) was not seen by the barometer (ADR-0270).
+- What was mapped before an accelerometer's offset, or an IMU, LiDAR or camera a few degrees off its TF, was measured stayed
+  tilted, and the next floor was placed 1 to 3 m off. It is levelled too, and the odometry with it (ADR-0274, ADR-0279).
+  With that, an IMU mounted 5 degrees off its TF draws no false floor.
+- A ground robot recorded from a start in motion could draw a stair and a floor that are not there (ADR-0273).
+- An IMU whose stamps are 0.15 s off could be taken for one mounted 70 to 90 degrees off its TF, or one 15 degrees off for a
+  right one.
+- A wheel odometry whose quaternion is not unit, or whose position is too far to be on the Earth, bent the map or stopped it.
+- A sensor that moves on the robot while it maps, a map loaded with its sensors mounted elsewhere, and a wheel odometry
+  whose poses are not the base's, are said; the last is taken to the base by TF.
+- A 2D scanner's sweep whose first rays meet nothing, or that turns clockwise, was corrected for the motion from the wrong
+  instant.
+- A LiDAR that spins faster than its scans can follow says that its odometry is `Degraded`.
+
+Loops and places:
+
+- With a LiDAR alone, a session lost in a corridor of equal bays could be joined to the map a bay off. It waits for a place
+  that does not repeat (ADR-0272).
+- A LiDAR mounted tilted did not recognise a place seen facing the other way (ADR-0278).
+
+Floors:
+
+- A drone that climbed 1 to 2 m over its floor opened another one (ADR-0277).
+- The height of a ride through vibration, or of a stair climbed with the camera blind, was said to be better known than it
+  is (ADR-0270, ADR-0271).
+- Two stairs at the ends of a long floor: the floor's own drift between them made `fuse` reject one (ADR-0276).
+
+Maps:
+
+- The occupancy grid of a rig carried in the hand took lamps and ceilings for obstacles, and missed low furniture. Its
+  heights are taken from the ground (ADR-0275).
+- `strataslam fuse` cut short left half a result beside the old one. It is replaced whole, and says the map it was made from.
+- A map continued with `load_map` lost the camera's keypoints of the keyframes loaded.
+- One point at infinity, or a thousand kilometres away, in a cloud made `strataslam fuse` fail or use up the memory.
+- `strataslam fuse --floor-height-prior` took 0, a negative number or `nan`.
+- A ride whose height was measured, but not the way through it, was fused without its height.
+- A map with a number that is not finite, an unknown type of edge, or a transition to a keyframe that is not there, is refused
+  and says why, instead of failing later.
+- The services answer while a rosbag is processed.
+- The search for the floors that could be one level uses every core, and the memory of a save is given back after it.
+
 ## [1.4.1] - 2026-12-30
 
 ### Fixed

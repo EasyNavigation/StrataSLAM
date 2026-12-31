@@ -48,7 +48,7 @@ elevator cabin moves with the sensor), close false loops between identical-looki
 origin in a dark stairwell. StrataSLAM keeps **one submap per floor** (no online code path accepts a loop
 between two floors it tells apart; a floor change it misses leaves two floors in one submap, see the
 [known limitations](docs/user/troubleshooting.md)), detects and classifies each transition, and fuses the floors offline with the
-transition constraints, the barometer, structural anchors and a weak floor-height prior.
+transition constraints, the barometer, structural anchors and a floor-height prior.
 
 ## What it needs and what you get
 

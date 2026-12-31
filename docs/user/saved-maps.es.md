@@ -1,5 +1,5 @@
 ---
-english: ad5c49bd7fde
+english: b77d28387f85
 ---
 
 # Volver a usar un mapa guardado
@@ -30,8 +30,8 @@ La ejecución se coloca entonces solo en esa planta y, si empieza en una parte d
 planta, enlazada con el último fotograma clave guardado en ella como tras una pérdida corta, hasta que los bucles de
 tres de sus fotogramas clave coinciden en dónde está (ADR-0223). Admite mapas hechos con la odometría del LiDAR y
 continuados con la odometría del LiDAR; un mapa hecho con la odometría de la cámara se rechaza. Quien coloca la
-ejecución en el mapa es el LiDAR, diga lo que diga `fusion.loop_closure_from`: los lugares de la cámara se guardan, pero
-no se cargan (el mapa no tiene los parámetros intrínsecos). Con cámara y LiDAR, los bucles son por defecto los de la
+ejecución en el mapa es el LiDAR, diga lo que diga `fusion.loop_closure_from`: los lugares de la cámara del mapa
+cargado se conservan en el nuevo, pero no se buscan (el mapa no tiene los parámetros intrínsecos). Con cámara y LiDAR, los bucles son por defecto los de la
 cámara, y entonces no se buscan los bucles posteriores de la ejecución con los fotogramas clave cargados: pon
 `loop_closure_from: both` para tenerlos. Un mapa se carga entero: uno grande ocupa tanta memoria como la ejecución que
 lo hizo.

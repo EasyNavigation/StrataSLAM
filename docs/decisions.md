@@ -41,6 +41,9 @@ and per-recording numbers and scores stay with the evaluation, outside this repo
 
 ## ADR-0005 · Edge CSV layout
 
+> The seven values are `x;y;z;qx;qy;qz;qw`; the information is GTSAM's, rotation first. The types are `odometry`, `bridge`
+> and `loop`, any other refused since 1.4.2 ([data format](data_format.md#edges)).
+
 - **Decision:** `edges.csv` has columns `type,from,to,measurement,info_dim,information`; vector
   fields are `;`-separated; `information` is the row-major upper triangle with
   `info_dim*(info_dim+1)/2` entries. The measurement dimension may differ from `info_dim`
@@ -1230,6 +1233,8 @@ guess through an EKF); LIO-SAM, FAST-LIO and GLIM have none upstream.
 
 ## ADR-0072 · The accelerometer's offset, measured against the floors; a sensor picked up from a table
 
+> What was mapped before the offset was measured is levelled with it since ADR-0274.
+
 A hand-held rig (a RoboSense Helios on a mast with an OAK-D Lite in front), recorded picked up from a table, on floor 0,
 up a staircase, on floor 1, down other stairs to a part of floor 0 already mapped and back to the table, came out as
 three floors: the start on the table, floor 1, and floor 0 again as a third floor above the first, with no loop closure.
@@ -1318,6 +1323,8 @@ Two defects of the hand-held rig's map (ADR-0072) once its accelerometer was cal
   (what `fuse --same-level` does offline).
 
 ## ADR-0074 · The accelerometer's offset measured against the floors is applied by default
+
+> What was mapped before the offset was measured is levelled with it since ADR-0274.
 
 Hand-held round trips by elevator, compared with a reference LIO that stays level within a floor, came back with a
 third level under the floor returned to. It was no ramp: the odometry's height drifted with the distance walked while
@@ -2546,6 +2553,9 @@ false alarm), `InARoundRoomTheTurnIsTheGyroscopesOrTheLossIsDeclared` (before: 2
 
 ## ADR-0104 · A loop whose scan fits as well elsewhere is refused
 
+> A place that repeats beyond the map's edge has no rival in it: ADR-0272. RING5 has 41 loops in 1.4.1,
+> not 158.
+
 A LiDAR loop or relocalization was accepted on the registration of the scan against the candidate's submap alone:
 enough of the scan within 1.5 m of it (fitness), a geometry that is not `Degraded`, and a small residual (ADR-0057).
 None of these says whether the solution is the only one. An audit (2026-12-08, PIPE-03) registered scans of a
@@ -3313,6 +3323,9 @@ Without the IMU the height stops at 0.42 m. With an IMU that says the climb went
 
 ## ADR-0133 · Floors less than half a storey apart get no height prior; a storey off the prior is said
 
+> Outside a tenth of the prior the measured height wins since ADR-0158. The level a ride by the IMU is known to depends on
+> its noise since ADR-0270.
+
 `fuse`'s height prior between floors adjacent in altitude has a standard deviation of 0.10 m (ADR-0015), below an
 elevator's measured height (0.20 m) and a stairwell's (0.15 m and its drift). With one measurement per pair of floors
 the prior wins: storeys 3.6 m high, measured by the IMU, came out 3.12 m apart with `floor_height_prior: 3.0`, and
@@ -4069,6 +4082,8 @@ then standing: open at 300 s, closed by 500 s; never closed before).
 
 ## ADR-0159 · Every CRITICAL defect not yet fixed is a test that fails today
 
+> No CRITICAL defect is left (the last, C10, went with ADR-0274): the file and its label are gone until there is one.
+
 The re-audit of v0.9.2 (2026-12-15) asked, as G0-3, for each of its CRITICAL defects to be reproduced as a test that
 fails today, with its seed and its geometry: the auditors' reproductions lived in their own tools, and a fix had no
 test in the project to turn green.
@@ -4175,6 +4190,8 @@ passed.
 `scenario_test.cpp`.
 
 ## ADR-0164 · A start that moves bounds its attitude by the provisional vertical
+
+> What this says of recording E1 stopped being so with 1.3.0 (ADR-0243). ADR-0273 holds that start now.
 
 The re-audit's A18 (V2-02): the map depended on when the node started to receive. A Summit XL recording (E1) replayed
 from 0, 1, 2.25, 3 and 5 s after its start drew one floor from 0 and 1 s, and a false ramp or stairs to a second one
@@ -4465,6 +4482,9 @@ odometry's place until the map is fused.
 
 ## ADR-0172 · An IMU tilted off its TF is left as a known limitation
 
+> Not a limitation any more: the IMU is turned at the first corner (ADR-0233), and what was mapped before it is levelled with it
+> (ADR-0274). Under 3 degrees it is still taken for an accelerometer's offset, with the same result.
+
 The re-audit's C10 (FUS-01): S06, a hand-held camera with an IMU really pitched 5 deg from its TF, drew three floors
 for two, with false ramps of -4.2 m and -6.0 m. The visual odometry's tilt is held within 2 deg (the LiDAR's 1 deg)
 of the IMU's up, which the TF puts 5 deg off, so every metre walked forwards dropped about 5 cm. The mounting learnt
@@ -4487,7 +4507,7 @@ ADR-0102 guards against, on evidence no recorded run supports.
 in the code changes: the mounting is learnt and said as before.
 
 **Consequences.** S06 seed 42 with the IMU pitched 5 deg still draws three floors
-(`KnownCritical.C10AnImuFiveDegreesOffItsTfDrawsNoFalseFloor` stays `WILL_FAIL`). What would close it: a measure of the
+(`KnownCritical.C10AnImuFiveDegreesOffItsTfDrawsNoFalseFloor` stayed `WILL_FAIL` until ADR-0274). What would close it: a measure of the
 IMU's tilt on the base that does not go through the bounded odometry and holds on recorded hand-held runs.
 
 ## ADR-0173 · After a start that moved, the IMU's gravity waits for the bias the turns show
@@ -5731,6 +5751,8 @@ and the TF kept when it is right).
 
 ## ADR-0208 · A ride measured through a gap of the IMU leaves its floor's height unknown
 
+> A ride's sigma also grows with its height and with the IMU's noise since ADR-0270.
+
 ADR-0169 left undone what a ride measured by an IMU with gaps is worth: a warning about the IMU, and the floor drawn at
 the height read, as if measured. A driver's stall of 0.6 s in the brake reads 2.1 m for a ride of 3.9 m.
 
@@ -5807,6 +5829,8 @@ slow mean reaches it.
 **Tests.** `FloorManager.ARideRightAfterTheImusScaleIsLearnedEnds`.
 
 ## ADR-0212 · One corrupt stamp, another clock or a sensor that says nothing are told apart, and said
+
+> The IMU's own stamps, which this left out, go through the same watch since ADR-0268.
 
 The backup IMU and the extra LiDARs (ADR-0195, ADR-0196) compared the stamps of two sensors as if one clock gave both
 and every stamp were right. One sweep stamped 1000 s ahead, or a scanner on TAI (37 s ahead of UTC), made the primary
@@ -6356,6 +6380,9 @@ ADR-0190's warning against the wheels stays.
 
 ## ADR-0233 · An IMU tilted off its TF is told from the ground, and turned, at the first corner
 
+> What was mapped before the corner is levelled with it since ADR-0274, and the odometry's frame since ADR-0279, which also
+> turns the mounting at 3 to 3.5 deg, where the tilt was only said.
+
 **Context.** ADR-0172 left an IMU mounted some degrees off its TF as a limitation: the turns alone read the tilt short,
 because the odometry is held to the IMU's own up, and gravity against the floor alone also reads so on a ramp. Over 3 deg
 the node only said it, after a minute at headings all round.
@@ -6390,7 +6417,7 @@ sequence of NUFR-M3F takes no correction.
 
 **Consequences.** The first corridor stays wrong: the log asks for the TF to be corrected and the run repeated. Holding
 the floor changes until the first corner was tried and was no better: fewer floors too many, and larger errors.
-`KnownCritical.C10AnImuFiveDegreesOffItsTfDrawsNoFalseFloor` stays `WILL_FAIL`. A tilt under 3 deg is still taken as the
+`KnownCritical.C10AnImuFiveDegreesOffItsTfDrawsNoFalseFloor` stayed `WILL_FAIL` until ADR-0274. A tilt under 3 deg is still taken as the
 accelerometer's.
 
 **Tests.** `MountingTilt.*`, `Scenario.AnImuTiltedOffItsTfIsTurnedAtTheFirstCorner`.
@@ -7264,3 +7291,202 @@ the one that changes. The Elevator-VIGS, Summit XL, GEODE and hand-held recordin
 and the 102 simulated ones pass.
 
 **Tests.** `FloorManager.GoingDownFromTheUpperPartOfAFloorToItsLevelIsNoNewLevel`.
+
+## ADR-0268 · One wrong stamp of the IMU does not stop its use
+
+**Context.** After one sample stamped some seconds in the future (a driver that starts before its clock is set), the
+gyroscope's turn was not read again until the clock got to that stamp, and after a clock set back, until it got to the old
+time. The LiDAR of the simulated S02 then went without the gyroscope for those seconds: 5.8 to 8.9 m of trajectory error
+instead of 0.02 (re-audit FUS-13).
+
+**Decision.** The stamps of the IMU go through the same watch as the other sensors': a jump ahead is held until the next
+sample tells whether the clock moved or the stamp was wrong. A clock that is set back starts the record of the gyroscope and
+of the accelerations again.
+
+**Evidence.** S02 with one stamp 3 to 10 s ahead: 0.014 m, as without it.
+
+**Tests.** `SlamSystemRobustness.AnImuSampleOfTheFutureLosesThatOneAlone`, `SlamSystemRobustness.AnImuWhoseClockIsSetBackGoesOn`.
+
+## ADR-0269 · An IMU in which no gravity is found is said, and its silence is no evidence
+
+**Context.** The gravity tracker starts from the first sample whose force is within a tenth of g of gravity. A strong
+horizontal vibration (8 to 9 m/s²) leaves none. Nothing measured a ride then, and a tracking loss in the cabin was taken for
+no floor change, because "the IMU saw nothing": two floors merged, 38 false loops, no word about the IMU (re-audit FUS-05).
+
+**Decision.** After 5 s without gravity it is said, once, with what to do about it. Until it is found, the IMU does not count
+as a sensor that would have seen a floor change.
+
+**Tests.** `SlamSystemRobustness.AnImuThatShowsNoGravityIsSaid`.
+
+## ADR-0270 · What a ride's height is known to depends on time and on the noise
+
+**Context.** Three measures were counted in samples or in none. The barometer's reference on a floor moved 2 % a sample: at
+a camera's 30 Hz it followed a cabin at 0.25 m/s, and the ride was never seen (re-audit MULTI-07). A ride measured by the IMU
+alone was said to be known to 0.20 m whatever its length (MULTI-09) and whatever the vibration (MULTI-08).
+
+**Decision.** The barometer's reference follows with the same 5 s as the altitude's. The height of a ride by the IMU has a
+sigma of at least 5 % of it, and of what the noise of its samples, integrated twice, makes over the time it took. Over the
+height that is taken as known, the floor's height is said to be unknown, as with gaps in the IMU (ADR-0208).
+
+**Tests.** `FloorManager.ASlowRideIsSeenByTheBarometerAtAnyRate`, `FloorManager.ARideThroughNoiseSaysHowFarOffItMayBe`.
+
+## ADR-0271 · A climb made blind is known to half of it
+
+**Context.** A camera that goes blind on a stair keeps the climb by the speed it had (ADR-0171). Whoever climbs may have come
+to a landing at once or gone up the faster: over 8.7 s blind, 0.8 to 1.2 m too high, said to be measured to 0.15 m.
+
+**Decision.** Half of what was climbed blind is added to the sigma of the transition's height. Lost again before anything was
+seen, the last speed seen still counts. When that sigma is over what a height is taken as known to, the floor's height is
+said to be unknown.
+
+**Tests.** `FloorRevisit.AClimbMadeBlindDoesNotSayTheHeightIsMeasured`.
+
+## ADR-0272 · A place that the map has more than once places nobody
+
+**Context.** The search for a rival (ADR-0052, ADR-0104) looks for another pose that fits the scan as well as the one found. In
+a corridor with bays built alike, a robot with a LiDAR alone that loses some seconds of scans ends in a bay the map does not
+have yet: the one before it fits, no other is in the map within reach, and the session was placed a bay off. Of twelve
+cases (bays of 6, 8, 10 and 12 m, 3 to 5 s blind), eleven had false loops, up to 16 m of error (re-audit PIPE-03).
+
+**Decision.** Before a session is placed by one place, that place is compared with the rest of its floor: when its own scan
+fits another keyframe, where the graph says it is not, it repeats. If the next one is within what the body could travel
+blind, the session is not placed and it is said. Nor does a place that repeats count as a vote for a session that waits.
+A ride that placed the session says which of them it is. A place that repeats turned round (the opposite corners of a ring of
+corridors) is no row of bays that may go on past the map: the other one is in it, and the session is refused only when its own
+scan fits there too.
+
+**Limits.** The session stays apart until it reaches a place that does not repeat. Wheel odometry with `prior: true` avoids
+the whole case, as before.
+
+**Evidence.** The same twelve cases: no false loop, 0.3 m of error at most.
+
+**Tests.** `FloorRevisit.ASessionFoundInABayNotMappedYetIsNotPlacedInTheOneBefore`.
+
+## ADR-0273 · A ground robot does not lean 40 degrees in one scan
+
+**Context.** A recording of a Summit XL played from 4 or 5 s after its start opened a staircase and a second floor on a flat
+one (re-audit V2-02; it came back with 1.3.0, ADR-0243). Two causes. In its first second there is no gyroscope to compare
+with, and one scan turned 44 degrees in roll. And a start in a turn leaves the IMU's vertical in doubt for 31 s, in which
+nothing held the odometry upright: it pitched 5.5 degrees.
+
+**Decision.** With `platform: ground`, a scan whose registration leans the base over 10 degrees (or 100 degrees a second) from
+the prediction keeps the prediction's attitude, where it fits the map about as well; a robot that did fall over does not.
+While the IMU's vertical is in doubt, the one of the start, carried by the gyroscope, bounds the odometry.
+
+This replaces what ADR-0164 says of the same recording.
+
+**Evidence.** The recording from ten different starts, 0 to 9 s: one floor in all (two of them with two floors before).
+
+**Tests.** `LidarFrontend.AGroundRobotDoesNotLeanTensOfDegreesInAScan`, `SlamSystemRobustness.AStartInATurnIsHeldLevel`.
+
+## ADR-0274 · What was mapped before the IMU's error was measured is levelled too
+
+**Context.** An IMU, a LiDAR or a camera mounted 2 degrees off its TF, or an accelerometer 0.3 m/s² off, is found and
+corrected along the way (ADR-0072, ADR-0233), but only from then on. The first floor stayed tilted, and the next one, reached
+from its far end, 1.3 to 2.9 m out of place (re-audit FUS-02, FUS-03).
+
+**Decision.** The keyframes made before the correction keep the vertical the IMU gave them. When the error is measured, those
+verticals are turned by it and added to the floor's graph, which is optimized again with its first keyframe free to tilt; the
+floors reached so far are placed again from where each was left. A floor reached later is always placed so, from the keyframe
+it was left from as its floor's graph has it: the odometry goes on where it was, and the floor left, once levelled or
+corrected by a loop, does not. The error is judged after a minute of looks at the floor, or
+of half a minute if the session ends before. Floors of a loaded map are not touched.
+
+Only an error over twice what the looks scatter levels what is mapped. A sensor carried in the hand scatters 2 to 5 degrees,
+and levelling recorded walks by the 0.7 degrees read over them made one of them 2 m worse.
+
+**Evidence.** Simulated, floor placed against the truth: S06 with the camera 2 degrees off, 2.8 m before, 0.02 to 0.11 now;
+with the accelerometer 0.3 m/s² off, 2.6 and 0.02; S11 in the hand, 1.2 to 1.3 and 0.1 to 0.2. Trajectory of S02 in the
+hand: 0.6 to 0.7 m and 0.02 to 0.05. Without any error, a floor reached after a loop closes is placed better too: S15,
+six seeds, 0.41 m before on average and 0.36 now.
+
+**Tests.** `FloorGraphRobustness.AFloorIsLevelledOnceTheImusOffsetIsMeasured`,
+`ImuMount.AShortSessionsOffsetIsJudgedAtItsEnd`, `Scenario.WhatWasMappedBeforeTheImusOffsetWasMeasuredIsLevelledWithIt`.
+
+## ADR-0275 · The occupancy grid's heights are measured from the ground
+
+**Context.** The grid takes as obstacles what is 0.05 to 2.0 m over the robot's base. The base of a rig carried in the hand
+is 1.2 m over the ground: the lamps and the ceiling were obstacles and low furniture was not. On S11, 38 % of the occupied
+cells were ceiling (re-audit ARQ-02).
+
+**Decision.** By default the band is measured from the ground: the lowest height at which enough of the keyframes' points lie
+under the base. Heights given by hand (`--min-height`, `--max-height`) are still from the base. The file says the ones used,
+from the base, in `heights`.
+
+**Tests.** `OccupancyGrid.TheBandOfABaseHighAboveTheGroundIsTakenFromTheGround` and the same in Python.
+
+## ADR-0276 · Two stairs at the ends of a long floor share its drift
+
+**Context.** Two transitions between the same two floors, both measured right, disagree by what the floors' own maps drifted
+between them. The fusion did not know of that drift. With 1 m of it in 60 m it took one of the stairs for wrong and left the
+metre at that end (re-audit MAT-03).
+
+**Decision.** Where several transitions join two floors, each is loosened by 1 % (`floor_drift_per_m`) of its distance to the
+middle of them, on each floor. The best measured one by half as much: two transitions loosened alike, one of them wrong by
+metres, are as wrong as each other for the robust optimization, which dropped both.
+
+**Evidence.** 1 m of drift in 60 m: both kept, 0.8 and 0.2 m at the ends instead of 1.0 and 0. A stair measured wrong by 3 to
+10 m is still rejected.
+
+**Tests.** `Fusion.TheDriftOfAFloorBetweenTwoStaircasesIsNotTheirError`.
+
+## ADR-0277 · A drone that climbs over its floor stays on it
+
+**Context.** The floor manager follows the height of the body. A drone that flies 1.2 to 2 m higher over the same floor opened
+a level there (re-audit MULTI-10).
+
+**Decision.** With `platform: aerial` and a LiDAR, while the drone flies less than 3.5 m over the ground of a floor it has been
+on, the altitude the floor manager follows is that floor's: what its height over the ground changes is taken out. Higher up,
+that ground may be another floor's, seen down an atrium: the altitude is the drone's, with all that was taken out, whether it
+sees the ground or not. Coming down under 3 m over a floor's ground, it is that floor's again.
+
+**Limits.** A LiDAR that does not see the ground (a narrow one, in a corridor) or a camera alone: as before.
+
+**Tests.** `Scenario.ADroneThatClimbsOverItsFloorStaysOnIt`, `Scenario.ADroneThatFliesUpAnAtriumChangesFloor`,
+`Scenario.ADroneThatComesDownFromHighIsBackOnItsFloor`.
+
+## ADR-0278 · Places are described upright, however the LiDAR is mounted
+
+**Context.** The place descriptor (Scan Context) is a view from above, and it was made in the LiDAR's own frame. With a LiDAR
+mounted tilted, as many wide ones are, a place seen the other way round had another descriptor, and neither its loop nor a
+relocalization there was proposed (re-audit PIPE-11).
+
+**Decision.** When the LiDAR is mounted over 5 degrees off the vertical, by its TF, the scan is stood upright by its keyframe's
+attitude before it is described; the turn the match gives is taken back to the LiDARs' own frames. Descriptors are made again
+from the clouds when a map is loaded, so saved maps need nothing. The mounting says it, not the lean of each scan: that was
+tried, and a LiDAR carried in the hand passed from one description to the other from keyframe to keyframe.
+
+**Limits.** A narrow LiDAR (30 degrees) that is tilted sees other surfaces the other way round, and no descriptor makes up for
+it. A LiDAR held tilted with no TF that says so is described in its own frame, as before.
+
+**Evidence.** A LiDAR of 90 degrees pitched 20 to 45 degrees, started the other way round on its own map: placed in all of
+them, in none before.
+
+**Tests.** `MapLoad.ATiltedLidarFindsItsPlaceFacingTheOtherWay`.
+
+## ADR-0279 · The odometry's frame is levelled with the IMU's vertical
+
+**Context.** When an IMU's tilt is measured, what is mapped is levelled (ADR-0274), but the odometry went on in the frame it
+had, which leaned with the IMU. The corrected vertical then pulled each attitude against a local map of the tilted one, and
+what the two disagreed in came out as motion: half a metre down in the 4 m before an elevator, with a camera whose IMU is
+5 degrees off its TF. The floor above was placed 1 m too low.
+
+**Decision.** Before the next frame, the odometry's frame is turned upright, with all that is expressed in it: the local map,
+the keyframes' odometry poses and the transition in progress. The graph does not change: it holds motions between keyframes,
+not the frame. It waits while the odometry is lost, in a cabin, or not yet placed on its map.
+
+- *By how much.* What the corrected vertical reads in that frame, the mean over the last 20 keyframes with a LiDAR and 10
+  with a camera, about what their local maps are made of. Not the IMU's tilt: a LiDAR's odometry leans by less.
+- *About where.* The body, so that nothing jumps. With a stair or ramp under way, its foot: the height made since is in part
+  the lean's, and 1.3 m of it, walked on a level corridor, opened a floor that is not there.
+
+A tilt just over 3 degrees fell between the two corrections: too much for the accelerometer's offset, too little for the
+mounting's turn, whose margin is of two sigmas. Where the turns confirm it, the mounting is turned.
+
+**Evidence.** S06, the IMU pitched or rolled 2 to 5 degrees off its TF, 18 walks: two floors in all, the published height of
+the floor above off by 0.01 to 0.41 m and the trajectory by 0.03 to 0.16. Before (1.4.1), up to 4.8 m and 1.3. S11, a LiDAR
+carried in the hand with its IMU 1.5 to 4 degrees off, five walks: 0.04 to 0.07 m, and up to 2.9 before.
+
+**Tests.** `VisualFrontend.ItGoesOnInTheFrameItIsMovedTo`, `LidarFrontend.ItGoesOnInTheFrameItIsMovedTo`,
+`Backend.TheWayWalkedIsTheSameInTheFrameTheOdometryIsMovedTo`, `TransitionFrame.AFrameTurnedUnderItKeepsWhatWasTravelled`,
+`FloorManager.AFrameLevelledInADescentIsNoLossOfHeight`, `Scenario.AnImuTiltedOffItsTfIsTurnedAtTheFirstCorner`.

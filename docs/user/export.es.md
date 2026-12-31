@@ -1,5 +1,5 @@
 ---
-english: 5d5d08344c75
+english: 19b5869337f5
 ---
 
 # Sacar el mapa: `strataslam export`
@@ -35,6 +35,10 @@ Todo va a `<map_dir>/export/`:
 | `--resolution` | `0.05` | El lado de una celda, en metros |
 | `--min-height` | `0.05` | Lo que está más bajo que esto, medido desde la base del robot, no es un obstáculo |
 | `--max-height` | `2.0` | Tampoco lo que está más alto. Pon la altura de tu robot |
+
+Si la base va muy por encima del suelo (un sensor llevado a mano, un dron), los valores por defecto son 0.2 y 2.0 m por
+encima del suelo. Una altura que des tú se mide siempre desde la base. En `heights`, dentro del `.yaml`, están las que se
+usaron, medidas desde la base.
 
 Un edificio de tres plantas de 100 m de largo tarda unos minutos. Si te sirven los valores por defecto, no hace falta
 esperar: cada mapa se guarda con ese mapa de ocupación, `floor_<k>/occupancy.pgm`.

@@ -23,7 +23,7 @@ without the floors collapsing into each other.</strong></p>
 When a robot changes floor (elevator, stairs, ramp, drone) SLAM systems lose the height (an elevator cabin moves
 with the sensor), close false loops between identical-looking floors, or reset the origin in a dark stairwell.
 StrataSLAM keeps **one submap per floor**, detects and classifies each transition, and fuses the floors offline
-with the transition constraints, the barometer, structural anchors and a weak floor-height prior.
+with the transition constraints, the barometer, structural anchors and a floor-height prior.
 
 ![A three-floor building mapped by a ground robot, after `strataslam fuse`, coloured by height in StrataSLAM's Rerun viewer](media/rerun_height.jpg)
 

@@ -51,7 +51,7 @@ minutes (about 2 minutes on 20 threads, 10 or more on a laptop).
 
 Run the tests with `colcon test && colcon test-result --verbose` (the ROS 2 tests generate rosbags with the
 simulator, so they take several minutes; `colcon test` itself returns 0 even when tests fail, `colcon test-result`
-does not). Three Python tests check that Open3D reads the clouds StrataSLAM writes; they are skipped unless Open3D
+does not). Four Python tests check that Open3D reads the clouds StrataSLAM writes; they are skipped unless Open3D
 is installed (`pip install open3d`).
 
 ## Core and simulator only (no ROS)
@@ -88,7 +88,7 @@ rosbag2_py); `imu-noise` on a CSV does not. `strataslam vocab train` needs the c
 - XFeat (learned features through ONNX Runtime) is not built; ORB is used.
 - Sanitizers: `-DSTRATASLAM_ENABLE_SANITIZERS=ON`. Coverage: `-DSTRATASLAM_ENABLE_COVERAGE=ON` then
   `scripts/check_coverage.py`.
-- The tests of `strataslam_tools` skip what needs an optional dependency that is missing (Open3D for the three
+- The tests of `strataslam_tools` skip what needs an optional dependency that is missing (Open3D for the four
   cloud-compatibility tests, Rerun for the live-view test, the core executables `strataslam_write_sample_clouds`
   and `strataslam_eval_tool`). `STRATASLAM_TEST_STRICT=1`, as in CI, makes each of those a failure instead.
 - The CI is four workflows, each with its badge in the README: `core.yml` (core, simulator and tools without ROS,
