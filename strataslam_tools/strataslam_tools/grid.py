@@ -33,7 +33,8 @@ FREE = 0.25  # a cell hit less often than this is free
 # As written for the reader, which takes the unknown pixel as (255 - 205) / 255 = 0.19608 occupied: a threshold under
 # that, as ROS 1's map_server, and no free cell's pixel at or below the unknown one's.
 FREE_THRESH = 0.196
-MIN_HEIGHT, MAX_HEIGHT = 0.05, 2.0  # m above the base: the band of the grids written with a map
+MIN_HEIGHT, MAX_HEIGHT = 0.05, 2.0  # m above the base, near the ground: the band of the grids written with a map
+GROUND_CLEAR = 0.2  # m above the ground: the lowest obstacle of a band measured from it
 SLAB = 0.10  # m: the layers of the height band
 
 
@@ -53,6 +54,7 @@ class Grid:
     passes: NDArray[np.uint16]
     origin: tuple[float, float]  # x, y of the lower-left corner of cell (0, 0)
     resolution: float
+    heights: tuple[float, float] = (MIN_HEIGHT, MAX_HEIGHT)  # the band, over the base of each keyframe (m)
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -123,6 +125,31 @@ def floor_rays(floor_dir: Path) -> list[Rays]:
     return out
 
 
+def ground_under_base(rays: list[Rays]) -> float:
+    """How high the ground the keyframes see lies over their base (negative: under it), when the base stands well
+    above it (a hand-held rig, a drone, a base frame on top of the robot); 0 for a base on the ground or near it, or
+    with no ground in sight. The lowest height with a sixth of the points within 8 m of the base at it, from 3 m under
+    it, if it is 0.3 m under it or more; not nearly all of them (a scanner's plane, mounted under the base)
+    (ADR-0275)."""
+    n = np.zeros(66, dtype=np.int64)
+    for r in rays:
+        b = np.floor(np.clip(r.h, -9.0, 9.0) / 0.05).astype(np.int64) + 60
+        ok = (b >= 0) & (b < len(n)) & (np.sum((r.xy - r.origin_xy)**2, axis=1) <= 64.0)
+        n += np.bincount(b[ok], minlength=len(n))
+    three = n[:-2] + n[1:-1] + n[2:]
+    enough = np.flatnonzero((three > 0) & (6 * three >= n.sum()))
+    if len(enough) == 0 or 10 * three[enough[0]] > 9 * n.sum():
+        return 0.0
+    low = int(enough[0])  # of the three bins from here, the fullest
+    h = (low + int(np.argmax(n[low:low + 3])) - 60 + 0.5) * 0.05
+    return h if h <= -0.3 else 0.0
+
+
+def band(ground: float) -> tuple[float, float]:
+    """The band of heights over the base where the ground lies `ground` over it (`ground_under_base`)."""
+    return (ground + GROUND_CLEAR, ground + MAX_HEIGHT) if ground < 0.0 else (MIN_HEIGHT, MAX_HEIGHT)
+
+
 def build_grid(rays: list[Rays], min_height: float, max_height: float, resolution: float = 0.05,
                margin: float = 0.5) -> Grid:
     in_band = [(r.h >= min_height) & (r.h <= max_height) for r in rays]
@@ -167,7 +194,7 @@ def build_grid(rays: list[Rays], min_height: float, max_height: float, resolutio
         bump(passes, free)
         bump(hits, hit)
     return Grid(hits.reshape(layers, rows, cols), passes.reshape(layers, rows, cols),
-                (float(lo[0]), float(lo[1])), resolution)
+                (float(lo[0]), float(lo[1])), resolution, (min_height, max_height))
 
 
 def write_grid(grid: Grid, pgm: Path) -> Path:
@@ -184,6 +211,7 @@ def write_grid(grid: Grid, pgm: Path) -> Path:
         "negate": 0,
         "occupied_thresh": OCCUPIED_THRESH,
         "free_thresh": FREE_THRESH,
+        "heights": [float(v) for v in grid.heights],  # not nav2's: the band, over the base
     }
     out = pgm.with_suffix(".yaml")
     out.write_text(yaml.safe_dump(meta, sort_keys=False))

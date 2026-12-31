@@ -407,7 +407,8 @@ def floor_layers(floor_dir: Path, resolution: float = 0.1, window: float = 0.5, 
     # block, with a base well above the ground) it only knows when something in the band above it moved.
     h = z - (expected[flat] + offset)
     through, moved = _seen_through(pts[:, :2], occupancy)
-    above &= ~np.where((h >= MIN_HEIGHT) & (h <= MAX_HEIGHT), through, moved)
+    lowest_seen, highest_seen = (occupancy[1] if occupancy else {}).get("heights", (MIN_HEIGHT, MAX_HEIGHT))
+    above &= ~np.where((h >= lowest_seen) & (h <= highest_seen), through, moved)
     low = np.full(rows * cols, np.inf)
     np.minimum.at(low, flat[above], z[above])
     clearance = low - base

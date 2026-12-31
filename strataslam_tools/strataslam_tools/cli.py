@@ -147,10 +147,14 @@ def export_grids(args: argparse.Namespace, root: Path, out: Path) -> int:
     count = 0
     for f in mapio.read_manifest(root)["floors"]:
         rays = grid.floor_rays(root / f["dir"])
+        low, high = grid.band(grid.ground_under_base(rays))
+        if args.min_height is not None or args.max_height is not None:  # from the base, as asked
+            low = grid.MIN_HEIGHT if args.min_height is None else args.min_height
+            high = grid.MAX_HEIGHT if args.max_height is None else args.max_height
         try:
-            g = grid.build_grid(rays, args.min_height, args.max_height, args.resolution)
+            g = grid.build_grid(rays, low, high, args.resolution)
         except ValueError:
-            print(f"{f['dir']}: no points between {args.min_height} and {args.max_height} m above the base",
+            print(f"{f['dir']}: no points between {low:.2f} and {high:.2f} m above the base",
                   file=sys.stderr)
             continue
         y = grid.write_grid(g, out / f"{Path(f['dir']).name}.pgm")
@@ -316,10 +320,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="pcd or ply: the clouds (default pcd, the one PCL and the ROS tools read); grid: an occupancy "
                         "grid per floor, PGM + YAML for nav2's map_server")
     e.add_argument("--resolution", type=float, default=0.05, help="grid: cell size in m (default 0.05)")
-    e.add_argument("--min-height", type=float, default=0.05,
-                   help="grid: obstacles from this height above the robot's base, m (default 0.05: above the floor)")
-    e.add_argument("--max-height", type=float, default=2.0,
-                   help="grid: obstacles up to this height above the robot's base, m (default 2.0)")
+    e.add_argument("--min-height", type=float,
+                   help="grid: obstacles from this height above the robot's base, m (default 0.05; with the base well "
+                        "above the ground, 0.2 above the ground)")
+    e.add_argument("--max-height", type=float,
+                   help="grid: obstacles up to this height above the robot's base, m (default 2.0; with the base well "
+                        "above the ground, 2.0 above the ground)")
     e.set_defaults(func=cmd_export)
 
     t = sub.add_parser("traversability",

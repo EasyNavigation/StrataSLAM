@@ -22,13 +22,19 @@ def read_manifest(map_dir: str | Path) -> dict[str, Any]:
     path = Path(map_dir) / "manifest.yaml"
     if not path.exists():
         raise MapFormatError(f"{path}: missing (is this a complete map directory?)")
-    m = yaml.safe_load(path.read_text())
+    try:
+        m = yaml.safe_load(path.read_text())
+    except (yaml.YAMLError, UnicodeDecodeError) as e:
+        raise MapFormatError(f"{path}: not YAML ({str(e).splitlines()[0]})") from e
     if not isinstance(m, dict):
         raise MapFormatError(f"{path}: not a YAML map")
     if m.get("format_version") != SUPPORTED_FORMAT_VERSION:
         raise MapFormatError(
             f"unsupported map format version {m.get('format_version')} (supported: {SUPPORTED_FORMAT_VERSION})"
         )
+    floors = m.get("floors")
+    if not isinstance(floors, list) or not all(isinstance(f, dict) and isinstance(f.get("dir"), str) for f in floors):
+        raise MapFormatError(f"{path}: floors must be a list, each with its dir (is the file whole?)")
     return m
 
 
@@ -47,6 +53,42 @@ def cut_short(path: Path) -> bool:
         return size - end < int(h["POINTS"][0]) * sum(int(a) * int(b) for a, b in zip(h["SIZE"], counts))
     except (ValueError, KeyError, IndexError, struct.error):
         return True
+
+
+def _finite(value: Any, count: int | None = None) -> bool:
+    """Whether it is a finite number, or a list of `count` of them."""
+    values = [value] if count is None else value
+    if not isinstance(values, list) or (count is not None and len(values) != count):
+        return False
+    try:
+        return all(not isinstance(v, bool) and bool(np.isfinite(float(v))) for v in values)
+    except (TypeError, ValueError):
+        return False
+
+
+def _metadata_problems(path: Path) -> list[str]:
+    """The numbers of a floor's `metadata.yaml`, of those it has, as the C++ reader takes them."""
+    try:
+        m = yaml.safe_load(path.read_text())
+    except (yaml.YAMLError, UnicodeDecodeError) as e:
+        return [f"{path}: not YAML ({str(e).splitlines()[0]})"]
+    if not isinstance(m, dict):
+        return [f"{path}: not a YAML map"]
+    problems = []
+    if not isinstance(m.get("floor_id"), int) or m["floor_id"] < 0:
+        problems.append(f"{path}: floor_id must be a whole number, 0 or more")
+    problems += [f"{path}: {k} must be three finite numbers"
+                 for k in ("gravity", "ground_normal") if k in m and not _finite(m[k], 3)]
+    problems += [f"{path}: {k} must be a finite number"
+                 for k in ("reference_pressure_pa", "alignment_residual_rad", "altitude_m")
+                 if m.get(k) is not None and not _finite(m[k])]
+    p = m.get("placement")
+    if p is not None and not (isinstance(p, dict) and _finite(p.get("theta")) and _finite(p.get("t"), 3)):
+        problems.append(f"{path}: placement must be {{theta, t: [x, y, z]}}, finite")
+    return problems
+
+
+EDGE_TYPES = ("odometry", "bridge", "loop")
 
 
 def _floor_problems(d: Path, listed: Any) -> list[str]:
@@ -82,6 +124,8 @@ def _floor_problems(d: Path, listed: Any) -> list[str]:
         edges = read_edges(d)
     except ValueError as e:
         return problems + [f"{d / 'edges.csv'}: {e}"]
+    for kind in sorted({edge["type"] for edge in edges} - set(EDGE_TYPES)):
+        problems.append(f"{d / 'edges.csv'}: \"{kind}\" is no type of edge ({', '.join(EDGE_TYPES)})")
     for edge in edges:
         for end in (edge["from"], edge["to"]):
             if end not in known:
@@ -123,6 +167,30 @@ def _floor_problems(d: Path, listed: Any) -> list[str]:
     return problems
 
 
+def _transition_problems(path: Path, keyframes: dict[int, set[int]], whole: bool) -> list[str]:
+    """`keyframes` of each floor, checked against if the floors are `whole`. A transition to a floor that is not in
+    the map is right: one left without keyframes is not saved."""
+    try:
+        doc = yaml.safe_load(path.read_text())
+    except (yaml.YAMLError, UnicodeDecodeError) as e:
+        return [f"{path}: not YAML ({str(e).splitlines()[0]})"]
+    listed = (doc or {}).get("transitions") if isinstance(doc or {}, dict) else doc
+    if not isinstance(listed or [], list) or not all(isinstance(t, dict) for t in listed or []):
+        return [f"{path}: transitions must be a list"]
+    problems = []
+    known = set().union(*keyframes.values())
+    for t in listed or []:
+        values = [t.get("delta_z")]
+        for k in ("covariance", "relative", "at_from", "at_to"):  # at_*: ADR-0193
+            values += t.get(k) or []
+        if not all(v is None or _finite(v) for v in values):
+            problems.append(f"{path}: a transition with a number that is not finite")
+        for floor, keyframe in (("from", "kf_before"), ("to", "kf_after")):
+            if whole and t.get(floor) in keyframes and keyframe in t and t[keyframe] not in known:
+                problems.append(f"{path}: keyframe {t[keyframe]} is not in the map")
+    return problems
+
+
 def validate_map(map_dir: str | Path) -> list[str]:
     """Problems that make a map directory invalid (empty list = valid)."""
     problems: list[str] = []
@@ -131,22 +199,26 @@ def validate_map(map_dir: str | Path) -> list[str]:
     except MapFormatError as e:
         return [str(e)]
     root = Path(map_dir)
-    for f in m.get("floors") or []:
+    keyframes: dict[int, set[int]] = {}  # of each floor
+    for f in m["floors"]:
         d = root / f["dir"]
         missing = [name for name in ("metadata.yaml", "keyframes.csv", "edges.csv") if not (d / name).exists()]
         problems += [f"{d / name}: missing" for name in missing]
-        if not missing:
-            problems += _floor_problems(d, f.get("keyframes"))
-    for name in ("profile.yaml", "transitions.yaml"):
+        if missing:
+            continue
+        found = _metadata_problems(d / "metadata.yaml") + _floor_problems(d, f.get("keyframes"))
+        problems += found
+        if not found:
+            floor_id = int(yaml.safe_load((d / "metadata.yaml").read_text())["floor_id"])
+            if floor_id in keyframes:
+                problems.append(f"{d}: floor id {floor_id} used twice")
+            keyframes[floor_id] = set(read_keyframes(d)[:, 0].astype(np.int64).tolist())
+    for name in ("profile.yaml", "transitions.yaml", *(("calibration.yaml",) if "calibration" in m else ()),
+                 *(("georef.yaml",) if "georef" in m else ())):
         if not (root / name).exists():
             problems.append(f"{root / name}: missing")
     if (root / "transitions.yaml").exists():
-        doc = yaml.safe_load((root / "transitions.yaml").read_text()) or {}
-        for t in doc.get("transitions") or []:
-            values = [t.get("delta_z")] + list(t.get("covariance") or []) + list(t.get("relative") or [])
-            values += list(t.get("at_from") or []) + list(t.get("at_to") or [])  # ADR-0193
-            if not all(v is None or np.isfinite(float(v)) for v in values):
-                problems.append(f"{root / 'transitions.yaml'}: a transition with a number that is not finite")
+        problems += _transition_problems(root / "transitions.yaml", keyframes, len(problems) == 0)
     return problems
 
 
