@@ -1,5 +1,5 @@
 ---
-english: dcf6656097ea
+english: 2810b75d6541
 hide:
   - navigation
   - toc
@@ -104,7 +104,7 @@ Con un robot ([paso a paso](tutorials/live.md)) o con un rosbag grabado:
 ```bash
 # --bag my_run para un rosbag grabado
 strataslam doctor ~/my_robot.yaml
-# bag:=my_run
+# bag:=my_run; viewer:=true necesita Rerun (mira Instalar)
 ros2 launch strataslam_ros strataslam.launch.py profile:=$HOME/my_robot.yaml viewer:=true
 # une las plantas en un solo edificio
 strataslam fuse ~/strataslam_maps/<run>

@@ -42,7 +42,9 @@ saved with that grid, `floor_<k>/occupancy.pgm`.
 ## Open the results
 
 - **Clouds:** CloudCompare, MeshLab, `pcl_viewer`, or `open3d.io.read_point_cloud` in Python.
-- **Grids:** `ros2 run nav2_map_server map_server --ros-args -p yaml_filename:=<file>.yaml`, or any image viewer.
+- **Grids:** `ros2 run nav2_map_server map_server --ros-args -p yaml_filename:=<file>.yaml` and, in
+  another terminal, `ros2 run nav2_util lifecycle_bringup map_server`. Or any image
+  viewer.
 
 ## How the grid is made
 

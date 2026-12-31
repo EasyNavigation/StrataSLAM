@@ -1,5 +1,5 @@
 ---
-english: 19b5869337f5
+english: cabc4e871c4f
 ---
 
 # Sacar el mapa: `strataslam export`
@@ -46,8 +46,9 @@ esperar: cada mapa se guarda con ese mapa de ocupación, `floor_<k>/occupancy.pg
 ## Abrir los resultados
 
 - **Nubes:** CloudCompare, MeshLab, `pcl_viewer`, o `open3d.io.read_point_cloud` en Python.
-- **Mapas de ocupación:** `ros2 run nav2_map_server map_server --ros-args -p yaml_filename:=<file>.yaml`, o cualquier
-  visor de imágenes.
+- **Mapas de ocupación:** `ros2 run nav2_map_server map_server --ros-args -p yaml_filename:=<file>.yaml` y, en
+  otra terminal, `ros2 run nav2_util lifecycle_bringup map_server`. O cualquier visor
+  de imágenes.
 
 ## Cómo se hace el mapa de ocupación
 

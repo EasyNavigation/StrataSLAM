@@ -81,6 +81,8 @@ strataslam doctor profile.yaml
 ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=true
 ```
 
+`viewer:=true` needs Rerun, installed once ([how](../user/viewers.md#the-live-view-rerun)). Without it, leave `viewer:=true` out.
+
 Come back to where you started before you finish: seeing that place again is what puts the map straight. **Ctrl+C** saves
 it. Everything else about driving and saving is in [Map live](live.md#5-drive).
 
@@ -96,7 +98,8 @@ The rest of the files are the same as
 
 ## More than one floor
 
-A flat laser does not see that the robot changed floor. Only a barometer can tell it: add it, and
+A flat laser does not see that the robot changed floor. Only a barometer can tell it or, in an
+elevator, an IMU with `floor_changes: true`: add one, and
 `multifloor: {mode: floors, floor_height_prior: null}`. For buildings with elevators or ramps
 [a 3D LiDAR](real-building.md) or [a camera](camera.md) is the better choice.
 

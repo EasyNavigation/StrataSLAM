@@ -44,6 +44,8 @@ strataslam doctor profile.yaml                 # the row gnss_rate: 1 Hz or more
 ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=true
 ```
 
+`viewer:=true` needs Rerun, installed once ([how](../user/viewers.md#the-live-view-rerun)). Without it, leave `viewer:=true` out.
+
 From here on the fixes also correct the map's drift outdoors: once a floor has ten of them, 5 s apart and over at least
 20 m (more with a poor receiver), the node says `gnss: floor 0 is held to the receiver's fixes from now on`. How much they
 weigh is the uncertainty your receiver publishes, so check that it is a sensible one: a claim of 1 cm by a receiver that
@@ -129,7 +131,7 @@ the receiver works.
 ## How good is it?
 
 Fixes taken indoors, under bridges or among tall buildings are often metres off: those more than 2 m from the
-others' fit are not used, and `residuals` tells how well the rest agree. With under 10 fixes that agree, or with the
+others' fit (more with a poorer receiver, up to 40 m) are not used, and `residuals` tells how well the rest agree. With under 10 fixes that agree, or with the
 robot within a few metres of where it started (the heading is not fixed), `georeferenced: false` says why. Only
 floors placed in the map frame take part; `strataslam fuse` writes `fused/georef.yaml` with the floors as it fused
 them.

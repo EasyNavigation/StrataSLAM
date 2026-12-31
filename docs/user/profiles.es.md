@@ -1,5 +1,5 @@
 ---
-english: 3349993f1546
+english: 952cbbaa9c43
 ---
 
 # Escribir un perfil
@@ -15,8 +15,9 @@ su valor por defecto, mira [todas las opciones del perfil](profile-options.md).
 
 ## 1. Copia la plantilla más parecida
 
-Están en `strataslam_ros/profiles/`. Cada una tiene todas las opciones: activas si ese robot las usa y, si no, comentadas
-con su valor por defecto, así que solo tienes que descomentar lo que necesites.
+Están en `strataslam_ros/profiles/`. Cada una tiene todas las opciones: activas si ese robot las usa y, si no,
+comentadas, con su valor por defecto o, en un sensor que ese robot no tiene, con un ejemplo. Para activar un sensor,
+descomenta también sus líneas: `prior: true` para una odometría con un LiDAR, `vocabulary: default` para una cámara.
 
 | Plantilla | Para | Sensores |
 | --- | --- | --- |

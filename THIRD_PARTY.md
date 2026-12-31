@@ -11,6 +11,9 @@ marked `active` is not used anywhere. With `--ldd <library>` (CI runs it on the 
 ROS 2 platform packages (rclcpp, sensor_msgs, tf2, rosbag2, ...) are provided by the ROS 2 distribution (Apache-2.0 / BSD) and
 are not tracked here.
 
+The versions of the system packages are those of Ubuntu 24.04 with ROS 2 Jazzy. With ROS 2 Lyrical (Ubuntu 26.04) they are
+that system's, such as GTSAM 4.3 (`ros-lyrical-gtsam`) and OpenCV 4.10.
+
 Allowed licenses: MIT, BSD-2-Clause, BSD-3-Clause, BSD, Apache-2.0, MPL-2.0 (Eigen only), and the permissive
 libpng-2.0, IJG and Zlib (ADR-0051). For libraries that an allowed dependency's Ubuntu package pulls in
 (`transitive` rows), BSL-1.0 and X11 are also accepted (ADR-0036), and so is weak copyleft (LGPL-2.1, LGPL-3.0,

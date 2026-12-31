@@ -1,5 +1,5 @@
 ---
-english: 8a8cf310e83d
+english: 0a04e9d8c22f
 ---
 
 # Con una cámara
@@ -96,14 +96,18 @@ cámara que mide mal empeora a las demás, así que prueba antes cada una por se
 strataslam doctor profile.yaml
 ```
 
-Con una cámara, fíjate sobre todo en `depth_registered`, `valid_depth` y `rgb_depth_sync`. Las comprobaciones de la
-segunda cámara terminan en `_2`, las de la tercera en `_3`, y así sucesivamente.
+Con una cámara, fíjate sobre todo en `depth_registered`, `valid_depth` y `rgb_depth_sync`. De las demás
+cámaras comprueba `camera_rate`, `camera_info`, `depth_encoding` y `rgb_depth_sync`: las de la segunda terminan en `_2`,
+las de la tercera en `_3`, y así sucesivamente. Que su profundidad esté alineada con el color tienes que comprobarlo tú.
 
 ## 4. Haz el mapa
 
 ```bash
 ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=true
 ```
+
+`viewer:=true` necesita Rerun, que se instala una sola vez ([cómo](../user/viewers.md#the-live-view-rerun)). Si no lo tienes,
+quita `viewer:=true`.
 
 En el visor, muestra `colour` y oculta `floors` en el panel de la izquierda para ver el mapa con sus colores reales. La
 imagen de la cámara enseña lo bien que sigue el movimiento:
@@ -118,7 +122,8 @@ cian y solo sirven para reconocer lugares.*
   oscuras, la cámara se pierde.
 - **Vuelve mirando hacia el mismo lado** que la primera vez: una cámara no reconoce un lugar visto desde atrás.
   Con otra que mire hacia atrás, el robot sí.
-- **Las rampas** necesitan algo más que una cámara: la odometría de ruedas (`external_odometry.prior: true`) o un LiDAR.
+- **Las rampas** necesitan algo más que una cámara: la odometría de ruedas (`external_odometry`) o un LiDAR.
+  También necesitan `multifloor.mode: floors` o `single`: `planar` las dibuja planas.
 - Si se pierde, vuelve a un lugar ya mapeado y quédate quieto un momento.
 
 **Ctrl+C** guarda el mapa.

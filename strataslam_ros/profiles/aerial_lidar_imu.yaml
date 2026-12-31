@@ -42,7 +42,7 @@ sensors:
     topic: /imu  # sensor_msgs/Imu; its mounting comes from the TF
     # backup_topic: ""  # another IMU (sensor_msgs/Imu), placed by its TF: it stands in, as this one would have read it, while this one is silent, frozen or saturated (ADR-0196)
     floor_changes: false  # true: the IMU also detects elevators (a drone carried in one)
-    # accel_bias: auto  # the accelerometer's offset: auto (measured against the floors a LiDAR sees and applied, ADR-0074) | false | [x, y, z] m/s^2 in the IMU frame (ADR-0072)
+    # accel_bias: auto  # the accelerometer's offset: auto (measured against the floors a LiDAR or a depth camera sees and applied, ADR-0074) | false | [x, y, z] m/s^2 in the IMU frame (ADR-0072)
     # gravity_priors: auto  # auto | true | false: the IMU's gravity holds the keyframes' roll and pitch (auto: not on an aerial platform, whose accelerometer offset is seldom measured against the floors; ADR-0189)
     # gyro_deskew: auto  # auto | true | false: the gyroscope turns each point of a LiDAR sweep back to its start (auto: on an aerial platform; ADR-0188)
     noise:  # nominal values (also the defaults); measure your IMU with `strataslam imu-noise`

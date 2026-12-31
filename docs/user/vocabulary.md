@@ -24,7 +24,7 @@ strataslam vocab train ~/images --out vocab.bin
 | Argument | What it is |
 | --- | --- |
 | `train` | The only action |
-| the folder | Images of your camera |
+| the folder | Images of your camera (`.png`, `.jpg` or `.pgm`), also in its subfolders |
 | `--out` | The file to write. Required |
 
 Then give it in the profile, relative to the profile's folder, or at launch, which wins:
@@ -39,7 +39,8 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml vocabulary
 
 ## Is it better?
 
-Map the same recording with each and compare the number of loops the last line of the log gives:
+Map the same recording with each and compare the number of loops, in the line of the log that starts with
+`save_map:`:
 
 ```text
 save_map: ... (721 keyframes, 7 loop closures accepted, ...)

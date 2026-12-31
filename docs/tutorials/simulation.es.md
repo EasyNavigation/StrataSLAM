@@ -1,5 +1,5 @@
 ---
-english: 7f1a3950b69d
+english: 7d071e9e9774
 ---
 
 # Un primer mapa, en simulación
@@ -33,7 +33,7 @@ strataslam doctor $P --bag ~/strataslam_demo/bag
 
 ```text
 ✔ profile           valid
-✔ topics            5 topic(s) publishing
+✔ topics            4 topic(s) publishing
 ✔ camera_rate       /camera/color/image_raw: 15.0 Hz
 ✔ camera_info       fx=228.5, 320x240, plumb_bob
 ✔ depth_encoding    32FC1
@@ -66,7 +66,8 @@ floor transition ended: stairs 0->1 dz=2.835508
 save_map: /home/you/strataslam_maps/20261224_173600 (721 keyframes, 7 loop closures accepted, ...)
 ```
 
-Añade `viewer:=true` para [verlo](../user/viewers.md) mientras se hace.
+Añade `viewer:=true` para [verlo](../user/viewers.md) mientras se hace. Necesita Rerun
+([cómo se instala](../user/viewers.md#the-live-view-rerun)).
 
 ## 4. Usa el mapa
 
@@ -119,6 +120,6 @@ ros2 service call /strataslam_node/save_map std_srvs/srv/Trigger
 
 `S03` es uno de los [escenarios](../scenarios.md): `S05` y `S06` tienen ascensor, `S08` una rampa y `S15` cuatro plantas.
 Sin `--profile`, el programa que escribe la grabación deja junto al rosbag el perfil propio del escenario,
-`profile.yaml`, y su primera línea es el comando con el que se hace el mapa.
+`profile.yaml`, y su segunda línea es el comando con el que se hace el mapa.
 
 Siguiente: [un edificio real](real-building.md).

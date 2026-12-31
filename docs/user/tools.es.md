@@ -1,5 +1,5 @@
 ---
-english: cd254dee2815
+english: cf5d783d394c
 ---
 
 # Las herramientas
@@ -26,7 +26,7 @@ Un día normal:
 ```bash
 # ¿está todo bien?
 strataslam doctor profile.yaml
-# mapear; Ctrl+C guarda
+# mapear; Ctrl+C guarda; viewer:=true necesita Rerun (mira Instalar)
 ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=true
 # un solo edificio
 strataslam fuse ~/strataslam_maps/20261224_101500

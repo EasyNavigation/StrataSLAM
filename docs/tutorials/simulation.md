@@ -28,7 +28,7 @@ strataslam doctor $P --bag ~/strataslam_demo/bag
 
 ```text
 ✔ profile           valid
-✔ topics            5 topic(s) publishing
+✔ topics            4 topic(s) publishing
 ✔ camera_rate       /camera/color/image_raw: 15.0 Hz
 ✔ camera_info       fx=228.5, 320x240, plumb_bob
 ✔ depth_encoding    32FC1
@@ -61,7 +61,8 @@ floor transition ended: stairs 0->1 dz=2.835508
 save_map: /home/you/strataslam_maps/20261224_173600 (721 keyframes, 7 loop closures accepted, ...)
 ```
 
-Add `viewer:=true` to [watch it](../user/viewers.md) while it maps.
+Add `viewer:=true` to [watch it](../user/viewers.md) while it maps. It needs Rerun
+([how to install it](../user/viewers.md#the-live-view-rerun)).
 
 ## 4. Use the map
 
@@ -113,7 +114,7 @@ ros2 service call /strataslam_node/save_map std_srvs/srv/Trigger
 ## Other buildings to simulate
 
 `S03` is one of the [scenarios](../scenarios.md): `S05` and `S06` have an elevator, `S08` a ramp, `S15` four floors.
-Without `--profile` the exporter writes the scenario's own profile beside the bag, `profile.yaml`, and its first line is
+Without `--profile` the exporter writes the scenario's own profile beside the bag, `profile.yaml`, and its second line is
 the command that maps it.
 
 Next: [a real building](real-building.md).

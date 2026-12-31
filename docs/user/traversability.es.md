@@ -1,5 +1,5 @@
 ---
-english: 969bb137031a
+english: 1979b4d7a9fc
 ---
 
 # Transitabilidad: ¿por dónde puede ir tu robot?
@@ -25,7 +25,7 @@ output:
     max_step: 0.08       # m, el escalón más alto que sube
     max_slope_deg: 15    # la pendiente máxima
     max_roughness: 0.05  # m, el suelo más irregular que cruza
-    height: 0.5          # m, la altura libre que necesita
+    height: 0.5          # m, la altura libre que necesita (0.4 como mínimo: menos cuenta como 0.4)
     width: 0.6           # m, la suya: el suelo por el que pasó está libre
 ```
 

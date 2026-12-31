@@ -17,7 +17,9 @@ When all is well:
 ✔ lidar_rate      /front_laser/points: 10.0 Hz
 ✔ imu_rate        /imu/data: 100.0 Hz
 ✔ imu_rest        |a| = 9.64 m/s^2, up = [-0.05, 0.01, 1.0]
+✔ tf_chain        static transforms for lidar, imu
 ✔ time            stamps monotonic
+✔ disk            115.4 GB free at /home/you/strataslam_maps
 ```
 
 When something is not, the line below says what to do. Here a topic is misspelt in the profile and the base frame is not
@@ -48,17 +50,17 @@ Every check prints ✔ (correct), ⚠ (warning) or ✘ (error) and, when not cor
 | IMU rate | >= 100 Hz | 50-100 | < 50 |
 | barometer rate | >= 5 Hz | 1-5 | < 1 |
 | GNSS rate (`sensors.gnss`) | >= 1 Hz | 0.2-1 | < 0.2 |
-| camera_info | valid K, size matches | non-standard distortion | missing, null or NaN K |
+| camera_info | valid K, size matches | non-standard distortion, or images not rectified | missing, null or NaN K, another size than the image |
 | depth encoding | 16UC1 / 32FC1 | | other |
 | depth registered to color | same frame | | not registered |
 | valid depth pixels | >= 50 % | 20-50 % | < 20 % |
 | RGB-depth offset | < 10 ms | 10-30 | > 30 |
 | LiDAR-camera offset | < 20 ms | 20-50 | > 50 |
-| TF base -> sensor | static transform | through moving joints (/tf): the node reads the mounting once at start | missing |
+| TF base -> sensor | static transform | through moving joints (/tf): the node reads the mounting once at start; or not checked, for no sensor message came | missing |
 | LiDAR-camera extrinsic | present | | missing |
 | IMU at rest | \|a\| = 9.81 ± 0.3, +z up in the base frame | slightly off | wrong axis or units |
-| barometer | 80-110 kPa, low noise | high noise | out of range |
-| time | monotonic stamps | | zero stamps / going backwards |
+| barometer | 80-110 kPa, low noise | high noise, or not in Pa (StrataSLAM reads hPa all the same) | out of range |
+| time | monotonic stamps | | zero stamps / going backwards / live, `use_sim_time` does not match them |
 | disk in `map_dir` | >= 10 GB | 2-10 | < 2 |
 
 With several cameras (`extra_cameras`), each of the others has its own rows for the rate, `camera_info`, the depth's

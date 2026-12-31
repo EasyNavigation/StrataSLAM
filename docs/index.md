@@ -102,7 +102,7 @@ With a robot ([step by step](tutorials/live.md)), or a recorded rosbag:
 ```bash
 # --bag my_run for a recorded bag
 strataslam doctor ~/my_robot.yaml
-# bag:=my_run
+# bag:=my_run; viewer:=true needs Rerun (see Install)
 ros2 launch strataslam_ros strataslam.launch.py profile:=$HOME/my_robot.yaml viewer:=true
 # the floors into one building
 strataslam fuse ~/strataslam_maps/<run>

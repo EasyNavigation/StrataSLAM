@@ -650,9 +650,9 @@ void cross_validate(const Config& c, Diagnostics* d) {
   if (c.fusion.colorize_views < 0 || c.fusion.colorize_views > 32)
     d->error("fusion.colorize_views", "must be in [0, 32] (0: each keyframe's own image only)");
   {
-    // 1/n of the image in each direction: every n-th pixel (n = 1..4).
+    // 1/n of the image in each direction: every n-th pixel (n = 1..4). 0.333 is a third.
     const double sc = c.fusion.colorize_image_scale, n = sc > 0 ? 1.0 / sc : 0.0;
-    if (!(n >= 1.0 && n <= 4.0 && std::abs(n - std::round(n)) < 1e-6))
+    if (!(n >= 1.0 && n <= 4.0 && std::abs(n - std::round(n)) < 0.01))
       d->error("fusion.colorize_image_scale", "must be 1, 0.5, 0.333 or 0.25");
   }
   if (c.fusion.colorize_memory_mb < 1)

@@ -1,5 +1,5 @@
 ---
-english: 8e156f2a6191
+english: 94cd3c02c465
 ---
 
 # `strataslam profile`
@@ -42,7 +42,7 @@ Es un punto de partida, no un perfil afinado. Mira estas opciones, que ningún m
 
 | Opción | Qué mirar |
 | --- | --- |
-| `robot.platform` | Sabe que un robot lleva ruedas por su odometría o por los marcos de las ruedas; si no, no puede saberlo |
+| `robot.platform` | Sabe que un robot lleva ruedas por su odometría, por los marcos de las ruedas o por un topic `cmd_vel` o `joy`, y que es un dron por los topics de su autopiloto (`mavros`, `fmu`, `px4`). Si no, no puede saberlo |
 | `sensors.lidar.min_range` | Tiene que dejar fuera el cuerpo del robot |
 | `multifloor.floor_height_prior` | Los metros de una planta a la siguiente, si los sabes |
 
@@ -54,7 +54,7 @@ El resto está en [todas las opciones del perfil](profile-options.md). Sin una g
 | | Cuál, si hay varios |
 | --- | --- |
 | LiDAR | El que tiene más puntos; los demás van en `extra_topics`. Un láser 2D, solo si no hay un LiDAR 3D y en un robot con ruedas |
-| Cámara | Cada imagen en color con la profundidad de su mismo marco; las que siguen a la primera van en `extra_cameras` |
+| Cámara | Cada imagen en color con la profundidad de su mismo marco o, si no la hay, con otra de su driver: si la comprobación dice entonces `depth_registered` ✘, activa la profundidad alineada en el driver. Las que siguen a la primera van en `extra_cameras` |
 | IMU | La más rápida. Al menos 50 Hz, con la gravedad en m/s^2 |
 | Odometría | La de las ruedas antes que la de un LiDAR o una cámara; sin topic, la TF `odom`. Solo en un robot con ruedas |
 | GPS | Uno que tenga posición |
@@ -73,5 +73,6 @@ Un sensor sin transformación hasta la base del robot se queda fuera: publícala
 | `--no-ask` | desactivada | No pregunta nada y toma lo que propondría |
 | `--force` | desactivada | Escribe encima de un fichero que ya existe |
 
-Código de salida: 0 escrito, 1 no escrito (el fichero existe, o no hay nada con lo que mapear), 3 no se pudo ejecutar
+Código de salida: 0 escrito, aunque la comprobación encuentre algo que arreglar, 1 no escrito (el fichero existe, no hay
+nada con lo que mapear, o `planar` sin un robot terrestre), 3 no se pudo ejecutar
 (no hay rosbag, o falta cargar el entorno de ROS 2 con `source`).

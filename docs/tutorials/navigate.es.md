@@ -1,5 +1,5 @@
 ---
-english: 474f037c7024
+english: 3168a3fa162d
 ---
 
 # Navegar con el mapa
@@ -15,9 +15,12 @@ El mapa ya trae el mapa de ocupación de cada planta tal como lo carga `map_serv
 ```bash
 ros2 run nav2_map_server map_server --ros-args \
     -p yaml_filename:=$HOME/strataslam_maps/summit/floor_000/occupancy.yaml -p frame_id:=floor_0
+# en otra terminal: espera a que lo activen
+ros2 run nav2_util lifecycle_bringup map_server
 ```
 
-Cuenta como obstáculo lo que hay entre 5 cm y 2 m por encima de la base del robot. Para otra franja u otro tamaño de
+Cuenta como obstáculo lo que hay entre 5 cm y 2 m por encima de la base del robot (entre 20 cm y 2 m por encima del suelo,
+si la base va a 30 cm o más de él). Para otra franja u otro tamaño de
 celda: `strataslam export ~/strataslam_maps/summit --format grid --max-height 1.2 --resolution 0.1`.
 
 ## Un mapa de costes para tu robot

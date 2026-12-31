@@ -34,12 +34,12 @@ def ros_domain(monkeypatch):  # type: ignore[no-untyped-def]
 
 def run_node(tmp_path: Path, wheel_odometry: bool, localizer: bool = False, publish_tf: bool = True,
              discard: bool = False, building: dict[str, list] | None = None, wheel_from: int = 0,
-             odom: dict[str, list[int]] | None = None) -> set[tuple[str, str]]:
+             odom: dict[str, list[int]] | None = None, scan_frames: list[str] | None = None) -> set[tuple[str, str]]:
     """Runs the node on 30 identical scans; returns the (parent, child) pairs the node published on /tf. `localizer`:
     another node also publishes map -> odom, as AMCL does. `building`: filled with what came on /strataslam/map_cloud
     and /strataslam/markers (the outputs in the map frame). `wheel_from`: the scan the wheels' odometry starts at
     (stamped 50 ms before it). `odom`: filled with the stamps (ns) of odom -> base_link the node sent (`node`) and the
-    wheels sent (`wheels`)."""
+    wheels sent (`wheels`). `scan_frames`: filled with the frame of each /strataslam/scan."""
     profile = tmp_path / "profile.yaml"
     text = PROFILE.format(map_dir=tmp_path / "map")
     if not publish_tf:
@@ -61,6 +61,9 @@ def run_node(tmp_path: Path, wheel_odometry: bool, localizer: bool = False, publ
                 from_node.append(ns)
 
     node.create_subscription(TFMessage, "/tf", on_tf, 100)
+    if scan_frames is not None:
+        node.create_subscription(PointCloud2, "/strataslam/scan", lambda m: scan_frames.append(m.header.frame_id),
+                                 qos_profile_sensor_data)
     if building is not None:
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         building.update(map_cloud=[], markers=[])
@@ -153,11 +156,14 @@ def test_a_discarded_map_is_not_saved_when_the_node_stops(ros_domain, tmp_path: 
 
 
 def test_with_a_robot_odometry_the_node_publishes_the_correction_on_top_of_it(ros_domain, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
-    seen = run_node(tmp_path, wheel_odometry=True)
+    scan_frames: list[str] = []
+    seen = run_node(tmp_path, wheel_odometry=True, scan_frames=scan_frames)
     text = (tmp_path / "node.log").read_text()
     assert "comes from the robot" in text, text[-2000:]
     assert ("floor_0", "odom") in seen, seen
     assert ("floor_0", "strataslam_odom") in seen, seen
+    # The live scan is placed by the SLAM's odometry: in the wheels' frame it was off by what they had drifted.
+    assert scan_frames and set(scan_frames[1:]) == {"strataslam_odom"}, scan_frames
     assert ("map", "floor_0") in seen, seen
     assert "also has the parent" not in text
 

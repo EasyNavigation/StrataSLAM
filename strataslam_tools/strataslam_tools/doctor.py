@@ -201,7 +201,8 @@ def check_topics(prof: dict[str, Any], data: DoctorData) -> Check:
         wanted.append(ext["topic"])
     if enabled(prof, "gnss"):
         wanted.append(s["gnss"].get("topic", "/gps/fix"))
-    missing = [t for t in wanted if t and data.topic(t) is None]
+    wanted = [t for t in wanted if t]  # the ones left out of the profile are not topics
+    missing = [t for t in wanted if data.topic(t) is None]
     if enabled(prof, "external_odometry") and ext.get("frame"):
         # `frame:` = the wheel odometry is the TF odom frame -> base frame, published on /tf.
         base = prof.get("robot", {}).get("base_frame", "base_link")
@@ -241,6 +242,9 @@ def check_camera_info(prof: dict[str, Any], data: DoctorData) -> Check:
                      "publish camera_info for the resolution actually streamed")
     if ci.distortion_model not in ("plumb_bob", "rational_polynomial", "equidistant"):
         return Check("camera_info", WARN, f"non-standard distortion model '{ci.distortion_model}'", "rectify the images or use plumb_bob")
+    if any(abs(float(x)) > 1e-6 for x in getattr(ci, "d", ())):  # as the node warns: it takes the images as rectified
+        return Check("camera_info", WARN, "the images are not rectified: their camera_info has distortion",
+                     "use the camera's rectified topics (image_rect, and the depth aligned to it)")
     return Check("camera_info", OK, f"fx={K[0]:.1f}, {ci.width}x{ci.height}, {ci.distortion_model}")
 
 

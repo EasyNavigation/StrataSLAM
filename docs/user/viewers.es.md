@@ -1,5 +1,5 @@
 ---
-english: 326308f5cccd
+english: b45261603422
 ---
 
 # Ver una ejecución
@@ -82,8 +82,8 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=tr
   fuera de alcance. Con entrada de puntos ya extraídos (`features_topic:=`) no hay imagen, solo los puntos y la
   profundidad.
 
-Todo se dibuja en el marco del mapa de la TF del nodo: cada planta donde entró en ella la odometría (con su deriva en
-altura), y el robot sobre el mapa optimizado mediante la corrección de los cierres de bucle (ADR-0075); el edificio ya
+Todo se dibuja en el marco del mapa de la TF del nodo: cada planta donde la colocan sus transiciones según avanza la
+ejecución, y el robot sobre el mapa optimizado mediante la corrección de los cierres de bucle (ADR-0075); el edificio ya
 unido es la salida de `strataslam fuse`. Con `output.fuse_on_save: true`, una vez guardado el mapa, el edificio unido se
 abre en una pestaña 3D propia, **Fused building**, con cada planta en su color, el mapa en vivo una pestaña más atrás
 para comparar, y los avisos de la fusión en el registro (una transición que rechazó, un apilado que no pudo decidir:
@@ -202,5 +202,7 @@ usan `/strataslam/...` y necesitan el prefijo.
 Lo que estos visores no muestran y `viewer:=true` sí: una planta oculta o visible por separado, el edificio coloreado por
 altura y la clase del punto característico que hay bajo el ratón.
 
-Con `output.publish_tf: false` el marco `map` es de otro nodo, así que `/strataslam/map_cloud` y `/strataslam/markers` no
-se publican; la nube y el camino de la planta actual y las transiciones sí, en `floor_<k>`.
+Con `output.publish_tf: false` el marco `map` es de otro nodo, así que no se publica nada en `map`:
+`/strataslam/map_cloud`, `map_cloud_camera`, `markers`, `top_view`, `robot` ni `level`. Las configuraciones de RViz2 y
+PlotJuggler quedan entonces casi vacías: usa `viewer:=true`. La nube y el camino de la planta actual y las transiciones sí
+se publican, en `floor_<k>`.

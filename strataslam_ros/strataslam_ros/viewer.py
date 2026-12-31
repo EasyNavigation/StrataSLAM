@@ -273,7 +273,7 @@ class Viewer(Node):
             self.prev_floor, self.last_floor = self.last_floor, m.floor
 
     def on_log(self, m: Log) -> None:
-        if m.name == NODE_NAME:
+        if m.name.split(".")[-1] == NODE_NAME:  # with a namespace, robot1.strataslam_node
             self.event(m.msg, LEVELS.get(m.level, "INFO"))
 
     def on_transition(self, m: Transition) -> None:

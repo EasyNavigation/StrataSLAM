@@ -87,7 +87,8 @@ maps a simulated two-storey building from a rosbag the simulator writes.
 
 Everything is configured by one YAML profile. `strataslam profile my_bag` writes it from a recording, or from the live
 robot without one ([how](docs/user/profile-command.md)). Or copy the template of your kind of robot and set its topics and frames
-([profiles](docs/user/profiles.md)): `ground_camera`, `ground_lidar`, `ground_lidar_camera_imu`,
+([profiles](docs/user/profiles.md)): `ground_camera`, `ground_lidar`,
+`ground_scan_camera_imu` (a 2D laser, one flat floor), `ground_lidar_camera_imu`,
 `ground_lidar_camera_imu_baro` (every sensor, elevators), `handheld_camera_imu`,
 `aerial_lidar_camera_imu` or `aerial_lidar_imu` (a drone outdoors).
 
@@ -126,7 +127,7 @@ transitions), `/strataslam/floor_cloud` (the current floor's cloud), `/stratasla
 for RViz2, Foxglove or PlotJuggler: `rviz:=true` opens RViz2 with the package's configuration, and a PlotJuggler 4
 layout comes with it: [other viewers](docs/user/viewers.md)) and
 `/strataslam/map_saved` (where the last map was saved); services `~/save_map`,
-`~/new_session` and `~/mark_floor_change`. `viewer:=true` needs `rerun-sdk`
+`~/discard_map`, `~/new_session` and `~/mark_floor_change`. `viewer:=true` needs `rerun-sdk`
 ([live view](docs/user/viewers.md)). Each run is saved under `~/strataslam_maps/<date>_<time>/`; afterwards:
 
 ```bash
@@ -156,11 +157,13 @@ Installation, for users and from a clean machine: [docs/user/install.md](docs/us
 
 ```bash
 # Core and simulator, no ROS needed (scripts/install_deps.sh core installs the system packages):
-cmake -S superbuild -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+cmake -S superbuild -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j4   # over 1 GB each
 ctest --test-dir build --output-on-failure -j4                 # unit tests + scenarios S01-S17 (seed 42)
 python3 scripts/run_seeds.py --runner build/strataslam_sim/strataslam_scenario_runner --seeds 1001-1020   # 20 seeds
-# Python (lint and types as in CI):
-pip install -e "strataslam_tools[dev]"
+# Python (lint and types as in CI), in an environment of its own:
+python3 -m venv --system-site-packages ~/strataslam_venv
+source ~/strataslam_venv/bin/activate
+pip install -e "strataslam_tools[dev,viewer]" "numpy==1.26.4"
 ruff check . && (cd strataslam_tools && mypy strataslam_tools)
 STRATASLAM_SAMPLE_BIN=build/strataslam_core/strataslam_write_sample_clouds STRATASLAM_EVAL_BIN=build/strataslam_core/strataslam_eval_tool pytest strataslam_tools/tests
 python3 scripts/license_audit.py --ldd build/strataslam_core/libstrataslam_core.so && python3 scripts/check_links.py

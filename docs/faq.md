@@ -31,7 +31,7 @@ clock.
 
 **My floors look the same. Will they get mixed up?** That is the case StrataSLAM is for. Each floor has its own map, and
 no loop is accepted between two floors it tells apart. What can go wrong is missing the change itself, as on a ramp
-gentler than 1.5 % (3 % without an IMU): see the [known limitations](user/troubleshooting.md), and mark the change by
+gentler than 1.5 % (3 % without an IMU, or hand-held): see the [known limitations](user/troubleshooting.md), and mark the change by
 hand with `~/mark_floor_change`.
 
 **Live or from a rosbag?** Both. With `bag:=` every message is processed and none is dropped, so the map does not depend

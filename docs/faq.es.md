@@ -1,5 +1,5 @@
 ---
-english: 060a05edf8cf
+english: d9cedd8181ed
 ---
 
 # Preguntas y respuestas
@@ -36,7 +36,7 @@ compartir un mismo reloj.
 
 **Mis plantas parecen iguales. ¿Se mezclarán?** Para ese caso está hecho StrataSLAM. Cada planta tiene su propio mapa, y
 no se acepta ningún bucle entre dos plantas que ha distinguido. Lo que puede fallar es no detectar el propio cambio,
-como en una rampa más suave que el 1.5 % (3 % sin IMU): mira las [limitaciones conocidas](user/troubleshooting.md) y
+como en una rampa más suave que el 1.5 % (3 % sin IMU o a mano): mira las [limitaciones conocidas](user/troubleshooting.md) y
 marca el cambio a mano con `~/mark_floor_change`.
 
 **¿En vivo o desde un rosbag?** Las dos cosas. Con `bag:=` se procesan todos los mensajes y no se pierde ninguno, así

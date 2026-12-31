@@ -38,7 +38,7 @@ It is a start, not a tuned profile. Look at these, that no message says for sure
 
 | Option | What to look at |
 | --- | --- |
-| `robot.platform` | It takes a robot for one on wheels by its odometry or its wheels' frames, and otherwise it cannot tell |
+| `robot.platform` | It takes a robot for one on wheels by its odometry, its wheels' frames or a `cmd_vel` or `joy` topic, and for a drone by its autopilot's topics (`mavros`, `fmu`, `px4`). Otherwise it cannot tell |
 | `sensors.lidar.min_range` | It has to leave the robot's body out |
 | `multifloor.floor_height_prior` | The metres from one floor to the next, if you know them |
 
@@ -50,7 +50,7 @@ The rest is in [every option of the profile](profile-options.md). Without a reco
 | | Which one, if there are several |
 | --- | --- |
 | LiDAR | The one with most points; the others go in `extra_topics`. A 2D laser, only without a 3D LiDAR and on a robot on wheels |
-| Camera | Each colour image with the depth in its same frame; those after the first go in `extra_cameras` |
+| Camera | Each colour image with the depth in its same frame or, without one, with another of its driver: if the check then says `depth_registered` ✘, turn on the aligned depth in the driver. Those after the first go in `extra_cameras` |
 | IMU | The fastest. At least 50 Hz, with gravity in m/s^2 |
 | Odometry | The wheels' before one of a LiDAR or a camera; without a topic, the TF `odom`. Only on a robot on wheels |
 | GPS | One that has a position |
@@ -69,5 +69,6 @@ A sensor without a transform to the robot's base is left out: publish it, and ru
 | `--no-ask` | off | Asks nothing and takes what it would suggest |
 | `--force` | off | Writes over a file that exists |
 
-Exit code: 0 written, 1 not written (the file exists, or there is nothing to map with), 3 it could not run (no bag, or
+Exit code: 0 written, even if the check finds something to fix, 1 not written (the file exists, there is nothing to map
+with, or `planar` without a robot on the ground), 3 it could not run (no bag, or
 ROS 2 not sourced).

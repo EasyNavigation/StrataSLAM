@@ -1,5 +1,5 @@
 ---
-english: f1b7c5933651
+english: 63ba9bc983e0
 ---
 
 # Mediciones y pruebas de control
@@ -20,7 +20,7 @@ de ejecuciones y decenas de GB) está en
 | Secuencia | Imágenes seguidas | RMSE del ATE | ATE máximo |
 | --- | --- | --- | --- |
 | fr1/xyz | 798 / 798 | 0.0133 m | 0.0518 m |
-| fr2/xyz | 3669 / 3669 | 0.0160 m | 0.0350 m |
+| fr2/xyz | 3669 / 3669 | 0.0159 m | 0.0350 m |
 
 Una subida de más del 10 % respecto a la versión anterior es una regresión; la comprobación nocturna falla si ocurre.
 
@@ -53,7 +53,7 @@ Equipo: x86-64 de 20 hilos a un máximo de 5.2 GHz, compilación Release, con el
 La medición de ORB calienta OpenCV fuera del bucle cronometrado: la primera llamada de un proceso cuesta unos 2 s
 (inicialización de sus backends), y una única iteración medida llegó a darlos como el coste de una extracción.
 
-La cifra de iSAM2 es para un grafo casi secuencial con pocos bucles; los grafos con muchos cierres de bucle cuestan más
+La cifra de iSAM2 es para una cadena sin cierres de bucle; los grafos con muchos cierres de bucle cuestan más
 (relinealización): los tiempos de principio a fin están en los informes S01–S17.
 La cifra del seguimiento usa imágenes simuladas ya reducidas a sus puntos (emparejar descriptores y PnP, sin procesar la
 imagen), así que es una cota inferior para imágenes reales.
@@ -68,7 +68,8 @@ barrido con un hilo, por encima del límite de 50 ms, que los barridos reales de
 Los mide la comprobación automática (`.github/workflows/core.yml` y `lint.yml`).
 
 - Cobertura de líneas de `strataslam_core` (gcovr, `scripts/check_coverage.py`, tarea `coverage`): geometry 97.6 %,
-  backend/factors 94.7 %, floors 94.3 %, config 97.4 %, total 94.3 % (mínimos: 85 % por módulo, 65 % en total).
+  backend/factors 94.7 %, floors 94.3 %, config 97.4 %, total 94.3 % (mínimos: 85 % en cada uno de estos
+  cuatro, 80 % en cada fichero fuente, 90 % en total).
 - Las 699 pruebas de la biblioteca principal pasan con ASan + UBSan (`-DSTRATASLAM_ENABLE_SANITIZERS=ON`, tarea
   `sanitizers`), sin ningún aviso de estas herramientas.
 - clang-tidy (`.clang-tidy`, tarea `lint-cpp`): ningún aviso en `strataslam_core/src`.

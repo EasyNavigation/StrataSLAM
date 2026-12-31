@@ -1,5 +1,5 @@
 ---
-english: 8cd2517fec17
+english: b1da030e72e1
 ---
 
 # Continuar un mapa
@@ -10,7 +10,7 @@ estaba se reconoce, y lo nuevo se añade. El resultado es un solo mapa con las d
 ![Los planos de las plantas 1 y 2: en gris, las paredes que vieron las dos grabaciones, unas encima de otras; en naranja, un pasillo entero que solo vio la segunda](../media/docs_continue.png)
 
 *La segunda grabación del [edificio del tutorial](real-building.md) sobre el mapa de la primera. En gris, las paredes que
-vieron las dos: están unas encima de otras. En naranja, lo que añadió la segunda. En negro, su recorrido.*
+vieron las dos: están unas encima de otras. En azul, lo que solo vio la primera. En naranja, lo que añadió la segunda. En negro, su recorrido.*
 
 Si el robot solo necesita saber dónde está, no añadas nada al mapa: [localízalo en él](localize.md).
 
@@ -19,6 +19,8 @@ Si el robot solo necesita saber dónde está, no añadas nada al mapa: [localíz
 - Un mapa guardado, hecho con un **LiDAR**. Un mapa hecho solo con una cámara no se puede continuar.
 - El **mismo LiDAR**, en el robot o en la grabación nueva.
 - **La planta en la que empieza el robot**, si la sabes. En un edificio con plantas que se parecen, ponla siempre.
+- Para seguir el ejemplo: el mapa del [tutorial del ascensor](real-building.md) y una segunda grabación,
+  `summit_20261203_120119_E3` ([cómo descargarla](localize.md#1-another-recording)).
 
 ## 2. El perfil
 
@@ -68,6 +70,7 @@ loop closure accepted: it places a session not relocalized
 | Ninguna de las dos líneas, minutos después de empezar | El robot está en una parte que el mapa no tiene. Llévalo a una que sí |
 | `start floor 1: the place verified on floor(s) 0, never on floor 1` | La planta indicada no es la correcta: cambia `start_floor` |
 | `the place verifies on floors 0, 1: the session is left unplaced` | Las plantas se parecen: pon `start_floor` |
+| `relocalization ambiguous: ...` | El pasillo o las salas se repiten ahí: sigue hasta una parte que no se repita |
 
 ## 5. Comprueba el resultado
 

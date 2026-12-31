@@ -73,8 +73,8 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=tr
   among many reds is what precedes a tracking loss: a corridor without texture, reflections, walls out of range.
   With feature-frame input (`features_topic:=`) there is no image, only the keypoints and the depth.
 
-Everything is drawn in the map frame of the node's TF: each floor where the odometry entered it (with its height
-drift), the robot on the optimized map through the loop closures' correction (ADR-0075); the building as fused is
+Everything is drawn in the map frame of the node's TF: each floor where its transitions place it as the run goes,
+ the robot on the optimized map through the loop closures' correction (ADR-0075); the building as fused is
 the output of `strataslam fuse`. With `output.fuse_on_save: true`, once the map is saved the fused building opens in a
 3D tab of its own, **Fused building**, each floor in its colour, the live map one tab behind to compare, and the
 fusion's warnings in the log (a transition it rejected, a stacking it could not decide: where that building may be
@@ -191,6 +191,7 @@ With a namespace (`namespace:=robot1`) the topics are `/robot1/strataslam/...`: 
 What these viewers do not show, and `viewer:=true` does: a floor hidden or shown on its own, the building coloured by
 height, and the class of a keypoint under the mouse.
 
-With `output.publish_tf: false` the `map` frame is another node's, so `/strataslam/map_cloud` and
-`/strataslam/markers` are not published; the current floor's cloud and path and the transitions still are, in
-`floor_<k>`.
+With `output.publish_tf: false` the `map` frame is another node's, so nothing in `map` is published:
+`/strataslam/map_cloud`, `map_cloud_camera`, `markers`, `top_view`, `robot` and `level`. The configurations of RViz2 and
+PlotJuggler are then mostly empty: use `viewer:=true`. The current floor's cloud and path and the transitions still are
+published, in `floor_<k>`.

@@ -1,5 +1,5 @@
 ---
-english: 28aba6efcba0
+english: 642d2f6d070c
 ---
 
 # Mapear en vivo, con tu robot
@@ -66,6 +66,9 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=tr
 # 3. Cómo va
 ros2 topic echo /strataslam/floor_state
 ```
+
+`viewer:=true` necesita Rerun, que se instala una sola vez ([cómo](../user/viewers.md#the-live-view-rerun)). Si no lo tienes,
+quita `viewer:=true`.
 
 ## 5. Conduce
 
@@ -138,8 +141,8 @@ Si el LiDAR o la cámara principal deja de publicar, los demás siguen, y el reg
 ## En un dron
 
 Usa la plantilla `aerial_lidar_imu.yaml` (en exteriores) o `aerial_lidar_camera_imu.yaml` (dentro de un edificio), o pon
-`robot.platform: aerial`. Necesita una IMU, empieza en el suelo, en reposo, y sus vuelos verticales entre plantas también
-son cambios de planta.
+`robot.platform: aerial`. Necesita una IMU, empieza en el suelo, en reposo, y con
+`multifloor.mode: floors`, como en la segunda plantilla, sus vuelos verticales entre plantas también son cambios de planta.
 
 Siguiente: [volver al edificio](localize.md), [continuar el mapa](continue.md) o
 [navegar con él](navigate.md).
