@@ -224,7 +224,7 @@ It measures the height of elevator rides and of the floors.
 
 Inside a building the ventilation and the warm air also change the pressure from one storey to another, and a ride can
 read some tenths of a metre long or short. A second barometer does not cancel that. If you know the real height between
-floors, give it as [`multifloor.floor_height_prior`](#multifloor), and to `strataslam fuse` as `--floor-height-prior`.
+floors, give it as [`multifloor.floor_height_prior`](#multifloor).
 
 ## `sensors.external_odometry`
 
@@ -310,11 +310,11 @@ How the floors of the building are told apart.
 - `planar`: one map on a flat floor, whose height never changes, so its drift does not reach the map. For a warehouse or
   an office on one level. Only with `robot.platform: ground`. A real ramp would come out flat: use `single` there.
 
-**The height between floors** (`floor_height_prior`) is used while mapping: to place floors whose height nothing
+**The height between floors** (`floor_height_prior`) is used to place floors whose height nothing
 measured, to correct the climb of a LiDAR in a stairwell, and to tell whether the robot is back on a floor it knows. A
 measured height less than a tenth off it is replaced by it: with 3 m, floors measured 3.2 m apart come out about 3 m
-apart. One farther off stays as measured. Give the real one, or `null`. `strataslam fuse` and `fuse_on_save` do not read
-it: to hold the fused building to it, run `strataslam fuse <map> --floor-height-prior 3.9`.
+apart. One farther off stays as measured. Give the real one, or `null`. `strataslam fuse` and `fuse_on_save` hold the
+building to it too, but only if you write it here: not to the 3 m of an option left out.
 
 With `null`:
 

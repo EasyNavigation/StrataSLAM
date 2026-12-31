@@ -1,5 +1,5 @@
 ---
-english: b4a8bb7b46a9
+english: fdb37677795e
 ---
 
 # Unir las plantas: `strataslam fuse`
@@ -49,14 +49,14 @@ El mapa en sí no cambia, así que puedes repetirlo las veces que quieras.
 
 Con `output.fuse_on_save: true` en el perfil, el propio nodo ejecuta el primer comando, con sus valores por defecto,
 cada vez que guarda el mapa, y la vista en vivo enseña el resultado (ADR-0087). Vuelve a ejecutarlo a mano para usar
-sus opciones (anclas, un valor previo de la altura entre plantas, `--same-level`): reescribe `fused/`.
+sus opciones (anclas, `--same-level`): reescribe `fused/`.
 
 ## Las opciones
 
 | Opción | Por defecto | Cuándo usarla |
 | --- | --- | --- |
 | `--anchors <file>` | ninguno | Una planta está mal situada, o nada midió el camino hasta ella: [anclas](#anchors) |
-| `--floor-height-prior <m>` | ninguno | Sabes la altura entre plantas. `fuse` no la toma del `multifloor.floor_height_prior` del perfil: dala aquí. Una altura medida que se aleja de ella más de un 10 % se queda como se midió, con un aviso |
+| `--floor-height-prior <m>` | la del perfil | Los metros de una planta a la siguiente, si los sabes. Por defecto, el `multifloor.floor_height_prior` que escribiste en el perfil con el que se hizo el mapa, o ninguna si no lo escribiste. `none`: sin ella. Una altura medida que se aleja de ella más de un 10 % se queda como se midió, con un aviso |
 | `--same-level 2,3` | ninguno | Dos plantas son en realidad una: [más abajo](#floors-that-are-really-one-level) |
 | `--stacking off` | `on` | Las plantas son tan distintas que casar sus paredes lo confunde |
 

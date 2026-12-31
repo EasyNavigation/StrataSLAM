@@ -92,6 +92,11 @@ def cmd_map(args: argparse.Namespace) -> int:
     return subprocess.call(cmd)
 
 
+def height_or_none(text: str) -> float | str:
+    """The value of `--floor-height-prior`: metres, or `none`, not even the one of the map's profile."""
+    return text if text == "none" else float(text)
+
+
 def cmd_fuse(args: argparse.Namespace) -> int:
     cmd = [_find_tool("strataslam_fuse", "strataslam_core"), args.map_dir]
     if args.anchors:
@@ -309,7 +314,8 @@ def build_parser() -> argparse.ArgumentParser:
     f = sub.add_parser("fuse", help="offline floor fusion of a saved map")
     f.add_argument("map_dir")
     f.add_argument("--anchors")
-    f.add_argument("--floor-height-prior", type=float, default=None)
+    f.add_argument("--floor-height-prior", type=height_or_none, default=None, metavar="M",
+                   help="m from one floor to the next (default: the one the map's profile gives, if any); none: without it")
     f.add_argument("--same-level", help='floors confirmed to be one level, e.g. "2,3" or "2,3;0,4" (docs/user/fusion.md)')
     f.add_argument("--stacking", choices=["on", "off"], default=None, help="structural registration of the floors (default on)")
     f.set_defaults(func=cmd_fuse)

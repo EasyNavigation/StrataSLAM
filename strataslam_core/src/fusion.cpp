@@ -1248,6 +1248,19 @@ Result<void> write_fusion_outputs(const std::string& dir, const MapData& map,
   }
 }
 
+std::optional<double> floor_height_of_profile(const std::string& profile_yaml) {
+  try {
+    const YAML::Node root = YAML::Load(profile_yaml);
+    if (!root.IsMap() || !root["multifloor"].IsMap()) return std::nullopt;
+    const YAML::Node height = root["multifloor"]["floor_height_prior"];
+    double m = 0.0;
+    if (!height.IsScalar() || !YAML::convert<double>::decode(height, m)) return std::nullopt;
+    return std::isfinite(m) && m > 0.0 ? std::optional<double>(m) : std::nullopt;
+  } catch (const std::exception&) {
+    return std::nullopt;  // a map saved without its profile, or with one that is no YAML
+  }
+}
+
 Result<std::vector<AnchorSet>> load_anchors(const std::string& path) {
   try {
     const YAML::Node root = YAML::LoadFile(path);

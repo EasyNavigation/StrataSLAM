@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `strataslam fuse` and `output.fuse_on_save` hold the building to the `multifloor.floor_height_prior` written in the profile,
+  as mapping does. `--floor-height-prior none` fuses without it (ADR-0280).
+
 ### Fixed
 
 Sensors that fail or are mounted elsewhere:

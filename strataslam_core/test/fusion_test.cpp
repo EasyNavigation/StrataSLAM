@@ -6,6 +6,7 @@
 #include <gtsam/nonlinear/Values.h>
 #include <gtsam/nonlinear/factorTesting.h>
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -717,6 +718,47 @@ TEST(Fusion, ReportAndOutputsAreWritten) {
   const std::string text((std::istreambuf_iterator<char>(in)), {});
   EXPECT_NE(text.find("constraints:"), std::string::npos);
   EXPECT_NE(text.find("sigma:"), std::string::npos);
+}
+
+// The height between floors that the map's profile writes, and only one it writes (ADR-0280): left
+// out, mapping takes 3 m, which is nobody's word.
+TEST(Fusion, TheHeightBetweenFloorsIsTheOneTheProfileWrites) {
+  const auto height = [](const char* yaml) { return floor_height_of_profile(yaml); };
+  EXPECT_EQ(height("strataslam: {version: 1}\nmultifloor: {floor_height_prior: 3.9}"), 3.9);
+  EXPECT_EQ(height("multifloor:\n  floor_height_prior: 4  # m"), 4.0);
+  for (const char* none :
+       {"", "strataslam: {version: 1}", "multifloor: {mode: floors}", "multifloor:",
+        "multifloor: {floor_height_prior: null}", "multifloor: {floor_height_prior: ~}",
+        "multifloor: {floor_height_prior: -3}", "multifloor: {floor_height_prior: .nan}",
+        "multifloor: {floor_height_prior: tall}", "multifloor: [3]", "just text", "{unclosed"})
+    EXPECT_FALSE(height(none)) << none;
+}
+
+// `strataslam fuse` takes that height, unless another one or `none` is given.
+TEST(Fusion, TheToolTakesTheHeightOfTheMapsProfile) {
+  const Synthetic s;
+  MapData m = s.map;
+  PointCloud pc;
+  pc.points = {Eigen::Vector3f(1, 2, 3), Eigen::Vector3f(0, 0, 1)};
+  for (auto& f : m.floors) f.floor_cloud = pc;
+  m.profile_yaml = "strataslam: {version: 1}\nmultifloor: {floor_height_prior: 3.1}\n";
+  const std::string dir = ::testing::TempDir() + "/strataslam_fuse_profile_height";
+  const auto transforms = [&](const std::string& options) {
+    std::filesystem::remove_all(dir);
+    EXPECT_TRUE(write_map(dir, m).ok());
+    const std::string command =
+        std::string(STRATASLAM_FUSE_TOOL) + " " + dir + " " + options + " > /dev/null 2>&1";
+    EXPECT_EQ(std::system(command.c_str()), 0) << command;
+    std::ifstream in(dir + "/fused/floor_transforms.yaml");
+    return std::string((std::istreambuf_iterator<char>(in)), {});
+  };
+  const std::string plain = transforms(""), none = transforms("--floor-height-prior none");
+  EXPECT_FALSE(plain.empty());
+  EXPECT_EQ(plain, transforms("--floor-height-prior 3.1"));
+  EXPECT_NE(plain, none);
+  EXPECT_NE(plain, transforms("--floor-height-prior 2.9"));
+  m.profile_yaml = "strataslam: {version: 1}\n";  // the profile does not say
+  EXPECT_EQ(transforms(""), none);
 }
 
 // A map fused when it is saved (`output.fuse_on_save`, ADR-0087) gets what `strataslam fuse`

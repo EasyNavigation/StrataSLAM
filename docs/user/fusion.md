@@ -42,15 +42,15 @@ For each floor, its turn (`theta`, rad) and its place (`t`: x, y, z in metres) i
 The map itself does not change, so you can repeat it as often as you like.
 
 With `output.fuse_on_save: true` in the profile the node runs the first command itself, with its defaults, each time
-it saves the map, and the live view shows the result (ADR-0087). Run it again by hand for its options (anchors, a
-floor height prior, `--same-level`): it rewrites `fused/`.
+it saves the map, and the live view shows the result (ADR-0087). Run it again by hand for its options (anchors,
+`--same-level`): it rewrites `fused/`.
 
 ## The options
 
 | Option | Default | When to use it |
 | --- | --- | --- |
 | `--anchors <file>` | none | A floor is badly placed, or nothing measured the way to it: [anchors](#anchors) |
-| `--floor-height-prior <m>` | none | You know the height of a storey. `fuse` does not take it from the profile's `multifloor.floor_height_prior`: give it here. A measured height more than a tenth off it is kept as measured, with a warning |
+| `--floor-height-prior <m>` | the profile's | The metres from one floor to the next, if you know them. By default, the `multifloor.floor_height_prior` you wrote in the profile the map was made with, or none if you wrote none. `none`: without it. A measured height more than a tenth off it is kept as measured, with a warning |
 | `--same-level 2,3` | none | Two floors are really one: [below](#floors-that-are-really-one-level) |
 | `--stacking off` | `on` | The floors are so different that matching their walls misleads it |
 

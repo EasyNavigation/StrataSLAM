@@ -150,6 +150,11 @@ Result<void> write_fusion_outputs(const std::string& dir, const MapData& map,
 Result<FusionResult> fuse_and_write(const std::string& map_dir, const MapData& map,
                                     const FusionOptions& options = FusionOptions());
 
+/// The height between floors that the profile saved with a map gives,
+/// `multifloor.floor_height_prior`, in metres (ADR-0280). None where the profile does not write it:
+/// the 3 m mapping then takes is nobody's word, and no reason to move a measured floor.
+std::optional<double> floor_height_of_profile(const std::string& profile_yaml);
+
 /// Reads anchors from YAML:
 ///   anchors: [ {name, use_z, sigma, points: {0: [[x,y,z],...], 1: [[...]]}} ]
 Result<std::vector<AnchorSet>> load_anchors(const std::string& path);

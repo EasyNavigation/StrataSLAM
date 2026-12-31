@@ -42,7 +42,7 @@ and per-recording numbers and scores stay with the evaluation, outside this repo
 ## ADR-0005 · Edge CSV layout
 
 > The seven values are `x;y;z;qx;qy;qz;qw`; the information is GTSAM's, rotation first. The types are `odometry`, `bridge`
-> and `loop`, any other refused since 1.4.2 ([data format](data_format.md#edges)).
+> and `loop`, any other refused since 1.5.0 ([data format](data_format.md#edges)).
 
 - **Decision:** `edges.csv` has columns `type,from,to,measurement,info_dim,information`; vector
   fields are `;`-separated; `information` is the row-major upper triangle with
@@ -7491,3 +7491,20 @@ carried in the hand with its IMU 1.5 to 4 degrees off, five walks: 0.04 to 0.07 
 **Tests.** `VisualFrontend.ItGoesOnInTheFrameItIsMovedTo`, `LidarFrontend.ItGoesOnInTheFrameItIsMovedTo`,
 `Backend.TheWayWalkedIsTheSameInTheFrameTheOdometryIsMovedTo`, `TransitionFrame.AFrameTurnedUnderItKeepsWhatWasTravelled`,
 `FloorManager.AFrameLevelledInADescentIsNoLossOfHeight`, `Scenario.AnImuTiltedOffItsTfIsTurnedAtTheFirstCorner`.
+
+## ADR-0280 · The fusion takes the height between floors that the profile writes
+
+**Context.** `multifloor.floor_height_prior` placed the floors while mapping, and the fusion did not read it: neither
+`strataslam fuse`, unless it was given again as an option, nor `output.fuse_on_save`, which has no options. Who wrote the
+height of the storeys got a live building held to it and a fused one that was not.
+
+**Decision.** Both take it from the profile saved in the map, `profile.yaml`, which is the text the user wrote.
+
+- *Only if it is written.* Left out, mapping takes 3 m. That is a guess, enough to tell a storey from a landing; it is no
+  reason to move by 0.2 m a floor that a barometer placed. The templates and `strataslam profile` write `null` until told.
+- *`--floor-height-prior`* on the command line comes first, and `none` fuses without any.
+- *What it does is as before (ADR-0158):* it holds the heights measured within a tenth of it and leaves the others alone,
+  with a warning. The command, and the node, say the height they take.
+
+**Tests.** `Fusion.TheHeightBetweenFloorsIsTheOneTheProfileWrites`, `Fusion.TheToolTakesTheHeightOfTheMapsProfile`,
+`test_a_profile_that_fuses_on_save_leaves_the_fused_building_beside_the_map`.

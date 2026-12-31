@@ -4000,16 +4000,23 @@ class StrataslamNode : public rclcpp::Node {
   /// (markers, top view, cloud, robot) place the floors as it does from then on (view_placement).
   void fuse_saved_map(const std::string& dir, const strataslam::MapData& map, bool write,
                       bool view) {
-    const auto fused = write ? strataslam::fuse_and_write(dir, map)
-                             : strataslam::fuse(map, strataslam::FusionOptions());
+    strataslam::FusionOptions options;  // with the height the profile gives, as strataslam fuse
+    options.floor_height_prior = strataslam::floor_height_of_profile(map.profile_yaml);
+    const auto fused =
+        write ? strataslam::fuse_and_write(dir, map, options) : strataslam::fuse(map, options);
     if (!fused) {
       RCLCPP_WARN(get_logger(), "save_map: the floors were not fused: %s",
                   fused.error().message.c_str());
       return;
     }
     if (write)
-      RCLCPP_INFO(get_logger(), "save_map: %zu floor(s) fused into %s/fused", map.floors.size(),
-                  dir.c_str());
+      RCLCPP_INFO(get_logger(), "save_map: %zu floor(s) fused into %s/fused%s", map.floors.size(),
+                  dir.c_str(),
+                  options.floor_height_prior
+                      ? strataslam::strprintf(", with the profile's %g m between floors",
+                                              *options.floor_height_prior)
+                            .c_str()
+                      : "");
     for (const auto& w : fused.value().warnings) RCLCPP_WARN(get_logger(), "fusion: %s", w.c_str());
     if (!view) return;
     if (!fused.value().finite()) {
