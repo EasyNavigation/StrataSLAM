@@ -1,5 +1,5 @@
 ---
-english: 47a1307262a1
+english: 79fb745d03ec
 ---
 
 # Todas las opciones del perfil
@@ -165,7 +165,8 @@ Da la vertical, y mide los viajes en ascensor que una cámara o un LiDAR no pued
 | `time_offset` | no | s, de -1 a 1 | `0.0` | Corrige el reloj de la IMU: mira [relojes](#clocks-time_offset) |
 
 **Su montaje.** La IMU puede ir montada en cualquier posición. Si su TF o los signos de su driver están mal, los
-correctos se aprenden del movimiento, y el registro lo dice.
+correctos se aprenden del movimiento, y el registro lo dice. Tiene que ir fija al robot: el montaje de cada sensor se lee
+una sola vez, al empezar, y el nodo avisa si alguno se mueve después.
 
 **Ascensores.** En un robot terrestre un viaje solo se mide mientras las ruedas están quietas, así que la vibración al
 circular no hace daño.
@@ -174,15 +175,15 @@ circular no hace daño.
 vertical queda entonces inclinada un grado o dos, y cada metro recorrido parece subir unos centímetros: rampas falsas,
 y plantas que no existen.
 
-- `auto`: con un LiDAR, el nodo mide el sesgo comparándolo con el suelo que ve, lo que lleva más o menos un minuto con
-  el robot girando. Desde entonces lo aplica, y escribe en el registro la lista que hay que poner aquí para la próxima
-  ejecución.
+- `auto`: con un LiDAR o una cámara de profundidad, el nodo mide el sesgo comparándolo con el suelo que ve, lo que lleva
+  más o menos un minuto con el robot girando. Desde entonces lo aplica, nivela con él lo que ya estaba mapeado, y escribe
+  en el registro la lista que hay que poner aquí para la próxima ejecución.
 - `[x, y, z]`: el sesgo que conoces, en los ejes de la propia IMU. Se usa desde el principio.
 - `false`: el nodo lo mide y lo dice, pero no lo aplica.
 
 Por encima de 3 grados de inclinación no es un sesgo. Si el giroscopio está igual de inclinado, visto en los giros, la
-TF de la IMU está mal. Con `auto` el nodo la corrige en la primera esquina, para el resto de la ejecución, y escribe en
-el registro los ángulos que hay que poner en la TF. Si el giroscopio no lo está, el nodo lo dice y no aplica nada.
+TF de la IMU está mal. Con `auto` el nodo la corrige en la primera esquina, nivela con ella lo que ya estaba
+mapeado, y escribe en el registro los ángulos que hay que poner en la TF. Si el giroscopio no lo está, el nodo lo dice y no aplica nada.
 
 **En un dron** `auto` deja `gravity_priors` desactivado y permite que el LiDAR se incline hasta 4 grados, porque en el
 aire el sesgo del acelerómetro casi nunca se puede medir. Si la IMU de tu dron está calibrada, `gravity_priors: true` y
@@ -201,8 +202,9 @@ barrido espera entonces a que la IMU lo cubra: la pose llega un barrido más tar
 
 ### `sensors.imu.noise`
 
-Cuánto ruido tiene la IMU. Los valores por defecto le van bien a una IMU MEMS corriente; mide los de la tuya con
-[`strataslam imu-noise`](imu-noise.md). Todos tienen que ser mayores que 0.
+Cuánto ruido tiene la IMU. **Hoy no cambia nada**: el ruido que cuenta, con la vibración del robot, se mide mientras se
+hace el mapa. Puedes no poner la sección. [`strataslam imu-noise`](imu-noise.md) mide el de la tuya. Todos tienen que ser
+mayores que 0.
 
 | Opción | Obligatorio | Valores | Por defecto | Qué hace |
 | --- | --- | --- | --- | --- |
@@ -319,8 +321,9 @@ Cómo se distinguen las plantas del edificio.
 
 **La altura entre plantas** (`floor_height_prior`) se usa para situar las plantas cuya altura no midió nada, para
 corregir la subida de un LiDAR en un hueco de escalera y para saber si el robot ha vuelto a una planta que conoce. Un
-valor equivocado no sustituye a lo medido, pero llena el registro de avisos: con plantas de 3.9 m y los 3 m por
-defecto, de cada viaje se dice que no es un número entero de plantas. Pon la real, o `null`.
+valor que se aleja más de un 10 % no sustituye a lo medido, pero llena el registro de avisos: con plantas de 3.9 m y los
+3 m por defecto, de cada viaje se dice que no es un número entero de plantas. Uno que se aleja menos sí lo sustituye: con
+3 m, unas plantas medidas a 3.2 m quedan a 3 m. Pon la real, o `null`.
 
 Con `null`:
 

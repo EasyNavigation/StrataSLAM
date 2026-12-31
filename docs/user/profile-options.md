@@ -157,7 +157,8 @@ It gives the vertical, and measures the elevator rides that a camera or a LiDAR 
 | `time_offset` | no | s, from -1 to 1 | `0.0` | Corrects the IMU's clock: see [clocks](#clocks-time_offset) |
 
 **Its mounting.** The IMU may be mounted in any position. If its TF or the signs of its driver are wrong, the right ones
-are learned from the motion, and the log says so.
+are learned from the motion, and the log says so. It has to be fixed to the robot: the mounting of every sensor is read
+once, at the start, and the node warns if one moves afterwards.
 
 **Elevators.** On a ground robot a ride is measured only while the wheels stand still, so vibration while driving does no
 harm.
@@ -166,14 +167,15 @@ harm.
 then tilted by a degree or two, and every metre driven seems to climb a few centimetres: false ramps, and floors that are
 not there.
 
-- `auto`: with a LiDAR, the node measures the offset against the floor it sees, which takes about a minute with the
-  robot turning. It applies it from then on, and writes in the log the list to put here for the next run.
+- `auto`: with a LiDAR or a depth camera, the node measures the offset against the floor it sees, which takes about a
+  minute with the robot turning. It applies it from then on, levels with it what was mapped before, and writes in the log
+  the list to put here for the next run.
 - `[x, y, z]`: the offset you know, in the IMU's own axes. It is used from the start.
 - `false`: the node measures it and says it, but does not apply it.
 
 Over 3 degrees of tilt it is not an offset. If the gyroscope is tilted as much, seen at the turns, the IMU's TF is wrong.
-With `auto` the node corrects it at the first corner, for the rest of the run, and writes in the log the angles to put in
-the TF. If the gyroscope is not, the node says so and applies nothing.
+With `auto` the node corrects it at the first corner, levels with it what was mapped before, and writes in the log the
+angles to put in the TF. If the gyroscope is not, the node says so and applies nothing.
 
 **On a drone** `auto` leaves `gravity_priors` off and lets the LiDAR tilt up to 4 degrees, because in the air the
 accelerometer's offset can seldom be measured. If your drone's IMU is calibrated, `gravity_priors: true` and
@@ -192,8 +194,9 @@ cover it: the pose comes one sweep later.
 
 ### `sensors.imu.noise`
 
-How noisy the IMU is. The defaults suit a common MEMS IMU; measure yours with
-[`strataslam imu-noise`](imu-noise.md). Each one has to be more than 0.
+How noisy the IMU is. **It changes nothing today**: the noise that counts, with the vibration of the robot, is measured
+while the map is made. You can leave the section out. [`strataslam imu-noise`](imu-noise.md) measures yours. Each one has
+to be more than 0.
 
 | Option | Required | Values | Default | What it does |
 | --- | --- | --- | --- | --- |
@@ -307,9 +310,10 @@ How the floors of the building are told apart.
   an office on one level. Only with `robot.platform: ground`. A real ramp would come out flat: use `single` there.
 
 **The height between floors** (`floor_height_prior`) is used to place floors whose height nothing measured, to correct
-the climb of a LiDAR in a stairwell, and to tell whether the robot is back on a floor it knows. A wrong value does not
-replace what was measured, but it fills the log with warnings: with storeys of 3.9 m and the default of 3 m, each ride is
-said not to be a whole number of floors. Give the real one, or `null`.
+the climb of a LiDAR in a stairwell, and to tell whether the robot is back on a floor it knows. A value more than a
+tenth off does not replace what was measured, but it fills the log with warnings: with storeys of 3.9 m and the default
+of 3 m, each ride is said not to be a whole number of floors. One less than a tenth off does replace it: with 3 m, floors
+measured 3.2 m apart come out 3 m apart. Give the real one, or `null`.
 
 With `null`:
 

@@ -50,7 +50,8 @@ not read as a map; the next save puts the map before back first (ADR-0214).
 │   └── transitions.yaml each stairs and ramp: type, from, to, rise, run, mean_slope_deg, steepest_slope_deg
 └── fused/               written by `strataslam fuse`, or by the node at save time with output.fuse_on_save (optional)
     ├── floor_transforms.yaml   T_map_floor of every floor (Pose4: yaw, x, y, z) and its covariance
-    ├── fusion_report.yaml      constraints used/rejected, warnings, same-level candidates
+    ├── fusion_report.yaml      constraints used/rejected, warnings, same-level candidates, and `map`: the floors, keyframes
+    │                           and last stamp of the map it was made from
     ├── georef.yaml             the map on the Earth with the floors as fused (with gps.csv files)
     └── global_cloud.pcd        all floor clouds in the map frame (binary PCD; ADR-0039)
 ```
@@ -84,7 +85,8 @@ around them, and a run continuing the map keeps them so. Absent when there are n
 Occupancy grids (ADR-0193): with `output.grid` (on by default) the node writes, beside each floor's files, its
 occupancy grid as nav2's map_server reads it: `occupancy.pgm` (0 occupied ... 254 free, 205 unknown) and
 `occupancy.yaml`, in the floor's frame, from the points between 0.05 and 2.0 m above the base of the keyframe that saw
-them, cells of 0.05 m, the same grid as `strataslam export --format grid` with its defaults (a floor whose grid would
+them (0.2 and 2.0 m above the ground where the base stands well above it; `heights` in the YAML gives the two used, from the
+base, ADR-0275), cells of 0.05 m, the same grid as `strataslam export --format grid` with its defaults (a floor whose grid would
 take more than 1 GB to make gets cells twice as large, or more: the YAML says it). `free_thresh` is 0.196: a reader
 takes 205 as 0.19608 occupied, and with the 0.25 of the grids written before 1.0.0 what was never seen loads as free
 (set it to 0.196 in their YAML, or write the grid again).
@@ -202,4 +204,14 @@ each on floor `from` or `to`. Maps written before 1.0.0 have none of them.
 
 ## Edges
 
-See ADR-0005 in `decisions.md`.
+`edges.csv` has a row an edge: the pose of keyframe `to` seen from keyframe `from`.
+
+- `type`: `odometry` (from one keyframe to the next), `bridge` (across a short loss, or where a session was joined to the
+  floor) or `loop`. A map with any other is refused.
+- `measurement`: seven numbers separated by `;`: `x;y;z;qx;qy;qz;qw`, in metres and a unit quaternion.
+- `info_dim`: 6.
+- `information`: the 21 numbers of the upper triangle of the 6x6 information matrix, row by row, separated by `;`. Its order
+  is the rotation first, about x, y and z (rad), then the translation (m), all in the frame of `to` (GTSAM's `Pose3`).
+
+A keyframe of `transitions.yaml` (`kf_before`, `kf_after`) has to be in the map when its floor is. See ADR-0005 in
+`decisions.md`.

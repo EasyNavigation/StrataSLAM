@@ -11,7 +11,7 @@ Everything is in one command, `strataslam`. This is what each part is for and wh
 | [`export`](export.md) | Copies the clouds or makes grids in the format you want | To take the map elsewhere |
 | [`traversability`](traversability.md) | Says where your robot can go, floor by floor | For Nav2, or for a NavMap |
 | [`eval`](eval.md) | Measures the error against a known truth | To compare settings |
-| [`imu-noise`](imu-noise.md) | Measures the noise of an IMU | Once per IMU, if you want to tune it |
+| [`imu-noise`](imu-noise.md) | Measures the noise of an IMU | If you want to know how good your IMU is |
 | [`vocab`](vocabulary.md) | Trains the vocabulary with which a camera recognises places | With a camera, far from offices |
 
 `strataslam <command> --help` lists its options. Two more, which are not ours but work with StrataSLAM's maps:

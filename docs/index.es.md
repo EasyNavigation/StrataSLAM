@@ -1,5 +1,5 @@
 ---
-english: 4ee227940128
+english: dcf6656097ea
 hide:
   - navigation
   - toc
@@ -25,7 +25,7 @@ Cuando un robot cambia de planta (ascensor, escaleras, rampa, dron), los sistema
 del ascensor se mueve con el sensor), cierran bucles falsos entre plantas que parecen iguales o reinician el origen en
 una escalera a oscuras. StrataSLAM guarda **un submapa por planta**, detecta y clasifica cada transición, y al terminar
 une las plantas con las restricciones de las transiciones, el barómetro, las anclas estructurales y un valor previo
-débil de la altura entre plantas.
+de la altura entre plantas.
 
 ![Un edificio de tres plantas mapeado por un robot terrestre, después de `strataslam fuse`, coloreado por altura en el visor Rerun de StrataSLAM](media/rerun_height.jpg)
 

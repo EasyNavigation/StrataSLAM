@@ -1,7 +1,9 @@
 # Measuring the noise of an IMU (Allan deviation)
 
 The `sensors.imu.noise` block of a profile (`accel_noise_density`, `gyro_noise_density`,
-`accel_random_walk`, `gyro_random_walk`) is measured from a recording of the IMU at rest:
+`accel_random_walk`, `gyro_random_walk`) is measured from a recording of the IMU at rest. Today the map is the same
+whatever that block says: StrataSLAM measures the IMU's noise by itself while it runs. The numbers tell you how good the
+IMU is, to compare two of them or to give them to another program.
 
 ```bash
 ros2 bag record -o imu_still /oak/imu                 # still for 2-3 h at least (6 h for the random walk)
