@@ -92,7 +92,7 @@ Result<Pose4> Pose4::FromRotationTranslation(const Eigen::Matrix3d& R, const Eig
        << " rad exceed the " << max_tilt_rad << " rad limit";
     return Error{os.str()};
   }
-  return Pose4(std::atan2(R(1, 0), R(0, 0)), t);
+  return Pose4(heading_of(R), t);
 }
 
 Result<Pose4> Pose4::FromPose3(const gtsam::Pose3& pose, double max_tilt_rad) {

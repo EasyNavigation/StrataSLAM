@@ -240,6 +240,23 @@ TEST(Pose4, FromPose3LevelFrameGivesExactYaw) {
   }
 }
 
+// The heading of a sensor held near the vertical is its y axis's: the x axis's, almost a point on
+// the plan, turned by as much as the noise says (audit MAT-13).
+TEST(Pose4, TheHeadingOfASensorHeldUprightHolds) {
+  for (const double yaw : {-2.5, 0.3, 1.9}) {
+    const auto held = [&](double pitch_deg, double noise_deg) {
+      return heading_of((gtsam::Rot3::Yaw(yaw) * gtsam::Rot3::Pitch(pitch_deg * M_PI / 180.0) *
+                         gtsam::Rot3::Yaw(noise_deg * M_PI / 180.0))
+                            .matrix());
+    };
+    EXPECT_NEAR(held(0.0, 0.0), yaw, 1e-9);
+    EXPECT_NEAR(held(60.0, 0.0), yaw, 1e-9);
+    for (const double pitch : {-90.0, -85.0, 84.0, 89.5, 90.0})
+      EXPECT_LT(std::abs(std::remainder(held(pitch, 1.0) - yaw, 2.0 * M_PI)), 2.0 * M_PI / 180.0)
+          << pitch;
+  }
+}
+
 TEST(Pose4, FromPose3RejectsTiltedFrames) {
   const double deg = kPi / 180.0;
   const gtsam::Point3 t(0, 0, 0);

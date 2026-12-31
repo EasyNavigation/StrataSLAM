@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "strataslam/sensors/barometer.hpp"
+#include "strataslam/sensors/imu_mount.hpp"
 
 namespace strataslam {
 
@@ -257,6 +258,33 @@ double FloorManager::ride_gap_sigma(Timestamp onset, Timestamp end) const {
   return missed * (end - onset) * 1e-9 / 2.0 / 3.0;
 }
 
+/// How far imu_delta_z may be off for the noise of the vertical acceleration, a vibration's
+/// included: that of its samples one by one, from what each is off the line between its
+/// neighbours, which a cabin's pushes hardly are (a motor's hum, whose mean over a frame is none,
+/// makes none of it either). White, integrated twice, and half taken back by the zero-velocity
+/// update.
+double FloorManager::ride_noise_sigma(Timestamp onset, Timestamp end) const {
+  std::vector<double> off2, step;
+  for (size_t i = 1; i + 1 < az_hist_.size(); ++i) {
+    const auto &a = az_hist_[i - 1], &b = az_hist_[i], &c = az_hist_[i + 1];
+    if (a.first < onset || c.first > end || c.first <= a.first) continue;
+    const double f =
+        static_cast<double>(b.first - a.first) / static_cast<double>(c.first - a.first);
+    const double off = b.second - (1.0 - f) * a.second - f * c.second;
+    off2.push_back(off * off / (1.0 + f * f + (1.0 - f) * (1.0 - f)));
+    step.push_back(static_cast<double>(c.first - a.first) * 0.5e-9);
+  }
+  if (off2.size() < 20) return 0.0;
+  const auto median = [](std::vector<double>& v) {
+    const auto mid = v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2);
+    std::nth_element(v.begin(), mid, v.end());
+    return *mid;
+  };
+  constexpr double kMedianOfSquares = 0.455;  // of a normal of variance 1
+  const double density = std::sqrt(median(off2) / kMedianOfSquares * median(step));
+  return VerticalNoise::ride_sigma(density, (end - onset) * 1e-9) / 2.0;
+}
+
 /// Vertical speed gained from `onset` to `end`: the acceleration integrated once.
 double FloorManager::imu_speed_gain(Timestamp onset, Timestamp end) const {
   const auto a = filtered_az(onset, end);
@@ -427,6 +455,11 @@ void FloorManager::odometry_rebased(double dz) {
   shift_altitude(dz);
 }
 
+void FloorManager::odometry_levelled() {
+  ground_win_.clear();
+  shift_altitude(0.0);
+}
+
 void FloorManager::shift_altitude(double dz) {
   altitude_offset_ -= dz;
   acc_.prev_stamp = 0;  // a correction of the height, not motion
@@ -470,6 +503,8 @@ FloorEvent FloorManager::device_lifted(double dz, Timestamp since) {
   if (opened_by_lift) return end_on_floor(last_sample_, 0.0);
   return {};
 }
+
+void FloorManager::altitude_given_back(double dz) { shift_altitude(-dz); }
 
 double FloorManager::climb_rate() const {
   if (state_ != FloorState::InTransition || acc_.unobserved) return 0.0;
@@ -585,6 +620,13 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
       last_ride_end_ = acc_.imu_end ? acc_.imu_end : s.stamp;
       last_ride_ref_ = acc_.ride_ref;
       ev.gap_sigma = ride_gap_sigma(acc_.imu_onset, last_ride_end_);
+      // Under what any ride's height is taken as known to, it says nothing new.
+      constexpr double kRideKnownM = 0.2;
+      if (const double noise = ride_noise_sigma(acc_.imu_onset, last_ride_end_);
+          noise > kRideKnownM) {
+        ev.noise_sigma = noise;
+        ev.gap_sigma = std::hypot(ev.gap_sigma, noise);
+      }
     }
     // Odometry did not follow: shift the altitude so that it continues from the measured height.
     altitude_offset_ += dz - dz_odom;
@@ -617,7 +659,6 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
   // recorded rides (0.5-8 %). A ride of 14.75 m up, then 15.43 m walked down the stairs to where it
   // had started: 0.68 m off, over the 0.6 m tolerance, it opened a third level instead of coming
   // back to the first.
-  constexpr double kImuRideRelError = 0.05;
   double sigma = 0.0;  // the transition's own: the level it left is known against the others apart
   if (elevator_imu) sigma = std::hypot(sigma, kImuRideRelError * dz);
   if (elevator_baro) sigma = std::hypot(sigma, kBaroRideM);
@@ -1122,13 +1163,15 @@ FloorEvent FloorManager::update_on_floor(const FloorSample& s, const Motion& m) 
   // Slow tracking of the floor reference (drift) while standing on a floor.
   // Time constant of 5 s (0.02 per sample at 10 Hz), so a slow odometry drift is followed at any
   // sample rate.
-  if (s.tracking_ok && ((!climbing_ && !climbing_long_) || s.stamp < settle_until_)) {
-    const double dt =
-        last_ref_stamp_ ? std::clamp((s.stamp - last_ref_stamp_) * 1e-9, 0.0, 5.0) : 0.1;
-    ref_alt_ += (1.0 - std::exp(-dt / 5.0)) * (altitude_ - ref_alt_);
-  }
+  const double ref_dt =
+      last_ref_stamp_ ? std::clamp((s.stamp - last_ref_stamp_) * 1e-9, 0.0, 5.0) : 0.1;
+  const double follow = 1.0 - std::exp(-ref_dt / 5.0);
+  if (s.tracking_ok && ((!climbing_ && !climbing_long_) || s.stamp < settle_until_))
+    ref_alt_ += follow * (altitude_ - ref_alt_);
   last_ref_stamp_ = s.stamp;
-  if (s.baro_height && baro_ref_) *baro_ref_ += 0.02 * (*s.baro_height - *baro_ref_);
+  // The barometer's too: 2 % a sample, at a camera's 30 Hz it followed a cabin at 0.25 m/s and the
+  // ride was never seen (re-audit MULTI-07, ADR-0270).
+  if (s.baro_height && baro_ref_) *baro_ref_ += follow * (*s.baro_height - *baro_ref_);
   // Accelerometer bias along the vertical: slow mean while nothing is accelerating.
   if (s.imu_vertical_accel && std::abs(az_mean(s.stamp, 1.0)) < 0.1)
     az_bias_ += 0.002 * (*s.imu_vertical_accel - az_bias_);

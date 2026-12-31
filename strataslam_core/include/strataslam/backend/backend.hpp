@@ -67,6 +67,8 @@ class Backend {
                           const std::vector<KeyframeInput>& kfs,
                           const std::vector<EdgeRecord>& edges);
   void add_gravity(KeyframeId id, const Eigen::Vector3d& up_body, double sigma_rad);
+  /// FloorGraph::relevel on every floor, for its keyframes from `from` on (ADR-0274).
+  void relevel(KeyframeId from, const gtsam::Rot3& turn, const std::vector<FloorGraph::Up>& ups);
   /// FloorGraph::add_gnss on the floor of `id`; true when its fixes hold that floor.
   bool add_gnss(KeyframeId id, const Eigen::Vector3d& antenna, const Eigen::Vector3d& enu,
                 double sigma_h, double sigma_v);
@@ -108,6 +110,9 @@ class Backend {
   /// height of). A bridge into a session links across the blind time of the sessions in between:
   /// sessions not declared count the whole time between the bridged keyframes (ADR-0085, 0086).
   void start_session(SessionId session, double blind_s);
+  /// The odometry's frame moved: a pose `T` it gave in `session` is `M * T` in it now. The graphs
+  /// stay as they are.
+  void odometry_moved(SessionId session, const gtsam::Pose3& M);
 
   /// Layer 2: floors must be equal and assigned.
   Result<void> verify_loop_allowed(KeyframeId a, KeyframeId b) const;

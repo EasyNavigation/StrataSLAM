@@ -14,6 +14,7 @@
 
 #include "strataslam/frontend/depth_utils.hpp"
 #include "strataslam/frontend/feature_extractor.hpp"
+#include "strataslam/frontend/visual_frontend.hpp"
 #include "strataslam/frontend/visual_tracker.hpp"
 #include "strataslam/geo/geodesy.hpp"
 #include "strataslam/pipeline/slam_system.hpp"
@@ -230,6 +231,64 @@ TEST(Orb, ExtractsBinaryDescriptorsFromATexturedImage) {
   const auto again = ex->extract(img);
   ASSERT_EQ(kps.size(), again.size());
   EXPECT_EQ(kps[0].descriptor, again[0].descriptor);
+}
+
+TEST(Orb, AKeypointAndItsDescriptorFollowTheImage) {
+  // The same texture 13 px to the right and 7 down, and at twice the size: each keypoint is found
+  // again by its descriptor where its texture went (re-audit TEST-11: only the count was checked).
+  const int w = 320, h = 240;
+  std::mt19937 rng(9);
+  std::vector<double> grid(80 * 80);  // blobs of 8 px that nowhere repeat
+  for (double& g : grid) g = std::uniform_real_distribution<double>(-1.0, 1.0)(rng);
+  const auto texture = [&](double x, double y) {
+    const double gx = x / 8 + 10, gy = y / 8 + 10;
+    const int i = static_cast<int>(gx), j = static_cast<int>(gy);
+    const double a = gx - i, b = gy - j;
+    const auto at = [&](int p, int q) { return grid[(q % 80) * 80 + p % 80]; };
+    return (1 - b) * ((1 - a) * at(i, j) + a * at(i + 1, j)) +
+           b * ((1 - a) * at(i, j + 1) + a * at(i + 1, j + 1));
+  };
+  const auto image = [&](double dx, double dy, double scale) {
+    GrayImage img;
+    img.width = w;
+    img.height = h;
+    img.data.resize(w * h);
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x)
+        img.data[y * w + x] = static_cast<uint8_t>(
+            std::clamp(128.0 + 110.0 * texture((x - dx) / scale, (y - dy) / scale), 0.0, 255.0));
+    return img;
+  };
+  auto ex = make_orb_extractor(400);
+  const auto a = ex->extract(image(0, 0, 1));
+  ASSERT_GT(a.size(), 100u);
+  const auto distance = [](const Descriptor& p, const Descriptor& q) {
+    int d = 0;
+    for (size_t i = 0; i < p.size(); ++i) d += __builtin_popcount(p[i] ^ q[i]);
+    return d;
+  };
+  const auto check = [&](double dx, double dy, double scale, double px) {
+    const auto b = ex->extract(image(dx, dy, scale));
+    size_t seen = 0, right = 0;
+    for (const auto& k : a) {
+      const double u = scale * k.u + dx, v = scale * k.v + dy;
+      if (u < 30 || v < 30 || u > w - 30 || v > h - 30) continue;
+      const RgbKeypoint* best = nullptr;
+      int least = 256;
+      for (const auto& o : b)
+        if (const int d = distance(k.descriptor, o.descriptor); d < least) {
+          least = d;
+          best = &o;
+        }
+      if (!best || least > 40) continue;
+      ++seen;
+      right += std::hypot(best->u - u, best->v - v) < px;
+    }
+    EXPECT_GT(seen, 30u) << dx << " " << dy << " x" << scale;
+    EXPECT_GT(right, 0.9 * seen) << dx << " " << dy << " x" << scale;
+  };
+  check(13, 7, 1, 1.5);
+  check(0, 0, 1.44, 3.0);
 }
 
 // ---------------- Bag of words ----------------
@@ -703,6 +762,46 @@ SystemTuning with_vocabulary() {
 constexpr Timestamp kFrameNs = 100'000'000;  // 10 Hz
 
 }  // namespace
+
+// Its frame turned under it with its local map (ADR-0279), the odometry goes on as if it had
+// started in the turned one.
+TEST(VisualFrontend, ItGoesOnInTheFrameItIsMovedTo) {
+  const Room room;
+  const auto walk = walk_round_the_room();
+  const gtsam::Pose3 T_base_cam = Extrinsics::ForwardCamera();
+  const gtsam::Pose3 M(gtsam::Rot3::RzRyRx(0.03, -0.08, 1.4), gtsam::Point3(5.0, -9.0, 0.3));
+  VisualFrontend still(VisualFrontendConfig(), T_base_cam),
+      turned(VisualFrontendConfig(), T_base_cam);
+  std::mt19937 rng(24);
+  int keyframes = 0;
+  for (size_t i = 0; i < 40; ++i) {
+    const RgbdFrame rgbd =
+        room.frame(walk[i] * T_base_cam, static_cast<Timestamp>(i) * kFrameNs, rng);
+    SensorFrame f;
+    f.stamp = rgbd.stamp;
+    f.rgbd = &rgbd;
+    const FrontendResult a = still.process(f), b = turned.process(f);
+    ASSERT_TRUE(a.valid && b.valid) << "frame " << i;
+    const gtsam::Pose3 want = i <= 20 ? a.T_odom_base : M * a.T_odom_base;
+    EXPECT_TRUE(b.T_odom_base.equals(want, 0.01)) << "frame " << i;
+    EXPECT_EQ(b.quality.state, TrackingState::Good) << "frame " << i;
+    EXPECT_EQ(b.is_keyframe, a.is_keyframe) << "frame " << i;
+    EXPECT_NEAR(b.quality.inliers, a.quality.inliers, 3) << "frame " << i;
+    if (i > 20) keyframes += b.is_keyframe;
+    if (i == 20) turned.moved(M);
+  }
+  EXPECT_GE(keyframes, 1);
+  // Nothing seen right after it: it goes on as it was going.
+  const gtsam::Pose3 back = M.inverse();
+  turned.moved(back);
+  RgbdFrame dark;
+  dark.K = intrinsics();
+  dark.stamp = 40 * kFrameNs;
+  SensorFrame f;
+  f.stamp = dark.stamp;
+  f.rgbd = &dark;
+  EXPECT_TRUE(turned.process(f).T_odom_base.equals(still.process(f).T_odom_base, 0.01));
+}
 
 // The camera alone tracks the walk round the room, and back at the start the place is recognized
 // and a loop closed against the keyframes of 25 s before.

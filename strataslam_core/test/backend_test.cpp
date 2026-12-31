@@ -183,6 +183,20 @@ TEST(BackendGating, Layer3FloorGraphRefusesAFactorToANodeItDoesNotHold) {
   EXPECT_TRUE(g0.add_loop(0, 1, step, /*check_consistency=*/false).ok());  // same graph: allowed
 }
 
+// A step of 1e300 m is finite, and left the graph unsolvable for the rest of the run (audit
+// 2026-12-08, ROB-05): refused as one that is not finite, and the graph goes on.
+TEST(FloorGraph, AStepOfNoPlaceOnTheEarthIsRefusedAndTheGraphGoesOn) {
+  FloorGraph g(0, gtsam::Pose3(), BackendConfig());
+  const gtsam::Pose3 step(gtsam::Rot3(), Vector3d(1, 0, 0));
+  const gtsam::Pose3 far(gtsam::Rot3(), Vector3d(1e300, 0, 0));
+  ASSERT_TRUE(g.add_keyframe(0, 0, 0, gtsam::Pose3(), std::nullopt, {}, 1.0, std::nullopt).ok());
+  EXPECT_FALSE(g.add_keyframe(1, 100000000, 0, far, 0, far, 1.0, std::nullopt).ok());
+  ASSERT_TRUE(g.add_keyframe(2, 200000000, 0, step, 0, step, 1.0, std::nullopt).ok());
+  EXPECT_FALSE(g.add_loop(0, 2, far, /*check_consistency=*/false).ok());
+  EXPECT_TRUE(g.add_loop(0, 2, step, /*check_consistency=*/false).ok());
+  EXPECT_NEAR(g.pose(2).x(), 1.0, 1e-3);
+}
+
 TEST(BackendGating, TransitionKeyframesAreInNoGraphAndCannotCloseLoops) {
   Backend be(BackendConfig{});
   const gtsam::Pose3 p(gtsam::Rot3(), Vector3d(0, 0, 1.2));
@@ -279,6 +293,26 @@ TEST(Backend, TheBridgeLoosensWithTheBlindTimeOnly) {
   EXPECT_NEAR(sigma_t(0.0, 6.0, 1), 1.4 * 6.0, 1e-6);  // stopped: at least walking pace
   EXPECT_NEAR(sigma_t(1.0, 0.3, 1), 1.0, 1e-6);        // a short gap: the base sigma
   EXPECT_NEAR(sigma_t(1.0, 60.0, 0), 1.0, 1e-6);       // the same session: the base sigma
+}
+
+// The odometry's frame turned under a session (ADR-0279): keyframes made before and after it, given
+// their floor later, lie on it where they were walked. Another session's are not touched.
+TEST(Backend, TheWayWalkedIsTheSameInTheFrameTheOdometryIsMovedTo) {
+  Backend be(BackendConfig{});
+  const gtsam::Pose3 step(gtsam::Rot3(), Vector3d(1, 0, 0)),
+      other(gtsam::Rot3(), Vector3d(9, 0, 0));
+  const gtsam::Pose3 M(gtsam::Rot3::RzRyRx(0.0, 0.05, 0.5), Vector3d(4, -3, 1));
+  ASSERT_TRUE(be.add_keyframe(kf(0, 0, other, 0), std::nullopt, {}, std::nullopt).ok());
+  ASSERT_TRUE(be.add_keyframe(kf(1, 0, gtsam::Pose3(), 1), std::nullopt, {}, 0).ok());
+  ASSERT_TRUE(
+      be.add_keyframe(kf(2, kUnassignedFloor, step, 1), std::nullopt, {}, std::nullopt).ok());
+  be.odometry_moved(1, M);
+  ASSERT_TRUE(
+      be.add_keyframe(kf(3, kUnassignedFloor, M * step * step, 1), std::nullopt, {}, std::nullopt)
+          .ok());
+  ASSERT_TRUE(be.promote_to_floor({2, 3}, 0, 1, true).ok());
+  EXPECT_TRUE(be.floor(0).pose(1).between(be.floor(0).pose(3)).equals(step * step, 1e-3));
+  EXPECT_TRUE(be.keyframe(0).T_odom_base.equals(other, 1e-12));
 }
 
 // Only the time the odometry was blind loosens a bridge (ADR-0086). A session restarted where the

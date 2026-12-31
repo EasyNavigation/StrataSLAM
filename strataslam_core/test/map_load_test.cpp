@@ -200,6 +200,11 @@ TEST(MapLoad, TheSystemTakesTheSavedFloorsKeyframesAndLevels) {
   SlamSystem slam(lidar_config(), Extrinsics(), SystemTuning());
   MapData m = saved_map(3);
   m.floors[2].unreliable = {{5, "lost"}};  // tracked badly when the map was made (ADR-0193)
+  VisualPayload seen;                      // by a camera beside the LiDAR
+  seen.keypoints = {{10.f, 20.f, 0.5f, 3.f}};
+  seen.descriptor_cols = 2;
+  seen.descriptors = {7, 9};
+  m.floors[2].visual[5] = seen;
   ASSERT_TRUE(slam.load_map(m));
   EXPECT_EQ(slam.keyframes().size(), 6u);
   EXPECT_EQ(slam.transitions().size(), 2u);
@@ -216,6 +221,7 @@ TEST(MapLoad, TheSystemTakesTheSavedFloorsKeyframesAndLevels) {
   EXPECT_EQ(out.floors[2].keyframes.size(), 2u);
   EXPECT_EQ(out.floors[2].clouds.at(5).points.size(), 2u);
   EXPECT_EQ(out.floors[2].unreliable, m.floors[2].unreliable);
+  EXPECT_EQ(out.floors[2].visual, m.floors[2].visual);  // audit ARQ-03: it was lost
   EXPECT_LT((out.floors[2].keyframes[1].t - Eigen::Vector3d(1, 0, 0)).norm(), 0.01);
   // Its transitions as they were, and now where each is on the plan (ADR-0193).
   std::vector<TransitionRecord> as_loaded = out.transitions;
@@ -424,6 +430,72 @@ TEST(MapLoad, AStartFloorThePlaceDoesNotCheckIsSaidSo) {
   said = run_on(two_floors(ground, mapped_floor(elsewhere)), 0, here, &floor);
   EXPECT_EQ(floor, 0);
   EXPECT_FALSE(said->said("start floor"));
+}
+
+// The map's `calibration.yaml` against the TF of the run that goes on with it: a sensor mounted
+// elsewhere is said (audit FUS-15); the same mounting, or a map without the file, is not.
+TEST(MapLoad, ASensorMountedElsewhereThanInTheMapIsSaid) {
+  const auto loaded = [](const gtsam::Pose3& now, const std::string& calibration) {
+    auto said = std::make_shared<Messages>();
+    Extrinsics ext;
+    ext.T_base_lidar = now;
+    SlamSystem slam(lidar_config(), ext, SystemTuning(), said);
+    MapData m = saved_map(2);
+    m.calibration_yaml = calibration;
+    EXPECT_TRUE(slam.load_map(m));
+    return said->said("mounted elsewhere");
+  };
+  const auto at = [](double pitch_deg, double z) {
+    return gtsam::Pose3(gtsam::Rot3::RzRyRx(0.0, pitch_deg * M_PI / 180.0, 1.5),
+                        gtsam::Point3(0.1, 0.0, z));
+  };
+  Extrinsics then;
+  then.T_base_lidar = at(5.0, 0.4);
+  SlamSystem before(lidar_config(), then, SystemTuning());
+  ASSERT_TRUE(before.load_map(saved_map(2)));
+  const std::string calibration = before.finalize().calibration_yaml;
+  ASSERT_NE(calibration.find("base_lidar"), std::string::npos) << calibration;
+  EXPECT_FALSE(loaded(at(5.0, 0.4), calibration));
+  EXPECT_TRUE(loaded(at(8.0, 0.4), calibration));
+  EXPECT_TRUE(loaded(at(5.0, 0.6), calibration));
+  EXPECT_FALSE(loaded(at(8.0, 0.4), ""));
+  EXPECT_FALSE(loaded(at(8.0, 0.4), "extrinsics: [broken"));
+}
+
+// The place descriptor is a view from above, whatever way the LiDAR is mounted (audit PIPE-11,
+// ADR-0278): with one pitched 30 deg, a run that starts the other way round in the mapped corridor
+// found no place, the descriptors made in the LiDAR's own frame.
+TEST(MapLoad, ATiltedLidarFindsItsPlaceFacingTheOtherWay) {
+  strataslam::test::RayWorld w;  // no two places of it alike
+  w.half_width = 5.0;
+  w.fov_deg = 90.0;
+  w.end_back = -6.0;
+  w.end_front = 26.0;
+  w.range = 25.0;
+  w.azimuths = 360;
+  w.boxes = {{{1, -5, -1}, {2, -3, 1.2}},   {{4, 2.5, -1}, {7, 5, 0.6}},
+             {{8, -5, -1}, {8.5, -2, 1.5}}, {{11, 3, -1}, {11.6, 5, 1.5}},
+             {{13, -5, -1}, {17, -4, 0.8}}, {{16, 2, -1}, {17, 3, 1.5}},
+             {{20, -3, -1}, {21, -2, 1.5}}};
+  Extrinsics ext;
+  ext.T_base_lidar =
+      gtsam::Pose3(gtsam::Rot3::Pitch(30.0 * M_PI / 180.0), gtsam::Point3(0.1, 0, 0.2));
+  const auto drive = [&](SlamSystem& slam, int n, double x0, double heading, Timestamp t0) {
+    for (int i = 0; i < n; ++i) {
+      const gtsam::Pose3 base(gtsam::Rot3::Yaw(heading),
+                              gtsam::Point3(x0 + 0.1 * i * std::cos(heading), 0, 0));
+      slam.add_lidar(w.scan(base * ext.T_base_lidar, t0 + 100'000'000LL * i));
+    }
+  };
+  SlamSystem mapping(lidar_config(), ext, SystemTuning());
+  drive(mapping, 200, 0.0, 0.0, 100'000'000'000LL);
+  const MapData map = mapping.finalize();
+  ASSERT_EQ(map.floors.size(), 1u);
+  SlamSystem back(lidar_config(), ext, SystemTuning());
+  ASSERT_TRUE(back.load_map(map));
+  drive(back, 60, 16.0, M_PI, 300'000'000'000LL);
+  EXPECT_EQ(back.floor_status().floor, 0);
+  EXPECT_FALSE(back.floor_status().pending);
 }
 
 // ROB-08, ADR-0180 (end to end: Scenario.AContinuedRunIsNotPublishedOffThroughARide): after a

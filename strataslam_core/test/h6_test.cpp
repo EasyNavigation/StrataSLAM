@@ -12,6 +12,7 @@
 #include "strataslam/geometry/gravity.hpp"
 #include "strataslam/pipeline/slam_system.hpp"
 #include "strataslam/sensors/barometer.hpp"
+#include "strataslam/sensors/imu_preintegration.hpp"
 
 using namespace strataslam;
 using Eigen::Vector3d;
@@ -586,4 +587,27 @@ TEST(BarometerGate, TheNoiseOfAGoodSensorNeverTripsIt) {
     off.update(t, p);
   }
   EXPECT_NEAR(*on.height(), *off.height(), 1e-9);
+}
+
+// The IMU's preintegration is a public class that the SLAM itself does not use: only the
+// simulator's tests ran it (re-audit TEST-12).
+TEST(ImuPreintegrator, PredictsAPushAndATurn) {
+  ImuNoise noise;
+  ImuPreintegrator pim(noise, 9.81);
+  std::vector<ImuSample> samples;
+  for (int k = 1; k <= 200; ++k)  // 1 s at 200 Hz: 1 m/s^2 ahead
+    samples.push_back({k * 5'000'000LL, {1.0, 0.0, 9.81}, {0.0, 0.0, 0.0}});
+  pim.add_batch(samples, 0);
+  EXPECT_NEAR(pim.delta_t(), 1.0, 1e-9);
+  const gtsam::NavState still;
+  const auto pushed = pim.predict(still);
+  EXPECT_NEAR(pushed.position().x(), 0.5, 1e-3);
+  EXPECT_NEAR(pushed.velocity().x(), 1.0, 1e-3);
+  EXPECT_NEAR(pushed.position().z(), 0.0, 1e-3);
+  // Started again with the gyroscope's bias known: only what is over it turns.
+  pim.reset(gtsam::imuBias::ConstantBias(gtsam::Vector3::Zero(), gtsam::Vector3(0, 0, 0.1)));
+  EXPECT_EQ(pim.delta_t(), 0.0);
+  for (int k = 0; k < 200; ++k) pim.add({0, {0.0, 0.0, 9.81}, {0.0, 0.0, 0.6}}, 0.005);
+  EXPECT_NEAR(pim.delta_rotation().yaw(), 0.5, 1e-3);
+  EXPECT_GT(pim.measurements().preintMeasCov().trace(), 0.0);
 }

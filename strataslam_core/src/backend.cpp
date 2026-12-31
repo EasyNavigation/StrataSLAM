@@ -85,8 +85,7 @@ Result<void> Backend::insert_into_graph(const KeyframeInput& kf,
   if (created) {
     // Floor frame origin: yaw and translation of this keyframe, gravity-aligned (no roll/pitch).
     const auto R = T_odom_base.rotation().matrix();
-    const gtsam::Pose3 T_odom_floor(gtsam::Rot3::Yaw(std::atan2(R(1, 0), R(0, 0))),
-                                    T_odom_base.translation());
+    const gtsam::Pose3 T_odom_floor(gtsam::Rot3::Yaw(heading_of(R)), T_odom_base.translation());
     it = graphs_.emplace(g, std::make_unique<FloorGraph>(g, T_odom_floor, cfg_)).first;
   }
   FloorGraph& fg = *it->second;
@@ -157,6 +156,11 @@ Result<void> Backend::insert_into_graph(const KeyframeInput& kf,
 
 void Backend::start_session(SessionId session, double blind_s) {
   session_blind_s_[session] = std::max(0.0, blind_s);
+}
+
+void Backend::odometry_moved(SessionId session, const gtsam::Pose3& M) {
+  for (auto& [id, kf] : registry_)
+    if (kf.session == session) kf.T_odom_base = M * kf.T_odom_base;
 }
 
 double Backend::travel_between(KeyframeId a, KeyframeId b) const {
@@ -260,6 +264,16 @@ void Backend::add_gravity(KeyframeId id, const Eigen::Vector3d& up_body, double 
   if (auto r = graphs_.at(f)->add_gravity(id, up_body, sigma_rad); !r)
     log_->log(LogLevel::Warn, strprintf("keyframe %lu: gravity prior dropped: %s",
                                         (unsigned long)id, r.error().message.c_str()));
+}
+
+void Backend::relevel(KeyframeId from, const gtsam::Rot3& turn,
+                      const std::vector<FloorGraph::Up>& ups) {
+  for (auto& [id, kf] : registry_)
+    if (id >= from && kf.up_body) kf.up_body = turn.rotate(*kf.up_body);
+  for (auto& [floor, graph] : graphs_)
+    if (auto r = graph->relevel(from, turn, ups); !r)
+      log_->log(LogLevel::Warn,
+                strprintf("floor %d: not levelled again: %s", floor, r.error().message.c_str()));
 }
 
 bool Backend::add_gnss(KeyframeId id, const Eigen::Vector3d& antenna, const Eigen::Vector3d& enu,

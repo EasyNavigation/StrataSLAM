@@ -527,6 +527,61 @@ TEST(Fusion, ATransitionsUncertaintyIsCarriedToTheFloorsOrigin) {
   EXPECT_NEAR(c(2, 2), xy + 50.0 * 50.0 * th, 1e-3 * (xy + 2500.0 * th));
 }
 
+// Two staircases 60 m apart, both measured right, on a floor whose own map is stretched by 1 m
+// between them: one was rejected and its end left 1 m off; both are kept, and the metre shared
+// (audit MAT-03, ADR-0276). One that is really wrong, by 4 m, is still rejected.
+TEST(Fusion, TheDriftOfAFloorBetweenTwoStaircasesIsNotTheirError) {
+  const auto fused = [](double drift, double wrong) {
+    MapData map;
+    FloorData below, above;
+    below.metadata.id = 0;
+    above.metadata.id = 1;
+    const auto kf = [](KeyframeId id, double x) {
+      KeyframeRecord k;
+      k.id = id;
+      k.t = Vector3d(x, 0, 0);
+      k.q = Eigen::Quaterniond::Identity();
+      return k;
+    };
+    below.keyframes = {kf(0, 0.0), kf(1, 60.0)};
+    above.keyframes = {kf(10, 0.0), kf(11, -64.0 - drift)};
+    map.floors = {below, above};
+    TransitionRecord t;
+    t.type = TransitionType::Stairs;
+    t.continuous_tracking = true;
+    t.covariance = Eigen::Vector4d(9e-4, 0.01, 0.01, 0.0225).asDiagonal();
+    t.from = 0;
+    t.to = 1;
+    t.kf_before = 1;
+    t.kf_after = 10;
+    t.relative = std::array<double, 4>{0.0, 4.0, 0.0, 3.0};
+    map.transitions.push_back(t);
+    t.from = 1;
+    t.to = 0;
+    t.kf_before = 11;
+    t.kf_after = 0;
+    t.relative = std::array<double, 4>{0.0, wrong, 0.0, -3.0};
+    map.transitions.push_back(t);
+    FusionOptions opt;
+    opt.auto_stacking = false;
+    return fuse(map, opt);
+  };
+  const auto accepted = [](const FusionResult& r) {
+    return std::count_if(r.constraints.begin(), r.constraints.end(), [](const ConstraintReport& c) {
+      return c.kind == "transition" && c.accepted;
+    });
+  };
+  const auto stretched = fused(1.0, 0.0);
+  ASSERT_TRUE(stretched.ok()) << stretched.error().message;
+  EXPECT_EQ(accepted(stretched.value()), 2);
+  EXPECT_NEAR(stretched.value().floor_to_map.at(1).translation().x(), 64.5, 0.3);
+  for (const double wrong : {-6.0, -4.0, 3.0, 4.0, 10.0}) {
+    const auto off = fused(0.0, wrong);
+    ASSERT_TRUE(off.ok()) << off.error().message;
+    EXPECT_EQ(accepted(off.value()), 1) << wrong;
+  }
+}
+
 TEST(Fusion, AFloorWithoutConstraintsIsReportedNotInvented) {
   Synthetic s;
   s.map.transitions.clear();
@@ -561,6 +616,48 @@ TEST(Fusion, AFloorNoMeasurementLinksIsPlacedWhereTheOdometryLeftIt) {
   for (const auto& c : r.value().constraints) kinds += c.kind == "odometry_placement";
   EXPECT_EQ(placed, 2);
   EXPECT_EQ(kinds, 2);
+}
+
+// The odometry lost in the cabin: where the floor is comes from the live map, 0.6 m too high here,
+// but the height the barometer or the IMU measured holds (audit MULTI-12: it was left out). A
+// height nothing measured does not.
+TEST(Fusion, ARidesMeasuredHeightHoldsWithTheTrackingLostInTheCabin) {
+  for (const auto source : {HeightSource::Barometer, HeightSource::Unknown}) {
+    Synthetic s;
+    for (auto& f : s.map.floors) {
+      const Pose4& X = s.truth.at(f.metadata.id);
+      f.metadata.placement = Eigen::Vector4d(X.theta(), X.translation().x(), X.translation().y(),
+                                             X.translation().z() + 0.3 * f.metadata.id);
+    }
+    TransitionRecord& ride = s.map.transitions.back();
+    ASSERT_EQ(ride.type, TransitionType::Elevator);
+    ASSERT_TRUE(ride.delta_z);
+    ride.continuous_tracking = false;
+    ride.height_source = source;
+    ride.covariance(3, 3) = 0.2 * 0.2;
+    const auto r = fuse(s.map, FusionOptions{});
+    ASSERT_TRUE(r.ok());
+    const double off = r.value().floor_to_map.at(ride.to).translation().z() -
+                       s.truth.at(ride.to).translation().z();
+    if (source == HeightSource::Unknown)
+      EXPECT_GT(off, 0.5);
+    else
+      EXPECT_NEAR(off, 0.0, 0.05);
+  }
+}
+
+// A transition to a floor that is not in the map (left without keyframes, it was not saved) is said
+// (re-audit ARQ-04).
+TEST(Fusion, ATransitionToAFloorNotInTheMapIsSaid) {
+  Synthetic s;
+  s.map.transitions.push_back(s.map.transitions.back());
+  s.map.transitions.back().to = 77;
+  const auto r = fuse(s.map, FusionOptions{});
+  ASSERT_TRUE(r.ok());
+  int said = 0;
+  for (const auto& w : r.value().warnings)
+    said += w.find("floor 77 is not in the map") != std::string::npos;
+  EXPECT_EQ(said, 1);
 }
 
 TEST(Fusion, AMeasuredLinkIsNotOverriddenByThePlacement) {
@@ -649,6 +746,44 @@ TEST(Fusion, AMapFusedWhenSavedGetsTheFusedFolderBesideIt) {
   std::filesystem::remove_all(none);
   EXPECT_FALSE(fuse_and_write(none, empty).ok());
   EXPECT_FALSE(std::filesystem::exists(none + "/fused"));
+}
+
+// `fused/` is replaced whole or not at all, and says of which map it is (audit ROB-10): a fusion
+// that could not be written left the new transforms beside the old cloud.
+TEST(Fusion, TheFusedFolderIsReplacedWholeOrNotAtAll) {
+  const Synthetic s;
+  MapData m = s.map;
+  PointCloud pc;
+  pc.points = {Eigen::Vector3f(1, 2, 3), Eigen::Vector3f(0, 0, 1)};
+  for (auto& f : m.floors) f.floor_cloud = pc;
+  const auto r = fuse(m, FusionOptions());
+  ASSERT_TRUE(r.ok());
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::path(::testing::TempDir()) / "strataslam_fused_whole";
+  const auto text = [&](const char* name) {
+    std::ifstream in(dir / name);
+    return std::string((std::istreambuf_iterator<char>(in)), {});
+  };
+  fs::remove_all(dir);
+  fs::create_directories(dir / "global_cloud.pcd" / "in_the_way");
+  std::ofstream(dir / "floor_transforms.yaml") << "of the fusion before";
+  EXPECT_FALSE(write_fusion_outputs(dir.string(), m, r.value()).ok());
+  EXPECT_EQ(text("floor_transforms.yaml"), "of the fusion before");
+
+  fs::remove_all(dir / "global_cloud.pcd");
+  std::ofstream(dir / "georef.yaml") << "of a map with GNSS";
+  ASSERT_TRUE(write_fusion_outputs(dir.string(), m, r.value()).ok());
+  EXPECT_EQ(text("floor_transforms.yaml"), r.value().transforms_yaml());
+  EXPECT_FALSE(fs::exists(dir / "georef.yaml"));
+  size_t keyframes = 0;
+  for (const auto& f : m.floors) keyframes += f.keyframes.size();
+  EXPECT_NE(text("fusion_report.yaml")
+                .find("\nmap:\n  floors: " + std::to_string(m.floors.size()) +
+                      "\n  keyframes: " + std::to_string(keyframes) + "\n"),
+            std::string::npos)
+      << text("fusion_report.yaml");
+  for (const auto& e : fs::directory_iterator(dir))
+    EXPECT_NE(e.path().extension(), ".part") << e.path();
 }
 
 TEST(Fusion, AnchorsLoadFromYaml) {

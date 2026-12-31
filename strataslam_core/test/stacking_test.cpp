@@ -97,6 +97,43 @@ TEST(FloorStacking, TheOtherWayRoundGivesTheInverse) {
   EXPECT_LT(std::abs(err.theta()), 0.02);
 }
 
+// The smaller structure is matched onto the larger one whichever is given first: two floors 30 m
+// apart were known to 0.4 m seen from one and not from the other (re-audit MAT-16).
+TEST(FloorStacking, TheOtherWayRoundIsKnownNoBetter) {
+  const PointCloud a = building();
+  const Pose4 truth(0.1, Eigen::Vector3d(30.0, 2.0, 0.0));
+  PointCloud b = moved(a, truth);
+  b.points.resize(b.points.size() * 2 / 3);
+  const auto ab = match_floor_structure(a, b, truth),
+             ba = match_floor_structure(b, a, truth.inverse());
+  ASSERT_TRUE(ab.has_value());
+  ASSERT_TRUE(ba.has_value());
+  const Eigen::Matrix4d Ad = ba->a_to_b.AdjointMap();
+  const Eigen::Matrix4d seen_back = Ad * ba->covariance * Ad.transpose();
+  EXPECT_LT((seen_back - ab->covariance).norm(), 0.05 * ab->covariance.norm());
+  EXPECT_GT(std::max(ab->covariance(2, 2), ba->covariance(2, 2)),
+            1.3 * std::min(ab->covariance(2, 2), ba->covariance(2, 2)));
+}
+
+// One point far from all the rest, or of no place, of a cloud damaged or edited by hand: the image
+// took 6 GB with one at 10 km and `strataslam fuse` ended with one at 1000 km (re-audit ROB-02).
+TEST(FloorStacking, AFarPointChangesNothing) {
+  const PointCloud a = building();
+  const Pose4 truth(0.09, Eigen::Vector3d(3.0, -2.0, 4.0));
+  const PointCloud b = moved(a, truth);
+  const Pose4 guess(0.19, Eigen::Vector3d(7.0, -5.0, 4.0));
+  const auto clean = match_floor_structure(a, b, guess);
+  ASSERT_TRUE(clean.has_value());
+  for (const float far : {1e4f, 1e6f, 1e30f, std::numeric_limits<float>::infinity()}) {
+    PointCloud c = b;
+    c.points.emplace_back(far, 3.f, 1.f);
+    const auto m = match_floor_structure(a, c, guess);
+    ASSERT_TRUE(m.has_value()) << far;
+    EXPECT_EQ(m->a_to_b.translation(), clean->a_to_b.translation()) << far;
+    EXPECT_EQ(m->a_to_b.theta(), clean->a_to_b.theta()) << far;
+  }
+}
+
 TEST(FloorStacking, FloorsThatDoNotStackAreNotMatched) {
   PointCloud other;  // a different layout
   wall(other, 0, 0, 12, 0);

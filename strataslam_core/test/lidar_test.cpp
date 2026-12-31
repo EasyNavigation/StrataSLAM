@@ -276,6 +276,18 @@ std::vector<Vector3f> asymmetric_scene(unsigned seed) {
 }
 }  // namespace
 
+// A point that is not finite is in no sector: it was written out of the matrix (re-audit ROB-03).
+TEST(ScanContext, APointOfNoPlaceIsLeftOut) {
+  const ScanContextConfig cfg;
+  const std::vector<Vector3f> whole{{5.f, 1.f, 1.f}, {-3.f, 8.f, 2.f}};
+  constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+  std::vector<Vector3f> broken = whole;
+  broken.emplace_back(nan, 1.f, 1.f);
+  broken.emplace_back(1.f, nan, 1.f);
+  broken.emplace_back(2.f, 1.f, nan);
+  EXPECT_EQ(make_scan_context(broken, cfg).matrix, make_scan_context(whole, cfg).matrix);
+}
+
 TEST(ScanContext, RotatedScanMatchesWithRecoveredYaw) {
   ScanContextConfig cfg;
   cfg.max_range = 20;
@@ -482,6 +494,28 @@ std::vector<Vector3f> cabin() {
 
 }  // namespace
 
+// Its frame turned under it with its local map (ADR-0279), the odometry goes on as if it had
+// started in the turned one.
+TEST(LidarFrontend, ItGoesOnInTheFrameItIsMovedTo) {
+  LidarFrontend still{LidarFrontendConfig()}, turned{LidarFrontendConfig()};
+  const gtsam::Pose3 M(gtsam::Rot3::RzRyRx(0.03, -0.08, 1.4), gtsam::Point3(5.0, -9.0, 0.3));
+  const auto world = room();
+  for (int i = 0; i < 12; ++i) {
+    const gtsam::Pose3 T(gtsam::Rot3::Yaw(0.02 * i), Vector3d(0.08 * i, 0.0, 0.0));
+    LidarScan scan;
+    scan.points = transform_points(world, T.inverse().matrix());
+    SensorFrame f;
+    f.lidar = &scan;
+    scan.stamp = f.stamp = 1'000'000'000LL + i * 100'000'000LL;
+    const FrontendResult a = still.process(f), b = turned.process(f);
+    ASSERT_TRUE(a.valid && b.valid) << "scan " << i;
+    const gtsam::Pose3 want = i <= 6 ? a.T_odom_base : M * a.T_odom_base;
+    EXPECT_TRUE(b.T_odom_base.equals(want, 0.01)) << "scan " << i;
+    EXPECT_EQ(b.is_keyframe, a.is_keyframe) << "scan " << i;
+    if (i == 6) turned.moved(M);
+  }
+}
+
 TEST(LidarFrontend, InAConfinedSpaceTheRotationIsTheGyroscopesAndTheTranslationIsRegistered) {
   LidarFrontendConfig cfg;
   cfg.min_range = 0.3;
@@ -503,6 +537,50 @@ TEST(LidarFrontend, InAConfinedSpaceTheRotationIsTheGyroscopesAndTheTranslationI
   EXPECT_TRUE(r.T_odom_base.translation().allFinite());
   EXPECT_NEAR(gtsam::Rot3::Logmap(r.T_odom_base.rotation()).z() * 180 / M_PI, 24.0, 0.05);
   EXPECT_LT((r.T_odom_base.translation() - Vector3d(0.10, 0, 0)).norm(), 0.05);
+}
+
+// A spin faster than the sweep's correction can follow is tracked, and said to be degraded (audit
+// PIPE-06); at the pace of a robot or of a person it is good.
+TEST(LidarFrontend, AScanOfAFastSpinIsDegraded) {
+  const std::vector<Vector3f> hall =
+      sample_room({-9, -7, -1.2}, {8, 8, 2.5}, 12, 5,
+                  {{{3, 2, -1.2}, {4, 4, 1}}, {{-6, -5, -1.2}, {-5, -2, 0.5}}});
+  const auto spun = [&](double rad_s) {
+    LidarFrontend fe{LidarFrontendConfig()};
+    LidarScan scan;
+    SensorFrame f;
+    f.lidar = &scan;
+    FrontendResult r;
+    for (int i = 0; i < 5; ++i) {
+      const gtsam::Rot3 R = gtsam::Rot3::Yaw(rad_s * 0.1 * i);
+      scan.points = transform_points(hall, gtsam::Pose3(R, Vector3d::Zero()).inverse().matrix());
+      scan.stamp = f.stamp = 1'000'000'000LL + i * 100'000'000LL;
+      if (i > 0) f.gyro_delta = gtsam::Rot3::Yaw(rad_s * 0.1);
+      r = fe.process(f);
+      EXPECT_TRUE(r.valid) << rad_s << " " << i;
+    }
+    return r.quality.state;
+  };
+  EXPECT_EQ(spun(1.5), TrackingState::Good);
+  EXPECT_EQ(spun(5.0), TrackingState::Degraded);
+}
+
+// A ray without return comes as a null point: with `min_range: 0` they are left out all the same
+// (audit PIPE-13: they went into the map, one more wall that travels with the sensor).
+TEST(LidarFrontend, NullPointsAreLeftOutWithNoMinimumRangeToo) {
+  LidarFrontendConfig cfg;
+  cfg.min_range = 0.0;
+  LidarFrontend fe{cfg};
+  LidarScan scan;
+  scan.points = cabin();
+  scan.points.insert(scan.points.begin() + 100, 2000, Vector3f::Zero());
+  SensorFrame f;
+  f.lidar = &scan;
+  scan.stamp = f.stamp = 1'000'000'000LL;
+  const FrontendResult r = fe.process(f);
+  ASSERT_TRUE(r.valid);
+  ASSERT_FALSE(fe.last_keyframe_cloud().empty());
+  for (const auto& p : fe.last_keyframe_cloud()) EXPECT_GT(p.norm(), 0.1f);
 }
 
 // A LiDAR that sweeps at 10 Hz and sends 20 scans a second (a Livox Mid-360 on a Go2) sees the
@@ -576,6 +654,50 @@ TEST(LidarFrontend, OutOfConfinedSpacesASnapTheGyroscopeDidNotSeeIsTheGyroscopes
   const gtsam::Pose3 r = after_a_turn_in_a_room(gyro);
   EXPECT_NEAR(r.rotation().yaw(), gyro, 1e-3);  // not the registration's 0.1
   EXPECT_TRUE(r.translation().allFinite());
+}
+
+// A registration that leans a ground robot by many degrees in one scan, on a handful of points,
+// snapped to a wrong match (ADR-0273): a Summit XL replayed from the move, its IMU not heard yet,
+// rolled 44 deg in a scan and opened a staircase. In a round tunnel all but a rib fits at any roll:
+// the scan keeps the attitude it had. A robot that does fall over, in a room, has fallen.
+TEST(LidarFrontend, AGroundRobotDoesNotLeanTensOfDegreesInAScan) {
+  std::vector<Vector3f> tunnel;
+  for (double x = -12; x <= 12; x += 0.3)
+    for (double a = 0; a < 2 * M_PI; a += 0.045)
+      tunnel.emplace_back(x, 7 * std::cos(a), 7 * std::sin(a));
+  for (const double end : {-12.0, 12.0})
+    for (double y = -6.8; y < 7; y += 0.3)
+      for (double z = -6.8; z < 7; z += 0.3)
+        if (std::hypot(y, z) < 7) tunnel.emplace_back(end, y, z);
+  std::vector<Vector3f> rib;
+  for (double x = -5; x <= 5; x += 0.2)
+    for (double r = 5.6; r < 7; r += 0.2) rib.emplace_back(x, r, 0);
+  const std::vector<Vector3f> room =
+      sample_room({-9, -7, -1.2}, {8, 8, 2.5}, 12, 5,
+                  {{{3, 2, -1.2}, {4, 4, 1}}, {{-6, -5, -1.2}, {-5, -2, 0.5}}});
+  const auto lean = [](std::vector<Vector3f> place, const std::vector<Vector3f>& more, double deg,
+                       bool ground) {
+    place.insert(place.end(), more.begin(), more.end());
+    LidarFrontendConfig cfg;
+    cfg.min_range = 0.3;
+    cfg.ground_contact = ground;
+    LidarFrontend fe{cfg};
+    LidarScan scan;
+    SensorFrame f;
+    f.lidar = &scan;
+    FrontendResult r;
+    for (int k = 0; k < 6; ++k) {
+      const gtsam::Pose3 at(gtsam::Rot3::Roll(k < 5 ? 0.0 : deg * M_PI / 180), Vector3d(0, 0, 0));
+      scan.points = transform_points(place, at.inverse().matrix());
+      scan.stamp = f.stamp = 1'000'000'000LL + k * 100'000'000LL;
+      r = fe.process(f);
+      EXPECT_TRUE(r.valid) << k;
+    }
+    return r.T_odom_base.rotation().roll() * 180.0 / M_PI;
+  };
+  EXPECT_NEAR(lean(tunnel, rib, 11.0, true), 0.0, 1.0);
+  EXPECT_NEAR(lean(tunnel, rib, 11.0, false), 11.0, 1.0) << "without wheels it may";
+  EXPECT_NEAR(lean(room, {}, 12.0, true), 12.0, 1.0) << "it fell";
 }
 
 // Out of a cabin the local map is mostly the cabin for as long as the base stays by its door, not

@@ -16,8 +16,15 @@ constexpr double kMaxImuGyro = 100.0;    ///< rad/s
 
 /// Finite and within the bounds above.
 bool valid_imu(const ImuSample& s);
-/// Translation and rotation finite.
+constexpr double kMaxPosition = 1e8;      ///< m, beyond any projected coordinate on the Earth
+constexpr double kQuaternionSlack = 0.1;  ///< a unit quaternion's norm may be off 1 by this
+
+/// Finite, a rotation, and no farther from its origin than any place on the Earth.
 bool valid_pose(const gtsam::Pose3& p);
+/// The pose of a message's quaternion and translation. The quaternion is normalized (one of norm
+/// 0.99 made a matrix that turned less than it said, re-audit MAT-07); one that is no rotation,
+/// all zeros or of another norm, gives a pose that valid_pose refuses.
+gtsam::Pose3 pose_from(double qw, double qx, double qy, double qz, const Eigen::Vector3d& t);
 /// Depth and colour of the size their width and height say (or empty), intrinsics finite, every
 /// keypoint finite. An image shorter than its size made the depth lookups read past it (audit
 /// 2026-12-08, ROB-17).

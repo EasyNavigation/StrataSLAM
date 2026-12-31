@@ -11,9 +11,12 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <mutex>
+#include <opencv2/core/utility.hpp>
 #include <queue>
 #include <set>
 #include <sstream>
@@ -28,7 +31,7 @@ namespace strataslam {
 
 Pose4 keyframe_pose4(const KeyframeRecord& k) {
   const Eigen::Matrix3d R = k.q.toRotationMatrix();
-  return Pose4(std::atan2(R(1, 0), R(0, 0)), k.t);
+  return Pose4(heading_of(R), k.t);
 }
 
 namespace {
@@ -197,9 +200,15 @@ void add_transition_constraints(FusionContext& c) {
     return std::find(floors.begin(), floors.end(), f) != floors.end();
   };
   for (const auto& t : map.transitions) {
-    if (!has_floor(t.from) || !has_floor(t.to) || t.from == t.to) continue;
+    if (t.from == t.to) continue;
     const std::string label =
         std::string(to_string(t.type)) + " " + std::to_string(t.from) + "->" + std::to_string(t.to);
+    if (!has_floor(t.from) || !has_floor(t.to)) {
+      res.warnings.push_back("transition " + label + ": floor " +
+                             std::to_string(has_floor(t.from) ? t.to : t.from) +
+                             " is not in the map (it has no keyframes), skipped");
+      continue;
+    }
     if (t.relative && t.continuous_tracking) {
       const KeyframeRecord *ka = find_keyframe(map, t.from, t.kf_before),
                            *kb = find_keyframe(map, t.to, t.kf_after);
@@ -263,6 +272,23 @@ void add_transition_constraints(FusionContext& c) {
     } else if (t.delta_z) {
       res.warnings.push_back("transition " + label +
                              ": no relative pose (unobservable change); needs anchors");
+      // The tracking lost in the cabin took the place, not the height the barometer or the IMU
+      // measured: left out, any other constraint moved the floor off it (audit MULTI-12).
+      const KeyframeRecord *ka = find_keyframe(map, t.from, t.kf_before),
+                           *kb = find_keyframe(map, t.to, t.kf_after);
+      if (t.type == TransitionType::Elevator && t.height_source != HeightSource::Unknown && ka &&
+          kb) {
+        Constraint h;
+        h.kind = Constraint::Kind::ElevatorHeight;
+        h.label = label;
+        h.source = t.height_source;
+        h.a = t.from;
+        h.b = t.to;
+        h.dz = *t.delta_z + ka->t.z() - kb->t.z();
+        h.sigma = std::sqrt(std::max(t.covariance(3, 3), 0.05 * 0.05));
+        cons.push_back(h);
+        height_constrained.insert({t.from, t.to});
+      }
     }
     // Lost across a turn nothing measured: the odometry is right on either side of it, the floor
     // reached turned by an unknown angle about where the body was. That point, in both frames,
@@ -282,6 +308,44 @@ void add_transition_constraints(FusionContext& c) {
         else
           c.pivots[{t.to, t.from}] = {in_b.head<2>(), in_a.head<2>(), t.blind_reach_m};
       }
+    }
+  }
+}
+
+/// 1a. Two floors joined by several transitions, a staircase at either end: each says right where
+/// the floors meet there, and they disagree by what either floor's own map drifted from one to the
+/// other. Not told that, the fusion took one of them for wrong with 1 m of drift in 60 m, and left
+/// its whole error at that end (audit MAT-03, ADR-0276).
+void loosen_by_floor_drift(FusionContext& c) {
+  struct Ends {
+    Constraint* k;
+    Eigen::Vector2d in_a, in_b;  ///< where it stands on the lower and the higher floor of the pair
+  };
+  std::map<std::pair<FloorId, FloorId>, std::vector<Ends>> pairs;
+  for (Constraint& k : c.cons) {
+    if (k.kind != Constraint::Kind::Transition) continue;
+    const Eigen::Vector2d b = k.body_in_b.head<2>(), a = k.z.act(k.body_in_b).head<2>();
+    const bool up = k.a < k.b;
+    pairs[{std::min(k.a, k.b), std::max(k.a, k.b)}].push_back({&k, up ? a : b, up ? b : a});
+  }
+  for (auto& [floors, ends] : pairs) {
+    if (ends.size() < 2) continue;
+    Eigen::Vector2d mid_a = Eigen::Vector2d::Zero(), mid_b = Eigen::Vector2d::Zero();
+    for (const Ends& e : ends) {
+      mid_a += e.in_a / static_cast<double>(ends.size());
+      mid_b += e.in_b / static_cast<double>(ends.size());
+    }
+    // The best measured of them half as much: two loosened alike, one of them wrong by metres, are
+    // as wrong as each other to the robust optimization, and it dropped both.
+    const auto best = std::min_element(ends.begin(), ends.end(), [](const Ends& x, const Ends& y) {
+      return x.k->cov(1, 1) + x.k->cov(2, 2) < y.k->cov(1, 1) + y.k->cov(2, 2);
+    });
+    const double r2 = c.opt.floor_drift_per_m * c.opt.floor_drift_per_m;
+    for (Ends& e : ends) {
+      const double v = (&e == &*best ? 0.25 : 1.0) * r2 *
+                       ((e.in_a - mid_a).squaredNorm() + (e.in_b - mid_b).squaredNorm());
+      e.k->cov(1, 1) += v;
+      e.k->cov(2, 2) += v;
     }
   }
 }
@@ -389,7 +453,15 @@ void add_match_and_anchor_constraints(FusionContext& c) {
       const double n = std::max<double>(2.0, ra.n_inliers);
       const double s2 =
           2.0 * set.sigma * set.sigma / n;  // two independent marks per correspondence
-      c.cov = Eigen::Vector4d(s2, s2, s2, set.use_z ? s2 : 1e4).asDiagonal().toDenseMatrix();
+      // The marks place their middle; how far they are from it, the turn (re-audit MAT-16).
+      Eigen::Vector3d mid = Eigen::Vector3d::Zero();
+      for (const auto& p : c.pb) mid += p / double(c.pb.size());
+      double spread2 = 0.0;
+      for (const auto& p : c.pb) spread2 += (p - mid).head<2>().squaredNorm();
+      const double yaw2 = 2.0 * set.sigma * set.sigma / std::max(spread2, 1e-4);
+      const Eigen::Matrix4d Ad = Pose4(0.0, mid).AdjointMap();
+      c.cov =
+          Ad * Eigen::Vector4d(yaw2, s2, s2, set.use_z ? s2 : 1e4).asDiagonal() * Ad.transpose();
       c.has_relative = true;
       if (set.use_z) height_constrained.insert({a, b});
       if (ra.n_inliers < pa.size())
@@ -628,14 +700,24 @@ bool add_stacking_constraints(FusionContext& c) {
   std::map<FloorId, Pose4>& init = c.init;
   std::map<FloorId, const FloorData*> data;
   for (const auto& f : map.floors) data[f.metadata.id] = &f;
+  // Every pair is matched on its own (45 of them with ten floors, audit PERF-06): in OpenCV's
+  // threads, and taken in order after, so that the result is the same with any number of them.
+  struct Pair {
+    FloorId a = 0, b = 0;
+    StackingOptions so;
+    Pose4 chained;
+    bool across_blind_turn = false;
+    std::optional<StackingMatch> match;
+    std::string why;
+  };
+  std::vector<Pair> pairs;
   for (size_t i = 0; i < floors.size(); ++i)
     for (size_t j = i + 1; j < floors.size(); ++j) {
       const FloorId a = floors[i], b = floors[j];
       const std::optional<PointCloud>& cloud_a = data[a]->floor_cloud;
       const std::optional<PointCloud>& cloud_b = data[b]->floor_cloud;
       if (!init.count(a) || !init.count(b) || !cloud_a || !cloud_b) continue;
-      const PointCloud &points_a = *cloud_a, &points_b = *cloud_b;
-      std::string why;
+      const PointCloud& points_b = *cloud_b;
       StackingOptions so = opt.stacking;
       so.allow_ambiguous =
           true;  // an ambiguous pose is no constraint, but it can still be a candidate
@@ -661,54 +743,82 @@ bool add_stacking_constraints(FusionContext& c) {
         so.prior_yaw_sigma = std::sqrt(va(0) + vb(0));
         so.prior_xy_sigma = std::sqrt(va(1) + vb(1) + va(0) * lever);
       }
-      const auto m = match_floor_structure(points_a, points_b, chained, so, &why);
-      const std::string label = std::to_string(a) + "<->" + std::to_string(b);
-      if (!m) {
-        res.warnings.push_back("stacking " + label + " not used: ");
-        res.warnings.back() += why;
-        continue;
-      }
-      // The levels' heights, where the robot stands, not the frame origins': a floor reached by
-      // elevator has its origin in the cabin, at the height of the floor it left, and two real
-      // floors 3 m apart were said to be maybe one (audit MULTI-11).
-      const double dz = chained.translation().z() + base_height(map, b) - base_height(map, a);
-      if (is_level_candidate(dz, m->score, opt) &&
-          !declared_same_level.count({std::min(a, b), std::max(a, b)})) {
-        res.same_level_candidates.push_back({a, b, dz, m->score, m->ambiguous});
-        res.warnings.push_back("floors " + std::to_string(a) + " and " + std::to_string(b) +
-                               " could be the same level: compatible structure (score " +
-                               std::to_string(m->score) + "), heights " +
-                               std::to_string(std::abs(dz)) +
-                               " m apart; confirm with `same_level` if they are");
-      }
-      if (m->ambiguous) {
-        if (m->score < so.peak_ratio * m->runner_up)
-          res.warnings.push_back("stacking " + label + " not used: ambiguous: best score " +
-                                 std::to_string(m->score) + " against " +
-                                 std::to_string(m->runner_up) + " at another pose");
-        else
-          res.warnings.push_back("stacking " + label +
-                                 " not used: ambiguous: the structure fits as well slid along "
-                                 "itself (a corridor or a straight facade)");
-        continue;
-      }
-      const bool across_blind_turn = pivot != c.pivots.end();
-      pivot_matched = pivot_matched || across_blind_turn;
-      Constraint c;
-      c.kind = Constraint::Kind::Match;
-      c.label = "stacking " + label;
-      // Said in the report: the structure alone would have been ambiguous.
-      if (m->ruled_out >= m->score / so.peak_ratio)
-        c.label += std::string(across_blind_turn ? " (a pose the blind point rules out scored "
-                                                 : " (a pose the transitions rule out scored ") +
-                   std::to_string(m->ruled_out) + ")";
-      c.a = a;
-      c.b = b;
-      c.z = m->a_to_b;
-      c.cov = m->covariance;
-      c.has_relative = true;
-      cons.push_back(c);
+      Pair p;
+      p.a = a;
+      p.b = b;
+      p.so = so;
+      p.chained = chained;
+      p.across_blind_turn = pivot != c.pivots.end();
+      pairs.push_back(std::move(p));
     }
+  std::exception_ptr failed;
+  std::mutex failed_mutex;
+  cv::parallel_for_(cv::Range(0, static_cast<int>(pairs.size())), [&](const cv::Range& range) {
+    for (int k = range.start; k < range.end; ++k) {
+      Pair& p = pairs[static_cast<size_t>(k)];
+      try {
+        p.match = match_floor_structure(*data.at(p.a)->floor_cloud, *data.at(p.b)->floor_cloud,
+                                        p.chained, p.so, &p.why);
+      } catch (...) {
+        const std::lock_guard<std::mutex> lock(failed_mutex);
+        if (!failed) failed = std::current_exception();
+      }
+    }
+  });
+  if (failed) std::rethrow_exception(failed);
+  for (const Pair& p : pairs) {
+    const FloorId a = p.a, b = p.b;
+    const StackingOptions& so = p.so;
+    const Pose4& chained = p.chained;
+    const std::string& why = p.why;
+    const auto& m = p.match;
+    const std::string label = std::to_string(a) + "<->" + std::to_string(b);
+    if (!m) {
+      res.warnings.push_back("stacking " + label + " not used: ");
+      res.warnings.back() += why;
+      continue;
+    }
+    // The levels' heights, where the robot stands, not the frame origins': a floor reached by
+    // elevator has its origin in the cabin, at the height of the floor it left, and two real
+    // floors 3 m apart were said to be maybe one (audit MULTI-11).
+    const double dz = chained.translation().z() + base_height(map, b) - base_height(map, a);
+    if (is_level_candidate(dz, m->score, opt) &&
+        !declared_same_level.count({std::min(a, b), std::max(a, b)})) {
+      res.same_level_candidates.push_back({a, b, dz, m->score, m->ambiguous});
+      res.warnings.push_back("floors " + std::to_string(a) + " and " + std::to_string(b) +
+                             " could be the same level: compatible structure (score " +
+                             std::to_string(m->score) + "), heights " +
+                             std::to_string(std::abs(dz)) +
+                             " m apart; confirm with `same_level` if they are");
+    }
+    if (m->ambiguous) {
+      if (m->score < so.peak_ratio * m->runner_up)
+        res.warnings.push_back("stacking " + label + " not used: ambiguous: best score " +
+                               std::to_string(m->score) + " against " +
+                               std::to_string(m->runner_up) + " at another pose");
+      else
+        res.warnings.push_back("stacking " + label +
+                               " not used: ambiguous: the structure fits as well slid along "
+                               "itself (a corridor or a straight facade)");
+      continue;
+    }
+    const bool across_blind_turn = p.across_blind_turn;
+    pivot_matched = pivot_matched || across_blind_turn;
+    Constraint c;
+    c.kind = Constraint::Kind::Match;
+    c.label = "stacking " + label;
+    // Said in the report: the structure alone would have been ambiguous.
+    if (m->ruled_out >= m->score / so.peak_ratio)
+      c.label += std::string(across_blind_turn ? " (a pose the blind point rules out scored "
+                                               : " (a pose the transitions rule out scored ") +
+                 std::to_string(m->ruled_out) + ")";
+    c.a = a;
+    c.b = b;
+    c.z = m->a_to_b;
+    c.cov = m->covariance;
+    c.has_relative = true;
+    cons.push_back(c);
+  }
   return pivot_matched;
 }
 
@@ -910,6 +1020,7 @@ Result<FusionResult> fuse(const MapData& map, const FusionOptions& opt) {
 
   // 1. constraints, common to every formulation
   add_transition_constraints(c);
+  loosen_by_floor_drift(c);
   if (opt.auto_stacking) turn_transitions_to_walls(c);
   add_match_and_anchor_constraints(c);
   add_height_constraints(c);
@@ -1065,14 +1176,30 @@ Result<void> write_fusion_outputs(const std::string& dir, const MapData& map,
                                   const FusionResult& r) {
   try {
     std::filesystem::create_directories(dir);
-    const auto write_file = [&dir](const char* name, const std::string& text) {
-      std::ofstream out(dir + "/" + name);
+    // Each file whole under another name first, and all of them renamed once every one is written:
+    // a fusion cut short (a full disk, the process killed) left the files of two (audit ROB-10).
+    const std::vector<std::string> names = {"global_cloud.pcd", "georef.yaml", "fusion_report.yaml",
+                                            "floor_transforms.yaml"};
+    const auto part = [&dir](const std::string& name) { return dir + "/." + name + ".part"; };
+    for (const auto& name : names) std::filesystem::remove(part(name));
+    const auto write_file = [&](const char* name, const std::string& text) {
+      std::ofstream out(part(name));
       out << text;
       out.close();
       if (!out) throw std::runtime_error(dir + "/" + name + ": write failed");
     };
+    // Of which map it is: the fusion of another one left in the folder is told by it.
+    size_t keyframes = 0;
+    Timestamp newest = 0;
+    for (const auto& f : map.floors) {
+      keyframes += f.keyframes.size();
+      for (const auto& k : f.keyframes) newest = std::max(newest, k.stamp_ns);
+    }
     write_file("floor_transforms.yaml", r.transforms_yaml());
-    write_file("fusion_report.yaml", r.report_yaml());
+    write_file("fusion_report.yaml", r.report_yaml() +
+                                         "\nmap:\n  floors: " + std::to_string(map.floors.size()) +
+                                         "\n  keyframes: " + std::to_string(keyframes) +
+                                         "\n  last_stamp_ns: " + std::to_string(newest) + "\n");
     PointCloud global;
     for (const auto& f : map.floors) {
       if (!f.floor_cloud || !r.floor_to_map.count(f.metadata.id) || r.unplaced.count(f.metadata.id))
@@ -1107,7 +1234,15 @@ Result<void> write_fusion_outputs(const std::string& dir, const MapData& map,
       georeference_map(placed, {}, {}, fixes);
       write_file("georef.yaml", georef_to_yaml(*placed.georef));
     }
-    return write_pcd(dir + "/global_cloud.pcd", global);
+    if (const auto w = write_pcd(part("global_cloud.pcd"), global); !w) return w;
+    for (const auto& name : names) {
+      const std::filesystem::path to = std::filesystem::path(dir) / name;
+      if (std::filesystem::exists(part(name)))
+        std::filesystem::rename(part(name), to);
+      else
+        std::filesystem::remove(to);  // of the fusion before: this one has none
+    }
+    return {};
   } catch (const std::exception& e) {
     return Error{e.what()};
   }

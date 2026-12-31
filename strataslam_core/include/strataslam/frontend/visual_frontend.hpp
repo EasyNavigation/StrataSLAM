@@ -49,6 +49,7 @@ class VisualFrontend final : public OdometryFrontend {
   FrontendResult process(const SensorFrame& frame) override;
   TrackingQuality quality() const override;
   void reset(const gtsam::Pose3& T_init) override;
+  void moved(const gtsam::Pose3& M) override;
   void request_keyframe() override;
 
   void place_extra_camera(size_t i, const gtsam::Pose3& T_base_camera);

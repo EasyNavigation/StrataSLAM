@@ -133,6 +133,48 @@ TEST(FloorGraphRobustness, ANanLoopIsRefused) {
   c.expect_usable(11);
 }
 
+// The IMU's vertical was off by the same turn of the body all along: once it is measured, the floor
+// is levelled with it, what was mapped before included. The start was levelled with that IMU, so
+// the walk of 60 m climbed 2 m; a floor loaded from a map is not touched (ADR-0274).
+TEST(FloorGraphRobustness, AFloorIsLevelledOnceTheImusOffsetIsMeasured) {
+  const gtsam::Rot3 offset = gtsam::Rot3::Pitch(2.0 * M_PI / 180.0);
+  const auto walk = [&](FloorGraph& g) {
+    for (KeyframeId i = 0; i <= 60; ++i) {
+      const gtsam::Pose3 step(gtsam::Rot3::Yaw(i == 30 ? 0.5 : 0.0), Vector3d(1, 0, 0));
+      const gtsam::Pose3 X = i ? g.pose(i - 1) * step : gtsam::Pose3(offset, Vector3d(0, 0, 0));
+      ASSERT_TRUE(g.add_keyframe(i, kT0 + static_cast<Timestamp>(i) * kScanDt, 0, X,
+                                 i ? std::optional<KeyframeId>(i - 1) : std::nullopt, step, 1.0,
+                                 std::nullopt, std::nullopt)
+                      .ok());
+    }
+  };
+  const Vector3d wrong_up = offset.matrix().transpose() * Vector3d::UnitZ();
+  std::vector<FloorGraph::Up> ups;
+  for (KeyframeId i = 1; i <= 60; i += 2) ups.push_back({i, Vector3d::UnitZ(), 0.03});
+  FloorGraph g(0, gtsam::Pose3(), BackendConfig());
+  walk(g);
+  for (KeyframeId i = 0; i <= 28; i += 4) ASSERT_TRUE(g.add_gravity(i, wrong_up, 0.01).ok());
+  ASSERT_GT(std::abs(g.pose(60).z()), 1.0);
+  const gtsam::Pose3 start = g.pose(0);
+  const double flat = g.pose(60).translation().head<2>().norm();
+  ASSERT_TRUE(g.relevel(0, offset, ups).ok());
+  EXPECT_NEAR(g.pose(60).z(), 0.0, 0.05);
+  EXPECT_NEAR(g.pose(0).rotation().matrix()(2, 2), 1.0, 1e-5);
+  // The floor turns about its first keyframe, which keeps its place and its heading.
+  EXPECT_LT((g.pose(0).translation() - start.translation()).norm(), 1e-3);
+  EXPECT_NEAR(g.pose(0).rotation().yaw(), start.rotation().yaw(), 1e-3);
+  EXPECT_NEAR(g.pose(60).translation().head<2>().norm(), flat, 0.1);
+  // It goes on taking keyframes, and levels a second time by nothing.
+  ASSERT_TRUE(g.optimize_batch().ok());
+  EXPECT_NEAR(g.pose(60).z(), 0.0, 0.05);
+  // The keyframes a session started from are the map's: theirs stay as they were.
+  FloorGraph loaded(0, gtsam::Pose3(), BackendConfig());
+  walk(loaded);
+  const gtsam::Pose3 end = loaded.pose(60);
+  ASSERT_TRUE(loaded.relevel(61, offset, ups).ok());
+  EXPECT_TRUE(loaded.pose(60).equals(end, 1e-9));
+}
+
 // A zero gravity vector (an accelerometer that read nothing) adds no attitude factor.
 TEST(FloorGraphRobustness, AZeroGravityVectorIsSkipped) {
   Chain c;
@@ -264,6 +306,8 @@ struct Drive {
   /// A 30 Hz vibration of this amplitude on the accelerometer's axes (m/s^2), the axes clipped at
   /// `imu_clip` and read in steps of `imu_quantum` (0: none).
   double imu_vibration = 0.0, imu_clip = 0.0, imu_quantum = 0.0;
+  /// A vibration in the horizontal plane, of this force all the time (m/s^2).
+  double imu_shake = 0.0;
   Timestamp imu_frozen_from = std::numeric_limits<Timestamp>::max();
   std::mt19937 imu_rng{5};
   ImuSample imu_last;
@@ -282,6 +326,7 @@ struct Drive {
         const double w = 2.0 * M_PI * 30.0 * static_cast<double>(last_imu + kImuDt) * 1e-9;
         m.accel += imu_vibration * Vector3d(std::sin(w), std::sin(w + 2.0 * M_PI / 3.0),
                                             std::sin(w + 4.0 * M_PI / 3.0));
+        m.accel += imu_shake * Vector3d(std::cos(w), std::sin(w), 0.0);
         if (imu_clip > 0.0) m.accel = m.accel.cwiseMax(-imu_clip).cwiseMin(imu_clip);
         if (imu_quantum > 0.0)
           for (int i = 0; i < 3; ++i)
@@ -320,6 +365,30 @@ struct Drive {
       } catch (const std::exception&) {
         ++exceptions;
       }
+    }
+  }
+  /// Turns where it is, `deg` in all over `n` scans, the gyroscope reading it; the scans show the
+  /// room leaning meanwhile, up to `lean_deg`, which the IMU does not feel (what a sparse start's
+  /// registrations slide to).
+  double yaw = 0.0;
+  void turn(double deg, int n, double lean_deg = 0.0) {
+    const double step = deg * M_PI / 180.0 / n;
+    for (int i = 0; i < n; ++i) {
+      t += kScanDt;
+      for (; last_imu + kImuDt <= t; last_imu += kImuDt)
+        s->add_imu(
+            {last_imu + kImuDt, Vector3d(0, 0, 9.80665), Vector3d(0, 0, step * 1e9 / kScanDt)});
+      if (baro) s->add_baro({t, 101325.0 * baro_unit});
+      yaw += step;
+      LidarScan sc;
+      sc.stamp = t;
+      const double lean = lean_deg * M_PI / 180.0 * (i + 1) / n;
+      const Eigen::Matrix3f R =
+          (Eigen::AngleAxisd(-lean, Vector3d::UnitY()) * Eigen::AngleAxisd(-yaw, Vector3d::UnitZ()))
+              .toRotationMatrix()
+              .cast<float>();
+      for (const auto& p : room({x, 5.0, 1.0})) sc.points.push_back(R * p);
+      s->add_lidar(sc);
     }
   }
   /// The pose, the keyframes and a map that can be finalized, as after a clean drive.
@@ -363,6 +432,19 @@ Drive with_odometry() {
   });
   d.odom = true;
   return d;
+}
+
+// A ground robot whose recording starts in a turn: the turn leans its IMU's first vertical, which
+// therefore bounded nothing for half a minute, and a Summit XL's LiDAR odometry leaned 5.5 deg in
+// that time and drew a 1.6 m ramp on one floor. The vertical the start was levelled on, carried by
+// the gyroscope, bounds it meanwhile (ADR-0273).
+TEST(SlamSystemRobustness, AStartInATurnIsHeldLevel) {
+  Drive d([](Config& c) { c.sensors.camera.enabled = false; });
+  d.turn(100.0, 60, 5.0);  // 0.29 rad/s
+  const auto p = d.s->current_pose_odom();
+  ASSERT_TRUE(p);
+  const double lean = std::acos(std::min(1.0, p->rotation().matrix()(2, 2))) * 180.0 / M_PI;
+  EXPECT_LT(lean, 1.5);
 }
 
 // A wheel odometry that jumps 10 or 100 m, once (a spike) or for good (its driver restarted): the
@@ -470,6 +552,102 @@ TEST(SlamSystemRobustness, AWheelPoseOfTheFutureLosesThatOneAlone) {
   d.scans(10);
   EXPECT_EQ(d.s->input_rejections().odom_stamp, 1u);
   EXPECT_EQ(d.exceptions, 0);
+}
+
+// A horizontal vibration of 0.9 g leaves no sample near gravity: said once, and once more when it
+// is found (ADR-0269). One of a third of g is nothing to say, nor is a short one.
+TEST(SlamSystemRobustness, AnImuThatShowsNoGravityIsSaid) {
+  const std::string none = "no gravity in its force", back = "its gravity was found";
+  Drive d;
+  d.imu_shake = 8.5;
+  d.scans(30);
+  EXPECT_EQ(d.said->count(none), 0u);
+  d.scans(60);
+  EXPECT_EQ(d.said->count(none), 1u);
+  EXPECT_EQ(d.said->count(back), 0u);
+  d.imu_shake = 0.0;
+  d.scans(20);
+  EXPECT_EQ(d.said->count(back), 1u);
+  EXPECT_EQ(d.exceptions, 0);
+  Drive mild;
+  mild.imu_shake = 3.0;
+  mild.scans(90);
+  EXPECT_EQ(mild.said->count(none), 0u);
+}
+
+// One IMU sample stamped ahead loses that one alone, and the gyroscope's turn goes on: before, it
+// read none until the clock got there, and a corner turned meanwhile stayed 90 deg off in the
+// LiDAR's map (re-audit FUS-13, ADR-0268).
+TEST(SlamSystemRobustness, AnImuSampleOfTheFutureLosesThatOneAlone) {
+  Drive clean, d;
+  for (Drive* w : {&clean, &d}) w->scans(15);
+  ImuSample ahead;
+  ahead.stamp = d.t + 5'000'000'000LL;
+  ahead.accel = Vector3d(0, 0, 9.80665);
+  d.s->add_imu(ahead);
+  EXPECT_EQ(d.s->input_rejections().imu_stamp, 1u);
+  for (Drive* w : {&clean, &d}) {
+    w->turn(90.0, 10);
+    w->turn(0.0, 10);
+  }
+  EXPECT_EQ(d.s->input_rejections().imu_stamp, 1u);
+  ASSERT_TRUE(clean.s->current_pose_odom() && d.s->current_pose_odom());
+  EXPECT_NEAR(clean.s->current_pose_odom()->rotation().yaw(), M_PI / 2, 0.02);
+  EXPECT_NEAR(d.s->current_pose_odom()->rotation().yaw(), M_PI / 2, 0.02);
+}
+
+// The machine's clock set back a minute, with every sensor: the gyroscope's turn is read by the new
+// time, not only once it gets to the old one (ADR-0268).
+TEST(SlamSystemRobustness, AnImuWhoseClockIsSetBackGoesOn) {
+  Drive d;
+  d.scans(15);
+  d.t -= 60'000'000'000LL;
+  d.last_imu = d.t;
+  d.scans(5);
+  EXPECT_LE(d.s->input_rejections().imu_stamp, 1u);
+  d.turn(90.0, 3);
+  d.turn(0.0, 10);
+  EXPECT_EQ(d.exceptions, 0);
+  EXPECT_NEAR(d.s->current_pose_odom()->rotation().yaw(), M_PI / 2, 0.02);
+}
+
+// A scan or a pressure stamped ahead loses that one, and the drive ends as a clean one.
+TEST(SlamSystemRobustness, AScanOrAPressureOfTheFutureChangesNothing) {
+  for (const bool scan : {true, false}) {
+    SCOPED_TRACE(scan ? "scan" : "pressure");
+    Drive d;
+    d.scans(20);
+    const Timestamp ahead = d.t + 5'000'000'000LL;
+    if (scan) {
+      LidarScan sc;
+      sc.stamp = ahead;
+      sc.points = room({d.x, 5.0, 1.0});
+      d.s->add_lidar(sc);
+    } else {
+      d.s->add_baro({ahead, 101325.0});
+    }
+    d.scans(25);
+    EXPECT_EQ(scan ? d.s->input_rejections().lidar_stamp : d.s->input_rejections().baro_stamp, 1u);
+    d.expect_like_clean(clean_drive());
+  }
+}
+
+// A wheel odometry's quaternion a little off its norm is normalized, one that is no rotation is
+// refused, and so is a position farther than any place on the Earth (re-audit MAT-07).
+TEST(InputChecks, APoseIsARotationAndAPlaceOnTheEarth) {
+  const double c = std::cos(M_PI / 4), s = std::sin(M_PI / 4);
+  for (const double n : {0.95, 1.0, 1.05}) {
+    const gtsam::Pose3 p = pose_from(n * c, 0, 0, n * s, {1, 2, 3});
+    EXPECT_TRUE(valid_pose(p)) << n;
+    EXPECT_NEAR(p.rotation().yaw(), M_PI / 2, 1e-12) << n;
+    EXPECT_NEAR(p.rotation().matrix().determinant(), 1.0, 1e-12) << n;
+  }
+  for (const double n : {0.0, 0.707, 1.5, kNaN})
+    EXPECT_FALSE(valid_pose(pose_from(n * c, 0, 0, n * s, {1, 2, 3}))) << n;
+  EXPECT_TRUE(valid_pose(pose_from(1, 0, 0, 0, {4.5e6, 6e6, 100})));  // UTM
+  EXPECT_FALSE(valid_pose(pose_from(1, 0, 0, 0, {1e300, 0, 0})));
+  gtsam::Matrix3 half = gtsam::Matrix3::Identity() * 0.5;
+  EXPECT_FALSE(valid_pose(gtsam::Pose3(gtsam::Rot3(half), gtsam::Point3(0, 0, 0))));
 }
 
 // One NaN IMU sample: before, the mounting was learned from it and the pose stayed NaN for good

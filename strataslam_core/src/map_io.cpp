@@ -319,6 +319,10 @@ FloorMetadata metadata_from_yaml(const std::string& text) {
     if (!v.allFinite()) throw IoError("metadata.placement: not finite");
     m.placement = v;
   }
+  if (!m.gravity.allFinite() || !m.ground_normal.allFinite() ||
+      !std::isfinite(m.alignment_residual_rad) || (m.altitude_m && !std::isfinite(*m.altitude_m)) ||
+      (m.reference_pressure_pa && !std::isfinite(*m.reference_pressure_pa)))
+    throw IoError("metadata: a number that is not finite");
   m.placed = !n["placed"].IsDefined() || n["placed"].IsNull() || n["placed"].as<bool>();
   m.height_known =
       !n["height_known"].IsDefined() || n["height_known"].IsNull() || n["height_known"].as<bool>();
@@ -709,6 +713,9 @@ void check_floor(const FloorData& f, const fs::path& dir) {
   for (const auto& e : f.edges) {
     known(e.from, dir / "edges.csv");
     known(e.to, dir / "edges.csv");
+    if (e.type != "odometry" && e.type != "bridge" && e.type != "loop")
+      throw IoError((dir / "edges.csv").string() + ": \"" + e.type +
+                    "\" is no type of edge (odometry, bridge or loop)");
   }
   for (const auto& g : f.gnss) known(g.keyframe, dir / "gps.csv");
   for (const auto& u : f.unreliable) known(u.first, dir / "unreliable.csv");
@@ -1077,6 +1084,15 @@ Result<MapData> read_map(const std::string& dir) {
         return Error{"floor " + f["dir"].as<std::string>() + ": floor id " + std::to_string(id) +
                      " used twice"};
     }
+    // A transition ties a keyframe of each floor (re-audit ARQ-04). One to a floor that is not in
+    // the map is right: a floor left without keyframes is not saved, and `mode: single` has one.
+    std::set<KeyframeId> keyframes;
+    for (const auto& f : map.floors)
+      for (const auto& k : f.keyframes) keyframes.insert(k.id);
+    for (const auto& t : map.transitions)
+      for (const auto& [floor, k] : {std::pair{t.from, t.kf_before}, std::pair{t.to, t.kf_after}})
+        if (ids.count(floor) && !keyframes.count(k))
+          return Error{"transitions.yaml: keyframe " + std::to_string(k) + " is not in the map"};
     return map;
   } catch (const std::exception& e) {
     return Error{e.what()};

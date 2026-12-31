@@ -114,6 +114,18 @@ class FloorGraph {
   /// Gravity-attitude prior on one keyframe: `up_body` is the measured up direction (any length
   /// but zero; refused when zero or not finite).
   Result<void> add_gravity(KeyframeId id, const Eigen::Vector3d& up_body, double sigma_rad);
+  /// Up in a keyframe's frame, by the IMU.
+  struct Up {
+    KeyframeId id = 0;
+    Eigen::Vector3d up = Eigen::Vector3d::UnitZ();
+    double sigma_rad = 0.0;
+  };
+  /// The IMU's vertical was off by the same turn of the body all along (its accelerometer's offset,
+  /// or a mounting off its TF, once measured): the gravity priors of the keyframes from `from` on
+  /// are turned by `turn`, those of `ups` (keyframe, up already right, sigma) added, and the floor
+  /// optimized again, free to tilt about its first keyframe where they tell its level (ADR-0274).
+  /// On an error the graph stays as it was.
+  Result<void> relevel(KeyframeId from, const gtsam::Rot3& turn, const std::vector<Up>& ups);
   /// Planar mode: the keyframe's base stays on the floor's plane (height 0 in the floor frame) with
   /// `up_body` up.
   Result<void> add_plane(KeyframeId id, const Eigen::Vector3d& up_body);

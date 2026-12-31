@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iostream>
 #include <memory>
 #include <random>
 #include <string>
@@ -40,6 +41,7 @@ struct Rig {
   std::optional<Eigen::Vector2d> imu_tilt;  // FloorSample::imu_tilt
   double heading = 0.0;                     // FloorSample::heading
   std::optional<double> wall_slope;         // FloorSample::wall_slope
+  double dt = kDt;                          // s between samples
 
   explicit Rig(FloorManagerConfig c = {}) : mgr(c) {}
 
@@ -63,7 +65,7 @@ struct Rig {
     if (e.kind != FloorEvent::Kind::None) events.push_back(e);
     floors.push_back(mgr.floor());
     pos = p;
-    t += static_cast<Timestamp>(kDt * 1e9);
+    t += static_cast<Timestamp>(dt * 1e9);
   }
   void stand(double seconds) {
     for (int i = 0; i < static_cast<int>(seconds / kDt); ++i)
@@ -137,6 +139,27 @@ TEST(FloorManager, StairsWithHorizontalAdvanceAreClassifiedAndOpenFloorOne) {
   EXPECT_NEAR(r.mgr.level_altitude(1), 3.0, 0.1);
 }
 
+// A corridor walked by an odometry that leans goes down as a ramp does. Levelled from the foot of
+// it (ADR-0279), its height comes back at once: a correction, no jump of an odometry that lost its
+// height, and the body is on the floor it never left.
+TEST(FloorManager, AFrameLevelledInADescentIsNoLossOfHeight) {
+  Rig r;
+  r.stand(3);
+  const double z0 = r.pos.z();
+  r.climb(-1.3, 15.0, /*stepped=*/false);
+  ASSERT_EQ(r.count(FloorEvent::Kind::TransitionStarted), 1);
+  ASSERT_EQ(r.ended(), nullptr);
+  r.mgr.odometry_levelled();
+  r.pos.z() = z0;
+  r.walk(6);
+  r.stand(4);
+  const FloorEvent* e = r.ended();
+  ASSERT_NE(e, nullptr);
+  EXPECT_EQ(e->to, 0);
+  EXPECT_FALSE(e->height_lost);
+  EXPECT_EQ(r.mgr.num_floors(), 1u);
+}
+
 TEST(FloorManager, ConstantSixDegreeRampIsARamp) {
   Rig r;
   r.stand(3);
@@ -169,6 +192,30 @@ TEST(FloorManager, ElevatorIsDetectedFromTheBarometerWhileOdometryIsStatic) {
   EXPECT_NEAR(e->reset_dz, 3.0, 0.05);
   EXPECT_EQ(e->height_source, HeightSource::Barometer);
   EXPECT_NEAR(r.mgr.altitude(), 3.0, 0.1);
+}
+
+// A goods lift at 0.25 m/s, with a barometer alone: at a camera's 30 Hz the floor's reference,
+// moved 2 % a sample, followed the cabin and the ride was never seen (re-audit MULTI-07, ADR-0270).
+TEST(FloorManager, ASlowRideIsSeenByTheBarometerAtAnyRate) {
+  for (const double hz : {10.0, 20.0, 30.0}) {
+    SCOPED_TRACE(hz);
+    Rig r;
+    r.use_baro = true;
+    r.dt = 1.0 / hz;
+    const auto rest = [&](double seconds) {
+      for (int i = 0; i < seconds * hz; ++i) r.step(r.pos, r.baro);
+    };
+    rest(10);
+    for (int i = 0; i < 12.0 * hz; ++i) {
+      r.baro = 0.25 * (i + 1) / hz;
+      r.step(r.pos, r.baro);
+    }
+    rest(15);
+    const FloorEvent* e = r.ended();
+    ASSERT_NE(e, nullptr);
+    EXPECT_EQ(e->type, TransitionType::Elevator);
+    EXPECT_NEAR(e->delta_z, 3.0, 0.45);
+  }
 }
 
 // The barometer measures a 3.9 m ride the odometry does not see; the robot drives out as the cabin
@@ -1683,6 +1730,46 @@ TEST(FloorManager, ALongElevatorRideIsIntegratedFromItsStart) {
   EXPECT_EQ(e->type, TransitionType::Elevator);
   EXPECT_NEAR(e->delta_z, 14.0, 0.3);
   EXPECT_EQ(e->height_source, HeightSource::Imu);
+}
+
+// A ride measured through a strong vibration may be off by as much as its noise integrates to, and
+// says so (re-audit FUS-05: 0.7 m with 1 m/s^2 of it at 200 Hz, said to be known within 0.2). One
+// of a robot standing in the cabin is no more than any ride's (ADR-0270).
+TEST(FloorManager, ARideThroughNoiseSaysHowFarOffItMayBe) {
+  FloorManagerConfig c;
+  c.floor_height_prior.reset();
+  for (const double noise : {0.02, 0.25}) {  // m/s^2, of the mean over a sample's 0.1 s
+    SCOPED_TRACE(noise);
+    double off2 = 0, said2 = 0;
+    int rides = 0;
+    for (unsigned seed = 0; seed < 20; ++seed) {
+      std::mt19937 rng(seed);
+      std::normal_distribution<double> n(0.0, noise);
+      Rig r(c);
+      const auto step = [&](double az) { r.step(r.pos, std::nullopt, az + n(rng)); };
+      for (int i = 0; i < 60; ++i) step(0.0);
+      for (int i = 0; i < 20; ++i) step(0.5);
+      for (int i = 0; i < 60; ++i) step(0.0);
+      for (int i = 0; i < 20; ++i) step(-0.5);
+      for (int i = 0; i < 60; ++i) step(0.0);
+      const FloorEvent* e = r.ended();
+      if (!e || e->type != TransitionType::Elevator) continue;
+      ++rides;
+      off2 += std::pow(e->delta_z - 8.0, 2);
+      said2 += e->noise_sigma * e->noise_sigma;
+      EXPECT_EQ(e->noise_sigma, e->gap_sigma);
+      if (noise < 0.1) {
+        EXPECT_EQ(e->noise_sigma, 0.0);
+      }
+    }
+    ASSERT_GE(rides, 10);
+    if (noise > 0.1) {
+      EXPECT_GT(std::sqrt(said2 / rides), 0.5 * std::sqrt(off2 / rides));
+      EXPECT_LT(std::sqrt(said2 / rides), 3.0 * std::sqrt(off2 / rides) + 0.2);
+      std::cout << "off " << std::sqrt(off2 / rides) << " said " << std::sqrt(said2 / rides)
+                << " m, " << rides << " rides\n";
+    }
+  }
 }
 
 // The run ends during a ride the IMU measures, before its brake (ADR-0152): its height is the

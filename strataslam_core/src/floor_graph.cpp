@@ -18,6 +18,7 @@
 
 #include "strataslam/backend/factors.hpp"
 #include "strataslam/common/logging.hpp"
+#include "strataslam/sensors/input_checks.hpp"
 
 namespace strataslam {
 
@@ -28,7 +29,11 @@ gtsam::Key key(KeyframeId id) { return gtsam::Symbol('k', id); }
 /// The floor's frame in east, north and up (ADR-0230).
 gtsam::Key earth_key() { return gtsam::Symbol('g', 0); }
 
-bool finite(const gtsam::Pose3& p) { return p.matrix().allFinite(); }
+/// Finite, and nearer than kMaxPosition: a step of 1e300 m left the graph unsolvable for good
+/// (audit 2026-12-08, ROB-05).
+bool finite(const gtsam::Pose3& p) {
+  return p.matrix().allFinite() && p.translation().norm() < kMaxPosition;
+}
 
 /// Every pose of an estimate (the graphs hold poses only) is finite.
 bool finite(const gtsam::Values& values) {
@@ -80,7 +85,7 @@ FloorGraph::FloorGraph(FloorId id, const gtsam::Pose3& T_odom_floor, const Backe
 
 Pose4 FloorGraph::origin() const {
   const auto R = T_odom_floor_.rotation().matrix();
-  return Pose4(std::atan2(R(1, 0), R(0, 0)), T_odom_floor_.translation());
+  return Pose4(heading_of(R), T_odom_floor_.translation());
 }
 
 Result<void> FloorGraph::add_keyframe(
@@ -250,6 +255,61 @@ Result<void> FloorGraph::add_gravity(KeyframeId id, const Eigen::Vector3d& up_bo
                                     gtsam::noiseModel::Isotropic::Sigma(2, sigma),
                                     gtsam::Unit3(up_body)));
   return commit(fg, gtsam::Values());
+}
+
+Result<void> FloorGraph::relevel(KeyframeId from, const gtsam::Rot3& turn,
+                                 const std::vector<Up>& ups) {
+  constexpr double kFree = 0.1;  // rad: more than any offset corrected
+  if (order_.empty() || !isam_) return {};
+  gtsam::NonlinearFactorGraph levelled;
+  size_t told = 0;
+  const auto own = [&](gtsam::Key k) {
+    const gtsam::Symbol s(k);
+    return s.chr() == 'k' && s.index() >= from;
+  };
+  const auto attitude = [&](gtsam::Key k, const Eigen::Vector3d& up,
+                            const gtsam::SharedNoiseModel& noise) {
+    levelled.add(gtsam::Pose3AttitudeFactor(k, gtsam::Unit3(0, 0, 1), noise, gtsam::Unit3(up)));
+    ++told;
+  };
+  std::optional<size_t> first;  // the prior that holds the floor's first keyframe
+  for (const auto& f : graph_) {
+    const auto* up = dynamic_cast<const gtsam::Pose3AttitudeFactor*>(f.get());
+    if (up && own(up->keys().front())) {
+      attitude(up->keys().front(), turn.rotate(up->bRef().unitVector()), up->noiseModel());
+      continue;
+    }
+    if (!first && own(key(order_.front())) && f->keys().size() == 1 &&
+        f->keys().front() == key(order_.front()) &&
+        dynamic_cast<const gtsam::PriorFactor<gtsam::Pose3>*>(f.get()))
+      first = levelled.size();
+    levelled.push_back(f);
+  }
+  for (const Up& u : ups) {
+    if (!has(u.id) || u.id < from || !u.up.allFinite() || u.up.norm() < 1e-9 || !(u.sigma_rad > 0))
+      continue;
+    attitude(key(u.id), u.up, gtsam::noiseModel::Isotropic::Sigma(2, u.sigma_rad));
+  }
+  if (told == 0) return {};
+  if (first) {
+    const gtsam::Pose3 held =
+        dynamic_cast<const gtsam::PriorFactor<gtsam::Pose3>&>(*levelled.at(*first)).prior();
+    // Its place and its heading, about the floor's vertical; its tilt is the IMU's to tell.
+    const Eigen::Matrix3d R = held.rotation().matrix();
+    Eigen::Matrix<double, 6, 6> C = Eigen::Matrix<double, 6, 6>::Identity() * 1e-8;
+    C.block<3, 3>(0, 0) =
+        R.transpose() * Eigen::Vector3d(kFree * kFree, kFree * kFree, 1e-8).asDiagonal() * R;
+    levelled.replace(*first,
+                     gtsam::PriorFactor<gtsam::Pose3>(key(order_.front()), held,
+                                                      gtsam::noiseModel::Gaussian::Covariance(C))
+                         .clone());
+  }
+  std::swap(graph_, levelled);
+  auto solved = optimize_batch();
+  if (solved) return {};
+  std::swap(graph_, levelled);
+  rebuild_isam(/*refresh_estimate=*/false);
+  return solved;
 }
 
 std::optional<gtsam::Pose3> FloorGraph::T_enu_floor() const {
