@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import rclpy
+import ros_helpers
 from ament_index_python.packages import get_package_prefix
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from nav_msgs.msg import Odometry
@@ -149,11 +150,7 @@ def test_the_diagnostics_say_what_fails_and_the_covariance_grows(ros_domain, tmp
                 rclpy.spin_once(node, timeout_sec=0.001)
         assert proc.poll() is None, f"node died (rc {proc.returncode}); log:\n{log_path.read_text()[-3000:]}"
     finally:
-        proc.send_signal(2)
-        try:
-            proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        ros_helpers.stop(proc, log_path)
         node.destroy_node()
     text = log_path.read_text()
     ok, warn, error = (v[0] if isinstance(v, bytes) else v
@@ -254,11 +251,7 @@ def test_a_scan_waits_for_the_imu_to_cover_it(ros_domain, tmp_path: Path) -> Non
         assert after[0] in seen and after[2] in seen, sorted(seen)[-5:]
         assert proc.poll() is None, log_path.read_text()[-3000:]
     finally:
-        proc.send_signal(2)
-        try:
-            proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        ros_helpers.stop(proc, log_path)
         node.destroy_node()
 
 
@@ -333,11 +326,7 @@ def test_an_overloaded_node_keeps_its_pose_on_time_and_says_so(ros_domain, tmp_p
         if throttler.is_alive():
             throttler.join()
         proc.send_signal(signal.SIGCONT)
-        proc.send_signal(signal.SIGINT)
-        try:
-            proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        ros_helpers.stop(proc, log_path)
         node.destroy_node()
     text = log_path.read_text()
     during = [d for t, d in late if start + 5.0 <= t < start + 12.5]

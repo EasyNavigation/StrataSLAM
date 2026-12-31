@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import rclpy
+import ros_helpers
 from ament_index_python.packages import get_package_prefix
 from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import Odometry
@@ -168,11 +169,7 @@ def test_an_extra_lidar_joins_the_primary_and_leads_while_it_is_silent(ros_domai
         assert odom[-1] >= 1_006_000_000_000, odom[-3:]
         assert all(b > a for a, b in itertools.pairwise(odom)), "odometry stamps went back"
     finally:
-        proc.send_signal(2)
-        try:
-            proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        ros_helpers.stop(proc, log_path)
         node.destroy_node()
     text = log_path.read_text()
     assert "/points_b (lidar_b) joins the LiDAR /points, 0.58 m from it" in text, text[-3000:]

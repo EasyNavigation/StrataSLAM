@@ -4,7 +4,6 @@ floor of every point, the camera view as plain images, the floor's cloud stamped
 paths lifted for a top view, and, at the end of the bag, the building as the fusion places it."""
 
 import os
-import signal
 import subprocess
 import time
 from pathlib import Path
@@ -91,11 +90,7 @@ def run(tmp_path_factory):  # type: ignore[no-untyped-def]
             rclpy.spin_once(node, timeout_sec=0.05)
     finally:
         if proc.poll() is None:
-            proc.send_signal(signal.SIGINT)
-            try:
-                proc.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+            stop(proc)
     yield node, (tmp / "node.log").read_text()
     node.destroy_node()
     rclpy.shutdown()

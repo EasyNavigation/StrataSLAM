@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 import rclpy
+import ros_helpers
 from ament_index_python.packages import get_package_prefix
 from geometry_msgs.msg import TransformStamped
 from rclpy.node import Node
@@ -200,11 +201,7 @@ def test_every_colour_encoding_shows_its_colours_in_the_camera_view(
         assert pixel(k, k.height // 2, k.width - 5) == (GREY_RIGHT,) * 3
         assert "unsupported color" not in log_path.read_text()
     finally:
-        proc.send_signal(2)
-        try:
-            proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        ros_helpers.stop(proc, log_path)
         node.destroy_node()
 
 
@@ -268,11 +265,7 @@ def test_a_camera_whose_images_do_not_fit_together_is_said(ros_domain, tmp_path:
                 rclpy.spin_once(node, timeout_sec=0.02)
             k += 1
     finally:
-        proc.send_signal(2)
-        try:
-            proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        ros_helpers.stop(proc, log_path)
         node.destroy_node()
     text = log_path.read_text()
     assert expected in text, text[-3000:]

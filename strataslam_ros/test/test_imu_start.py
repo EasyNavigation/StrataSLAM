@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 import rclpy
+import ros_helpers
 from ament_index_python.packages import get_package_prefix
 from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import Odometry
@@ -116,11 +117,7 @@ class Run:
                 rclpy.spin_once(self.node, timeout_sec=0.02)
 
     def close(self) -> str:
-        self.proc.send_signal(2)
-        try:
-            self.proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
+        ros_helpers.stop(self.proc, self.log_path)
         self.node.destroy_node()
         return self.log_path.read_text()
 

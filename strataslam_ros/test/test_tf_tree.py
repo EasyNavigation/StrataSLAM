@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 import rclpy
+import ros_helpers
 from ament_index_python.packages import get_package_prefix
 from geometry_msgs.msg import TransformStamped
 from rclpy.node import Node
@@ -111,11 +112,7 @@ def run_node(tmp_path: Path, wheel_odometry: bool, localizer: bool = False, publ
             rclpy.spin_until_future_complete(node, future, timeout_sec=10.0)
             assert future.done() and future.result().success
     finally:
-        proc.send_signal(2)
-        try:
-            proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        ros_helpers.stop(proc)
         node.destroy_node()
     if odom is not None:
         odom.update(node=from_node, wheels=wheels)

@@ -3,6 +3,10 @@
 // autosave made it there: 0.8 s with 3000 keyframes, and the pose late by as much.
 #pragma once
 
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -71,6 +75,11 @@ class SaveQueue {
         lock.unlock();
         task();
       }  // and what it held is freed here, not by the thread that waits
+#ifdef __GLIBC__
+      // The copy of the map a save works on goes back to the system: kept by the allocator, the
+      // process stayed at its largest (audit PERF-05).
+      malloc_trim(0);
+#endif
       lock.lock();
       running_ = false;
       --pending_;

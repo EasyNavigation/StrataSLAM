@@ -91,6 +91,7 @@ def stop(p: subprocess.Popen) -> None:
             p.wait(timeout=60)
         except subprocess.TimeoutExpired:
             p.kill()
+            raise AssertionError("the launch did not stop 60 s after Ctrl+C") from None
 
 
 def test_instances_in_one_domain(tmp_path: Path) -> None:

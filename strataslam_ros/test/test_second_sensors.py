@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import rclpy
+import ros_helpers
 from ament_index_python.packages import get_package_prefix
 from builtin_interfaces.msg import Time
 from diagnostic_msgs.msg import DiagnosticArray
@@ -137,11 +138,7 @@ class Rig:
         return got
 
     def stop(self) -> str:
-        self.proc.send_signal(2)
-        try:
-            self.proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
+        ros_helpers.stop(self.proc, self.log_path)
         self.node.destroy_node()
         return self.log_path.read_text()
 

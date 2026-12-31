@@ -37,3 +37,16 @@ def profile_with_map_dir(profile: Path, map_dir: Path, dest: Path) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text("\n".join(out) + "\n")
     return dest
+
+
+def stop(proc: subprocess.Popen, log: Path | None = None, signal: int = 2, timeout: float = 30.0) -> None:
+    """Stops a node as Ctrl+C does. One that does not end is killed, and the test fails: a node that hangs as it stops
+    is a fault that a silent kill hid (re-audit TEST-10)."""
+    proc.send_signal(signal)
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        said = log.read_text()[-3000:] if log is not None and log.exists() else ""
+        raise AssertionError(f"the node did not stop {timeout:.0f} s after signal {signal}\n{said}") from None

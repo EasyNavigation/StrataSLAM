@@ -53,6 +53,8 @@ jobs:
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
       - shell: bash
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        env:
+          STRATASLAM_TEST_STRICT: "1"  # no test left out because a package is missing
         run: source /opt/ros/${{ inputs.distro }}/setup.bash && colcon build --executor sequential --cmake-args -DCMAKE_BUILD_TYPE=Release && test "$(find install -mindepth 1 -maxdepth 1 -type d -name 'strataslam*' | wc -l)" -eq 5
       - shell: bash
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
