@@ -408,6 +408,11 @@ def test_fuse_passes_same_level_and_stacking_to_the_tool(monkeypatch: pytest.Mon
     monkeypatch.setattr(cli.subprocess, "call", lambda cmd: calls.append(cmd) or 0)
     assert cli.main(["fuse", "m", "--same-level", "2,3;0,4", "--stacking", "off"]) == 0
     assert calls[0][-4:] == ["--same-level", "2,3;0,4", "--stacking", "off"]
+    assert cli.main(["fuse", "m", "--floor-height-prior", "3.9"]) == 0
+    assert cli.main(["fuse", "m", "--floor-height-prior", "none"]) == 0  # nor the one of the map's profile (ADR-0280)
+    assert [c[-2:] for c in calls[1:]] == [["--floor-height-prior", "3.9"], ["--floor-height-prior", "none"]]
+    with pytest.raises(SystemExit):
+        cli.main(["fuse", "m", "--floor-height-prior", "tall"])
 
 
 def test_corrupt_map_files_give_a_message_not_a_traceback(tmp_path, capsys) -> None:  # type: ignore[no-untyped-def]

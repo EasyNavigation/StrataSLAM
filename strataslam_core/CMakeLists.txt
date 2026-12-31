@@ -150,7 +150,9 @@ if(STRATASLAM_BUILD_TESTS)
   target_link_libraries(strataslam_core_tests PRIVATE strataslam_core strataslam_image_io GTest::gtest_main)
   target_compile_options(strataslam_core_tests PRIVATE -Wall -Wextra -Werror)
   target_compile_definitions(strataslam_core_tests PRIVATE
-    STRATASLAM_PROFILE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../strataslam_ros/profiles")
+    STRATASLAM_PROFILE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../strataslam_ros/profiles"
+    STRATASLAM_FUSE_TOOL="$<TARGET_FILE:strataslam_fuse>")
+  add_dependencies(strataslam_core_tests strataslam_fuse)
   include(GoogleTest)
   # Tests are listed when they run, not while building: the build must not run the binary, which would load
   # the installed (previous) library first whenever the workspace's setup is sourced (LD_LIBRARY_PATH).

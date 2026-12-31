@@ -1,8 +1,9 @@
 // Offline floor fusion of a saved map: reads <map_dir>, writes <map_dir>/fused/.
-// Usage: fuse_tool <map_dir> [--anchors anchors.yaml] [--floor-height-prior m]
+// Usage: fuse_tool <map_dir> [--anchors anchors.yaml] [--floor-height-prior m|none]
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <optional>
 #include <sstream>
 #include <string>
 
@@ -12,7 +13,7 @@ namespace {
 
 int usage(const char* program) {
   std::fprintf(stderr,
-               "usage: %s <map_dir> [--anchors file.yaml] [--floor-height-prior m] "
+               "usage: %s <map_dir> [--anchors file.yaml] [--floor-height-prior m|none] "
                "[--stacking on|off] [--same-level A,B;C,D]\n",
                program);
   return 2;
@@ -33,6 +34,7 @@ int run(int argc, char** argv) {
   if (argc < 2) return usage(argv[0]);
   const std::string dir = argv[1];
   strataslam::FusionOptions opt;
+  bool height_given = false;
   for (int i = 2; i < argc; i += 2) {
     const std::string k = argv[i];
     if (i + 1 == argc) {
@@ -66,12 +68,14 @@ int run(int argc, char** argv) {
       opt.auto_stacking = (v == "on");
     } else if (k == "--floor-height-prior") {
       double height = 0.0;
-      if (!read_height(v, &height)) {
-        std::fprintf(stderr, "bad --floor-height-prior '%s' (expected metres, above 0)\n",
+      const bool none = v == "none";
+      if (!none && !read_height(v, &height)) {
+        std::fprintf(stderr, "bad --floor-height-prior '%s' (expected metres, above 0, or none)\n",
                      v.c_str());
         return 2;
       }
-      opt.floor_height_prior = height;
+      height_given = true;
+      opt.floor_height_prior = none ? std::nullopt : std::optional<double>(height);
     } else {
       std::fprintf(stderr, "unknown option '%s'\n", k.c_str());
       return usage(argv[0]);
@@ -81,6 +85,14 @@ int run(int argc, char** argv) {
   if (!map) {
     std::fprintf(stderr, "%s\n", map.error().message.c_str());
     return 1;
+  }
+  if (!height_given) {  // the map's own profile gives it (ADR-0280)
+    opt.floor_height_prior = strataslam::floor_height_of_profile(map.value().profile_yaml);
+    if (opt.floor_height_prior && map.value().floors.size() > 1)
+      std::fprintf(stderr,
+                   "floor height %g m, from the map's profile (--floor-height-prior none fuses "
+                   "without it)\n",
+                   *opt.floor_height_prior);
   }
   const auto result = strataslam::fuse_and_write(dir, map.value(), opt);
   if (!result) {

@@ -1,5 +1,5 @@
 ---
-english: ffb8f27a4b9f
+english: 3ed96e68275f
 ---
 
 # Todas las opciones del perfil
@@ -232,7 +232,7 @@ Mide la altura de los viajes en ascensor y de las plantas.
 
 Dentro de un edificio la ventilación y el aire caliente también cambian la presión de una planta a otra, y un viaje
 puede medir algunas décimas de metro de más o de menos. Un segundo barómetro no anula eso. Si sabes la altura real
-entre plantas, ponla en [`multifloor.floor_height_prior`](#multifloor) y dásela a `strataslam fuse` con `--floor-height-prior`.
+entre plantas, ponla en [`multifloor.floor_height_prior`](#multifloor).
 
 ## `sensors.external_odometry`
 
@@ -320,12 +320,11 @@ Cómo se distinguen las plantas del edificio.
   almacén o una oficina en un solo nivel. Solo con `robot.platform: ground`. Una rampa de verdad saldría plana: ahí usa
   `single`.
 
-**La altura entre plantas** (`floor_height_prior`) se usa mientras se mapea: para situar las plantas cuya altura no
+**La altura entre plantas** (`floor_height_prior`) se usa para situar las plantas cuya altura no
 midió nada, para corregir la subida de un LiDAR en un hueco de escalera y para saber si el robot ha vuelto a una planta
 que conoce. Una altura medida que se aleja de ella menos de un 10 % se sustituye por ella: con 3 m, unas plantas medidas a
 3.2 m quedan a unos 3 m. Una que se aleja más se queda como se midió. Pon la real, o `null`. `strataslam fuse` y
-`fuse_on_save` no la leen: para ajustar a ella el edificio unido, ejecuta
-`strataslam fuse <mapa> --floor-height-prior 3.9`.
+`fuse_on_save` también ajustan el edificio a ella, pero solo si la escribes aquí: no a los 3 m de una opción sin poner.
 
 Con `null`:
 

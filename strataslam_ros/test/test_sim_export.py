@@ -123,6 +123,7 @@ def test_a_profile_that_fuses_on_save_leaves_the_fused_building_beside_the_map(t
     assert set(mapio.read_fused(map_dir)) == {int(f["id"]) for f in mapio.read_manifest(map_dir)["floors"]}
     assert (map_dir / "fused" / "global_cloud.pcd").exists() and (map_dir / "fused" / "fusion_report.yaml").exists()
     assert "fused into" in log.read_text(), log.read_text()[-3000:]
+    assert "/fused, with the profile's 3 m between floors" in log.read_text()  # as `strataslam fuse` (ADR-0280)
     assert bag.exists()
     # output.grid (on by default): each floor's occupancy grid beside it, the one `strataslam export --format grid`
     # makes, to the pixel (ADR-0193).
