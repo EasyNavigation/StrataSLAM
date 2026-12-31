@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "strataslam/backend/factors.hpp"
+#include "strataslam/common/gtsam_compat.hpp"
 #include "strataslam/common/logging.hpp"
 #include "strataslam/sensors/input_checks.hpp"
 
@@ -276,7 +277,8 @@ Result<void> FloorGraph::relevel(KeyframeId from, const gtsam::Rot3& turn,
   for (const auto& f : graph_) {
     const auto* up = dynamic_cast<const gtsam::Pose3AttitudeFactor*>(f.get());
     if (up && own(up->keys().front())) {
-      attitude(up->keys().front(), turn.rotate(up->bRef().unitVector()), up->noiseModel());
+      attitude(up->keys().front(), turn.rotate(measured_direction(*up).unitVector()),
+               up->noiseModel());
       continue;
     }
     if (!first && own(key(order_.front())) && f->keys().size() == 1 &&
