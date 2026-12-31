@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-31
+
 ### Changed
 
 - `strataslam fuse` and `output.fuse_on_save` hold the building to the `multifloor.floor_height_prior` written in the profile,
