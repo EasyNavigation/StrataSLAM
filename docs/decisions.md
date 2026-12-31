@@ -7358,7 +7358,8 @@ scan fits there too.
 **Limits.** The session stays apart until it reaches a place that does not repeat. Wheel odometry with `prior: true` avoids
 the whole case, as before.
 
-**Evidence.** The same twelve cases: no false loop, 0.3 m of error at most.
+**Evidence.** The same twelve cases: no false loop. The error left, 3.3 to 5.3 m at the far end, is the way walked blind, which
+a LiDAR alone does not measure.
 
 **Tests.** `FloorRevisit.ASessionFoundInABayNotMappedYetIsNotPlacedInTheOneBefore`.
 
