@@ -26,4 +26,14 @@ template <typename T>
 using GtsamPtr = boost::shared_ptr<T>;
 #endif
 
+/// The direction an attitude factor measured in the body, which 4.3 renames.
+template <typename AttitudeFactor>
+const auto& measured_direction(const AttitudeFactor& factor) {
+#if GTSAM_VERSION_NUMERIC >= 40300
+  return factor.bMeasured();
+#else
+  return factor.bRef();
+#endif
+}
+
 }  // namespace strataslam
