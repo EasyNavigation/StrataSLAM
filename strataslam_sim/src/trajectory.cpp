@@ -427,6 +427,19 @@ TrajectoryBuilder& TrajectoryBuilder::fly_to_level(int target_level, double agl,
   return *this;
 }
 
+TrajectoryBuilder& TrajectoryBuilder::climb(double dz, double speed) {
+  double dur;
+  trapezoid(0, std::abs(dz), speed, speed, &dur);
+  const int n = static_cast<int>(std::ceil(dur / cfg_.dt));
+  for (int i = 0; i <= n; ++i) {
+    double d2;
+    const double s = trapezoid(i * cfg_.dt, std::abs(dz), speed, speed, &d2);
+    emit({x_, y_, surface_z_ + agl_ + std::copysign(s, dz)}, yaw_, level_, cabin_z_, false);
+  }
+  agl_ += dz;
+  return *this;
+}
+
 Trajectory TrajectoryBuilder::build() const {
   std::vector<TrajectorySample> s = samples_;
   const size_t n = s.size();

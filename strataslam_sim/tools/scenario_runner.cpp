@@ -5,7 +5,8 @@
 //     [--baro-fault t0:t1:pa]... [--imu-freeze t0:t1]... [--imu-saturate accel:gyro]
 //     [--imu-vibration amp:hz[:z]] [--floor-height m] [--start-at s] [--imu-gap t0:t1]...
 //     [--camera-blackout t0:t1]... [--gyro-bias x:y:z] [--imu-mount-error r:p:y]
-//     [--walk-speed m/s] [--cameras yaw[,yaw]...]
+//     [--camera-mount-error r:p:y] [--lidar-mount-error r:p:y] [--camera-late s] [--lidar-late s]
+//     [--walk-speed m/s] [--cameras yaw[,yaw]...] [--identical]
 //   --pixel-sigma / --image change the simulated camera (default 0.5 px, 320x240) for noise
 //   studies. The others inject the sensor faults of SimConfig (re-audit G0-4): a pressure offset in
 //   [t0, t1) s (t1 = inf: a step that stays), a frozen IMU, its output clipped, a vibration (":z":
@@ -13,8 +14,9 @@
 //   --floor-height builds the scenario's building with floors this far apart (3 m otherwise);
 //   --start-at feeds the sensors from that second of the trajectory on: a start that moves;
 //   --imu-gap silences the IMU, --camera-blackout the camera, --gyro-bias adds a held bias (rad/s),
-//   --imu-mount-error turns the real IMU from its TF (deg), --walk-speed walks slower or faster
-//   (re-audit G0-3);
+//   --imu-mount-error (--camera-..., --lidar-...) turns the real sensor from its TF (deg),
+//   --camera-late and --lidar-late stamp it late (s), --walk-speed walks slower or faster (re-audit
+//   G0-3), --identical builds every floor alike (S07's differ);
 //   --cameras gives the robot more cameras, each turned this much from the first (deg, ADR-0242):
 //   90,-90,180 is one a side. --camera-blackout blinds the first alone.
 #include <cmath>
@@ -57,6 +59,7 @@ int main(int argc, char** argv) {
   double start_at = 0;
   std::vector<std::pair<double, double>> imu_gaps, camera_blackouts;
   double gyro_bias[3] = {0, 0, 0}, mount_error[3] = {0, 0, 0};
+  double camera_error[3] = {0, 0, 0}, lidar_error[3] = {0, 0, 0}, camera_late = 0, lidar_late = 0;
   std::vector<double> cameras;
   bool bad = false;
   for (int i = 1; i < argc; ++i) {
@@ -100,6 +103,14 @@ int main(int argc, char** argv) {
     } else if (a == "--imu-mount-error" && has_value) {
       bad = bad || std::sscanf(argv[++i], "%lf:%lf:%lf", &mount_error[0], &mount_error[1],
                                &mount_error[2]) != 3;
+    } else if ((a == "--camera-mount-error" || a == "--lidar-mount-error") && has_value) {
+      double* e = a == "--camera-mount-error" ? camera_error : lidar_error;
+      bad = bad || std::sscanf(argv[++i], "%lf:%lf:%lf", &e[0], &e[1], &e[2]) != 3;
+    } else if ((a == "--camera-late" || a == "--lidar-late") && has_value) {
+      bad = bad ||
+            std::sscanf(argv[++i], "%lf", a == "--camera-late" ? &camera_late : &lidar_late) != 1;
+    } else if (a == "--identical") {
+      variation.identical_floors = true;
     } else if (a == "--walk-speed" && has_value) {
       bad = bad || std::sscanf(argv[++i], "%lf", &x[0]) != 1 || !(x[0] > 0.0);
       variation.walk_speed = x[0];
@@ -114,7 +125,8 @@ int main(int argc, char** argv) {
         "  [--baro-fault t0:t1:pa]... [--imu-freeze t0:t1]... [--imu-saturate accel:gyro]\n"
         "  [--imu-vibration amp:hz[:z]] [--floor-height m] [--start-at s] [--imu-gap t0:t1]...\n"
         "  [--camera-blackout t0:t1]... [--gyro-bias x:y:z] [--imu-mount-error r:p:y]\n"
-        "  [--walk-speed m/s] [--cameras yaw[,yaw]...]\n",
+        "  [--camera-mount-error r:p:y] [--lidar-mount-error r:p:y] [--camera-late s]\n"
+        "  [--lidar-late s] [--walk-speed m/s] [--cameras yaw[,yaw]...] [--identical]\n",
         argv[0]);
     return 2;
   }
@@ -123,6 +135,10 @@ int main(int argc, char** argv) {
   auto spec = strataslam_sim::make_scenario(id, seed, variation);
   if (pos.size() > 2) spec.slam.runtime.threads = std::atoi(pos[2].c_str());
   if (pixel_sigma >= 0) spec.sim.pixel_sigma = pixel_sigma;
+  spec.sim.camera_mount_error_deg = {camera_error[0], camera_error[1], camera_error[2]};
+  spec.sim.lidar_mount_error_deg = {lidar_error[0], lidar_error[1], lidar_error[2]};
+  spec.sim.camera_clock_offset_s = camera_late;
+  spec.sim.lidar_clock_offset_s = lidar_late;
   if (width > 0 && height > 0) {
     spec.sim.image_width = width;
     spec.sim.image_height = height;

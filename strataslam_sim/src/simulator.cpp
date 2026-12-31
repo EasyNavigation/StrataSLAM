@@ -18,6 +18,14 @@ constexpr double kRd = 287.05;
 uint64_t stream_seed(uint64_t seed, int stream, uint64_t idx) {
   return hash_combine(seed, 1000 + stream, idx);
 }
+
+/// A mounting turned by these roll, pitch and yaw (deg, the base's axes): the real one, where the
+/// system is told `T`.
+gtsam::Pose3 turned(const gtsam::Pose3& T, const Vector3d& deg) {
+  if (deg.isZero()) return T;
+  const Vector3d e = deg * M_PI / 180.0;
+  return gtsam::Pose3(gtsam::Rot3::RzRyRx(e.x(), e.y(), e.z()) * T.rotation(), T.translation());
+}
 }  // namespace
 
 Simulator::Simulator(std::shared_ptr<const Building> b, std::shared_ptr<const Trajectory> tr,
@@ -30,8 +38,10 @@ Simulator::Simulator(std::shared_ptr<const Building> b, std::shared_ptr<const Tr
     counts_[static_cast<int>(type)] = n;
     // A LiDAR's scan comes once its sweep is over, stamped at its start (and its clock's offset):
     // the IMU's samples over the sweep come before it, as from a real driver.
-    const strataslam::Timestamp late =
-        type == Type::Lidar ? std::llround((cfg_.lidar_clock_offset_s + 1.0 / hz) * 1e9) : 0;
+    const double late_s = type == Type::Lidar  ? cfg_.lidar_clock_offset_s + 1.0 / hz
+                          : type == Type::Rgbd ? cfg_.camera_clock_offset_s
+                                               : 0.0;
+    const strataslam::Timestamp late = std::llround(late_s * 1e9);
     for (size_t i = 0; i < n; ++i) events_.push_back({stamp_at(i / hz) + late, type, i, 0});
   };
   add(Type::Imu, cfg_.imu, cfg_.imu_hz);
@@ -193,13 +203,9 @@ strataslam::OdomMeasurement Simulator::odom(size_t i) const {
 strataslam::RgbdFrame Simulator::rgbd(size_t idx, size_t camera) const {
   const SimConfig::ExtraCamera* extra = camera ? &cfg_.extra_cameras.at(camera - 1) : nullptr;
   const double t = idx / cfg_.camera_hz + (extra ? extra->late_s : 0.0);
-  gtsam::Pose3 T_base_camera = extra ? extra->T_base_camera : cfg_.extrinsics.T_base_camera;
-  if (extra && !extra->mount_error_deg.isZero()) {
-    const Vector3d e = extra->mount_error_deg * M_PI / 180.0;
-    T_base_camera =
-        gtsam::Pose3(gtsam::Rot3::RzRyRx(e.x(), e.y(), e.z()) * T_base_camera.rotation(),
-                     T_base_camera.translation());
-  }
+  const gtsam::Pose3 T_base_camera =
+      turned(extra ? extra->T_base_camera : cfg_.extrinsics.T_base_camera,
+             extra ? extra->mount_error_deg : cfg_.camera_mount_error_deg);
   // Each camera's own noise.
   const int stream = static_cast<int>(100 * camera);
   const TrajectorySample st = trajectory_->state_at(t);
@@ -210,7 +216,7 @@ strataslam::RgbdFrame Simulator::rgbd(size_t idx, size_t camera) const {
   const Vector3d oc = T_wc.translation();
   const auto K = intrinsics();
   strataslam::RgbdFrame f;
-  f.stamp = stamp_at(t);
+  f.stamp = stamp_at(t) + (extra ? 0 : std::llround(cfg_.camera_clock_offset_s * 1e9));
   f.K = K;
 
   for (const auto& w : extra ? extra->blackouts : cfg_.camera_blackouts) {
@@ -309,11 +315,13 @@ strataslam::LidarScan Simulator::lidar(size_t idx) const {
   const Vector3d center = trajectory_->pose_at(t0 + 0.5 * sweep).translation();
   // Cabin height/door state are taken per column below; the scene prefilter uses the middle state.
   (void)mid;
+  const gtsam::Pose3 T_base_lidar =
+      turned(cfg_.extrinsics.T_base_lidar, cfg_.lidar_mount_error_deg);
 #pragma omp parallel for schedule(static)
   for (int c = 0; c < cols; ++c) {
     const double dt = sweep * c / cols;
     const TrajectorySample st = trajectory_->state_at(t0 + dt);
-    const gtsam::Pose3 T_ws = trajectory_->pose_at(t0 + dt) * cfg_.extrinsics.T_base_lidar;
+    const gtsam::Pose3 T_ws = trajectory_->pose_at(t0 + dt) * T_base_lidar;
     const RayScene scene(*building_, st.cabin_z, st.door_closed, T_ws.translation(),
                          cfg_.lidar_max_range + 1.0);
     const Eigen::Matrix3d R = T_ws.rotation().matrix();

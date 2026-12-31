@@ -195,7 +195,7 @@ ScenarioSpec make_scenario(const std::string& id, uint64_t seed,
         "Elevator without IMU or barometer, camera; floors differ in appearance; anchors + floor "
         "height prior";
     bc.num_floors = 2;
-    bc.identical_floors = false;
+    bc.identical_floors = variation.identical_floors;
     bc.with_stairs = false;
     s.building = std::make_shared<Building>(bc);
     TrajectoryBuilder tb(*s.building, tc, 0, {3, 3}, 0.0);
@@ -546,6 +546,9 @@ constexpr double kFalseLoopDeg = 10.0;
 constexpr double kPlacementM = 1.0;
 constexpr double kPlacementDeg = 5.0;
 constexpr double kPlacementHeightM = 0.5;
+/// Minimum fraction of the keyframes on the floor they were taken on, in every scenario: 1.0 in all
+/// 320 runs of 1.4.1 (re-audit TEST-03: only S09 was held to it).
+constexpr double kMinFloorAccuracy = 0.95;
 
 /// A named value of a scenario report; throws if the name is missing (never read values by
 /// position).
@@ -561,6 +564,9 @@ struct Measures {
   double floor_accuracy = 1, floor_accuracy_all = 1;
   double map_coverage =
       1;  ///< keyframes on a floor (not mid-climb) that ended in the map / all such keyframes
+  /// Of the way walked on a floor, what has a keyframe of the map on that floor near it: a run that
+  /// stops making keyframes keeps `map_coverage` at 1 (re-audit MULTI-14).
+  double route_coverage = 1;
   size_t inter_session_loops = 0;
   /// Loops whose measured relative pose is far from the true one (by geometry, not by floor label):
   /// a false loop within a floor, which the collapse rate (labels only) does not see.
@@ -578,7 +584,8 @@ struct Measures {
   /// the odometry did not see, re-audit C4) as `strataslam fuse` places them (ADR-0171).
   FusedMetrics gap_fused;
   size_t gap_floors = 0;
-  size_t true_levels = 0;  ///< levels the trajectory stands on (not mid-climb)
+  size_t true_levels = 0;   ///< levels the trajectory stands on (not mid-climb)
+  size_t true_changes = 0;  ///< times it goes from one to another
 };
 
 /// Feeds the simulated sensor stream, in time order, into a SlamSystem.
@@ -765,12 +772,16 @@ Measures measure(const ScenarioSpec& spec, const Simulator& sim, const ScenarioR
   }
   {
     std::set<int> levels;
+    int last = -1;
     // Those stood on while the sensors were fed: a run that starts late (a start that moves, a map
     // continued) or stops early is judged on what it saw (G0-4).
     for (const auto& smp : spec.trajectory->samples())
       if (smp.true_floor >= 0 && smp.t >= spec.start_at_s &&
-          (spec.stop_at_s <= 0 || smp.t <= spec.stop_at_s))
+          (spec.stop_at_s <= 0 || smp.t <= spec.stop_at_s)) {
         levels.insert(smp.true_floor);
+        m.true_changes += last >= 0 && smp.true_floor != last;
+        last = smp.true_floor;
+      }
     m.true_levels = levels.size();
   }
 
@@ -805,6 +816,25 @@ Measures measure(const ScenarioSpec& spec, const Simulator& sim, const ScenarioR
       kept += in_map.count(k.id);
     }
     m.map_coverage = on_floor ? double(kept) / on_floor : 1.0;
+    constexpr double kStep = 0.5, kNear = 1.5;  // m
+    std::map<int, std::vector<Eigen::Vector3d>> mapped;
+    for (const auto& k : r.keyframes)
+      if (const int f = true_floor_of[k.id]; f >= 0 && in_map.count(k.id))
+        mapped[f].push_back(sim.gt_pose(k.stamp).translation());
+    size_t steps = 0, seen = 0;
+    std::optional<Eigen::Vector3d> last;
+    for (const auto& smp : spec.trajectory->samples()) {
+      if (smp.true_floor < 0 || smp.t < spec.start_at_s ||
+          (spec.stop_at_s > 0 && smp.t > spec.stop_at_s) ||
+          (last && (smp.p - *last).norm() < kStep))
+        continue;
+      last = smp.p;
+      ++steps;
+      const auto& near = mapped[smp.true_floor];
+      seen += std::any_of(near.begin(), near.end(),
+                          [&](const auto& p) { return (p - smp.p).norm() < kNear; });
+    }
+    m.route_coverage = steps ? double(seen) / steps : 1.0;
   }
 
   // Height of each floor frame against the true level (floor id -> level by majority of true
@@ -959,6 +989,14 @@ void apply_acceptance_criteria(const ScenarioSpec& spec, const Simulator& sim, c
   if (r.map.floors.size() != m.true_levels)
     fail(std::to_string(r.map.floors.size()) + " floors for " + std::to_string(m.true_levels) +
          " levels");
+  // As many transitions as times the trajectory changes of level: one more is a climb seen twice or
+  // where there was none, with the floors still right (re-audit TEST-03: "at least one" was asked).
+  if (r.transitions.size() != m.true_changes)
+    fail(std::to_string(r.transitions.size()) + " transitions for " +
+         std::to_string(m.true_changes) + " changes of floor");
+  if (!(m.floor_accuracy >= kMinFloorAccuracy))
+    fail("floor accuracy " + std::to_string(m.floor_accuracy) + " < " +
+         std::to_string(kMinFloorAccuracy));
   if (m.false_loops != 0)
     fail(std::to_string(m.false_loops) + " false loops (worst " +
          std::to_string(m.worst_loop_error_m) + " m, " + std::to_string(m.worst_loop_error_deg) +
@@ -1018,6 +1056,10 @@ void apply_acceptance_criteria(const ScenarioSpec& spec, const Simulator& sim, c
     if (!(m.map_coverage >= kMinMapCoverage))
       fail("map coverage " + std::to_string(m.map_coverage) + " < " +
            std::to_string(kMinMapCoverage) + ": the ATE ignores keyframes left out of the map");
+    if (!(m.route_coverage >= kMinMapCoverage))
+      fail("route coverage " + std::to_string(m.route_coverage) + " < " +
+           std::to_string(kMinMapCoverage) +
+           ": part of the way walked on a floor is not in the map");
   };
   const auto expect_transition = [&](strataslam::TransitionType t) {
     bool found = false;
@@ -1197,8 +1239,6 @@ void apply_acceptance_criteria(const ScenarioSpec& spec, const Simulator& sim, c
       fail("expected 2 submaps, got " + std::to_string(r.map.floors.size()));
   } else if (spec.id == "S09") {
     expect_transition(strataslam::TransitionType::Aerial);
-    if (m.floor_accuracy < 0.95)
-      fail("floor accuracy " + std::to_string(m.floor_accuracy) + " < 0.95");
   } else if (spec.id == "S14") {
     check_ate(0.15);
     if (r.map.floors.size() != 1) fail("a blackout must not create a floor");
@@ -1240,6 +1280,7 @@ void assess(const ScenarioSpec& spec, const Simulator& sim, ScenarioResult& r) {
                      {"ate_rmse_m", m.pooled_ate},
                      {"ate_worst_floor_m", m.worst_floor_ate},
                      {"map_coverage", m.map_coverage},
+                     {"route_coverage", m.route_coverage},
                      {"keyframes", double(r.keyframes.size())},
                      {"loops_accepted", double(r.loops.size())},
                      {"inter_session_loops", double(m.inter_session_loops)},
@@ -1265,6 +1306,7 @@ void assess(const ScenarioSpec& spec, const Simulator& sim, ScenarioResult& r) {
                      {"gap_fused_err_m", m.gap_fused.worst_translation},
                      {"gap_fused_rot_deg", m.gap_fused.worst_rotation_deg},
                      {"true_levels", double(m.true_levels)},
+                     {"true_changes", double(m.true_changes)},
                      {"output_jump_max_m", r.output.max_m},
                      {"output_jump_p99_m", r.output.p99_m},
                      {"output_jump_max_yaw_deg", r.output.max_yaw_deg},

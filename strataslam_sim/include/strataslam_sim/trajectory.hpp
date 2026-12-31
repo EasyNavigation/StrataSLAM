@@ -85,6 +85,8 @@ class TrajectoryBuilder {
   /// `yaw_rate`.
   TrajectoryBuilder& fly_to_level(int target_level, double agl, double yaw_rate = 0.3);
   /// Declare that the cabin currently waits at `level` (before the first ride).
+  /// Flies `dz` m up or down over the same floor, at `speed` m/s (after fly_to_level).
+  TrajectoryBuilder& climb(double dz, double speed = 0.5);
   TrajectoryBuilder& set_cabin_level(int level);
 
   Eigen::Vector2d xy() const { return {x_, y_}; }
