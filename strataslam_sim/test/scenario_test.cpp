@@ -186,15 +186,107 @@ TEST(Scenario, OnAnAerialPlatformTheImusGravityDoesNotTiltTheMap) {
   EXPECT_GT(held, 0.3);     // 0.56 m
 }
 
-// The IMU pitched 5 deg from its TF on a hand-held camera: it is turned at the first corner
-// (ADR-0233), and the flight of stairs walked after it has its height (-2.8 m for 3 without it).
-// What was walked before the corner stays tilted.
-TEST(Scenario, AnImuTiltedOffItsTfIsTurnedAtTheFirstCorner) {
-  ScenarioSpec spec = make_scenario("S06", 43);
-  spec.sim.imu_mount_error_deg = Eigen::Vector3d(0.0, 5.0, 0.0);
+// The IMU pitched 2 deg from the LiDAR: the floors say it when the stairs to floor 1 are climbed
+// already. What was mapped before is levelled with it and floor 1 is placed again (ADR-0274):
+// floor 0 climbed 2.4 m over its loop, and floor 1 was fused 1.3 m off its height.
+TEST(Scenario, WhatWasMappedBeforeTheImusOffsetWasMeasuredIsLevelledWithIt) {
+  ScenarioSpec spec = make_scenario("S11");
+  spec.sim.imu_mount_error_deg = Eigen::Vector3d(0.0, 2.0, 0.0);
   const ScenarioResult r = run_scenario(spec);
-  ASSERT_FALSE(r.map.transitions.empty());
-  EXPECT_NEAR(r.map.transitions.back().delta_z.value_or(0.0), 3.0, 0.15);
+  for (const auto& f : r.failures) ADD_FAILURE() << f;
+}
+
+// A drone that changes its height over the floor it flies on, by a storey's worth: the ground it
+// sees under it stays, so it is on its floor all along (audit MULTI-10). It opened a level at the
+// new height, and another on the way down.
+TEST(Scenario, ADroneThatClimbsOverItsFloorStaysOnIt) {
+  for (const double dz : {1.2, 1.7, 2.0}) {
+    ScenarioSpec spec = make_scenario("S11");
+    spec.slam.robot.platform = strataslam::Platform::Aerial;
+    spec.sim.lidar_beams = 64;
+    spec.sim.lidar_fov_deg = 90.0;
+    BuildingConfig bc;
+    bc.num_floors = 1;
+    bc.floor_height = 5.0;
+    bc.with_stairs = bc.with_elevator = false;
+    spec.building = std::make_shared<Building>(bc);
+    TrajectoryConfig tc;
+    tc.wobble_deg = 0.3;
+    TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
+    tb.fly_to_level(0, 1.2).hold(3.0).walk({{12, 3}}).climb(dz).walk({{26, 3}, {26, 10}});
+    tb.climb(-dz).walk({{26, 18}, {15, 18}});
+    spec.trajectory = std::make_shared<Trajectory>(tb.build());
+    const ScenarioResult r = run_scenario(spec);
+    EXPECT_EQ(r.map.floors.size(), 1u) << dz;
+    EXPECT_TRUE(r.map.transitions.empty()) << dz;
+  }
+}
+
+// From over a storey up in a hall, a level of its own, a drone comes down over the ground it left,
+// all the way or to 2.5 m: it is on its floor again. What the climb had taken out of the altitude
+// was not put back, and it stayed on the level above or opened a third (recorded flights, NTU
+// VIRAL).
+TEST(Scenario, ADroneThatComesDownFromHighIsBackOnItsFloor) {
+  // With a stop 3.3 m over it (`stop`), a third level of its own, or without; at 0.5 or 1.5 m/s.
+  struct Flight {
+    double low, speed;
+    bool stop;
+  };
+  for (const auto& [low, speed, stop] :
+       {Flight{1.2, 0.5, false}, {2.5, 1.5, false}, {1.2, 1.5, false}, {1.2, 0.5, true}}) {
+    SCOPED_TRACE(
+        strataslam::strprintf("down to %.1f m at %.1f m/s%s", low, speed, stop ? ", a stop" : ""));
+    ScenarioSpec spec = make_scenario("S11");
+    spec.slam.robot.platform = strataslam::Platform::Aerial;
+    spec.sim.lidar_beams = 64;
+    spec.sim.lidar_fov_deg = 90.0;
+    BuildingConfig bc;
+    bc.num_floors = 1;
+    bc.floor_height = 9.0;
+    bc.with_stairs = bc.with_elevator = false;
+    spec.building = std::make_shared<Building>(bc);
+    TrajectoryConfig tc;
+    tc.wobble_deg = 0.3;
+    TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
+    tb.fly_to_level(0, 1.2).hold(3.0).walk({{12, 3}}).climb(4.8, speed).walk({{26, 3}, {26, 10}});
+    if (stop) tb.climb(-2.7, speed).walk({{26, 16}});
+    tb.climb(low - (stop ? 3.3 : 6.0), speed).walk({{26, 18}, {15, 18}});
+    spec.trajectory = std::make_shared<Trajectory>(tb.build());
+    const ScenarioResult r = run_scenario(spec);
+    ASSERT_EQ(r.map.transitions.size(), stop ? 3u : 2u);
+    EXPECT_NEAR(r.map.transitions[0].delta_z.value_or(0.0), 4.8, 0.4);
+    EXPECT_EQ(r.map.transitions.back().to, 0);
+    EXPECT_EQ(r.map.floors.size(), stop ? 3u : 2u);
+  }
+}
+
+// Up an atrium the ground it sees is another floor's from a storey up: the level it stops at is a
+// level, at its height.
+TEST(Scenario, ADroneThatFliesUpAnAtriumChangesFloor) {
+  ScenarioSpec spec = make_scenario("S09");
+  spec.sim.lidar = spec.slam.sensors.lidar.enabled = true;
+  spec.sim.camera = spec.slam.sensors.camera.enabled = false;
+  spec.sim.lidar_beams = 64;
+  spec.sim.lidar_fov_deg = 90.0;
+  const ScenarioResult r = run_scenario(spec);
+  for (const auto& f : r.failures) ADD_FAILURE() << f;
+}
+
+// The IMU really pitched 5 deg from its TF on a hand-held camera (re-audit C10, FUS-01: three
+// floors for two, 13.2 m of height error): it is turned at the first corner (ADR-0233), and what
+// was walked before the corner is levelled with it (ADR-0274), and the odometry's own frame
+// (ADR-0279). At 3 deg, between what the accelerometer's offset and the mounting's turn take, the
+// error was only said.
+TEST(Scenario, AnImuTiltedOffItsTfIsTurnedAtTheFirstCorner) {
+  for (const auto& [seed, pitch] : {std::pair{42, 5.0}, {43, 5.0}, {43, -3.0}}) {
+    SCOPED_TRACE("seed " + std::to_string(seed) + ", pitch " + std::to_string(pitch));
+    ScenarioSpec spec = make_scenario("S06", seed);
+    spec.sim.imu_mount_error_deg = Eigen::Vector3d(0.0, pitch, 0.0);
+    const ScenarioResult r = run_scenario(spec);
+    ASSERT_FALSE(r.map.transitions.empty());
+    EXPECT_NEAR(r.map.transitions.back().delta_z.value_or(0.0), 3.0, 0.15);
+    EXPECT_TRUE(r.passed()) << (r.failures.empty() ? "" : r.failures.front());
+  }
 }
 
 // A recording that starts as a ground robot speeds up at 1.5 m/s^2 (ADR-0243): the IMU's vertical
@@ -1610,4 +1702,59 @@ TEST(Scenario, SeveralCamerasRideAnElevator) {
   for (const auto& f : r.failures) ADD_FAILURE() << f;
   EXPECT_EQ(r.map.floors.size(), 2u);
   EXPECT_EQ(r.cross_floor_candidates, 0u);
+}
+
+// Re-audit TEST-01, TEST-04 and TEST-07 (12-08): what a real robot has and the scenarios assumed
+// away. The camera and the LiDAR mounted a degree or two off the TF (measured by hand), a camera
+// stamped late, floors that are not as high as the profile says, and S07's two floors alike.
+TEST(Scenario, AMainSensorMountedAFewDegreesOffItsTfKeepsTheFloors) {
+  for (const bool lidar : {false, true}) {
+    auto spec = make_scenario(lidar ? "S11" : "S06");
+    (lidar ? spec.sim.lidar_mount_error_deg : spec.sim.camera_mount_error_deg) =
+        Eigen::Vector3d(0.0, 1.5, 1.0);
+    spec.run_fusion = false;
+    const auto r = run_scenario(spec);
+    EXPECT_EQ(r.map.floors.size(), lidar ? 3u : 2u) << (lidar ? "LiDAR" : "camera");
+    EXPECT_EQ(r.transitions.size(), lidar ? 2u : 1u) << (lidar ? "LiDAR" : "camera");
+    const auto v = values(r);
+    EXPECT_EQ(v.at("false_loops"), 0.0) << (lidar ? "LiDAR" : "camera");
+    EXPECT_LT(v.at("placement_err_m"), 1.0) << (lidar ? "LiDAR" : "camera");
+    EXPECT_LT(v.at("placement_height_err_m"), 0.5) << (lidar ? "LiDAR" : "camera");
+  }
+}
+
+TEST(Scenario, StairsOfAnotherHeightThanTheProfileSaysAreMeasuredOrSaidNotToBe) {
+  for (const double height : {3.6, 4.0}) {
+    ScenarioVariation tall;
+    tall.floor_height = height;
+    const auto r = run_scenario(make_scenario("S03", 42, tall));
+    ASSERT_EQ(r.map.floors.size(), 2u) << height;
+    EXPECT_EQ(r.transitions.size(), 1u) << height;
+    EXPECT_EQ(values(r).at("false_loops"), 0.0) << height;
+    // The steeper flight blinds the camera for seconds, and it has no other sensor.
+    if (r.map.floors.back().metadata.height_known)
+      EXPECT_TRUE(r.passed()) << height << " m: " << (r.failures.empty() ? "" : r.failures.front());
+    else
+      EXPECT_GT(height, 3.6);
+  }
+}
+
+TEST(Scenario, AnElevatorNothingMeasuresBetweenFloorsAlikeIsNotTakenForNoRide) {
+  ScenarioVariation alike;
+  alike.identical_floors = true;
+  auto spec = make_scenario("S07", 42, alike);
+  spec.run_fusion = false;
+  const auto r = run_scenario(spec);
+  const auto v = values(r);
+  EXPECT_EQ(r.map.floors.size(), 2u);
+  EXPECT_EQ(v.at("false_loops"), 0.0);
+  EXPECT_EQ(v.at("collapse_rate"), 0.0);
+}
+
+TEST(Scenario, ACameraClockOffsetIsTakenOutByItsTimeOffset) {
+  auto spec = make_scenario("S06");  // the ride measured by the IMU, the walk by the camera
+  spec.sim.camera_clock_offset_s = 0.3;
+  spec.slam.sensors.camera.time_offset = -0.3;
+  const auto r = run_scenario(spec);
+  EXPECT_TRUE(r.passed()) << (r.failures.empty() ? "" : r.failures.front());
 }

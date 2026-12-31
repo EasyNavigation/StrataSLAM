@@ -51,6 +51,8 @@ struct ScenarioVariation {
   std::optional<double> walk_speed;
   /// m, s: the body stops for so long each time it has walked that far (letting people by).
   std::optional<std::pair<double, double>> stops;
+  /// Every floor built alike, where the scenario's differ (S07: re-audit TEST-01).
+  bool identical_floors = false;
 };
 
 /// Builds a scenario. Unknown ids throw std::invalid_argument.

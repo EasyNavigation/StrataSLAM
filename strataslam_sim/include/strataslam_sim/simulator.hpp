@@ -22,6 +22,12 @@ struct SimConfig {
   double pixel_sigma = 0.5;     ///< px
   double depth_coeff = 0.0015;  ///< depth noise sigma = coeff * z^2 (m)
   double depth_max = 10.0;      ///< m, sensor limit
+  /// The first camera and the LiDAR really mounted turned from what the system is told by these
+  /// roll, pitch and yaw (deg, the base's axes): a TF measured by hand (re-audit TEST-04).
+  Eigen::Vector3d camera_mount_error_deg = Eigen::Vector3d::Zero();
+  Eigen::Vector3d lidar_mount_error_deg = Eigen::Vector3d::Zero();
+  /// s, the error of the first camera's clock, as `lidar_clock_offset_s`.
+  double camera_clock_offset_s = 0.0;
   int desc_flip_bits = 6;       ///< descriptor bits flipped per observation
   double outlier_ratio = 0.05;  ///< spurious keypoints relative to real ones
   /// Time windows (s) in which the camera delivers empty frames (no keypoints, no depth).
