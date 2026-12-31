@@ -6,7 +6,6 @@ through the node's TF tree, its live placement of the floors and its messages.""
 
 import math
 import os
-import signal
 import subprocess
 import time
 from pathlib import Path
@@ -80,11 +79,7 @@ def run(tmp_path_factory):  # type: ignore[no-untyped-def]
             rclpy.spin_once(node, timeout_sec=0.05)
     finally:
         if proc.poll() is None:
-            proc.send_signal(signal.SIGINT)
-            try:
-                proc.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+            stop(proc)
     yield node, truth, (tmp / "node.log").read_text()
     node.destroy_node()
     rclpy.shutdown()

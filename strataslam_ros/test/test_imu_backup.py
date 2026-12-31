@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import rclpy
+import ros_helpers
 from ament_index_python.packages import get_package_prefix
 from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import Odometry
@@ -147,11 +148,7 @@ def test_a_backup_imu_takes_over_while_the_primary_is_silent(ros_domain, tmp_pat
         assert proc.poll() is None, f"node died (rc {proc.returncode}); log:\n{log_path.read_text()[-3000:]}"
         assert [o for o in odom if 1_004_200_000_000 < o < 1_005_800_000_000], "no tracking while the primary was silent"
     finally:
-        proc.send_signal(2)
-        try:
-            proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        ros_helpers.stop(proc, log_path)
         node.destroy_node()
     text = log_path.read_text()
     assert "/imu_b (imu_b) is the backup of the IMU /imu, 0.20 m from it" in text, text[-3000:]

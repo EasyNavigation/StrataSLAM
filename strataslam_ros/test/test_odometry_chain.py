@@ -13,6 +13,7 @@ from pathlib import Path
 
 import rosbag2_py
 from geometry_msgs.msg import TransformStamped
+from nav_msgs.msg import Odometry
 from rclpy.serialization import deserialize_message, serialize_message
 from ros_helpers import PROFILES, export_bag
 from tf2_msgs.msg import TFMessage
@@ -110,3 +111,68 @@ def test_an_odometry_that_does_not_reach_the_base_is_told(tmp_path: Path) -> Non
     log = run(path, sim / "bag", tmp_path / "other.log")
     assert "external_odometry: no TF wheel_odom -> base_footprint after 2 s of frames" in log, log[-3000:]
     assert "TF has wheel_odom -> {nothing}" in log, log[-3000:]
+
+
+def with_odometry_of(src: Path, dst: Path, child: str, ahead: float) -> Path:
+    """Copy of the bag with `/axle/odom`: the poses of `child`, `ahead` m in front of base_footprint, whose static
+    transform goes with it, from the bag's TF odom -> base_footprint (taken out)."""
+    reader = rosbag2_py.SequentialReader()
+    reader.open(rosbag2_py.StorageOptions(uri=str(src)), rosbag2_py.ConverterOptions("", ""))
+    writer = rosbag2_py.SequentialWriter()
+    writer.open(rosbag2_py.StorageOptions(uri=str(dst), storage_id=reader.get_metadata().storage_identifier),
+                rosbag2_py.ConverterOptions("", ""))
+    topics = reader.get_all_topics_and_types()
+    for t in topics:
+        writer.create_topic(t)
+    for name, kind in (("/tf_static", "tf2_msgs/msg/TFMessage"), ("/axle/odom", "nav_msgs/msg/Odometry")):
+        if not any(t.name == name for t in topics):
+            writer.create_topic(rosbag2_py.TopicMetadata(id=0, name=name, type=kind, serialization_format="cdr"))
+    first = True
+    while reader.has_next():
+        topic, data, t_ns = reader.read_next()
+        if first:
+            tr = TransformStamped()
+            tr.header.frame_id, tr.child_frame_id = "base_footprint", child
+            tr.transform.translation.x = ahead
+            tr.transform.rotation.w = 1.0
+            writer.write("/tf_static", serialize_message(TFMessage(transforms=[tr])), t_ns)
+            first = False
+        if topic == "/tf":
+            msg = deserialize_message(data, TFMessage)
+            for t in msg.transforms:
+                if (t.header.frame_id, t.child_frame_id) != ("odom", "base_footprint"):
+                    continue
+                m = Odometry()
+                m.header, m.child_frame_id = t.header, child
+                q, p = t.transform.rotation, t.transform.translation
+                m.pose.pose.orientation = q
+                # The base's x axis, `ahead` along it.
+                m.pose.pose.position.x = p.x + ahead * (1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+                m.pose.pose.position.y = p.y + ahead * 2.0 * (q.x * q.y + q.z * q.w)
+                m.pose.pose.position.z = p.z + ahead * 2.0 * (q.x * q.z - q.y * q.w)
+                writer.write("/axle/odom", serialize_message(m), t_ns)
+            msg.transforms = [t for t in msg.transforms if t.child_frame_id != "base_footprint"]
+            data = serialize_message(msg)
+        writer.write(topic, data, t_ns)
+    del writer
+    return dst
+
+
+def test_the_odometry_of_another_frame_is_taken_to_the_base(tmp_path: Path) -> None:
+    """A nav_msgs/Odometry whose child_frame_id is not the base (an axle 0.5 m ahead) swings about it in every turn:
+    TF takes it to the base (audit FUS-17). The map is the one of the base's own odometry."""
+    sim = tmp_path / "sim"
+    export_bag(sim, profile(tmp_path, "export", "base_footprint", tmp_path / "unused"), seconds=SECONDS)
+    maps = {}
+    for name, child, ahead in (("base", "base_footprint_copy", 0.0), ("axle", "axle", 0.5)):
+        bag = with_odometry_of(sim / "bag", tmp_path / f"bag_{name}", child, ahead)
+        path = profile(tmp_path, name, "base_footprint", tmp_path / f"map_{name}")
+        path.write_text(path.read_text().replace("    frame: odom", "    topic: /axle/odom", 1))
+        assert "topic: /axle/odom" in path.read_text()
+        log = run(path, bag, tmp_path / f"{name}.log")
+        assert ("its poses are of axle, taken to base_footprint by TF" in log) == (name == "axle"), log[-3000:]
+        maps[name] = [[float(x) for x in ln.split(",")] for _, text in keyframes(tmp_path / f"map_{name}")
+                      for ln in text.splitlines()[1:]]
+    assert maps["base"] and len(maps["base"]) == len(maps["axle"])
+    for a, b in zip(maps["base"], maps["axle"], strict=True):
+        assert max(abs(x - y) for x, y in zip(a[3:], b[3:], strict=True)) < 0.005

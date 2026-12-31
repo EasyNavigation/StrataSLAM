@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 import rclpy
+import ros_helpers
 from ament_index_python.packages import get_package_prefix
 from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import Odometry
@@ -146,11 +147,7 @@ def test_an_extra_camera_joins_the_primary_and_goes_on_without_it(ros_domain, tm
         assert odom[-1] >= 1_000_000_000_000 + (k - 5) * 100_000_000, (odom[-3:], k)
         assert all(b > a for a, b in itertools.pairwise(odom)), "odometry stamps went back"
     finally:
-        proc.send_signal(2)
-        try:
-            proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        ros_helpers.stop(proc, log_path)
         node.destroy_node()
     text = log_path.read_text()
     assert "/rear/depth (rear) joins the camera /front/depth, 0.60 m from it and turned 180 deg" in text, text[-3000:]

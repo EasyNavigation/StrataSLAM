@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import rclpy
+import ros_helpers
 from ament_index_python.packages import get_package_prefix
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
@@ -153,11 +154,7 @@ def test_malformed_clouds_are_dropped_and_the_node_keeps_running(ros_domain, tmp
         text = log_path.read_text()
         assert "dropping malformed PointCloud2" in text, text[-3000:]
     finally:
-        proc.send_signal(2)
-        try:
-            proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        ros_helpers.stop(proc, log_path)
         node.destroy_node()
 
 
@@ -210,11 +207,7 @@ def test_per_point_times_in_a_drivers_convention(ros_domain, tmp_path: Path, kin
         while time.monotonic() < stop:
             rclpy.spin_once(node, timeout_sec=0.05)
     finally:
-        proc.send_signal(2)
-        try:
-            proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        ros_helpers.stop(proc, log_path)
         node.destroy_node()
     text = log_path.read_text()
     if kind == "clock_ns":
@@ -269,11 +262,7 @@ def test_the_lidars_intensity_reaches_the_maps_points(ros_domain, tmp_path: Path
             rclpy.spin_once(node, timeout_sec=0.05)
         assert len(odom) > before, "the scans with an unreadable intensity were dropped"
     finally:
-        proc.send_signal(2)
-        try:
-            proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        ros_helpers.stop(proc, log_path)
         node.destroy_node()
     text = log_path.read_text()
     assert "dropping malformed PointCloud2" not in text, text[-3000:]

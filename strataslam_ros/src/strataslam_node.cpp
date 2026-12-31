@@ -160,15 +160,13 @@ Timestamp stamp_ns(const builtin_interfaces::msg::Time& t) {
 }
 
 gtsam::Pose3 to_pose(const geometry_msgs::msg::Transform& t) {
-  return gtsam::Pose3(
-      gtsam::Rot3::Quaternion(t.rotation.w, t.rotation.x, t.rotation.y, t.rotation.z),
-      gtsam::Point3(t.translation.x, t.translation.y, t.translation.z));
+  return strataslam::pose_from(t.rotation.w, t.rotation.x, t.rotation.y, t.rotation.z,
+                               {t.translation.x, t.translation.y, t.translation.z});
 }
 
 gtsam::Pose3 from_transform(const geometry_msgs::msg::Transform& t) {
-  return gtsam::Pose3(
-      gtsam::Rot3::Quaternion(t.rotation.w, t.rotation.x, t.rotation.y, t.rotation.z),
-      gtsam::Point3(t.translation.x, t.translation.y, t.translation.z));
+  return strataslam::pose_from(t.rotation.w, t.rotation.x, t.rotation.y, t.rotation.z,
+                               {t.translation.x, t.translation.y, t.translation.z});
 }
 
 geometry_msgs::msg::Transform to_transform(const gtsam::Pose3& p) {
@@ -405,11 +403,22 @@ class StrataslamNode : public rclcpp::Node {
         "strataslam/map_saved", rclcpp::QoS(1).transient_local().reliable());
 
     use_sim_time_ = get_parameter("use_sim_time").as_bool();
-    if (bag_path_.empty()) start_ingest();
+    if (bag_path_.empty()) {
+      start_ingest();
+    } else {
+      // With a bag the node's executor is busy reading it to its end: the services are answered
+      // between two messages by an executor of their own, in the same thread (audit ARQ-05).
+      bag_services_group_ =
+          create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive,
+                                /*automatically_add_to_executor_with_node=*/false);
+      bag_services_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
+      bag_services_->add_callback_group(bag_services_group_, get_node_base_interface());
+    }
     save_srv_ = create_service<std_srvs::srv::Trigger>(
-        "~/save_map", [this](const std::shared_ptr<rclcpp::Service<std_srvs::srv::Trigger>> service,
-                             const std::shared_ptr<rmw_request_id_t> request,
-                             const std::shared_ptr<std_srvs::srv::Trigger::Request>) {
+        "~/save_map",
+        [this](const std::shared_ptr<rclcpp::Service<std_srvs::srv::Trigger>> service,
+               const std::shared_ptr<rmw_request_id_t> request,
+               const std::shared_ptr<std_srvs::srv::Trigger::Request>) {
           // Answered once the map is written, by the thread that writes it (ADR-0202).
           auto res = std::make_shared<std_srvs::srv::Trigger::Response>();
           const auto answer = [this, service, request, res] {
@@ -420,12 +429,14 @@ class StrataslamNode : public rclcpp::Node {
             res->message = "internal error (see the node log)";
             answer();
           }
-        });
+        },
+        rclcpp::ServicesQoS(), bag_services_group_);
     // The live view's "stop without saving": the node will not save the map when it stops (Ctrl+C,
     // the end of a bag). An explicit ~/save_map still saves.
     discard_srv_ = create_service<std_srvs::srv::Trigger>(
-        "~/discard_map", [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>,
-                                std::shared_ptr<std_srvs::srv::Trigger::Response> res) {
+        "~/discard_map",
+        [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>,
+               std::shared_ptr<std_srvs::srv::Trigger::Response> res) {
           discard_on_stop_ = true;
           const size_t kfs = slam_ ? slam_->keyframes().size() : 0;
           RCLCPP_WARN(get_logger(),
@@ -434,7 +445,8 @@ class StrataslamNode : public rclcpp::Node {
                       kfs);
           res->success = true;
           res->message = "the map will not be saved when the node stops";
-        });
+        },
+        rclcpp::ServicesQoS(), bag_services_group_);
     mark_srv_ = create_service<strataslam_msgs::srv::MarkFloorChange>(
         "~/mark_floor_change",
         [this](const std::shared_ptr<strataslam_msgs::srv::MarkFloorChange::Request> req,
@@ -443,10 +455,12 @@ class StrataslamNode : public rclcpp::Node {
             res->success = false;
             res->message = "internal error (see the node log)";
           }
-        });
+        },
+        rclcpp::ServicesQoS(), bag_services_group_);
     session_srv_ = create_service<std_srvs::srv::Trigger>(
-        "~/new_session", [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>,
-                                std::shared_ptr<std_srvs::srv::Trigger::Response> res) {
+        "~/new_session",
+        [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>,
+               std::shared_ptr<std_srvs::srv::Trigger::Response> res) {
           const bool ok = guard("new_session", [&] {
             if (slam_) {
               slam_->new_session();
@@ -461,7 +475,8 @@ class StrataslamNode : public rclcpp::Node {
             res->success = false;
             res->message = "internal error (see the node log)";
           }
-        });
+        },
+        rclcpp::ServicesQoS(), bag_services_group_);
     cloud_timer_ = create_wall_timer(std::chrono::duration<double>(cloud_period_s_),
                                      [this] { guard("publish_cloud", [&] { publish_cloud(); }); });
     RCLCPP_INFO(get_logger(), "%s started with profile %s", get_fully_qualified_name(),
@@ -880,6 +895,7 @@ class StrataslamNode : public rclcpp::Node {
     drain_timer_ = create_wall_timer(std::chrono::milliseconds(2), [this] { drain_ingest(); });
     diagnostics_timer_ = create_wall_timer(std::chrono::seconds(1), [this] {
       guard("diagnostics", [&] { publish_diagnostics(); });
+      warn_moved_mountings();
       guard("reliability", [&] { match_reliability(); });
     });
     ingest_executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
@@ -1750,9 +1766,16 @@ class StrataslamNode : public rclcpp::Node {
     strataslam::OdomMeasurement o;
     o.stamp = stamp_ns(m.header.stamp);
     const auto& p = m.pose.pose;
-    o.pose = gtsam::Pose3(
-        gtsam::Rot3::Quaternion(p.orientation.w, p.orientation.x, p.orientation.y, p.orientation.z),
-        gtsam::Point3(p.position.x, p.position.y, p.position.z));
+    o.pose = strataslam::pose_from(p.orientation.w, p.orientation.x, p.orientation.y,
+                                   p.orientation.z, {p.position.x, p.position.y, p.position.z});
+    // The pose is of the message's child_frame_id. Another frame than the base, fixed to it (an
+    // axle, a tracking camera), swings about the base in every turn (audit FUS-17). Settled at the
+    // first message the pipeline takes: changed later, it would be a jump.
+    if (slam_ && !ext_child_settled_) {
+      ext_child_settled_ = true;
+      settle_ext_child(m.child_frame_id);
+    }
+    if (ext_child_to_base_) o.pose = o.pose * *ext_child_to_base_;
     if (slam_) slam_->add_odom(o);
     follow(last_ext_stamp_, on_common_clock(o.stamp, cfg_.sensors.external_odometry.time_offset));
     drain_frames(false);
@@ -1812,6 +1835,62 @@ class StrataslamNode : public rclcpp::Node {
     } catch (const tf2::TransformException&) {
       return std::nullopt;
     }
+  }
+
+  /// The external odometry's own frame -> the base, from TF, when it is not the base.
+  void settle_ext_child(std::string child) {
+    if (!child.empty() && child.front() == '/') child.erase(0, 1);  // as ROS 1 wrote them
+    const std::string& base = cfg_.robot.base_frame;
+    if (child.empty() || child == base) return;
+    if (!tf_buffer_->canTransform(child, base, tf2::TimePointZero)) {
+      RCLCPP_WARN(get_logger(),
+                  "external_odometry: its poses are of %s and TF does not place it on %s: they are "
+                  "taken as %s's",
+                  child.c_str(), base.c_str(), base.c_str());
+      return;
+    }
+    if (moves(child, base)) return;  // a body over its footprint: its sway is not the odometry's
+    ext_child_to_base_ =
+        to_pose(tf_buffer_->lookupTransform(child, base, tf2::TimePointZero).transform);
+    const auto& t = ext_child_to_base_->translation();
+    if (t.norm() > 0.01 || ext_child_to_base_->rotation().axisAngle().second > 0.01)
+      RCLCPP_INFO(get_logger(), "external_odometry: its poses are of %s, taken to %s by TF",
+                  child.c_str(), base.c_str());
+  }
+
+  /// Whether the transform between two frames comes on /tf, not on /tf_static: only a fixed one is
+  /// known at any time.
+  bool moves(const std::string& a, const std::string& b) const {
+    return !tf_buffer_->canTransform(a, b, tf2::TimePoint(std::chrono::nanoseconds(1)));
+  }
+
+  /// The sensors' mountings are read once, when the pipeline starts: a sensor on a head, a mast or
+  /// a tilt unit that moves later turns every scan the wrong way, and only the doctor said it
+  /// (audit FUS-15). Said once per sensor, when it has moved. Some robots publish their fixed
+  /// joints on /tf: those never do.
+  void warn_moved_mountings() {
+    if (!slam_) return;
+    const auto check = [&](const char* name, bool used, const std::string& frame,
+                           const gtsam::Pose3& started) {
+      const std::string& base = cfg_.robot.base_frame;
+      if (!used || frame.empty() || frame == base || mounting_moved_.count(frame) ||
+          !tf_buffer_->canTransform(base, frame, tf2::TimePointZero) || !moves(base, frame))
+        return;
+      const gtsam::Pose3 d = started.between(
+          to_pose(tf_buffer_->lookupTransform(base, frame, tf2::TimePointZero).transform));
+      const double deg = std::abs(d.rotation().axisAngle().second) * 180.0 / M_PI;
+      if (d.translation().norm() < 0.02 && deg < 1.0) return;
+      mounting_moved_.insert(frame);
+      RCLCPP_WARN(get_logger(),
+                  "the %s (%s) moves on %s: %.2f m and %.1f deg since the start. Its mounting is "
+                  "read once, at the start: keep it still while mapping",
+                  name, frame.c_str(), base.c_str(), d.translation().norm(), deg);
+    };
+    guard("mounting", [&] {
+      check("LiDAR", cfg_.sensors.lidar.enabled, lidar_frame_, ext_.T_base_lidar);
+      check("camera", cfg_.sensors.camera.enabled, camera_frame_, ext_.T_base_camera);
+      check("IMU", cfg_.sensors.imu.enabled, imu_frame_, ext_.T_base_imu);
+    });
   }
 
   /// Frames that went on without the external odometry because none had arrived: after 2 s of them
@@ -1977,6 +2056,8 @@ class StrataslamNode : public rclcpp::Node {
     // loop, at the same wall-clock period.
     const auto cloud_period = std::chrono::duration<double>(cloud_period_s_);
     auto next_cloud = std::chrono::steady_clock::now() + cloud_period;
+    constexpr auto kServicesPeriod = std::chrono::milliseconds(50);
+    auto next_services = std::chrono::steady_clock::now();
     // Ctrl+C (SIGINT, or the launch's SIGTERM) stops reading: the map of what was processed is
     // saved.
     bool interrupted = false;
@@ -1988,6 +2069,11 @@ class StrataslamNode : public rclcpp::Node {
       if (std::chrono::steady_clock::now() >= next_cloud) {
         guard("publish_cloud", [&] { publish_cloud(); });
         next_cloud = std::chrono::steady_clock::now() + cloud_period;
+      }
+      if (std::chrono::steady_clock::now() >= next_services) {
+        bag_services_->spin_some();
+        next_services = std::chrono::steady_clock::now() + kServicesPeriod;
+        warn_moved_mountings();
       }
       const auto bm = reader.read_next();
       ++n_total;
@@ -2972,7 +3058,7 @@ class StrataslamNode : public rclcpp::Node {
     size_t kept = 0;
     for (size_t k = 0; k < scan->points.size(); ++k) {
       const double r = scan->points[k].norm();
-      if (r < lo || r > hi) continue;
+      if (r < lo || r > hi || !(r > 0.0)) continue;  // null: a ray without return
       scan->points[kept] = R * scan->points[k] + t;
       if (timed) scan->time_offsets_s[kept] = scan->time_offsets_s[k];
       if (lit) scan->intensities[kept] = scan->intensities[k];
@@ -3034,7 +3120,8 @@ class StrataslamNode : public rclcpp::Node {
       if (m.time_increment != 0.0f) times.push_back(static_cast<double>(i) * m.time_increment);
     }
     if (!times.empty()) {
-      const double t0 = *std::min_element(times.begin(), times.end());
+      // From the first ray, which the stamp is of, also where it met nothing.
+      const double t0 = std::min(0.0, *std::min_element(times.begin(), times.end()));
       for (double t : times) scan.time_offsets_s.push_back(static_cast<float>(t - t0));
     }
     timed([&] { slam_->add_lidar(scan); });
@@ -4153,6 +4240,13 @@ class StrataslamNode : public rclcpp::Node {
   rclcpp::CallbackGroup::SharedPtr ingest_group_;
   rclcpp::executors::SingleThreadedExecutor::SharedPtr ingest_executor_;
   std::thread ingest_thread_;
+  bool ext_child_settled_ = false;                 ///< its frame was looked at
+  std::optional<gtsam::Pose3> ext_child_to_base_;  ///< the odometry's own frame to the base
+  std::set<std::string> mounting_moved_;           ///< frames said to move on the base
+  /// With bag:=, the services' own group and executor, spun between two messages of the bag; null
+  /// live (the node's default group).
+  rclcpp::CallbackGroup::SharedPtr bag_services_group_;
+  rclcpp::Executor::SharedPtr bag_services_;
   rclcpp::CallbackGroup::SharedPtr small_group_;  ///< IMU, barometer, wheel odometry (C13)
   rclcpp::executors::SingleThreadedExecutor::SharedPtr small_executor_;
   std::thread small_thread_;
