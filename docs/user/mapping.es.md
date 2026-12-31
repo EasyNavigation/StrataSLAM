@@ -1,5 +1,5 @@
 ---
-english: 2c6f97fcb96f
+english: 20d8f39553bc
 ---
 
 # Mapear
@@ -55,7 +55,7 @@ rosbag grabado (`bag:=`) no descarta nada (ADR-0199).
 
 ## En qué estado está
 
-En el mismo `/diagnostics`, un sensor está en error cuando lleva 2 s en silencio o no ha hablado nunca, y en aviso
+En el mismo `/diagnostics`, un sensor está en error cuando lleva 2 s en silencio (cinco de sus periodos, si es más) o no ha hablado nunca, y en aviso
 cuando el SLAM rechazó muestras suyas (congeladas, saturadas, con sellos de tiempo que retroceden; los motivos y las
 cuentas están en sus valores). El estado `slam` está en error cuando se ha perdido el seguimiento, y en aviso cuando
 está degradado (un pasillo sin rasgos), cuando el robot espera a relocalizarse, o cuando no se midió la altura o el
@@ -73,8 +73,9 @@ una covarianza propia que no crece (ADR-0197).
 
 El nodo es dueño de los marcos que están por encima de la odometría del robot, como un SLAM en la REP-105:
 `map -> floor_<k> -> odom -> base_frame`. `map` (`robot.map_frame`) es la primera planta; todas las demás cuelgan de él
-donde el robot entró en ellas, tal como la planta de la que venía lo tenía en su mapa corregido, altura incluida
-(`strataslam fuse` lo afina después). `floor_<k> -> odom` lleva la corrección de la odometría que dan los cierres de
+donde el robot entró en ellas, tal como la planta de la que venía lo tenía en su mapa corregido, altura incluida,
+y todas se vuelven a colocar con sus transiciones cada vez que se anota una o se cierra un bucle (ADR-0139; `strataslam
+fuse` lo afina después). `floor_<k> -> odom` lleva la corrección de la odometría que dan los cierres de
 bucle (rumbo y posición), así que cambia con cada uno (ADR-0075). Una planta a la que se llega a ciegas tras un giro
 que nada midió (una cámara perdida en el giro de una rampa, sin IMU) no tiene `map -> floor_<k>` hasta que la fusión o
 las anclas la sitúan: el registro lo dice, y `floor_<k> -> odom` se sigue publicando (ADR-0168). Si nadie más publica
@@ -130,7 +131,7 @@ ese mapa, y el nodo dice cuántos fotogramas clave deja fuera; el mapa que se gu
 ## Plantas
 
 El sistema nunca cierra un bucle entre dos plantas que ha distinguido. Un cambio de planta que no detecta (una rampa de
-menos del 1.5 %, o de menos del 3 % sin IMU, un viaje que descarta, un sensor de altura que se queda en silencio
+menos del 1.5 %, o de menos del 3 % sin IMU o a mano, un viaje que descarta, un sensor de altura que se queda en silencio
 durante el viaje) deja dos plantas en un mismo submapa, y entonces los bucles pueden unirlas: mira las limitaciones
 conocidas en [solución de problemas](troubleshooting.md). Las escaleras, las rampas, los ascensores (con un barómetro
 o una IMU) y el vuelo vertical se detectan y se anotan. Sin IMU ni barómetro, un viaje en ascensor no se puede
@@ -155,19 +156,24 @@ Tras perder el seguimiento empieza una sesión nueva; se vuelve a conectar a la 
 
 Ctrl+C guarda el mapa de la ejecución en `output.map_dir`, tanto en vivo como con `bag:=`, salvo que no se haya mapeado
 nada desde el último `~/save_map`. El mapa contiene cada planta en su propio marco y, en `global_cloud.pcd`, el
-edificio entero tal como lo enseñaba la vista en vivo al final: cada planta donde la dejó la odometría, con su deriva.
+edificio entero tal como lo enseñaba la vista en vivo al final: cada planta donde la colocan sus transiciones.
 `strataslam fuse` lo afina en `fused/global_cloud.pcd`; con `output.fuse_on_save: true` en el perfil lo hace el propio
-nodo cuando guarda el mapa (los ficheros del mapa en sí se quedan como los dejó la odometría), dice lo que la fusión no
+nodo cuando guarda el mapa (los ficheros del mapa en sí se quedan como estaban), dice lo que la fusión no
 pudo usar, y la vista en vivo enseña el edificio unido (ADR-0087). El mapa de ocupación de cada planta se guarda con el
 mapa (`output.grid`) y, con `output.traversability`, [cómo es su suelo y el mapa de costes de tu
 robot](traversability.md).
+
+**Espera a que el launch termine solo**: primero se escribe el mapa y después los mapas de ocupación y lo demás, que en un
+edificio grande puede tardar minutos. El launch le da 10 minutos al nodo.
 
 ## Guardado automático
 
 Una ejecución en vivo tiene su mapa en memoria hasta que se para: un fallo, un cierre por falta de memoria o un corte
 de luz lo perderían entero. Por eso el mapa, tal como está, se guarda también cada 5 minutos
 (`output.autosave_period_s: 300`, igual que hace `~/save_map`: lo que aún no está decidido, un cambio de planta en
-curso, no está en él), y una parada así pierde ese tiempo como mucho. Los guardados automáticos van a una sola carpeta,
+curso, no está en él), y una parada así pierde ese tiempo como mucho. Un guardado automático es solo el mapa: tras un
+fallo, haz sus mapas de ocupación con `strataslam export --format grid`, y lo demás con `strataslam traversability` y
+`strataslam fuse`. Los guardados automáticos van a una sola carpeta,
 con el nombre que da `output.map_dir` cuando se escribe el primero, y el mapa que se guarda cuando el nodo se para
 sustituye allí al último de ellos; un `~/save_map` durante la ejecución va a una carpeta propia, con el nombre del
 momento en que se pide (la misma si `map_dir` no tiene `{time}`). Se prepara y se escribe en un hilo propio, igual que

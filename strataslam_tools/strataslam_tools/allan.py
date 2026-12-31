@@ -92,10 +92,10 @@ class ImuNoise:
         """The `sensors.imu.noise` block of a profile."""
         return (
             "sensors:\n  imu:\n    noise:\n"
-            f"      accel_noise_density: {self.accel_noise_density:.3e}\n"
-            f"      gyro_noise_density: {self.gyro_noise_density:.3e}\n"
-            f"      accel_random_walk: {self.accel_random_walk:.3e}\n"
-            f"      gyro_random_walk: {self.gyro_random_walk:.3e}\n"
+            f"      accel_noise_density: {self.accel_noise_density:.3e}   # m/s^2/sqrt(Hz)\n"
+            f"      gyro_noise_density: {self.gyro_noise_density:.3e}    # rad/s/sqrt(Hz)\n"
+            f"      accel_random_walk: {self.accel_random_walk:.3e}     # m/s^3/sqrt(Hz)\n"
+            f"      gyro_random_walk: {self.gyro_random_walk:.3e}      # rad/s^2/sqrt(Hz)\n"
         )
 
 

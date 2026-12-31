@@ -22,7 +22,7 @@ A usual day:
 ```bash
 # is all well?
 strataslam doctor profile.yaml
-# map; Ctrl+C saves
+# map; Ctrl+C saves; viewer:=true needs Rerun (see Install)
 ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=true
 # one building
 strataslam fuse ~/strataslam_maps/20261224_101500

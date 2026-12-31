@@ -262,11 +262,13 @@ def test_the_node_log_is_shown_with_its_level(viewer) -> None:
     v = viewer
     warn = Log(name="strataslam_node", msg="tracking lost: new session (floor pending)", level=30)
     v.on_log(Log(name="other_node", msg="not ours", level=20))
+    v.on_log(Log(name="robot1.strataslam_node", msg="in a namespace", level=20))
     v.on_log(warn)  # before the first pose: kept until there is a data time
     assert v.view.events == []
     v.on_floor_state(state(0))
     v.on_odometry(odometry(1, 0.0))
     assert ("tracking lost: new session (floor pending)", "WARN") in v.view.events
+    assert ("in a namespace", "INFO") in v.view.events
     assert all(text != "not ours" for text, _ in v.view.events)
 
 

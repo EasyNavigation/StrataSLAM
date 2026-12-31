@@ -1,5 +1,5 @@
 ---
-english: 9b2453c4d585
+english: 04580270852b
 ---
 
 # Con un láser 2D
@@ -85,6 +85,9 @@ strataslam doctor profile.yaml
 ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=true
 ```
 
+`viewer:=true` necesita Rerun, que se instala una sola vez ([cómo](../user/viewers.md#the-live-view-rerun)). Si no lo tienes,
+quita `viewer:=true`.
+
 Vuelve al punto de partida antes de terminar: ver otra vez ese lugar es lo que endereza el mapa. **Ctrl+C** lo guarda.
 Todo lo demás sobre conducir y guardar está en [Mapear en vivo](live.md#5-drive).
 
@@ -100,7 +103,8 @@ Los demás ficheros son los mismos que
 
 ## Más de una planta
 
-Un láser plano no ve que el robot ha cambiado de planta. Solo se lo puede decir un barómetro: añádelo, y pon
+Un láser plano no ve que el robot ha cambiado de planta. Solo se lo puede decir un barómetro o, en un
+ascensor, una IMU con `floor_changes: true`: añade uno de los dos, y pon
 `multifloor: {mode: floors, floor_height_prior: null}`. Para edificios con ascensores o rampas es mejor opción
 [un LiDAR 3D](real-building.md) o [una cámara](camera.md).
 

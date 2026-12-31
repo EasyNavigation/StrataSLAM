@@ -19,7 +19,7 @@ output:
     max_step: 0.08       # m, the highest step it climbs
     max_slope_deg: 15    # the steepest slope
     max_roughness: 0.05  # m, the roughest ground it crosses
-    height: 0.5          # m, the clearance it needs
+    height: 0.5          # m, the clearance it needs (0.4 at least: less counts as 0.4)
     width: 0.6           # m, its own: the ground it drove over is free
 ```
 

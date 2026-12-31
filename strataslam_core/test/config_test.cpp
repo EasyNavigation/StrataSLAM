@@ -999,6 +999,8 @@ TEST(Rules, ColourViewsAndImageScale) {
   ASSERT_TRUE(r.ok()) << errors_of(r).front();
   EXPECT_EQ(r.config->fusion.colorize_views, 0);
   EXPECT_DOUBLE_EQ(r.config->fusion.colorize_image_scale, 0.5);
+  // A third, written with the three digits the message and the guide give.
+  EXPECT_TRUE(load_profile_string(with("fusion: {colorize_image_scale: 0.333}\n")).ok());
   EXPECT_EQ(load_profile_string(kBase).config->fusion.colorize_views, 8);
   r = load_profile_string(with("fusion: {colorize_views: -1, colorize_image_scale: 0.4}\n"));
   EXPECT_TRUE(has_error(r,

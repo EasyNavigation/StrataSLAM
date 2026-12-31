@@ -3,7 +3,8 @@
 Open and versioned; readable without StrataSLAM. `manifest.yaml` is written last, so its presence
 marks a complete map. Readers reject any `format_version` other than 1. A map is written whole into a hidden
 directory beside its own (`.<name>.writing-<pid>-<n>`), flushed to the disk, and then put in its place: a map saved
-again replaces the one there whole (its floors, clouds and `fused/` folder go with it; other files are kept), and a
+again replaces the one there whole (its floors, clouds, `output_jumps.csv` and the
+`fused/`, `export/` and `traversability/` folders go with it; other files are kept), and a
 run killed while it writes leaves the map saved before. A directory that is not empty and holds no map is not
 written into. Readers (`read_map`, `strataslam_tools.mapio.validate_map`) refuse a map whose files disagree: a
 floor whose `keyframes.csv` has another count than the manifest lists, a keyframe listed twice, a number that is
@@ -58,8 +59,8 @@ not read as a map; the next save puts the map before back first (ADR-0214).
 
 `visual/`, `lidar/`, `clouds/`, `depth_clouds/`, `revisits.csv`, `gps.csv`, `unreliable.csv`, `occupancy.pgm` and
 `floor_cloud.pcd` are optional: a reader must accept a floor
-without them (a camera + LiDAR map whose loops are closed by the camera has no `lidar/`, a LiDAR-only map no
-`visual/`).
+without them (a camera + LiDAR map whose loops are closed by the camera has an empty `lidar/`, or none; a
+LiDAR-only map, `visual/`).
 
 Conventions: SI units, radians, timestamps in integer nanoseconds, quaternions as (x, y, z, w),
 floor frames gravity-aligned (z up).
@@ -109,7 +110,7 @@ them. Readers find fields by name, skip the ones they do not know and must accep
 `COUNT` above 1 and `DATA ascii` are not written. A PLY export keeps `x y z` and the colours only.
 
 Floor placement: `placement: {theta, t: [x, y, z]}` in `metadata.yaml` is where the odometry left the floor, as
-T_map_floor (Pose4: yaw about gravity and a translation) in the frame of the map's lowest floor (whose placement is
+T_map_floor (Pose4: yaw about gravity and a translation) in the frame of the map's first floor (whose placement is
 zero); the root `global_cloud.pcd` is the floor clouds placed by it. It keeps the odometry's drift, the height
 across an unmeasured change included: `strataslam fuse` refines it into `fused/`, and uses it only for a floor that
 no measurement links to the others. Maps written before the field have no `placement` and no root
@@ -130,7 +131,8 @@ A run with a GNSS receiver (`sensors.gnss`) places the map on the Earth when it 
 of the floor the robot was on (its keyframes and revisits, interpolated at the fix's stamp, at most 10 s apart; a fix
 in a longer gap, or before the first keyframe, is left out), its antenna's place on the robot from TF. The map frame's
 heading and origin are fitted to the fixes of the placed floors: RANSAC on pairs of fixes at least 10 m apart, then
-weighted least squares on those within 2 m horizontally and 4 m vertically of it. The receiver's covariance weighs the
+weighted least squares on those within 2 m horizontally and 4 m vertically of it (more
+with a poorer receiver, up to 40 m). The receiver's covariance weighs the
 fixes against each other; the residuals give the covariance of the result, widened by how alike one fix's residual is
 to the one before (a receiver's errors last minutes: m fixes whose residuals correlate by rho count as m (1 - rho) /
 (1 + rho), at least 3). An error shared by all the fixes of a run is not in it: the residuals do not see it.
@@ -151,7 +153,7 @@ residuals: {horizontal_median_m: 0.06, horizontal_rms_m: 0.08, horizontal_max_m:
 ```
 
 A point (x, y, z) of the map frame is at east, north, up = (x cos h - y sin h, x sin h + y cos h, z) of the origin,
-h the heading: the tangent plane at the origin, within a centimetre over a kilometre. `utm.heading_deg` is the
+h the heading: the plane tangent at the origin (a kilometre away, the ground is 8 cm below it). `utm.heading_deg` is the
 same axis on the UTM grid of the origin's zone (the heading plus the grid convergence there). It is not
 georeferenced with under 10 fixes that agree, or when they fix the heading to more than 5 degrees (the fixes all
 within 10 m of each other).

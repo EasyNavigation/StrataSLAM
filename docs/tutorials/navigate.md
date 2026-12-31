@@ -11,9 +11,12 @@ The map already has each floor's occupancy grid as `map_server` loads it:
 ```bash
 ros2 run nav2_map_server map_server --ros-args \
     -p yaml_filename:=$HOME/strataslam_maps/summit/floor_000/occupancy.yaml -p frame_id:=floor_0
+# in another terminal: it waits to be activated
+ros2 run nav2_util lifecycle_bringup map_server
 ```
 
-It counts as an obstacle what lies between 5 cm and 2 m above the robot's base. For another band or cell size:
+It counts as an obstacle what lies between 5 cm and 2 m above the robot's base (between 20 cm and 2 m above the ground, if
+the base is 30 cm or more above it). For another band or cell size:
 `strataslam export ~/strataslam_maps/summit --format grid --max-height 1.2 --resolution 0.1`.
 
 ## A costmap for your robot

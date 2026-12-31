@@ -49,6 +49,11 @@ Maps:
 - A map with a number that is not finite, an unknown type of edge, or a transition to a keyframe that is not there, is refused
   and says why, instead of failing later.
 - The services answer while a rosbag is processed.
+- `fusion.colorize_image_scale: 0.333`, the value the guide gives, was refused.
+- With the robot's own odometry on TF, `/strataslam/scan` and `/strataslam/depth_cloud` were drawn off by what the wheels had
+  drifted.
+- With `namespace:=`, the live view did not show the node's log.
+- `strataslam doctor` counted topics that the profile does not name, and says when a camera's images are not rectified.
 - The search for the floors that could be one level uses every core, and the memory of a save is given back after it.
 
 ## [1.4.1] - 2026-12-30

@@ -17,7 +17,7 @@ write your first one, start with [Write a profile](profiles.md) and come here to
 
 ### What is required
 
-Two things: the line with the version, and one sensor that sees, a camera or a LiDAR. This is a complete profile, for a
+Two things: the `strataslam:` section, and one sensor that sees, a camera or a LiDAR. This is a complete profile, for a
 LiDAR on `/points`:
 
 ```yaml
@@ -38,7 +38,7 @@ settings for another day. Some options are required only while their sensor is o
 
 | Option | Required | Values | Default | What it does |
 | --- | --- | --- | --- | --- |
-| `version` | **yes** | `1` | `1` | The version of the profile's format. The `strataslam:` section has to be there |
+| `version` | no | `1` | `1` | The version of the profile's format. The `strataslam:` section does have to be there |
 
 ## `robot`
 
@@ -118,7 +118,8 @@ A 3D LiDAR, or the 2D laser scanner of a ground robot.
 
 **A 2D scanner** measures the motion in its plane (x, y and heading) and nothing else. Alone, it maps one slice of the
 building at its own height; with a camera the map is 3D, from the camera's depth. It sees one level, so
-`multifloor.mode: planar` suits it. With `mode: floors` only a barometer can tell it that the floor changed.
+`multifloor.mode: planar` suits it. With `mode: floors` only a barometer can tell it that the floor changed or,
+in an elevator, an IMU with `floor_changes: true`.
 
 **A denser map.** A smaller `keyframe_voxel` keeps more detail: 0.1 m takes about twice the memory of 0.3 m. The tracking
 does not need it. The floors' clouds are saved at `output.voxel_size`, so making it smaller than that adds nothing to
@@ -223,7 +224,7 @@ It measures the height of elevator rides and of the floors.
 
 Inside a building the ventilation and the warm air also change the pressure from one storey to another, and a ride can
 read some tenths of a metre long or short. A second barometer does not cancel that. If you know the real height between
-floors, give it as [`multifloor.floor_height_prior`](#multifloor).
+floors, give it as [`multifloor.floor_height_prior`](#multifloor), and to `strataslam fuse` as `--floor-height-prior`.
 
 ## `sensors.external_odometry`
 
@@ -296,7 +297,7 @@ How the floors of the building are told apart.
 | --- | --- | --- | --- | --- |
 | `mode` | no | `floors`, `single`, `planar` | `floors` | One map per floor, or one map for all: see below |
 | `floor_height_prior` | no | m, more than 0, or `null` | `3.0` | The height from one floor to the next. **Write `null` if you do not know it**: left out, it is 3 m |
-| `min_vertical_change` | no | m, more than 0 | `1.5` | Without `floor_height_prior`, the least climb that is another floor |
+| `min_vertical_change` | no | m, more than 0 | `1.5` | Without `floor_height_prior`, the climb that is another floor at once. A part of the building 1 m or more up or down is one too, once the robot has gone on along it for 20 s and 10 m |
 | `split_on_tracking_loss` | no | `true`, `false` | `true` | When the tracking is lost, starts again in a new session, joined to the map when it recognises the place. `false`: waits to recover where it was lost |
 | `tracking_loss_timeout` | no | s, more than 0 | `2.0` | How long it has to be lost for that |
 | `enabled` | no | `true`, `false` | `true` | The old way to write `mode`: `false` is `mode: single`. Use `mode` |
@@ -309,11 +310,11 @@ How the floors of the building are told apart.
 - `planar`: one map on a flat floor, whose height never changes, so its drift does not reach the map. For a warehouse or
   an office on one level. Only with `robot.platform: ground`. A real ramp would come out flat: use `single` there.
 
-**The height between floors** (`floor_height_prior`) is used to place floors whose height nothing measured, to correct
-the climb of a LiDAR in a stairwell, and to tell whether the robot is back on a floor it knows. A value more than a
-tenth off does not replace what was measured, but it fills the log with warnings: with storeys of 3.9 m and the default
-of 3 m, each ride is said not to be a whole number of floors. One less than a tenth off does replace it: with 3 m, floors
-measured 3.2 m apart come out 3 m apart. Give the real one, or `null`.
+**The height between floors** (`floor_height_prior`) is used while mapping: to place floors whose height nothing
+measured, to correct the climb of a LiDAR in a stairwell, and to tell whether the robot is back on a floor it knows. A
+measured height less than a tenth off it is replaced by it: with 3 m, floors measured 3.2 m apart come out about 3 m
+apart. One farther off stays as measured. Give the real one, or `null`. `strataslam fuse` and `fuse_on_save` do not read
+it: to hold the fused building to it, run `strataslam fuse <map> --floor-height-prior 3.9`.
 
 With `null`:
 
@@ -336,7 +337,7 @@ What is saved, where, and what the node publishes.
 | `fuse_on_save` | no | `true`, `false` | `false` | Aligns the floors into one building each time the map is saved, as `strataslam fuse` does |
 | `grid` | no | `true`, `false` | `true` | Saves each floor's occupancy grid, for Nav2 |
 | `traversability` | no | a section | | Your robot's costmap, [below](#outputtraversability) |
-| `autosave_period_s` | no | s: 0, or from 10 to 86400 | `300` | In a live run, saves the map every so often, in case it is cut short. `0`: never |
+| `autosave_period_s` | no | s: 0, or from 10 to 86400 | `300` | In a live run, saves the map every so often, in case it is cut short: the map alone, without grids, costmaps or the fusion. `0`: never |
 | `load_map` | no | a map's folder, or empty | `""` | [Continues a saved map](saved-maps.md#continuing-a-saved-map). It needs the LiDAR's odometry |
 | `localization_only` | no | `true`, `false` | `false` | With `load_map`, only [finds the robot on the map](saved-maps.md#localizing-on-a-saved-map): the map does not change and nothing is saved |
 | `start_floor` | no | `-1`, or a floor's number | `-1` | With `load_map`, the floor the run starts on. `-1`: it finds out |

@@ -37,6 +37,7 @@ For each floor, its turn (`theta`, rad) and its place (`t`: x, y, z in metres) i
 | `global_cloud.pcd` | the building in one cloud |
 | `floor_transforms.yaml` | the places printed above |
 | `fusion_report.yaml` | what it used, what it rejected, how sure it is and its warnings |
+| `georef.yaml` | with a GNSS receiver, where the building is on the Earth ([GNSS](../tutorials/gnss.md)) |
 
 The map itself does not change, so you can repeat it as often as you like.
 
@@ -49,7 +50,7 @@ floor height prior, `--same-level`): it rewrites `fused/`.
 | Option | Default | When to use it |
 | --- | --- | --- |
 | `--anchors <file>` | none | A floor is badly placed, or nothing measured the way to it: [anchors](#anchors) |
-| `--floor-height-prior <m>` | none | You know the height of a storey and there is no barometer |
+| `--floor-height-prior <m>` | none | You know the height of a storey. `fuse` does not take it from the profile's `multifloor.floor_height_prior`: give it here. A measured height more than a tenth off it is kept as measured, with a warning |
 | `--same-level 2,3` | none | Two floors are really one: [below](#floors-that-are-really-one-level) |
 | `--stacking off` | `on` | The floors are so different that matching their walls misleads it |
 
@@ -74,7 +75,7 @@ Then look at the walls from above, as in the picture. A building seen twice is a
 
 ## How it works
 
-`fuse` puts every floor in the frame of the lowest floor, optimizing one `Pose4 = SE(2)×R` per floor (yaw
+`fuse` puts every floor in the frame of floor 0, the one the run began on, optimizing one `Pose4 = SE(2)×R` per floor (yaw
 about gravity + 3D translation). Constraints, most to least reliable: transitions with continuous tracking,
 the height of an elevator's ride (by the barometer or the IMU), verified cross-floor matches, structural anchors, the floor height prior. A wrong
 constraint is rejected (graduated non-convexity). When an elevator or a stairwell turned a floor off the

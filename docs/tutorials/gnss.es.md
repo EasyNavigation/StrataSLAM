@@ -1,5 +1,5 @@
 ---
-english: 0a7d637f47de
+english: 18ffa4198979
 ---
 
 # Situar el mapa en la Tierra (GNSS)
@@ -48,6 +48,9 @@ sensors:
 strataslam doctor profile.yaml                 # la fila gnss_rate: 1 Hz o más
 ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=true
 ```
+
+`viewer:=true` necesita Rerun, que se instala una sola vez ([cómo](../user/viewers.md#the-live-view-rerun)). Si no lo tienes,
+quita `viewer:=true`.
 
 A partir de aquí, las posiciones GNSS también corrigen la deriva del mapa en exteriores: cuando una planta tiene diez,
 separadas 5 s y repartidas en al menos 20 m (más con un receptor poco preciso), el nodo dice
@@ -136,7 +139,7 @@ en sus triángulos, así que un planificador puede preferir el suelo donde funci
 ## ¿Qué precisión tiene?
 
 Las posiciones GNSS tomadas en interiores, bajo puentes o entre edificios altos suelen equivocarse en metros: las que
-quedan a más de 2 m del ajuste de las demás no se usan, y `residuals` dice lo bien que coincide el resto. Con menos de 10
+quedan a más de 2 m del ajuste de las demás (más con un receptor peor, hasta 40 m) no se usan, y `residuals` dice lo bien que coincide el resto. Con menos de 10
 posiciones que coincidan, o si el robot no se aleja más de unos metros de donde empezó (el rumbo no queda fijado),
 `georeferenced: false` dice por qué. Solo participan las plantas colocadas en el marco del mapa; `strataslam fuse`
 escribe `fused/georef.yaml` con las plantas tal como las ha unido.

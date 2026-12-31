@@ -12,7 +12,8 @@ see [every option of the profile](profile-options.md).
 ## 1. Copy the closest template
 
 They are in `strataslam_ros/profiles/`. Each one has every option: active when that robot uses it, and otherwise
-commented with its default, so you only have to uncomment what you need.
+commented, with its default or, for a sensor that robot does not have, with an example. To turn a sensor on, uncomment its
+lines too: `prior: true` for an odometry with a LiDAR, `vocabulary: default` for a camera.
 
 | Template | For | Sensors |
 | --- | --- | --- |

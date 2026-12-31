@@ -15,7 +15,7 @@ in [StrataSLAM_experiments](https://github.com/jmguerreroh/StrataSLAM_experiment
 | Sequence | Frames tracked | ATE RMSE | ATE max |
 | --- | --- | --- | --- |
 | fr1/xyz | 798 / 798 | 0.0133 m | 0.0518 m |
-| fr2/xyz | 3669 / 3669 | 0.0160 m | 0.0350 m |
+| fr2/xyz | 3669 / 3669 | 0.0159 m | 0.0350 m |
 
 A rise above 10 % relative to the previous release is a regression; the nightly fails on it.
 
@@ -47,7 +47,7 @@ Not measured on Jetson-class hardware (not available here).
 The ORB benchmark warms OpenCV up outside the timed loop: the first call in a process costs about 2 s
 (initialisation of its backends), which a single measured iteration reported once as the cost of an extraction.
 
-The iSAM2 figure is for a mostly sequential graph with sparse loops; graphs with dense loop
+The iSAM2 figure is for a chain without loop closures; graphs with dense loop
 closures cost more (relinearisation), see the S01–S17 reports for end-to-end runtimes.
 The tracking number uses simulated feature-level frames (descriptor matching and PnP, no
 image processing), so it is a lower bound for real images.
@@ -62,7 +62,8 @@ with one thread, over the 50 ms budget, which real 64-beam scans meet only with 
 Measured by the CI (`.github/workflows/core.yml` and `lint.yml`).
 
 - Line coverage of `strataslam_core` (gcovr, `scripts/check_coverage.py`, job `coverage`): geometry 97.6 %,
-  backend/factors 94.7 %, floors 94.3 %, config 97.4 %, overall 94.3 % (gates: 85 % per module, 65 % overall).
+  backend/factors 94.7 %, floors 94.3 %, config 97.4 %, overall 94.3 % (gates: 85 % in
+  each of these four, 80 % in every source file, 90 % overall).
 - All 699 core tests pass under ASan + UBSan (`-DSTRATASLAM_ENABLE_SANITIZERS=ON`, job `sanitizers`), with no
   sanitizer report.
 - clang-tidy (`.clang-tidy`, job `lint-cpp`): no warning on `strataslam_core/src`.

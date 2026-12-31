@@ -84,6 +84,8 @@ def test_a_correct_setup_passes_everything(prof) -> None:  # type: ignore[no-unt
     assert doctor.exit_code(checks) == 0, doctor.format_table(checks)
     assert all(c.status == doctor.OK for c in checks)
     assert "✔" in doctor.format_table(checks)
+    # The camera's three and the IMU: the spare IMU the profile does not name is not one more.
+    assert next(c for c in checks if c.name == "topics").detail == "4 topic(s) publishing"
 
 
 REAR = {"rgb_topic": "/rear/rgb", "depth_topic": "/rear/depth", "info_topic": "/rear/info"}
@@ -197,6 +199,10 @@ def test_camera_info_size_and_distortion(prof) -> None:  # type: ignore[no-untyp
     assert status(doctor.run_checks(prof, data), "camera_info") == doctor.FAIL  # size mismatch
     data.topics[cam["info_topic"]].samples = [camera_info(model="fisheye_weird")]
     assert status(doctor.run_checks(prof, data), "camera_info") == doctor.WARN
+    raw = camera_info()
+    raw.d = [0.1, -0.2, 0.0, 0.0, 0.0]
+    data.topics[cam["info_topic"]].samples = [raw]
+    assert status(doctor.run_checks(prof, data), "camera_info") == doctor.WARN  # not rectified
     data.topics[cam["info_topic"]].samples = [camera_info(fx=0.0)]
     assert status(doctor.run_checks(prof, data), "camera_info") == doctor.FAIL  # null K
 

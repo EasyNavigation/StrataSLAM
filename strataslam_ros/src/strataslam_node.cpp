@@ -2875,7 +2875,15 @@ class StrataslamNode : public rclcpp::Node {
     std::vector<Eigen::Vector3f> out;
     out.reserve(pts.size() / step + 1);
     for (size_t i = 0; i < pts.size(); i += step) out.push_back(R * pts[i] + tr);
-    pub.publish(xyz_cloud(out, cfg_.robot.odom_frame, rclcpp::Time(stamp, RCL_ROS_TIME)));
+    pub.publish(xyz_cloud(out, slam_odom_frame(), rclcpp::Time(stamp, RCL_ROS_TIME)));
+  }
+
+  /// The frame of the SLAM's own odometry: `odom`, or `strataslam_odom` where `odom` is the
+  /// robot's or another node's.
+  std::string slam_odom_frame() const {
+    const bool robots = robot_odom_tf_ && *robot_odom_tf_;
+    return robots || !cfg_.output.publish_tf ? std::string("strataslam_odom")
+                                             : cfg_.robot.odom_frame;
   }
 
   size_t lidar_received_ = 0;
@@ -3221,13 +3229,12 @@ class StrataslamNode : public rclcpp::Node {
                   cfg_.robot.base_frame.c_str(), cfg_.robot.odom_frame.c_str());
     }
     const bool robot_odom = tf_tree && robot_publishes_odom();
-    const std::string slam_odom_frame =
-        (robot_odom || !tf_tree) ? std::string("strataslam_odom") : cfg_.robot.odom_frame;
+    const std::string own_odom_frame = slam_odom_frame();
     if (tf_tree) warn_if_odom_has_another_parent();
     if (pose) {
       nav_msgs::msg::Odometry o;
       o.header.stamp = stamp;
-      o.header.frame_id = slam_odom_frame;
+      o.header.frame_id = own_odom_frame;
       o.child_frame_id = cfg_.robot.base_frame;
       const auto t = to_transform(*pose);
       o.pose.pose.position.x = t.translation.x;
@@ -3266,7 +3273,7 @@ class StrataslamNode : public rclcpp::Node {
       geometry_msgs::msg::TransformStamped ts;
       ts.header.stamp = stamp;
       ts.header.frame_id = floor_frame;
-      ts.child_frame_id = slam_odom_frame;
+      ts.child_frame_id = own_odom_frame;
       ts.transform = to_transform(*fo);
       out.push_back(ts);
       // map -> floor_<k>: map is the first floor; every other floor is placed once, when it

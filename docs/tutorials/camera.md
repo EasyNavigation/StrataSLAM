@@ -91,14 +91,17 @@ that measures badly makes the others worse, so try each one alone first: the det
 strataslam doctor profile.yaml
 ```
 
-With a camera look above all at `depth_registered`, `valid_depth` and `rgb_depth_sync`. The
-checks of the second camera end in `_2`, those of the third in `_3`, and so on.
+With a camera look above all at `depth_registered`, `valid_depth` and `rgb_depth_sync`. Of
+the other cameras it checks `camera_rate`, `camera_info`, `depth_encoding` and `rgb_depth_sync`: those of the second end in
+`_2`, those of the third in `_3`, and so on. That their depth is aligned with their colour you have to check yourself.
 
 ## 4. Map
 
 ```bash
 ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=true
 ```
+
+`viewer:=true` needs Rerun, installed once ([how](../user/viewers.md#the-live-view-rerun)). Without it, leave `viewer:=true` out.
 
 In the viewer, show `colour` and hide `floors` in the panel on the left to see the map with its real colours. The camera's
 image shows how well it follows:
@@ -112,7 +115,8 @@ places.*
 - **Keep something with texture in sight**, 0.5 to 4 m away. A white wall, a window or a dark room lose the camera.
 - **Come back facing the same way** as the first time: a camera does not recognise a place seen from behind.
   With another one looking back, the robot does.
-- **Ramps** need more than a camera: the wheel odometry (`external_odometry.prior: true`) or a LiDAR.
+- **Ramps** need more than a camera: the wheel odometry (`external_odometry`) or a LiDAR. They
+  also need `multifloor.mode: floors` or `single`: `planar` draws them flat.
 - If it gets lost, go back to a place already mapped and stay still for a moment.
 
 **Ctrl+C** saves the map.

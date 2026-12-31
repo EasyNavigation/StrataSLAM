@@ -59,6 +59,8 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=$HOME/summit/summit.yam
     bag:=$HOME/summit/summit_20261203_113920_E4 viewer:=true
 ```
 
+`viewer:=true` needs Rerun, installed once ([how](../user/viewers.md#the-live-view-rerun)). Without it, leave `viewer:=true` out.
+
 With `bag:=` every message is processed in order and none is lost, so the map is the same on any computer. The viewer
 is optional. The log says each floor change as it is measured:
 

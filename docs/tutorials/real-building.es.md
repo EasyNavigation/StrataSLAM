@@ -1,5 +1,5 @@
 ---
-english: 33950225eaeb
+english: 2b388aa48140
 ---
 
 # Con un LiDAR 3D: un edificio real con ascensor
@@ -62,6 +62,9 @@ strataslam doctor ~/summit/summit.yaml --bag ~/summit/summit_20261203_113920_E4
 ros2 launch strataslam_ros strataslam.launch.py profile:=$HOME/summit/summit.yaml \
     bag:=$HOME/summit/summit_20261203_113920_E4 viewer:=true
 ```
+
+`viewer:=true` necesita Rerun, que se instala una sola vez ([cómo](../user/viewers.md#the-live-view-rerun)). Si no lo tienes,
+quita `viewer:=true`.
 
 Con `bag:=` se procesan todos los mensajes en orden y no se pierde ninguno, así que el mapa es el mismo en cualquier
 ordenador. El visor es opcional. El registro anuncia cada cambio de planta en cuanto lo mide:

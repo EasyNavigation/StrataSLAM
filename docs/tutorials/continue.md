@@ -6,7 +6,7 @@ there is recognized, and what is new is added. The result is one map with both r
 ![The plans of floors 1 and 2: in grey the walls both recordings saw, on top of each other; in orange a whole corridor only the second one saw](../media/docs_continue.png)
 
 *The second recording of [the tutorial's building](real-building.md) on the map of the first one. In grey, the walls both
-saw: they are on top of each other. In orange, what the second one added. In black, its route.*
+saw: they are on top of each other. In blue, what only the first one saw. In orange, what the second one added. In black, its route.*
 
 If the robot only needs to know where it is, do not add to the map: [localize on it](localize.md) instead.
 
@@ -15,6 +15,8 @@ If the robot only needs to know where it is, do not add to the map: [localize on
 - A saved map made with a **LiDAR**. A map made with a camera alone cannot be continued.
 - The **same LiDAR**, on the robot or in the new recording.
 - **The floor the robot starts on**, if you know it. In a building whose floors look alike, give it always.
+- To follow the example: the map of [the elevator tutorial](real-building.md) and a second recording,
+  `summit_20261203_120119_E3` ([how to download it](localize.md#1-another-recording)).
 
 ## 2. The profile
 
@@ -64,6 +66,7 @@ loop closure accepted: it places a session not relocalized
 | Neither line, minutes after the start | The robot is in a part the map does not have. Drive it to one it has |
 | `start floor 1: the place verified on floor(s) 0, never on floor 1` | The floor given is not right: change `start_floor` |
 | `the place verifies on floors 0, 1: the session is left unplaced` | The floors look alike: give `start_floor` |
+| `relocalization ambiguous: ...` | The corridor or the rooms repeat there: drive on to a part that does not |
 
 ## 5. Check the result
 

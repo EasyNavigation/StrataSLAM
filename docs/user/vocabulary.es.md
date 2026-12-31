@@ -1,5 +1,5 @@
 ---
-english: 528261a4eea9
+english: af38e5d6c6b3
 ---
 
 # Entrenar un vocabulario visual: `strataslam vocab`
@@ -28,7 +28,7 @@ strataslam vocab train ~/images --out vocab.bin
 | Argumento | Qué es |
 | --- | --- |
 | `train` | La única acción |
-| la carpeta | Imágenes de tu cámara |
+| la carpeta | Imágenes de tu cámara (`.png`, `.jpg` o `.pgm`), también en sus subcarpetas |
 | `--out` | El fichero que se escribe. Obligatorio |
 
 Después indícalo en el perfil, con una ruta relativa a la carpeta del perfil, o en el arranque, que tiene prioridad:
@@ -43,7 +43,8 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml vocabulary
 
 ## ¿Es mejor?
 
-Mapea la misma grabación con cada uno y compara el número de bucles que da la última línea del registro:
+Mapea la misma grabación con cada uno y compara el número de bucles, en la línea del registro que empieza por
+`save_map:`:
 
 ```text
 save_map: ... (721 keyframes, 7 loop closures accepted, ...)

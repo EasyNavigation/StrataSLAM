@@ -1,5 +1,5 @@
 ---
-english: 73427faec617
+english: 1504c21f8939
 ---
 
 # `strataslam doctor`
@@ -21,7 +21,9 @@ Cuando todo está bien:
 ✔ lidar_rate      /front_laser/points: 10.0 Hz
 ✔ imu_rate        /imu/data: 100.0 Hz
 ✔ imu_rest        |a| = 9.64 m/s^2, up = [-0.05, 0.01, 1.0]
+✔ tf_chain        static transforms for lidar, imu
 ✔ time            stamps monotonic
+✔ disk            115.4 GB free at /home/you/strataslam_maps
 ```
 
 Cuando algo no lo está, la línea de debajo dice qué hacer. Aquí, un topic está mal escrito en el perfil y el marco base no
@@ -53,17 +55,17 @@ leer).
 | frecuencia de la IMU | >= 100 Hz | 50-100 | < 50 |
 | frecuencia del barómetro | >= 5 Hz | 1-5 | < 1 |
 | frecuencia del GNSS (`sensors.gnss`) | >= 1 Hz | 0.2-1 | < 0.2 |
-| camera_info | K válida, el tamaño coincide | distorsión no estándar | falta, o K nula o NaN |
+| camera_info | K válida, el tamaño coincide | distorsión no estándar, o imágenes sin rectificar | falta, K nula o NaN, o un tamaño distinto del de la imagen |
 | codificación de la profundidad | 16UC1 / 32FC1 | | otra |
 | profundidad alineada con el color | mismo marco | | no alineada |
 | píxeles de profundidad válidos | >= 50 % | 20-50 % | < 20 % |
 | desfase entre RGB y profundidad | < 10 ms | 10-30 | > 30 |
 | desfase entre LiDAR y cámara | < 20 ms | 20-50 | > 50 |
-| TF base -> sensor | transformación estática | pasa por articulaciones móviles (/tf): el nodo lee el montaje una sola vez, al arrancar | falta |
+| TF base -> sensor | transformación estática | pasa por articulaciones móviles (/tf): el nodo lee el montaje una sola vez, al arrancar; o sin comprobar, porque no llegó ningún mensaje de los sensores | falta |
 | extrínseca LiDAR-cámara | está | | falta |
 | IMU en reposo | \|a\| = 9.81 ± 0.3, +z hacia arriba en el marco base | algo desviada | eje o unidades incorrectos |
-| barómetro | 80-110 kPa, poco ruido | mucho ruido | fuera de rango |
-| tiempo | marcas de tiempo monótonas | | marcas de tiempo a cero / que van hacia atrás |
+| barómetro | 80-110 kPa, poco ruido | mucho ruido, o no está en Pa (StrataSLAM lee hPa igualmente) | fuera de rango |
+| tiempo | marcas de tiempo monótonas | | marcas de tiempo a cero / que van hacia atrás / en vivo, `use_sim_time` no concuerda con ellas |
 | disco en `map_dir` | >= 10 GB | 2-10 | < 2 |
 
 Con varias cámaras (`extra_cameras`), cada una de las demás tiene sus propias filas para la frecuencia, `camera_info`, la

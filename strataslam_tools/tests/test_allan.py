@@ -47,6 +47,7 @@ def test_four_numbers_margin_and_the_noise_yaml() -> None:
     assert res.gyro_noise_density == pytest.approx(2 * 1.2e-4, rel=0.15)
     assert len(curves) == 6
     text = res.noise_yaml()
+    assert "# rad/s/sqrt(Hz)" in text  # each with its unit, as the guide shows it
     assert "gyro_noise_density:" in text and text.startswith("sensors:\n  imu:\n    noise:")
     assert any("under 2 h" in w for w in res.warnings)  # half an hour is not enough for the random walk
 

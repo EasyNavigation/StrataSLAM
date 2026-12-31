@@ -133,7 +133,7 @@ jobs:
           STRATASLAM_EVAL_BIN: ${{ github.workspace }}/bin/strataslam_eval_tool
 
   coverage:
-    # >= 85 % in geometry, backend/factors, floors and config; >= 65 % overall (spec 12.9).
+    # >= 85 % in geometry, backend/factors, floors and config, >= 80 % in each source file; >= 90 % overall.
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04

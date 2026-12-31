@@ -1,5 +1,5 @@
 ---
-english: 79fb745d03ec
+english: ffb8f27a4b9f
 ---
 
 # Todas las opciones del perfil
@@ -21,7 +21,7 @@ primero, empieza por [Escribir un perfil](profiles.md) y ven aquí a consultar l
 
 ### Qué es obligatorio
 
-Dos cosas: la línea con la versión y un sensor que vea, una cámara o un LiDAR. Este es un perfil completo, para un LiDAR
+Dos cosas: la sección `strataslam:` y un sensor que vea, una cámara o un LiDAR. Este es un perfil completo, para un LiDAR
 en `/points`:
 
 ```yaml
@@ -42,7 +42,7 @@ desactiva y guarda sus ajustes para otro día. Algunas opciones solo son obligat
 
 | Opción | Obligatorio | Valores | Por defecto | Qué hace |
 | --- | --- | --- | --- | --- |
-| `version` | **sí** | `1` | `1` | La versión del formato del perfil. La sección `strataslam:` tiene que estar |
+| `version` | no | `1` | `1` | La versión del formato del perfil. La sección `strataslam:` sí tiene que estar |
 
 ## `robot`
 
@@ -123,7 +123,8 @@ Un LiDAR 3D, o el escáner láser 2D de un robot terrestre.
 
 **Un escáner 2D** mide el movimiento en su plano (x, y y rumbo) y nada más. Solo, mapea un corte del edificio a su
 propia altura; con una cámara el mapa es 3D, a partir de la profundidad de la cámara. Ve un solo nivel, así que le va
-bien `multifloor.mode: planar`. Con `mode: floors` solo un barómetro puede decirle que ha cambiado de planta.
+bien `multifloor.mode: planar`. Con `mode: floors` solo un barómetro puede decirle que ha cambiado de planta
+o, en un ascensor, una IMU con `floor_changes: true`.
 
 **Un mapa más denso.** Un `keyframe_voxel` menor guarda más detalle: 0.1 m ocupa más o menos el doble de memoria que
 0.3 m. El seguimiento no lo necesita. Las nubes de las plantas se guardan con `output.voxel_size`, así que ponerlo menor
@@ -231,7 +232,7 @@ Mide la altura de los viajes en ascensor y de las plantas.
 
 Dentro de un edificio la ventilación y el aire caliente también cambian la presión de una planta a otra, y un viaje
 puede medir algunas décimas de metro de más o de menos. Un segundo barómetro no anula eso. Si sabes la altura real
-entre plantas, ponla en [`multifloor.floor_height_prior`](#multifloor).
+entre plantas, ponla en [`multifloor.floor_height_prior`](#multifloor) y dásela a `strataslam fuse` con `--floor-height-prior`.
 
 ## `sensors.external_odometry`
 
@@ -304,7 +305,7 @@ Cómo se distinguen las plantas del edificio.
 | --- | --- | --- | --- | --- |
 | `mode` | no | `floors`, `single`, `planar` | `floors` | Un mapa por planta, o un mapa para todo: mira más abajo |
 | `floor_height_prior` | no | m, más de 0, o `null` | `3.0` | La altura de una planta a la siguiente. **Escribe `null` si no la sabes**: si no la pones, son 3 m |
-| `min_vertical_change` | no | m, más de 0 | `1.5` | Sin `floor_height_prior`, la menor subida que ya es otra planta |
+| `min_vertical_change` | no | m, más de 0 | `1.5` | Sin `floor_height_prior`, la subida que ya es otra planta. Una zona del edificio 1 m o más por encima o por debajo también lo es, cuando el robot lleva 20 s y 10 m por ella |
 | `split_on_tracking_loss` | no | `true`, `false` | `true` | Cuando se pierde el seguimiento, vuelve a empezar en una sesión nueva, que se une al mapa cuando reconoce el sitio. `false`: espera a recuperarse donde se perdió |
 | `tracking_loss_timeout` | no | s, más de 0 | `2.0` | Cuánto tiempo tiene que estar perdido para eso |
 | `enabled` | no | `true`, `false` | `true` | La forma antigua de escribir `mode`: `false` es `mode: single`. Usa `mode` |
@@ -319,11 +320,12 @@ Cómo se distinguen las plantas del edificio.
   almacén o una oficina en un solo nivel. Solo con `robot.platform: ground`. Una rampa de verdad saldría plana: ahí usa
   `single`.
 
-**La altura entre plantas** (`floor_height_prior`) se usa para situar las plantas cuya altura no midió nada, para
-corregir la subida de un LiDAR en un hueco de escalera y para saber si el robot ha vuelto a una planta que conoce. Un
-valor que se aleja más de un 10 % no sustituye a lo medido, pero llena el registro de avisos: con plantas de 3.9 m y los
-3 m por defecto, de cada viaje se dice que no es un número entero de plantas. Uno que se aleja menos sí lo sustituye: con
-3 m, unas plantas medidas a 3.2 m quedan a 3 m. Pon la real, o `null`.
+**La altura entre plantas** (`floor_height_prior`) se usa mientras se mapea: para situar las plantas cuya altura no
+midió nada, para corregir la subida de un LiDAR en un hueco de escalera y para saber si el robot ha vuelto a una planta
+que conoce. Una altura medida que se aleja de ella menos de un 10 % se sustituye por ella: con 3 m, unas plantas medidas a
+3.2 m quedan a unos 3 m. Una que se aleja más se queda como se midió. Pon la real, o `null`. `strataslam fuse` y
+`fuse_on_save` no la leen: para ajustar a ella el edificio unido, ejecuta
+`strataslam fuse <mapa> --floor-height-prior 3.9`.
 
 Con `null`:
 
@@ -346,7 +348,7 @@ Qué se guarda, dónde, y qué publica el nodo.
 | `fuse_on_save` | no | `true`, `false` | `false` | Alinea las plantas en un solo edificio cada vez que se guarda el mapa, como hace `strataslam fuse` |
 | `grid` | no | `true`, `false` | `true` | Guarda el mapa de ocupación de cada planta, para Nav2 |
 | `traversability` | no | una sección | | El mapa de costes de tu robot, [más abajo](#outputtraversability) |
-| `autosave_period_s` | no | s: 0, o de 10 a 86400 | `300` | En una ejecución en vivo, guarda el mapa cada tanto tiempo, por si se corta. `0`: nunca |
+| `autosave_period_s` | no | s: 0, o de 10 a 86400 | `300` | En una ejecución en vivo, guarda el mapa cada tanto tiempo, por si se corta: solo el mapa, sin mapas de ocupación, mapas de costes ni fusión. `0`: nunca |
 | `load_map` | no | la carpeta de un mapa, o vacío | `""` | [Continúa un mapa guardado](saved-maps.md#continuing-a-saved-map). Necesita la odometría del LiDAR |
 | `localization_only` | no | `true`, `false` | `false` | Con `load_map`, solo [encuentra el robot en el mapa](saved-maps.md#localizing-on-a-saved-map): el mapa no cambia y no se guarda nada |
 | `start_floor` | no | `-1`, o el número de una planta | `-1` | Con `load_map`, la planta en la que empieza la ejecución. `-1`: la averigua |

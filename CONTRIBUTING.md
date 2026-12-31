@@ -52,7 +52,8 @@ The `DCO` check of the pull request fails while a commit has no sign-off, and it
 
 ## The CI checks and how to run them yourself
 
-Every pull request runs the checks below. All of them are required. Run them before you push: the quick ones take
+Every pull request runs the checks below. All of them are required but `seeds` and
+`build`, which say what to look at. Run them before you push: the quick ones take
 seconds, and `scripts/check_before_push.sh` runs them together.
 
 A branch without a pull request is not checked. To see the checks before your work is ready, open the pull request as a
@@ -70,6 +71,8 @@ draft.
 | `tools` | the Python tests pass | `pytest strataslam_tools/tests` |
 | `sanitizers` | the same tests under ASan and UBSan | build with `-DSTRATASLAM_ENABLE_SANITIZERS=ON`, then `ctest` |
 | `coverage` | coverage stays above the thresholds | build with `-DSTRATASLAM_ENABLE_COVERAGE=ON`, `ctest`, then `scripts/check_coverage.py` |
+| `seeds` | no severe failure in five seeds of the multi-floor scenarios | `python3 scripts/run_seeds.py --runner build/strataslam_sim/strataslam_scenario_runner --seeds 1001-1005 --scenarios S05,S06,S11,S15,S17 --out seeds.jsonl`, then `python3 scripts/seed_gate.py --seeds seeds.jsonl --known docs/known_failures.json` |
+| `build` | the documentation site builds without a warning | `pip install -r docs/requirements.txt && mkdocs build --strict` |
 | `ros / jazzy`, `ros / lyrical` | the ROS 2 packages build and their tests pass on both distributions | `colcon build && colcon test` |
 
 The full commands, with the build steps, are in the [README](README.md#build-and-test). The slow checks (`coverage`,

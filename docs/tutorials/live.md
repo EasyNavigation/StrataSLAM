@@ -62,6 +62,8 @@ ros2 launch strataslam_ros strataslam.launch.py profile:=profile.yaml viewer:=tr
 ros2 topic echo /strataslam/floor_state
 ```
 
+`viewer:=true` needs Rerun, installed once ([how](../user/viewers.md#the-live-view-rerun)). Without it, leave `viewer:=true` out.
+
 ## 5. Drive
 
 - **Stand still for two seconds** at the start: it levels the map and measures the gyroscope.
@@ -132,7 +134,8 @@ If the main LiDAR or camera goes silent the others go on, and the log says so. [
 ## On a drone
 
 Use the template `aerial_lidar_imu.yaml` (outdoors) or `aerial_lidar_camera_imu.yaml` (in a building), or set `robot.platform:
-aerial`. It needs an IMU, starts on the ground, at rest, and its vertical flights between floors are floor changes too.
+aerial`. It needs an IMU, starts on the ground, at rest, and with `multifloor.mode: floors`, as in the second
+template, its vertical flights between floors are floor changes too.
 
 Next: [come back to the building](localize.md), [go on with the map](continue.md) or [navigate with
 it](navigate.md).

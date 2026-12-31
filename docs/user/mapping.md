@@ -49,7 +49,7 @@ and loops; processing the recorded bag (`bag:=`) drops nothing (ADR-0199).
 
 ## What state it is in
 
-In the same `/diagnostics`, a sensor is an error when it has been silent for 2 s or never
+In the same `/diagnostics`, a sensor is an error when it has been silent for 2 s (five of its periods, if longer) or never
 spoke, and a warning when the SLAM refused samples of it (frozen, saturated, stamps that go back; the reasons and
 counts are in its values). The `slam` status is an error when the tracking is lost, and a warning when it is degraded
 (a featureless corridor), the robot waits to be relocalized, or the floor's height or place was not measured.
@@ -66,8 +66,9 @@ velocity in the message, which has a covariance of its own that does not grow (A
 
 The node owns the frames above the robot's odometry, as a SLAM does in REP-105:
 `map -> floor_<k> -> odom -> base_frame`. `map` (`robot.map_frame`) is the first floor; every other floor hangs from
-it where the robot entered it, as the floor it came from had it on its corrected map, its height included
-(`strataslam fuse` refines that offline). `floor_<k> -> odom` carries the loop closures' correction of the odometry
+it where the robot entered it, as the floor it came from had it on its corrected map, its height included,
+and all are placed again by their transitions whenever one is recorded or a loop closes (ADR-0139; `strataslam fuse`
+refines that offline). `floor_<k> -> odom` carries the loop closures' correction of the odometry
 (heading and position), so it changes with each (ADR-0075). A floor reached blind across a turn nothing measured
 (a camera lost in a ramp's turn, no IMU) has no `map -> floor_<k>` until the fusion or anchors place it: the log
 says so, and `floor_<k> -> odom` is still published (ADR-0168). If nothing else
@@ -123,7 +124,7 @@ has it.
 ## Floors
 
 The system never closes a loop between two floors it has told apart. A floor change it does not
-detect (a ramp under 1.5 %, or under 3 % without an IMU, a ride it discards, a height sensor that goes silent during the ride)
+detect (a ramp under 1.5 %, or under 3 % without an IMU or hand-held, a ride it discards, a height sensor that goes silent during the ride)
 leaves two floors in one submap, and loops can then join them: see the known limitations in [troubleshooting](troubleshooting.md). Stairs, ramps, elevators (with
 a barometer or an IMU) and vertical flight are detected and recorded. With neither an IMU nor a
 barometer an elevator ride is unobservable: a new floor is opened when the session cannot relocalize and the
@@ -146,18 +147,22 @@ After a tracking loss a new session starts; it is reconnected to the floor by lo
 
 Ctrl+C saves the map of the run to `output.map_dir`, live as with `bag:=`, unless nothing was mapped
 since the last `~/save_map`. The map holds every floor in its own frame and, in `global_cloud.pcd`, the whole
-building as the live view showed it at the end: each floor where the odometry left it, with its drift.
+building as the live view showed it at the end: each floor where its transitions place it.
 `strataslam fuse` refines it into `fused/global_cloud.pcd`; with `output.fuse_on_save: true` in the profile the node
-does that itself when it saves the map (the map's own files stay as the odometry left them), says what the fusion
+does that itself when it saves the map (the map's own files stay as they were), says what the fusion
 could not use, and the live view shows the fused building (ADR-0087). Each floor's occupancy grid is saved with the
 map (`output.grid`) and, with `output.traversability`, [what its ground is like and your robot's costmap](traversability.md).
+
+**Wait until the launch ends by itself**: the map is written first, then the grids and the rest, which can take minutes for
+a large building. The launch gives the node 10 minutes.
 
 ## Autosave
 
 A live run keeps its map in memory until it stops: a crash, an out-of-memory kill or a power cut
 would lose all of it. So the map as it stands is also saved every 5 minutes (`output.autosave_period_s: 300`, as
 `~/save_map` does: what is still undecided, a floor change under way, is not in it), and such a stop loses at most
-that much. The autosaves go to one folder, named by `output.map_dir` when the first one is written, and the map saved
+that much. An autosave is the map alone: after a crash, make its grids with `strataslam export --format grid`, and the rest
+with `strataslam traversability` and `strataslam fuse`. The autosaves go to one folder, named by `output.map_dir` when the first one is written, and the map saved
 when the node stops replaces the last of them there; a `~/save_map` during the run goes to a folder of its own, named
 when it is asked for (the same one if `map_dir` has no `{time}`). It is made and written in a thread of its own, as
 `~/save_map` is during the run: the processing goes on, and meanwhile the node takes about twice its memory. After

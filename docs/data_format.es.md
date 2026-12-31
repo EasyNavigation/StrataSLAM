@@ -1,5 +1,5 @@
 ---
-english: c87ba490fda9
+english: c0485785c977
 ---
 
 # Formato de los datos del mapa (versión 1)
@@ -7,7 +7,8 @@ english: c87ba490fda9
 Abierto y con versión; se puede leer sin StrataSLAM. `manifest.yaml` se escribe el último, así que su presencia indica un
 mapa completo. Los lectores rechazan cualquier `format_version` distinto de 1. Un mapa se escribe entero en una carpeta
 oculta junto a la suya (`.<name>.writing-<pid>-<n>`), se vuelca al disco y después se pone en su sitio: un mapa que se
-vuelve a guardar sustituye entero al que había (se van con él sus plantas, sus nubes y su carpeta `fused/`; los demás
+vuelve a guardar sustituye entero al que había (se van con él sus plantas, sus nubes, `output_jumps.csv` y las carpetas
+`fused/`, `export/` y `traversability/`; los demás
 ficheros se conservan), y una ejecución interrumpida a la fuerza mientras escribe deja el mapa guardado antes. En una
 carpeta que no está vacía y no contiene un mapa no se escribe. Los lectores (`read_map`,
 `strataslam_tools.mapio.validate_map`) rechazan un mapa cuyos ficheros no concuerdan: una planta cuyo `keyframes.csv`
@@ -64,7 +65,8 @@ vuelve a poner primero el mapa anterior (ADR-0214).
 
 `visual/`, `lidar/`, `clouds/`, `depth_clouds/`, `revisits.csv`, `gps.csv`, `unreliable.csv`, `occupancy.pgm` y
 `floor_cloud.pcd` son opcionales: un lector tiene que aceptar una planta sin ellos (un mapa de cámara + LiDAR cuyos
-bucles los cierra la cámara no tiene `lidar/`; uno solo de LiDAR no tiene `visual/`).
+bucles los cierra la cámara tiene `lidar/` vacía, o no la tiene; a uno solo de LiDAR le pasa con
+`visual/`).
 
 Convenciones: unidades del SI, radianes, marcas de tiempo en nanosegundos enteros, cuaterniones como (x, y, z, w), marcos
 de las plantas alineados con la gravedad (z hacia arriba).
@@ -83,7 +85,7 @@ origen de sus rayos, para un mapa de ocupación); los mapas escritos antes no ti
 tienen que aceptar una planta sin ellos. Las nubes por fotograma clave llevan `rgb` cuando el mapa se coloreó.
 
 Fotogramas clave poco fiables (ADR-0193): `unreliable.csv` enumera los fotogramas clave de la planta que la odometría no
-siguió bien, `degraded` (un registro de nubes débil, o la propia odometría del robot llevando la pose de un lado a otro)
+siguió bien, `degraded` (un registro de nubes débil, o un tramo en el que la pose la llevó la odometría del propio robot)
 o `lost`; el mapa es menos seguro a su alrededor, y una ejecución que continúa el mapa los conserva así. No está cuando
 no hay ninguno, ni en los mapas escritos antes de la 1.0.0. Dónde saltó el robot publicado en `map` está en
 `output_jumps.csv`, en la raíz, por marca de tiempo.
@@ -117,7 +119,7 @@ tienen que aceptar una nube sin ninguno de ellos; no se escriben ni `COUNT` mayo
 a PLY conserva solo `x y z` y los colores.
 
 Colocación de las plantas: `placement: {theta, t: [x, y, z]}`, en `metadata.yaml`, es donde la odometría dejó la planta,
-como T_map_floor (Pose4: yaw alrededor de la gravedad y una traslación) en el marco de la planta más baja del mapa (cuyo
+como T_map_floor (Pose4: yaw alrededor de la gravedad y una traslación) en el marco de la primera planta del mapa (cuyo
 placement es cero); el `global_cloud.pcd` de la raíz son las nubes de las plantas colocadas así. Conserva la deriva de la
 odometría, incluida la altura a través de un cambio sin medir: `strataslam fuse` lo refina en `fused/`, y solo lo usa
 para una planta que ninguna medida enlaza con las demás. Los mapas escritos antes de que existiera el campo no tienen
@@ -139,7 +141,8 @@ posición se coloca en la trayectoria de la planta en la que estaba el robot (su
 interpolados en el instante de la posición, separados 10 s como mucho; una posición en un hueco más largo, o anterior al
 primer fotograma clave, se deja fuera), con el sitio de su antena en el robot tomado de la TF. El rumbo y el origen del
 marco del mapa se ajustan a las posiciones de las plantas colocadas: RANSAC con parejas de posiciones separadas al menos
-10 m, y después mínimos cuadrados ponderados con las que quedan a menos de 2 m en horizontal y 4 m en vertical. La
+10 m, y después mínimos cuadrados ponderados con las que quedan a menos de 2 m en horizontal y 4 m en vertical (más con
+un receptor peor, hasta 40 m). La
 covarianza del receptor pondera unas posiciones frente a otras; los residuos dan la covarianza del resultado, ampliada
 según lo parecido que es el residuo de una posición al de la anterior (los errores de un receptor duran minutos: m
 posiciones cuyos residuos tienen una correlación rho cuentan como m (1 - rho) / (1 + rho), al menos 3). Un error común a
@@ -161,7 +164,7 @@ residuals: {horizontal_median_m: 0.06, horizontal_rms_m: 0.08, horizontal_max_m:
 ```
 
 Un punto (x, y, z) del marco del mapa está a este, norte, arriba = (x cos h - y sin h, x sin h + y cos h, z) del origen,
-con h el rumbo: es el plano tangente en el origen, con menos de un centímetro de error en un kilómetro.
+con h el rumbo: es el plano tangente en el origen (a un kilómetro, el suelo queda 8 cm por debajo de él).
 `utm.heading_deg` es el mismo eje en la cuadrícula UTM de la zona del origen (el rumbo más la convergencia de la
 cuadrícula allí). No se georreferencia con menos de 10 posiciones que concuerden, ni cuando fijan el rumbo con más de 5
 grados de incertidumbre (todas las posiciones a menos de 10 m unas de otras).

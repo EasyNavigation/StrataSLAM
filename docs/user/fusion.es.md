@@ -1,5 +1,5 @@
 ---
-english: f6cdc8cceae5
+english: b4a8bb7b46a9
 ---
 
 # Unir las plantas: `strataslam fuse`
@@ -43,6 +43,7 @@ tiene:
 | `global_cloud.pcd` | el edificio en una sola nube |
 | `floor_transforms.yaml` | las posiciones que se ven arriba |
 | `fusion_report.yaml` | lo que ha usado, lo que ha rechazado, lo seguro que está y sus avisos |
+| `georef.yaml` | con un receptor GNSS, dónde está el edificio en la Tierra ([GNSS](../tutorials/gnss.md)) |
 
 El mapa en sí no cambia, así que puedes repetirlo las veces que quieras.
 
@@ -55,7 +56,7 @@ sus opciones (anclas, un valor previo de la altura entre plantas, `--same-level`
 | Opción | Por defecto | Cuándo usarla |
 | --- | --- | --- |
 | `--anchors <file>` | ninguno | Una planta está mal situada, o nada midió el camino hasta ella: [anclas](#anchors) |
-| `--floor-height-prior <m>` | ninguno | Sabes la altura entre plantas y no hay barómetro |
+| `--floor-height-prior <m>` | ninguno | Sabes la altura entre plantas. `fuse` no la toma del `multifloor.floor_height_prior` del perfil: dala aquí. Una altura medida que se aleja de ella más de un 10 % se queda como se midió, con un aviso |
 | `--same-level 2,3` | ninguno | Dos plantas son en realidad una: [más abajo](#floors-that-are-really-one-level) |
 | `--stacking off` | `on` | Las plantas son tan distintas que casar sus paredes lo confunde |
 
@@ -81,7 +82,7 @@ equivocado: ponle anclas.
 
 ## Cómo funciona
 
-`fuse` pone todas las plantas en el marco de la planta más baja, optimizando una `Pose4 = SE(2)×R` por planta (giro
+`fuse` pone todas las plantas en el marco de la planta 0, aquella en la que empezó la ejecución, optimizando una `Pose4 = SE(2)×R` por planta (giro
 alrededor de la gravedad + traslación 3D). Las restricciones, de más a menos fiables: las transiciones con seguimiento
 continuo, la altura de un viaje en ascensor (medida por el barómetro o la IMU), las coincidencias verificadas entre
 plantas, las anclas estructurales y el valor previo de la altura entre plantas. Una restricción equivocada se rechaza

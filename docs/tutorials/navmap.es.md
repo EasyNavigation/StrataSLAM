@@ -11,7 +11,7 @@ planificador puede buscar una ruta que cambie de planta.
 
 [![Las tres plantas del edificio como una sola malla, cada una de un color, unidas por los enlaces del ascensor](../media/maps_3d/navmap.jpg)](../media/maps_3d/index.html?map=navmap){ .strata-3d }
 
-*El edificio del [tutorial del ascensor](real-building.md) como NavMap: 110,519 NavCels en 2.6 MB, con las plantas
+*El edificio del [tutorial del ascensor](real-building.md) como NavMap: 110 519 NavCels en 2.6 MB, con las plantas
 dibujadas por separado. En amarillo, el ascensor. Ábrelo para colorear el suelo según el coste, la altura libre o la
 distancia a donde pasó el robot.*
 
