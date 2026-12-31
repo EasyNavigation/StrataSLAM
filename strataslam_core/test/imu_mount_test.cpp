@@ -349,16 +349,21 @@ namespace {
 /// A ground robot driving on a level floor for 60 s, speeding up, slowing down and turning; the IMU
 /// is mounted as `R_base_imu_true`; the odometry reports, every second, the base's rotation and its
 /// mean acceleration (dv/dt + w x v, base frame). `one_way`: it turns left all along (a loop
-/// driven round); `odom_pitch_deg`: the odometry's up is pitched by that much against gravity.
+/// driven round); `odom_pitch_deg`: the odometry's up is pitched by that much against gravity;
+/// `shaken`: m/s^2, a force of its own on each axis every second (vibration, an uneven floor).
 ImuMount::Estimate drive(const gtsam::Rot3& R_base_imu_true, const gtsam::Rot3& R_base_imu_tf,
-                         bool report_motion, bool one_way = false, double odom_pitch_deg = 0.0) {
+                         bool report_motion, bool one_way = false, double odom_pitch_deg = 0.0,
+                         double shaken = 0.0) {
   const Vector3d odom_up = gtsam::Rot3::Pitch(odom_pitch_deg * M_PI / 180.0).matrix().col(2);
   ImuMount mount(R_base_imu_tf);
   const double hz = 100.0;
   Timestamp last_odom = 0;
-  Vector3d turned = Vector3d::Zero(), accel_sum = Vector3d::Zero();
+  Vector3d turned = Vector3d::Zero(), accel_sum = Vector3d::Zero(), shake = Vector3d::Zero();
+  std::mt19937 rng(7);
+  std::normal_distribution<double> gauss(0.0, 1.0);
   for (int i = 0; i <= 60 * hz; ++i) {
     const double t = i / hz;
+    if (shaken > 0 && i % 100 == 0) shake = shaken * Vector3d(gauss(rng), gauss(rng), 0);
     const Timestamp stamp = 1'000'000'000LL + static_cast<Timestamp>(t * 1e9);
     const double v = 0.8 + 0.5 * std::sin(0.5 * t), dv = 0.25 * std::cos(0.5 * t);
     const double wz = one_way ? 0.3 + 0.3 * std::sin(0.4 * t) : 0.6 * std::sin(0.4 * t);
@@ -367,7 +372,8 @@ ImuMount::Estimate drive(const gtsam::Rot3& R_base_imu_true, const gtsam::Rot3& 
     ImuSample s;
     s.stamp = stamp;
     s.gyro = R_base_imu_true.matrix().transpose() * w_base;
-    s.accel = R_base_imu_true.matrix().transpose() * (a_base + Vector3d(0, 0, kStandardGravity));
+    s.accel =
+        R_base_imu_true.matrix().transpose() * (a_base + shake + Vector3d(0, 0, kStandardGravity));
     mount.add_imu(s);
     if (i > 0) {
       turned += w_base / hz;
@@ -401,6 +407,20 @@ TEST(ImuMount, AnImuTurnedHalfAroundTheVerticalIsLearnedFromTheAccelerations) {
   EXPECT_LT(gtsam::Rot3::Logmap(e.R_base_imu.between(truth)).norm() * 180.0 / M_PI, 1.0);
 }
 
+// On a shaken robot the accelerations leave more than their own size unexplained at the right
+// heading (the Summit's recordings: 0.8 to 1.5 of it, and four to five times that at the TF's),
+// while its turns are followed to a hundredth. It is learned: with the TF's heading its ramps read
+// with the wrong sign, and a ramp down was mapped as one up.
+TEST(ImuMount, AnImuTurnedHalfAroundOnAShakenRobotIsLearned) {
+  const gtsam::Rot3 truth = gtsam::Rot3::Yaw(M_PI);
+  const auto e = drive(truth, gtsam::Rot3(), true, false, 0.0, 0.25);
+  EXPECT_GT(e.heading_residual, 0.8);
+  EXPECT_LT(e.residual, 0.01);
+  EXPECT_FALSE(e.stamps_off());
+  EXPECT_TRUE(e.yaw_observed);
+  EXPECT_LT(gtsam::Rot3::Logmap(e.R_base_imu.between(truth)).norm() * 180.0 / M_PI, 20.0);
+}
+
 TEST(ImuMount, ACorrectHeadingIsConfirmedByTheAccelerations) {
   const gtsam::Rot3 truth = gtsam::Rot3::Yaw(-M_PI / 2);
   const auto e = drive(truth, truth, true);
@@ -422,6 +442,66 @@ TEST(ImuMount, AHeadingWithinTheResolutionKeepsTheTfAndALargerOneIsLearned) {
   EXPECT_TRUE(far.yaw_observed);
   EXPECT_NEAR(far.tf_error_deg, 30.0, 1.0);
   EXPECT_LT(gtsam::Rot3::Logmap(far.R_base_imu.between(truth)).norm() * 180.0 / M_PI, 1.0);
+}
+
+// An IMU on its TF, carried by a walker (it sways 8 to 10 deg about once a second), whose stamps
+// come 0.15 s late: the accelerations asked for a heading 66 deg off, which explained them less
+// than none, and it was learned (audit FUS-07). The TF is kept, and it is known that nothing fits.
+TEST(ImuMount, AnImuStampedLateIsNotTurnedByItsAccelerations) {
+  std::vector<gtsam::Pose3> path;  // every ms
+  double yaw = 0;
+  gtsam::Point3 p(0, 0, 0);
+  for (int i = 0; i < 121'000; ++i) {
+    const double t = i * 1e-3, sway = 2 * M_PI * t;
+    yaw += 1e-3 * (0.5 * std::sin(0.31 * t) + 0.35 * std::sin(0.113 * t + 1.0));
+    const double roll = 0.14 * std::sin(0.9 * sway) + 0.09 * std::sin(0.27 * t);
+    const double pitch = 0.17 * std::sin(0.6 * sway + 0.4) + 0.1 * std::sin(0.19 * t + 2.0);
+    const gtsam::Rot3 R = gtsam::Rot3::Ypr(yaw, pitch, roll);
+    p += 1e-3 * (0.7 + 0.5 * std::sin(0.43 * t) + 0.2 * std::sin(1.3 * t)) * R.matrix().col(0);
+    path.emplace_back(R, p);
+  }
+  const auto learn_late = [&](double late_s) {
+    constexpr double h = 1e-3;
+    ImuMount mount{gtsam::Rot3()};
+    Vector3d turned = Vector3d::Zero(), accel = Vector3d::Zero(), up = Vector3d::Zero();
+    Timestamp last = 0;
+    for (int i = 1; i <= 120 * 100; ++i) {
+      const double t = i * 0.01;
+      const size_t k = static_cast<size_t>(i) * 10;
+      const gtsam::Pose3 &A = path[k - 1], &T = path[k], &B = path[k + 1];
+      const Vector3d w = gtsam::Rot3::Logmap(A.rotation().between(B.rotation())) / (2 * h);
+      const Vector3d a = (A.translation() + B.translation() - 2.0 * T.translation()) / (h * h);
+      const Eigen::Matrix3d Rt = T.rotation().matrix().transpose();
+      const auto at = [](double s) { return 1'000'000'000LL + static_cast<Timestamp>(s * 1e9); };
+      ImuSample s;
+      s.stamp = at(t + late_s);
+      s.gyro = w;
+      s.accel = Rt * (a + Vector3d(0, 0, kStandardGravity));
+      mount.add_imu(s);
+      turned += w * 0.01;
+      accel += Rt * a * 0.01;
+      up += Rt.col(2) * 0.01;
+      if (i % 100 != 0) continue;
+      if (last) {
+        mount.add_base_rotation(last, at(t), turned, Rt.col(2));
+        mount.add_base_motion(last, at(t), accel, up.normalized());
+      }
+      last = at(t);
+      turned = accel = up = Vector3d::Zero();
+      if (const auto e = mount.estimate(); e && e->yaw_observed) return *e;  // when it is used
+    }
+    ADD_FAILURE() << "no heading seen";
+    return ImuMount::Estimate{};
+  };
+  const auto on_time = learn_late(0.0);
+  EXPECT_FALSE(on_time.stamps_off());
+  EXPECT_LT(on_time.tf_error_deg, 1.0);
+  for (const double late : {0.15, 0.2}) {
+    const auto e = learn_late(late);
+    EXPECT_GT(std::abs(e.yaw_deg), 20.0) << late;
+    EXPECT_TRUE(e.stamps_off()) << late << ": " << e.heading_residual;
+    EXPECT_LT(e.tf_error_deg, 20.0) << late;
+  }
 }
 
 // The odometry's attitude 2 deg off gravity (a gyroscope's bias it took in, audit FUS: 0.02 rad/s)
@@ -1541,7 +1621,7 @@ struct HandheldRig {
             gyro_reads * gtsam::Rot3::Logmap(Ta.rotation().between(Tb.rotation())) / (2.0 * h) +
             gyro_offset;
         s.accel = T.rotation().matrix().transpose() * (a + Vector3d(0, 0, kStandardGravity));
-        slam->add_imu(s);
+        if (t <= imu_until) slam->add_imu(s);
       }
       if (i % scan_period_ms == 0) {
         LidarScan scan;
@@ -1563,6 +1643,7 @@ struct HandheldRig {
     return std::acos(std::clamp(up_odom.dot(up_true), -1.0, 1.0)) * 180 / M_PI;
   }
   int scan_period_ms = 100;          ///< 10 Hz
+  double imu_until = 1e9;            ///< s: the IMU goes silent there, in run_path
   std::optional<double> started_at;  ///< s, when the odometry produced its first pose
   double start_tilt_error_deg = 0;   ///< at that first pose
 };
@@ -1701,6 +1782,21 @@ TEST(ImuMount, AGyroscopeBiasLeftInIsSaidAndTheMountingNotConfirmed) {
   EXPECT_FALSE(clean.said("that the integration does not take off"));
 }
 
+// An IMU that goes silent has no gravity to compare with the floors: the body leaned after it, and
+// the last vertical it gave was read as an accelerometer 2 deg off at every heading (audit FUS-07).
+TEST(ImuMount, ASilentImuIsNotComparedWithTheFloors) {
+  HandheldRig rig(std::nullopt, /*floor=*/true);
+  rig.scan_period_ms = 200;
+  rig.imu_until = 20.0;
+  rig.run_path(110.0, [](double t) {  // ten seconds standing, for its gravity
+    const double turned = 0.4 * std::max(0.0, t - 10.0),
+                 lean = 2.0 * M_PI / 180.0 * std::clamp((t - 22.0) / 4.0, 0.0, 1.0);
+    return gtsam::Pose3(gtsam::Rot3::Yaw(turned) * gtsam::Rot3::Pitch(lean),
+                        gtsam::Point3(0.3 * std::cos(turned), 0.3 * std::sin(turned), 0.0));
+  });
+  EXPECT_FALSE(rig.said("from the floors the LiDAR sees"));
+}
+
 // In a cabin the heading is the gyroscope's. One that reads 10 % short left it 9 deg off after a
 // quarter turn (an ANYmal's in a stairwell as narrow as a cabin: 20 deg in 10 s, the floor above 7
 // m off): its rates are put right by the turns before (ADR-0261).
@@ -1780,6 +1876,20 @@ TEST(ImuMount, TheAccelerometerOffsetMeasuredAgainstTheFloorIsAppliedByDefault) 
   EXPECT_NEAR(b[0], 0.25, 0.03);
   EXPECT_NEAR(b[1], -0.1, 0.03);
   EXPECT_LT(autob.tilt_error_deg(quarter_turns(100.0)), 0.2);
+}
+
+// A session that ends before the minute of looks it takes is judged by the looks it has, at the
+// end: it was then or never (ADR-0274).
+TEST(ImuMount, AShortSessionsOffsetIsJudgedAtItsEnd) {
+  HandheldRig rig(std::nullopt, /*floor=*/true);
+  rig.scan_period_ms = 200;
+  rig.accel_offset = Vector3d(0.25, -0.1, 0);
+  rig.run_turning(
+      82.0, [](double t) { return quarter_turns(t); },
+      [](double t) { return Vector3d(0, 0, quarter_rate(t)); });
+  EXPECT_FALSE(rig.said("applied from now on (accel_bias: auto)"));
+  rig.slam->finalize();
+  EXPECT_TRUE(rig.said("applied from now on (accel_bias: auto)"));
 }
 
 // The accelerometer's vertical noise, measured on runs of samples: its density, and the height it

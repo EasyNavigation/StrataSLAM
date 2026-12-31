@@ -24,6 +24,10 @@ const char* to_string(HeightSource source);
 /// Returns false if `name` is not a known source.
 bool parse_height_source(const std::string& name, HeightSource* out);
 
+/// A ride's height by the IMU, its acceleration integrated twice, is known to this share of it:
+/// recorded rides were 0.5-8 % off.
+inline constexpr double kImuRideRelError = 0.05;
+
 /// m: a height known no better than this tells no floor from the next (three sigma, 1.5 m).
 inline constexpr double kKnownHeightSigmaM = 0.5;
 

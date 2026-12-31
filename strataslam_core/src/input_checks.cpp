@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "strataslam/common/logging.hpp"
 
@@ -12,7 +13,20 @@ bool valid_imu(const ImuSample& s) {
          s.gyro.norm() < kMaxImuGyro;
 }
 
-bool valid_pose(const gtsam::Pose3& p) { return p.matrix().allFinite(); }
+bool valid_pose(const gtsam::Pose3& p) {
+  if (!p.matrix().allFinite() || p.translation().norm() > kMaxPosition) return false;
+  const gtsam::Matrix3 R = p.rotation().matrix();
+  return (R.transpose() * R - gtsam::Matrix3::Identity()).cwiseAbs().maxCoeff() < 1e-3;
+}
+
+gtsam::Pose3 pose_from(double qw, double qx, double qy, double qz, const Eigen::Vector3d& t) {
+  const double n = std::sqrt(qw * qw + qx * qx + qy * qy + qz * qz);
+  if (!(std::abs(n - 1.0) <= kQuaternionSlack)) {  // NaN too
+    constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+    return gtsam::Pose3(gtsam::Rot3(), Eigen::Vector3d::Constant(nan));
+  }
+  return gtsam::Pose3(gtsam::Rot3::Quaternion(qw / n, qx / n, qy / n, qz / n), t);
+}
 
 bool valid_rgbd(const RgbdFrame& f) {
   const auto sized = [](int w, int h, size_t n, size_t channels) {

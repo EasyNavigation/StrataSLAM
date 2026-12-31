@@ -904,6 +904,31 @@ TEST(TransitionFrame, AKeyframeBeforeTheRestartsIsTakenToTheFrameOfTheArrival) {
   EXPECT_NEAR(plain[1], truth.x(), 1e-9);
 }
 
+// The odometry's frame turned under it in the middle of a transition (ADR-0279): what was recorded
+// before it, with a restart in between or not, still comes out where it was.
+TEST(TransitionFrame, AFrameTurnedUnderItKeepsWhatWasTravelled) {
+  const auto pose = [](double yaw_deg, double x, double y, double z) {
+    return gtsam::Pose3(gtsam::Rot3::Yaw(yaw_deg * M_PI / 180.0), gtsam::Point3(x, y, z));
+  };
+  const gtsam::Pose3 before = pose(20, 1, 0, 0.5), depart = pose(30, 2, 0, 0.5),
+                     after = pose(90, 4, 1, 3.4);
+  const gtsam::Pose3 f1 = pose(2, 0.3, -0.2, 0.1), M = pose(5, 0.4, 0.6, -0.2);
+  const gtsam::Pose3 truth = before.between(after);
+  for (const bool restarted : {false, true}) {
+    TransitionFrame frame{gtsam::Pose3(), depart};
+    if (restarted) frame.restarted(depart, f1 * depart);
+    const gtsam::Pose3 now = restarted ? M * f1 : M;
+    frame.moved(M);
+    EXPECT_TRUE(frame.start.equals(now * depart, 1e-9));
+    // Without a restart the keyframe before it is of the same session, and is moved with it.
+    const auto rel =
+        transition_relative(restarted ? before : M * before, frame, now * after, std::nullopt);
+    EXPECT_NEAR(rel[1], truth.x(), 1e-9);
+    EXPECT_NEAR(rel[2], truth.y(), 1e-9);
+    EXPECT_NEAR(rel[3], truth.z(), 1e-9);
+  }
+}
+
 // ---------------- a map saved during the run (ADR-0101) ----------------
 
 namespace {

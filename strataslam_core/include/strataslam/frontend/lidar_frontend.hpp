@@ -98,6 +98,10 @@ struct LidarFrontendConfig {
   /// (ADR-0238). The scan takes the heading of 2 s before, turned by the gyroscope since. 0: never.
   double gyro_slip_deg = 6.0;
   double gyro_slip_fraction = 0.25;
+  /// rad/s. A body that turns faster than this bends the scan by more than its own motion model
+  /// takes out: the pose stands, said to be degraded (the backend weighs it less, a loop corrects
+  /// it). At 6 rad/s a spin on the spot ended 15 deg off, every scan of it "good" (audit PIPE-06).
+  double good_turn_rate = 3.0;
   /// The same after a confined space, for 10 s and until the base is `gyro_gate_m` (in plan) from
   /// where the scans came out of it, while its local map is still mostly the cabin: a
   /// registration turned 3-4 deg a scan at the door, with the gyroscope still.
@@ -157,8 +161,7 @@ class LidarFrontend final : public OdometryFrontend {
   TrackingQuality quality() const override;
   void reset(const gtsam::Pose3& T_init) override;
   void request_keyframe() override;
-  /// Moves the odometry's frame, the local map and the last pose with it: `T` becomes `M * T`.
-  void moved(const gtsam::Pose3& M);
+  void moved(const gtsam::Pose3& M) override;
 
   /// Downsampled scan (lidar frame) of the last keyframe, for the backend; empty if not a keyframe.
   const std::vector<Eigen::Vector3f>& last_keyframe_cloud() const;

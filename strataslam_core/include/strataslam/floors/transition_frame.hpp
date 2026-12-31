@@ -18,6 +18,8 @@ struct TransitionFrame {
 
   /// The frontend restarted: the body, at `before` in the old frame, is at `after` in the new one.
   void restarted(const gtsam::Pose3& before, const gtsam::Pose3& after);
+  /// The odometry's frame moved by `M`, and the poses recorded since its last restart with it.
+  void moved(const gtsam::Pose3& M);
 };
 
 /// Pose4 (yaw, x, y, z) of the body at `after` relative to `before`, in gravity-aligned (yaw only)

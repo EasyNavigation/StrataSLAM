@@ -13,6 +13,15 @@
 
 namespace strataslam {
 
+/// The heading of a body with attitude `R`: that of its x axis, or with it within some 10 deg of
+/// the vertical (a sensor held up or down), where it turns with the noise, that of its y axis less
+/// a quarter turn (audit MAT-13).
+inline double heading_of(const Eigen::Matrix3d& R) {
+  constexpr double kUpright = 0.17;
+  if (std::hypot(R(1, 0), R(0, 0)) < kUpright) return std::atan2(-R(0, 1), R(1, 1));
+  return std::atan2(R(1, 0), R(0, 0));
+}
+
 /// Element of SE(2)×R: a yaw rotation theta about z and a 3D translation t.
 /// Acts on points as x' = Rz(theta) x + t. Tangent vector xi = (phi, rho_x, rho_y, rho_z).
 /// Notation follows Solà et al., "A micro Lie theory for state estimation in robotics";

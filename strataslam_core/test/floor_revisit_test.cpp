@@ -127,8 +127,9 @@ double surface(double x) {
 
 /// A corridor along x, 3 m wide and high, closed at x = -112 and 2, whose bays repeat every 30 m
 /// from -100 to -10: the same fins at the same places of each (offices along a corridor). A scan
-/// anywhere between -88 and -22 looks the same 30 m along.
-std::vector<Vector3d> corridor_of_like_bays() {
+/// anywhere between -88 and -22 looks the same 30 m along. `length`: shorter bays, with the fins
+/// that fall in them.
+std::vector<Vector3d> corridor_of_like_bays(double length = 30) {
   std::vector<Vector3d> w;
   std::mt19937 rng(5);
   constexpr double a = -112, b = 2;
@@ -145,9 +146,10 @@ std::vector<Vector3d> corridor_of_like_bays() {
   const std::vector<Fin> bay{{1, -1, 0.9},  {2, 1, 0.8},    {4, 1, 1.1},    {5.5, -1, 0.6},
                              {9, 1, 0.5},   {11, -1, 1.0},  {13.5, 1, 1.2}, {16.5, 1, 0.7},
                              {19, -1, 0.5}, {21.5, 1, 0.9}, {24, 1, 1.0},   {27.5, -1, 0.8}};
-  for (double x0 = -100; x0 < -10; x0 += 30)
+  for (double x0 = -100; x0 < -10; x0 += length)
     for (const Fin& f : bay)
       for (const double dx : {0.0, 0.3}) {
+        if (f.x >= length) continue;
         face(w, rng, {x0 + f.x + dx, f.side * 1.5, 0}, {0, -f.side * f.depth, 0}, {0, 0, 3},
              6 * kDensity);
       }
@@ -735,6 +737,51 @@ TEST(FloorRevisit, ASessionBlindForAFewSecondsIsPlacedWhereItCouldHaveGone) {
 
 TEST(FloorRevisit, ASessionBlindForAFewSecondsFoundFartherOnIsNotPlacedInTheBayBack) {
   blind_for_a_few_seconds(3.0);
+}
+
+// Lost half-way up a ramp, the climb is taken to go on at the speed before (ADR-0171): a guess, for
+// the body may as well have come to a landing. A camera blind for 9 s in a stairwell left its floor
+// 0.8 to 1.2 m too high, its height said to be measured to 0.15 m (ADR-0271).
+TEST(FloorRevisit, AClimbMadeBlindDoesNotSayTheHeightIsMeasured) {
+  Walk w;
+  w.stand(2);
+  w.walk_to(-3);
+  w.walk_to(2.5);
+  const double seen = w.x;
+  w.x = 3 * kFar;  // nothing in range: the odometry is lost on the ramp
+  w.stand(4);
+  w.x = seen + 4;  // still on it, 4 m on
+  w.walk_to(kCorridorEnd - 1);
+  w.stand(8);
+  const MapData m = w.slam->finalize();
+  ASSERT_EQ(m.floors.size(), 2u);
+  EXPECT_TRUE(w.messages->said("m climbed blind: its height may be off by"));
+  EXPECT_FALSE(m.floors[1].metadata.height_known);
+}
+
+// In a corridor whose bays repeat every 12 m the bay before is within reach of the same 3 s: found
+// again in one the map does not have yet, the session was placed there, and its loops drew the
+// corridor up to 29 m short (re-audit PIPE-03). The map has the place that verifies more than once:
+// it does not say where the session is, and nothing that repeats places it later either (ADR-0272).
+TEST(FloorRevisit, ASessionFoundInABayNotMappedYetIsNotPlacedInTheOneBefore) {
+  Walk w;
+  w.world = corridor_of_like_bays(12);
+  w.x = -45;
+  w.stand(2);
+  w.walk_to(-70);
+  w.x = 3 * kFar;  // the LiDAR sees nothing
+  w.stand(3);
+  w.x = -74;  // 4 m on
+  w.stand(1);
+  w.walk_to(-85);
+  w.slam->finalize();
+  EXPECT_EQ(w.slam->floor_status().num_floors, 1u);
+  EXPECT_TRUE(w.messages->said("repeats"));
+  EXPECT_FALSE(w.messages->said("relocalized: session placed on its floor"));
+  const auto path = w.slam->floor_path(0);
+  ASSERT_FALSE(path.empty());
+  const double way = (path.back().second.translation() - path.front().second.translation()).norm();
+  EXPECT_NEAR(way, 40.0 - 4.0, 1.0);  // the 4 m walked blind are missing, no more
 }
 
 // A ride in a cabin the odometry tracks still (its walls move with the sensor) makes no keyframe,

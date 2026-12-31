@@ -121,6 +121,9 @@ struct FloorEvent {
   /// A ride the IMU measured with gaps in its samples where the cabin pushes or brakes: how far its
   /// height may be off for the speed changes they hide (one sigma, m; ADR-0208).
   double gap_sigma = 0;
+  /// Of it, for the noise of its vertical acceleration (a strong vibration), when that is more than
+  /// any ride's height is taken as known to (one sigma, m; ADR-0270).
+  double noise_sigma = 0;
   /// TransitionStarted: the height change was seen by the barometer/IMU but not by the odometry, so
   /// the frontend should restart now to avoid matching the old floor's (possibly identical) map.
   bool vertical_unobserved = false;
@@ -195,12 +198,19 @@ class FloorManager {
   /// The odometry was restarted with its height shifted by `dz` (a correction, not motion): keeps
   /// the altitude unchanged and forgets the vertical-speed history.
   void odometry_rebased(double dz);
+  /// The odometry's frame was levelled (ADR-0279): the height goes on from where the next sample
+  /// has it, and the change is a correction, not motion.
+  void odometry_levelled();
   /// A hand-held sensor picked up or put down (from a table, the floor): its height changed by `dz`
   /// over the same floor, which the LiDAR saw under it before and after. Not motion between
   /// floors: the altitude is held where it was (as for a rebased odometry), and a transition the
   /// lift itself opened (since `since`) ends on its floor; in one open before, the lift is taken
   /// out of its height. Returns that ending (from == to), if any.
   FloorEvent device_lifted(double dz, Timestamp since);
+  /// `dz` of height that device_lifted took out was no device's but the way to another floor (a
+  /// drone a storey over the ground, or low over another floor's): the altitude has it again, and
+  /// a floor change with it.
+  void altitude_given_back(double dz);
   /// The IMU's readings are `scale` times what they were from now on (its mounting was learned),
   /// the scale with which it reads gravity at rest: the rest measured before does not hold any
   /// more, and the seconds held are taken to the new scale. `scale` <= 0: those do not hold either
@@ -446,6 +456,7 @@ class FloorManager {
   double az_mean(Timestamp now, double window_s) const;
   double az_mean_between(Timestamp from, Timestamp to) const;
   double ride_gap_sigma(Timestamp onset, Timestamp end) const;
+  double ride_noise_sigma(Timestamp onset, Timestamp end) const;
   Timestamp push_onset(Timestamp over_since) const;
   double az_spread(Timestamp from, Timestamp to) const;
   std::optional<Timestamp> push_before(Timestamp onset, double v_brake) const;

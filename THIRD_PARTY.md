@@ -51,7 +51,7 @@ artifacts loads it today.
 | --- | --- | --- | --- | --- | --- | --- |
 | Eigen | Eigen3, eigen | 3.4 | MPL-2.0 | Linear algebra | apt | active |
 | yaml-cpp | yaml-cpp, libyaml-cpp | 0.8 | MIT | Configuration and metadata files | apt | active |
-| GTSAM | GTSAM, gtsam, libgtsam | 4.2 | BSD | Factor graphs, iSAM2, Lie-group traits of Pose4, IMU preintegration. Pulls in Boost, TBB and METIS (ADR-0007); compiled into it: Spectra, CCOLAMD, SuiteSparse_config and ceres's autodiff (rows below) | apt: `ros-jazzy-gtsam`, or Ubuntu's `libgtsam-dev` with the placeholder of `scripts/install_deps.sh core` | active |
+| GTSAM | GTSAM, gtsam, libgtsam | 4.2 | BSD | Factor graphs, iSAM2, Lie-group traits of Pose4, IMU preintegration (public class `ImuPreintegrator`, which the SLAM itself does not use). Pulls in Boost, TBB and METIS (ADR-0007); compiled into it: Spectra, CCOLAMD, SuiteSparse_config and ceres's autodiff (rows below) | apt: `ros-jazzy-gtsam`, or Ubuntu's `libgtsam-dev` with the placeholder of `scripts/install_deps.sh core` | active |
 | GoogleTest | GTest, gtest | 1.14 | BSD-3-Clause | C++ tests | apt | active |
 | pytest | pytest, python3-pytest | 7.4 (tested 7.4.4) | MIT | Python tests | pip / apt | active |
 | ruff | ruff | 0.17.3 (pinned) | MIT | Python lint (CI) | pip | active |

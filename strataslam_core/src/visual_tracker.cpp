@@ -443,6 +443,17 @@ void VisualTracker::reset() {
   s.rig_use.clear();
   s.depths.clear();
 }
+void VisualTracker::moved(const gtsam::Pose3& M) {
+  auto& s = *impl_;
+  const Eigen::Matrix3d R = M.rotation().matrix();
+  for (auto& l : s.map) {
+    l.p = R * l.p + M.translation();
+    l.cov = R * l.cov * R.transpose();
+    l.from = R * l.from + M.translation();
+    l.ray = R * l.ray;
+  }
+  s.last_kf_pose = M * s.last_kf_pose;
+}
 bool VisualTracker::initialized() const { return impl_->init; }
 const std::vector<KeypointUse>& VisualTracker::last_keypoint_use() const { return impl_->use; }
 size_t VisualTracker::map_size() const { return impl_->map.size(); }

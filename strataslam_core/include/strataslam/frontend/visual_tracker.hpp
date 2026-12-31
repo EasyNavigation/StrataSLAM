@@ -119,6 +119,8 @@ class VisualTracker {
   ~VisualTracker();
 
   void reset();
+  /// Moves the map, its frame's: a landmark at `p` is at `M * p`.
+  void moved(const gtsam::Pose3& M);
   bool initialized() const;
   size_t map_size() const;
 

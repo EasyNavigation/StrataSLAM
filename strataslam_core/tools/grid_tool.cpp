@@ -27,9 +27,9 @@ int main(int argc, char** argv) {
       else if (k == "--resolution")
         opt.resolution = std::stod(v);
       else if (k == "--min-height")
-        opt.min_height = std::stod(v);
+        opt.min_height = std::stod(v), opt.from_ground = false;
       else if (k == "--max-height")
-        opt.max_height = std::stod(v);
+        opt.max_height = std::stod(v), opt.from_ground = false;
       else {
         std::fprintf(stderr, "unknown option %s\n", k.c_str());
         return 2;

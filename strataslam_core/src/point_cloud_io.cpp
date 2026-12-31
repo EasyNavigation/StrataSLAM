@@ -115,6 +115,41 @@ Result<void> write_pcd(const std::string& path, const PointCloud& cloud) {
   return {};
 }
 
+namespace {
+/// A cloud edited by another program may keep points of no place (NaN): one crashed the node that
+/// continued the map (re-audit ROB-03). They leave, with their fields.
+void drop_nonfinite(PointCloud& c) {
+  const size_t n = c.points.size();
+  size_t kept = 0;
+  const auto move = [&](auto& v, size_t from, size_t to) {
+    if (v.size() == n) v[to] = v[from];
+  };
+  for (size_t i = 0; i < n; ++i) {
+    if (!c.points[i].allFinite()) continue;
+    if (kept != i) {
+      move(c.colors, i, kept);
+      move(c.intensity, i, kept);
+      move(c.floor, i, kept);
+      move(c.keyframe, i, kept);
+      move(c.seen, i, kept);
+      move(c.range, i, kept);
+      c.points[kept] = c.points[i];
+    }
+    ++kept;
+  }
+  const auto cut = [&](auto& v) {
+    if (v.size() == n) v.resize(kept);
+  };
+  cut(c.colors);
+  cut(c.intensity);
+  cut(c.floor);
+  cut(c.keyframe);
+  cut(c.seen);
+  cut(c.range);
+  c.points.resize(kept);
+}
+}  // namespace
+
 Result<PointCloud> read_pcd(const std::string& path) {
   // Binary PCD, one value a field. x y z must be 4-byte floats; the fields write_pcd knows are read
   // where their size and type are its own, any other is skipped. The declared point count is
@@ -250,6 +285,7 @@ Result<PointCloud> read_pcd(const std::string& path) {
     }
   }
   if (!in) return bad(path, "truncated PCD data");
+  drop_nonfinite(cloud);
   return cloud;
 }
 

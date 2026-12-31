@@ -584,6 +584,8 @@ void LidarFrontend::moved(const gtsam::Pose3& M) {
   s.T_odom_base = M * s.T_odom_base;
   s.last_keyframe_pose = M * s.last_keyframe_pose;
   s.moving.moved(M);
+  s.vwin.clear();  // heights along another vertical
+  s.imu_stamp = 0;
   if (s.map_cloud) s.rebuild_map(s.T_odom_base * s.T_base_lidar);
 }
 
@@ -1023,7 +1025,9 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
   s.scan_intensity.clear();
   for (size_t i = 0; i < scan.points.size(); ++i) {
     const float r = scan.points[i].norm();
-    if (r < s.cfg.min_range || r > s.cfg.max_range) continue;
+    // A null point is a ray without return, whatever `min_range` (audit PIPE-13: with it at 0 they
+    // piled up in the sensor's place).
+    if (r < s.cfg.min_range || r > s.cfg.max_range || !(r > 0.0f)) continue;
     if (lit) s.scan_intensity.push_back(scan.intensities[i]);
     if (can_deskew && i < scan.time_offsets_s.size()) {
       // The point was measured in the sensor frame at t_i; express it in the frame at scan start.
@@ -1207,7 +1211,7 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
   // itself against its local map, and stand, except just out of a confined space, where that map is
   // still mostly the cabin (a robot leaving one turned 3-4 deg a scan at the door): there the bound
   // is tight, and the whole rotation is checked too (10 deg and half the turn: its tilt).
-  bool rotation_from_gyro = gyro_led;
+  bool rotation_held = gyro_led;
   constexpr Timestamp kAfterConfined = 10'000'000'000;  // ns
   if (!gyro_led && frame.gyro_delta) {
     // By the door the local map stays the cabin's however long the base waits there: a robot that
@@ -1254,7 +1258,34 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
       r = align_gicp_translation(*s.map_cloud, *sp.first, *s.map_tree, to_iso(gyro_pred()),
                                  s.cfg.max_correspondence, s.cfg.max_iterations, s.cfg.threads,
                                  planar);
-      rotation_from_gyro = true;
+      rotation_held = true;
+    }
+  }
+  // Nor does a ground robot lean by tens of degrees in a scan, whether a gyroscope tells it or not
+  // (one whose heading is not learned measures the turn about the vertical only, and in its first
+  // second none): a Summit XL replayed from the move rolled 44 deg in one scan, with nothing yet to
+  // hold it, and opened a staircase on one floor (ADR-0273). The scan keeps the attitude of the
+  // prediction where it fits the map about as well there; a robot that did fall over does not.
+  constexpr double kLeanDeg = 10.0, kLeanDegS = 100.0;
+  if (!rotation_held && s.cfg.ground_contact && !planar) {
+    const gtsam::Pose3 pred = frame.gyro_delta ? gyro_pred() : pred_lidar;
+    const auto up_in_base = [&](const gtsam::Pose3& T_ol) {
+      return Eigen::Vector3d((T_ol * T_lidar_base).rotation().matrix().row(2).transpose());
+    };
+    const double lean = std::acos(
+        std::clamp(up_in_base(pred).dot(up_in_base(from_iso(r.T_target_source))), -1.0, 1.0));
+    if (lean > std::max(kLeanDeg, kLeanDegS * since_pose) * M_PI / 180.0) {
+      const auto level =
+          align_gicp_translation(*s.map_cloud, *sp.first, *s.map_tree, to_iso(pred),
+                                 s.cfg.max_correspondence, s.cfg.max_iterations, s.cfg.threads);
+      const auto on_map = [&](const Eigen::Isometry3d& T) {
+        return points_on_map(*s.map_cloud, *s.map_tree, *sp.first, T, s.cfg.scan_voxel);
+      };
+      const double leaning = on_map(r.T_target_source);
+      if (on_map(level.T_target_source) > leaning - 2.0 * std::sqrt(leaning)) {
+        r = level;
+        rotation_held = true;
+      }
     }
   }
 
@@ -1307,7 +1338,7 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     if (obs_t.translation_facing(k) < s.cfg.min_facing_points) weak_t.push_back(k);
     if (obs.rotation_facing(k) < s.cfg.min_facing_points) weak_r.push_back(k);
   }
-  if (!rotation_from_gyro && (!weak_t.empty() || !weak_r.empty())) {
+  if (!rotation_held && (!weak_t.empty() || !weak_r.empty())) {
     // The prediction in the scan's frame: the wheels' or the constant velocity's motion, its turn
     // the gyroscope's when there is one.
     const gtsam::Pose3 ref = frame.gyro_delta ? gyro_pred() : pred_lidar;
@@ -1355,7 +1386,7 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
         rot_err_deg > s.cfg.odom_veto_deg + s.cfg.odom_veto_ratio * turn_deg)
       return s.bridge(odometry_pose(), frame.stamp, res, nullptr);
   }
-  if (rotation_from_gyro)  // the rotation was held: keep it a rotation to the last digit
+  if (rotation_held)  // the rotation was held: keep it a rotation to the last digit
     T_ol = gtsam::Pose3(gtsam::Rot3::ClosestTo(T_ol.rotation().matrix()), T_ol.translation());
   if (q.state == TrackingState::Degraded && s.cfg.pin_degenerate) {
     // Along weak directions registration is noise: keep the prediction in those directions.
@@ -1439,6 +1470,20 @@ FrontendResult LidarFrontend::process(const SensorFrame& frame) {
     res.unobserved = W;
   }
   gtsam::Pose3 new_base = T_ol * T_lidar_base;
+  if (q.state == TrackingState::Good && since_pose > 0 && s.cfg.good_turn_rate > 0) {
+    const gtsam::Rot3 turn = s.T_odom_base.rotation().between(new_base.rotation());
+    const auto angle = [](const gtsam::Rot3& R) { return gtsam::Rot3::Logmap(R).norm(); };
+    const double rate =
+        std::max(angle(turn), frame.gyro_delta ? angle(*frame.gyro_delta) : 0.0) / since_pose;
+    // The wheels measured the same turn: it is right however fast.
+    const bool agreed = ext_delta && angle(turn.between(ext_delta->rotation())) <
+                                         2.0 * M_PI / 180.0 + 0.05 * angle(turn);
+    if (rate > s.cfg.good_turn_rate && !agreed) {
+      q.state = TrackingState::Degraded;
+      s.last_quality = q;
+      res.quality = q;
+    }
+  }
   if (s.cfg.ground_contact && q.up_facing < s.cfg.vertical_facing) {
     // A ground robot's wheels do not move its base along the base's own z axis (ADR-0131): with
     // its floor and ceiling barely seen, that part of the registration's motion is taken out,

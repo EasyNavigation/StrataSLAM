@@ -115,6 +115,35 @@ TEST(OccupancyGrid, TheHeightBandDecidesWhatIsAnObstacle) {
   EXPECT_LT(pixel(g.value(), g.value().image(), 0.0, 0.5), 128);
 }
 
+// Carried at 1.2 m the band is taken from the ground: the walls, 0.3 m high, are obstacles, and the
+// lamp at 2.5 m, 1.3 m over the base, is not (it was the other way round; audit ARQ-02).
+TEST(OccupancyGrid, TheBandOfABaseHighAboveTheGroundIsTakenFromTheGround) {
+  FloorData f = room();
+  EXPECT_EQ(ground_under_base(f), 0.0);
+  for (auto& [id, cloud] : f.clouds)
+    for (auto& p : cloud.points) p.z() -= 1.2f;
+  EXPECT_NEAR(ground_under_base(f), -1.2, 0.05);
+  const auto g = floor_grid(f);
+  ASSERT_TRUE(g.ok()) << g.error().message;
+  const auto img = g.value().image();
+  EXPECT_EQ(pixel(g.value(), img, 2.0, 0.3), 0);
+  EXPECT_NE(pixel(g.value(), img, 0.0, 0.5), 0);  // under the lamp
+  EXPECT_NE(pixel(g.value(), img, 0.0, 1.0), 0);  // the floor
+  GridOptions base;
+  base.from_ground = false;
+  const auto from_base = floor_grid(f, base);
+  ASSERT_TRUE(from_base.ok());
+  EXPECT_LT(pixel(from_base.value(), from_base.value().image(), 0.0, 0.5), 128);
+  // A scanner 0.9 m under the base sees one height alone: no ground, but its walls.
+  for (auto& [id, cloud] : f.clouds) {
+    std::vector<Eigen::Vector3f> plane;
+    for (const auto& p : cloud.points)
+      if (std::abs(p.z() + 0.9f) < 0.01f) plane.push_back(p);
+    cloud.points = plane;
+  }
+  EXPECT_EQ(ground_under_base(f), 0.0);
+}
+
 TEST(OccupancyGrid, ACellCrossedMoreThanHitIsFree) {
   GridOptions o;
   o.resolution = 0.1;

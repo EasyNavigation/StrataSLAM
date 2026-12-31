@@ -95,6 +95,8 @@ class OdometryFrontend {
   virtual TrackingQuality quality() const = 0;
   /// Clears all local state and restarts at `T_init` (used after tracking loss or floor changes).
   virtual void reset(const gtsam::Pose3& T_init) = 0;
+  /// Moves the odometry's frame, the local map and the last pose with it: `T` becomes `M * T`.
+  virtual void moved(const gtsam::Pose3&) {}
   /// Makes the next valid frame a keyframe (e.g. right after a floor change, so that the new floor
   /// has a keyframe even when the robot is hovering).
   virtual void request_keyframe() = 0;

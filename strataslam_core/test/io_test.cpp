@@ -72,7 +72,7 @@ FloorData make_floor(std::mt19937& rng, FloorId id) {
   for (int i = 0; i < 21; ++i) e.information.push_back(d(rng));
   f.edges.push_back(e);
   EdgeRecord b;
-  b.type = "baro";
+  b.type = "loop";
   b.from = 100 * id + 1;
   b.to = 100 * id + 2;
   b.measurement = {3.0000000000000004};
@@ -388,6 +388,39 @@ TEST(MapIo, AMapWhoseFilesDisagreeIsRefused) {
     std::ofstream(m / "transitions.yaml") << t;
   });
   EXPECT_NE(why.find("finite"), std::string::npos) << why;
+  const auto edited = [](const fs::path& file, const std::string& key, const std::string& value) {
+    std::ifstream in(file);
+    std::string t((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    const size_t at = t.find(key);
+    ASSERT_NE(at, std::string::npos) << key;
+    t.replace(at + key.size(), t.find('\n', at) - at - key.size(), value);
+    std::ofstream(file) << t;
+  };
+  // A floor's gravity or height that is not a number.
+  for (const char* key : {"gravity: ", "altitude_m: "}) {
+    why = damaged([&](const fs::path& m) {
+      edited(m / "floor_001" / "metadata.yaml", key, key[0] == 'g' ? "[0, .nan, -1]" : ".inf");
+    });
+    EXPECT_NE(why.find("not finite"), std::string::npos) << key << why;
+  }
+  // An edge of a type there is none of.
+  why = damaged([](const fs::path& m) {
+    const fs::path e = m / "floor_001" / "edges.csv";
+    auto l = lines_of(e);
+    l[1] = "bogus" + l[1].substr(l[1].find(','));
+    write_lines(e, l);
+  });
+  EXPECT_NE(why.find("\"bogus\" is no type of edge"), std::string::npos) << why;
+  // A transition from a keyframe that is not there; one to a floor that is not is right: a floor
+  // left without keyframes is not saved.
+  why = damaged([&](const fs::path& m) { edited(m / "transitions.yaml", "kf_after: ", "999999"); });
+  EXPECT_NE(why.find("keyframe 999999 is not in the map"), std::string::npos) << why;
+  why = damaged([&](const fs::path& m) {
+    edited(m / "transitions.yaml", "kf_after: ", "999999");
+    edited(m / "transitions.yaml", "to: ", "77");
+  });
+  EXPECT_EQ(why, "");
 }
 
 TEST(MapIo, LayoutMatchesSpec) {
@@ -808,6 +841,32 @@ TEST(Clouds, PcdAndPlyRoundTrip) {
     EXPECT_TRUE(p.value() == c);
     EXPECT_TRUE(y.value() == c);
   }
+}
+
+// A cloud edited by another program, with points of no place: they leave with their fields, where
+// one crashed the node that continued the map (re-audit ROB-03).
+TEST(Clouds, PointsOfNoPlaceAreNotRead) {
+  TempDir dir;
+  std::mt19937 rng(4);
+  PointCloud c = random_cloud(rng, 100, true);
+  for (size_t i = 0; i < c.points.size(); ++i) c.seen.push_back(static_cast<uint16_t>(i));
+  PointCloud whole;
+  for (size_t i = 0; i < c.points.size(); ++i) {
+    if (i % 10 == 3) {
+      c.points[i][static_cast<int>(i / 10) % 3] = i % 20 == 3
+                                                      ? std::numeric_limits<float>::quiet_NaN()
+                                                      : std::numeric_limits<float>::infinity();
+      continue;
+    }
+    whole.points.push_back(c.points[i]);
+    whole.colors.push_back(c.colors[i]);
+    whole.seen.push_back(c.seen[i]);
+  }
+  ASSERT_TRUE(write_pcd(dir.str() + "/a.pcd", c).ok());
+  const auto r = read_pcd(dir.str() + "/a.pcd");
+  ASSERT_TRUE(r.ok());
+  EXPECT_EQ(r.value().points.size(), 90u);
+  EXPECT_TRUE(r.value() == whole);
 }
 
 // ADR-0193: a map's clouds say of each point its intensity, its floor, the keyframe that saw it

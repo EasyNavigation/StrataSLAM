@@ -33,7 +33,8 @@ struct RayWorld {
   double end_back = -2.0, end_front = std::numeric_limits<double>::infinity();
   std::vector<Box> boxes;
   double range = 15.0;  ///< the sensor's range
-  int rings = 32;       ///< +-15 deg
+  int rings = 32;
+  double fov_deg = 30.0;  ///< of the rings, half up and half down
   int azimuths = 900;
   std::mt19937 rng{1};
   std::normal_distribution<double> noise{0.0, 0.01};
@@ -82,7 +83,7 @@ struct RayWorld {
     return t;
   }
 
-  /// A sweep of `rings` rings (+-15 deg) by `azimuths` azimuths from the sensor
+  /// A sweep of `rings` rings by `azimuths` azimuths from the sensor
   /// at `T_world_lidar`.
   LidarScan scan(const gtsam::Pose3 &T_world_lidar, Timestamp stamp) {
     LidarScan s;
@@ -90,7 +91,7 @@ struct RayWorld {
     const Vector3d o = T_world_lidar.translation();
     const Eigen::Matrix3d R = T_world_lidar.rotation().matrix();
     for (int ring = 0; ring < rings; ++ring) {
-      const double el = (-15.0 + 30.0 * ring / (rings - 1)) * M_PI / 180.0;
+      const double el = fov_deg * (-0.5 + static_cast<double>(ring) / (rings - 1)) * M_PI / 180.0;
       for (int a = 0; a < azimuths; ++a) {
         const double az = 2.0 * M_PI * a / azimuths + 1e-3 * ring;
         const Vector3d d_l(std::cos(el) * std::cos(az), std::cos(el) * std::sin(az), std::sin(el));

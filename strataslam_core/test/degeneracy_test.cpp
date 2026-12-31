@@ -131,6 +131,28 @@ TEST(LidarDegeneracy, AlongAFeaturelessCorridorWithoutWheelsTheLossIsDeclared) {
   EXPECT_TRUE(lost);
 }
 
+// The sparse LiDAR's corridor without wheels (re-audit MAT-14: only the 15 m one was tried): the
+// scans do not tell how far the robot went (a known limitation, ADR-0175), and a pose that is over
+// a metre off is never given as a good one.
+TEST(LidarDegeneracy, ASparseLidarsCorridorWithoutWheelsIsNeverCalledGood) {
+  RayWorld w;
+  w.rings = 16;
+  w.azimuths = 1024;
+  w.range = 50;
+  w.ceiling_z = 1.6;
+  w.end_back = -20;
+  Drive d;
+  d.speed = 1.0;
+  d.seconds = 60;
+  size_t off = 0;
+  for (const auto& [truth, r] : drive(w, d)) {
+    if (r.valid && (r.T_odom_base.translation() - truth.translation()).norm() < 1.0) continue;
+    ++off;
+    EXPECT_NE(r.quality.state, TrackingState::Good) << truth.x();
+  }
+  EXPECT_GT(off, 0u);
+}
+
 // Pillars along the corridor every 6 m: the scans observe its axis, and the registration, not the
 // prediction, gives the motion (the robot is not even told how fast it goes).
 TEST(LidarDegeneracy, PillarsInViewKeepTheCorridorObserved) {

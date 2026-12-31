@@ -211,6 +211,14 @@ void VisualFrontend::reset(const gtsam::Pose3& T_init) {
   s.last_ext.reset();
 }
 
+void VisualFrontend::moved(const gtsam::Pose3& M) {
+  auto& s = *impl_;
+  s.tracker.moved(M);
+  s.T_odom_base = M * s.T_odom_base;
+  for (auto& T : s.recent) T = M * T;
+  s.last_kf_base = M * s.last_kf_base;
+}
+
 FrontendResult VisualFrontend::process(const SensorFrame& frame) {
   auto& s = *impl_;
   FrontendResult res;

@@ -13,8 +13,8 @@ ScanContext make_scan_context(const std::vector<Eigen::Vector3f>& points,
   sc.matrix = Eigen::MatrixXf::Zero(cfg.rings, cfg.sectors);
   for (const auto& p : points) {
     const double r = std::hypot(p.x(), p.y());
-    if (r >= cfg.max_range || r < 1e-3) continue;
-    const double az = std::atan2(p.y(), p.x()) + M_PI;  // [0, 2*pi]
+    if (!(r < cfg.max_range) || r < 1e-3 || !std::isfinite(p.z())) continue;  // NaN too
+    const double az = std::atan2(p.y(), p.x()) + M_PI;                        // [0, 2*pi]
     const int ring = std::min(cfg.rings - 1, static_cast<int>(r / cfg.max_range * cfg.rings));
     const int sector = std::min(cfg.sectors - 1, static_cast<int>(az / (2 * M_PI) * cfg.sectors));
     const float h = p.z() + static_cast<float>(cfg.lidar_height);
@@ -65,15 +65,16 @@ void ScanContextDatabase::add(KeyframeId id, ScanContext sc) {
   entries_.push_back({id, std::move(sc)});
 }
 
-std::vector<ScanContextDatabase::Candidate> ScanContextDatabase::query(const ScanContext& sc,
-                                                                       KeyframeId skip_from) const {
+std::vector<ScanContextDatabase::Candidate> ScanContextDatabase::query(
+    const ScanContext& sc, KeyframeId skip_from,
+    const std::function<bool(KeyframeId)>& admits) const {
   std::vector<Candidate> out;
   const int n = static_cast<int>(entries_.size()), recent = n - cfg_.exclude_recent;
   // Stage 1: ring-key nearest neighbours (rotation invariant).
   std::vector<std::pair<float, int>> ranked;
   ranked.reserve(entries_.size());
   for (int i = 0; i < n; ++i)
-    if (i < recent || entries_[i].id < skip_from)
+    if ((i < recent || entries_[i].id < skip_from) && (!admits || admits(entries_[i].id)))
       ranked.push_back({(entries_[i].sc.ring_key - sc.ring_key).norm(), i});
   const int k = std::min(cfg_.num_candidates, static_cast<int>(ranked.size()));
   std::partial_sort(ranked.begin(), ranked.begin() + k, ranked.end());

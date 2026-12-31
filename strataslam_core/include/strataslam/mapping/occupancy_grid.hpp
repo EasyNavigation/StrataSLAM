@@ -17,6 +17,11 @@ struct GridOptions {
   double min_height = 0.05;
   double max_height = 2.0;
   double margin = 0.5;
+  /// With the base well above the ground the keyframes see (a hand-held rig, a drone, a base frame
+  /// on top of the robot) the band is taken from that ground instead, from kGroundClear to
+  /// `max_height` above it: measured from a base at 1.2 m it reached the ceiling and missed what
+  /// stands on the floor (ADR-0275). False: from the base, whatever it stands on.
+  bool from_ground = true;
   /// Memory for the counts: a grid that takes more is refused, or with `coarsen` made with cells
   /// twice as large until it fits.
   uint64_t max_bytes = 4ull << 30;
@@ -31,7 +36,8 @@ struct OccupancyGrid {
   int rows = 0, cols = 0, layers = 0;
   double resolution = 0.05;
   double origin_x = 0.0, origin_y = 0.0;  ///< the lower-left corner of cell (0, 0), floor frame
-  std::vector<uint16_t> hits, passes;     ///< [layer][row][col], row 0 at the lowest y
+  double min_height = 0.05, max_height = 2.0;  ///< the band, over the base of each keyframe (m)
+  std::vector<uint16_t> hits, passes;          ///< [layer][row][col], row 0 at the lowest y
 
   /// The largest over its layers of the fraction of a cell's observations that hit it; NaN where
   /// no layer was observed. Row 0 at the lowest y.
@@ -39,6 +45,14 @@ struct OccupancyGrid {
   /// The PGM's pixels, top row first: 0 occupied ... 254 free, 205 unknown (nav2's trinary).
   std::vector<uint8_t> image() const;
 };
+
+/// m above the ground, the lowest obstacle of a band measured from it: the base's height over it
+/// changes from step to step.
+constexpr double kGroundClear = 0.2;
+
+/// How high the ground the keyframes see lies over their base (m, negative: under it), when the
+/// base stands well above it; 0 for a base on the ground or near it, or with no ground in sight.
+double ground_under_base(const FloorData& floor);
 
 /// The grid of a floor from its keyframes and their clouds (and depth clouds), rays from
 /// `cloud_origin` / `depth_origin` (from the base, horizontal, in a map without them). An error

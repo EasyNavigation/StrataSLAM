@@ -67,8 +67,20 @@ class ImuMount {
     double heading_residual = 0, heading_residual_tf = 0;
     /// The TF's heading explains the accelerations about as well as the one they ask for.
     bool heading_tf_fits() const;
+    /// Its stamps are off the odometry's: the gyroscope leaves over a twentieth of the turns
+    /// unexplained by any rotation, and the accelerometer over half of the acceleration at every
+    /// heading. The second alone says nothing: a robot's vibration leaves more than that at the
+    /// right one, and its gyroscope a hundredth of the turns.
+    bool stamps_off() const { return heading_residual > 0.5 && residual > 0.05; }
   };
 
+  /// A heading correction smaller than this is within what the accelerations resolve (about 10 deg
+  /// from kMinMotionEnergy, above): it confirms the TF rather than contradicting it, and the TF's
+  /// heading stays. Applied, it replaced an exact TF: a hand-held rig whose IMU is its base frame
+  /// learned -11.7 deg, over the 10 deg that makes a mounting wrong, and the gravity tracker was
+  /// restarted for the 20 s of an elevator ride (on a recorded one, the 4.5 m ride became a 1.5 m
+  /// ramp).
+  static constexpr double kHeadingResolutionDeg = 20.0;
   static constexpr double kQuietTurn = 0.05;  ///< rad/s: an interval turning slower is quiet
   static constexpr size_t kMinQuiet = 5;      ///< of them, for their median to say the bias
 
@@ -381,6 +393,23 @@ class TiltOffset {
   Eigen::Vector3d offset_ = Eigen::Vector3d::Zero();
 };
 
+/// One look at the floor: up by the IMU minus up by the floor (horizontal components, base frame),
+/// at heading `yaw`.
+struct TiltLook {
+  double dx, dy, yaw;
+};
+
+/// Looks at the floor split in two: `body`, what turns with the body (the IMU's own offset), and
+/// `floor`, the slope of the ground, fixed in the world: d = body + R(yaw)^T floor. Two headings
+/// tell them apart.
+struct TiltFit {
+  Eigen::Vector3d body = Eigen::Vector3d::Zero(), floor = Eigen::Vector3d::Zero();
+  double residual = 0.0;  ///< rad, of the looks, their median
+  double weight = 0.0;    ///< the looks times one minus the square of their mean heading vector
+  double sigma = 0.0;     ///< rad, of `body`
+};
+std::optional<TiltFit> fit_tilt(const std::vector<TiltLook>& looks);
+
 /// An IMU that stands tilted on the base by more than an accelerometer's offset (a mounting off its
 /// TF), told from the ground it walks on (ADR-0233). Two measures have to say it: the IMU's up
 /// against the floors, the same in the body at every heading, with floors that are level by
@@ -403,13 +432,7 @@ class MountingTilt {
   void reset() { *this = MountingTilt(); }
 
  private:
-  struct Look {
-    double dx, dy, yaw;
-  };
-  /// The looks times one minus the square of their mean heading vector: how much they tell the
-  /// body's tilt from the floor's.
-  double weight() const;
-  std::vector<Look> looks_;
+  std::vector<TiltLook> looks_;
   Eigen::Vector2d lean_ = Eigen::Vector2d::Zero();  // rad^2: the axis' lean times the turn
   double turned_ = 0.0;                             // rad
 };

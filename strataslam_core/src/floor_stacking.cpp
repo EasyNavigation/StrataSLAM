@@ -15,10 +15,35 @@ namespace {
 
 using Pts = std::vector<Eigen::Vector2d>;
 
+/// The points of the band, less those far from all the rest: one point at 10 km made an image of
+/// 6 GB, one at 1000 km an exception (re-audit ROB-02). Far is as much again as the span of all but
+/// one in a thousand of them on either side, and never less than 10 m.
 Pts structure_points(const PointCloud& c, const StackingOptions& o) {
   Pts out;
   for (const auto& p : c.points)
-    if (p.z() >= o.z_min && p.z() <= o.z_max) out.emplace_back(p.x(), p.y());
+    if (p.allFinite() && p.z() >= o.z_min && p.z() <= o.z_max) out.emplace_back(p.x(), p.y());
+  if (out.empty()) return out;
+  Eigen::Vector2d lo, hi;
+  std::vector<double> v(out.size());
+  for (int a = 0; a < 2; ++a) {
+    std::transform(out.begin(), out.end(), v.begin(), [a](const auto& p) { return p[a]; });
+    const size_t cut = (v.size() + 999) / 1000;  // at least one
+    const auto at = [&](size_t i) {
+      std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(i), v.end());
+      return v[i];
+    };
+    lo[a] = at(std::min(cut, v.size() - 1));
+    hi[a] = at(v.size() - 1 - std::min(cut, v.size() - 1));
+    const double beyond = std::max(hi[a] - lo[a], 10.0);
+    lo[a] -= beyond;
+    hi[a] += beyond;
+  }
+  out.erase(std::remove_if(out.begin(), out.end(),
+                           [&](const auto& p) {
+                             return (p.array() < lo.array()).any() ||
+                                    (p.array() > hi.array()).any();
+                           }),
+            out.end());
   return out;
 }
 
@@ -287,8 +312,10 @@ std::optional<StackingMatch> match_floor_structure(const PointCloud& a_cloud,
     StackingMatch m = *r;
     m.a_to_b = r->a_to_b.inverse();
     std::swap(m.cells_a, m.cells_b);
-    // The inverse keeps (yaw, x, y) uncertainty up to a rotation: the covariance is isotropic in
-    // xy.
+    // Seen from the other floor, the yaw's error is one of position too, by as much as the two are
+    // apart (re-audit MAT-16).
+    const Eigen::Matrix4d Ad = r->a_to_b.AdjointMap();
+    m.covariance = Ad * r->covariance * Ad.transpose();
     return m;
   }
   const double yaw0 = initial.theta();

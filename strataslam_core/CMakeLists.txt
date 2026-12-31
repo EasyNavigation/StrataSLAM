@@ -155,6 +155,16 @@ if(STRATASLAM_BUILD_TESTS)
   # Tests are listed when they run, not while building: the build must not run the binary, which would load
   # the installed (previous) library first whenever the workspace's setup is sourced (LD_LIBRARY_PATH).
   gtest_discover_tests(strataslam_core_tests DISCOVERY_MODE PRE_TEST)
+  # `strataslam fuse` says what is wrong with its command line: a height that is no number ended it with an abort, and
+  # an option it does not know was passed over (re-audit MULTI-16).
+  add_test(NAME FuseTool.AHeightThatIsNoNumberIsSaid COMMAND strataslam_fuse nowhere --floor-height-prior tall)
+  add_test(NAME FuseTool.AHeightBelowZeroIsSaid COMMAND strataslam_fuse nowhere --floor-height-prior -3)
+  add_test(NAME FuseTool.AnOptionItDoesNotKnowIsSaid COMMAND strataslam_fuse nowhere --floor-heigth 3)
+  add_test(NAME FuseTool.AnOptionWithoutItsValueIsSaid COMMAND strataslam_fuse nowhere --anchors)
+  set_tests_properties(FuseTool.AHeightThatIsNoNumberIsSaid FuseTool.AHeightBelowZeroIsSaid PROPERTIES
+    PASS_REGULAR_EXPRESSION "bad --floor-height-prior")
+  set_tests_properties(FuseTool.AnOptionItDoesNotKnowIsSaid PROPERTIES PASS_REGULAR_EXPRESSION "unknown option")
+  set_tests_properties(FuseTool.AnOptionWithoutItsValueIsSaid PROPERTIES PASS_REGULAR_EXPRESSION "a value is missing")
 endif()
 
 include(GNUInstallDirs)

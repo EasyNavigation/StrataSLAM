@@ -67,6 +67,10 @@ struct FusionOptions {
   /// one.
   double transition_drift_per_m = 0.03;
   double transition_yaw_drift_per_m = 0.0005;
+  /// m per m: how much a floor's own map may be stretched or bent between two places of it, for two
+  /// floors joined by several transitions (ADR-0276): each of them is loosened by this much of its
+  /// distance to the middle of them on either floor.
+  double floor_drift_per_m = 0.01;
   double anchor_outlier_bound = 0.10;  ///< m, inlier bound of the robust anchor alignment
   std::optional<double> floor_height_prior;
   std::vector<AnchorSet> anchors;

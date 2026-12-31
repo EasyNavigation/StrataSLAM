@@ -69,6 +69,35 @@ std::vector<Rays> floor_rays(const FloorData& f) {
   return out;
 }
 
+/// `strataslam_tools.grid.ground_under_base`: the lowest height with a sixth of the points within
+/// 8 m of the base at it, from 3 m under it, if it is 0.3 m under it or more. Not nearly all of
+/// them: a scanner's plane, mounted under the base.
+double ground_of(const std::vector<Rays>& rays) {
+  constexpr double kBin = 0.05, kNear = 8.0;
+  constexpr int kBelow = 60, kBins = kBelow + 6;
+  std::vector<uint64_t> n(kBins, 0);
+  uint64_t all = 0;
+  for (const Rays& r : rays)
+    for (size_t i = 0; i < r.xy.size(); ++i) {
+      const int b = static_cast<int>(std::floor(std::clamp(r.h[i], -9.0, 9.0) / kBin)) + kBelow;
+      if (b < 0 || b >= kBins) continue;
+      if ((r.xy[i] - r.origin_xy[i]).squaredNorm() > kNear * kNear) continue;
+      ++n[static_cast<size_t>(b)];
+      ++all;
+    }
+  for (size_t b = 1; b + 1 < n.size(); ++b) {
+    const uint64_t here = n[b - 1] + n[b] + n[b + 1];
+    if (here == 0 || 6 * here < all) continue;
+    if (10 * here > 9 * all) return 0.0;
+    size_t best = b - 1;
+    for (size_t k = b; k <= b + 1; ++k)
+      if (n[k] > n[best]) best = k;
+    const double h = (static_cast<double>(best) - kBelow + 0.5) * kBin;
+    return h <= -0.3 ? h : 0.0;
+  }
+  return 0.0;
+}
+
 /// The cells one keyframe reached, each once: open addressing over a table reused from keyframe
 /// to keyframe (a generation, not a clear, empties it).
 class CellSet {
@@ -173,6 +202,8 @@ double counts_bytes(const Eigen::Vector2d& extent, const GridOptions& o) {
 
 }  // namespace
 
+double ground_under_base(const FloorData& floor) { return ground_of(floor_rays(floor)); }
+
 Result<OccupancyGrid> floor_grid(const FloorData& floor, const GridOptions& options) {
   GridOptions o = options;
   if (floor.metadata.cloud_frame != "base")
@@ -183,6 +214,10 @@ Result<OccupancyGrid> floor_grid(const FloorData& floor, const GridOptions& opti
   if (!(o.resolution > 0.0) || !(o.max_height > o.min_height))
     return Error{"grid: a resolution above 0 and a height band are needed"};
   const std::vector<Rays> rays = floor_rays(floor);
+  if (const double ground = o.from_ground ? ground_of(rays) : 0.0; ground < 0.0) {
+    o.min_height = ground + kGroundClear;
+    o.max_height = ground + std::max(options.max_height, 2.0 * kGroundClear);
+  }
   const auto in_band = [&](double h) { return h >= o.min_height && h <= o.max_height; };
   Eigen::Vector2d lo = Eigen::Vector2d::Constant(std::numeric_limits<double>::infinity());
   Eigen::Vector2d hi = -lo;
@@ -213,6 +248,8 @@ Result<OccupancyGrid> floor_grid(const FloorData& floor, const GridOptions& opti
   g.cols = static_cast<int>(std::ceil((hi.x() - lo.x()) / o.resolution)) + 1;
   g.rows = static_cast<int>(std::ceil((hi.y() - lo.y()) / o.resolution)) + 1;
   g.layers = layers_of(o);
+  g.min_height = o.min_height;
+  g.max_height = o.max_height;
   const uint64_t n = static_cast<uint64_t>(g.rows) * static_cast<uint64_t>(g.cols);
   const uint64_t total = n * static_cast<uint64_t>(g.layers);
   if (counts_bytes(hi - lo, o) > static_cast<double>(o.max_bytes))
@@ -289,7 +326,8 @@ Result<void> write_grid(const OccupancyGrid& grid, const std::string& pgm) {
   y << "image: " << name << "\nmode: trinary\nresolution: " << shortest(grid.resolution)
     << "\norigin:\n- " << shortest(grid.origin_x) << "\n- " << shortest(grid.origin_y)
     << "\n- 0.0\nnegate: 0\noccupied_thresh: " << shortest(kOccupiedThresh)
-    << "\nfree_thresh: " << shortest(kFreeThresh) << "\n";
+    << "\nfree_thresh: " << shortest(kFreeThresh) << "\nheights:\n- " << shortest(grid.min_height)
+    << "\n- " << shortest(grid.max_height) << "\n";
   y.close();
   if (!y) return Error{yaml + ": write failed"};
   return {};
