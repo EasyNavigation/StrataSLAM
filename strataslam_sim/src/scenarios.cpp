@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <set>
 #include <sstream>
@@ -550,12 +551,41 @@ constexpr double kPlacementHeightM = 0.5;
 /// 320 runs of 1.4.1 (re-audit TEST-03: only S09 was held to it).
 constexpr double kMinFloorAccuracy = 0.95;
 
+/// Bounds on each floor laid on the building, and on the jumps of the robot's published pose (audit
+/// F0-3, F0-4): a map leaning 20 deg, its keyframes turned round or strewn 5 m, passed. The worst
+/// of three seeds of every scenario was 1.3 deg, 1.3 deg, 0.21 m and 3 deg. A camera measures a
+/// ramp or stairs to 0.28 m; any other floor, to 0.10.
+constexpr double kTiltDeg = 3.0;
+constexpr double kAttitudeDeg = 4.0;
+constexpr double kHeightWithinM = 0.25, kHeightOfClimbM = 0.45;
+constexpr double kCloudOffM = 0.35;
+constexpr double kJumpYawDeg = 10.0;
+
 /// A named value of a scenario report; throws if the name is missing (never read values by
 /// position).
 double report_value(const strataslam::eval::Report& report, const std::string& name) {
   for (const auto& [key, value] : report.values)
     if (key == name) return value;
   throw std::logic_error("scenario report has no value '" + name + "'");
+}
+
+double p95(std::vector<double> v) {
+  if (v.empty()) return 0.0;
+  const auto at = v.begin() + static_cast<std::ptrdiff_t>(0.95 * (v.size() - 1));
+  std::nth_element(v.begin(), at, v.end());
+  return *at;
+}
+
+/// How far a point is from the surface of the building nearest to it.
+double off_surface(const Building& building, const Eigen::Vector3d& p) {
+  double best = std::numeric_limits<double>::infinity();
+  for (const auto& b : building.boxes()) {
+    if (b.dynamic || b.door) continue;
+    const Eigen::Vector3d out = (b.R.transpose() * (p - b.center)).cwiseAbs() - b.half;
+    const double most = out.maxCoeff();
+    best = std::min(best, most > 0 ? out.cwiseMax(0.0).norm() : -most);
+  }
+  return best;
 }
 
 /// Shared measurements of a finished run, used by the acceptance criteria and reported.
@@ -567,6 +597,11 @@ struct Measures {
   /// Of the way walked on a floor, what has a keyframe of the map on that floor near it: a run that
   /// stops making keyframes keeps `map_coverage` at 1 (re-audit MULTI-14).
   double route_coverage = 1;
+  /// Each floor laid on the building by a heading and a place (gravity gives the rest): how its
+  /// keyframes lean, how they are turned, how high they are, and how far its clouds are from the
+  /// building's surfaces. The ATE's alignment turns a tilted floor upright, and sees no attitude
+  /// (audit F0-4). The 95th centile of each.
+  double tilt_deg = 0, attitude_deg = 0, height_m = 0, cloud_m = 0;
   size_t inter_session_loops = 0;
   /// Loops whose measured relative pose is far from the true one (by geometry, not by floor label):
   /// a false loop within a floor, which the collapse rate (labels only) does not see.
@@ -616,6 +651,30 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
   int output_floor = 0;
   size_t fused_version = 0;
   std::vector<std::pair<int64_t, gtsam::Pose3>> live_poses;
+  double turned_deg = 0;
+  std::optional<gtsam::Pose3> held;  // the odometry's pose, and since when
+  int64_t held_since = 0;
+  size_t restarts = 0;
+  const auto true_yaw = [&](int64_t stamp) {
+    return sim.trajectory()
+        .pose_at(1e-9 * static_cast<double>(stamp - sim.stamp_at(0.0)))
+        .rotation()
+        .yaw();
+  };
+  const auto note_turn = [&](int64_t stamp, const gtsam::Pose3& pose) {
+    const bool restarted = slam.odometry_restarts() != restarts;
+    if (!continuity.jumps().empty() && continuity.jumps().back().stamp == stamp &&
+        continuity.jumps().back().from_floor == continuity.jumps().back().to_floor) {
+      const double turned =
+          restarted && held
+              ? std::abs(std::remainder(true_yaw(stamp) - true_yaw(held_since), 2.0 * M_PI))
+              : 0.0;
+      const double yaw = continuity.jumps().back().yaw_deg;
+      turned_deg = std::max(turned_deg, std::min(yaw, std::abs(yaw - turned * 180.0 / M_PI)));
+    }
+    if (!held || !held->equals(pose, 1e-9)) held = pose, held_since = stamp;
+    restarts = slam.odometry_restarts();
+  };
   const auto output = [&](int64_t stamp) {
     // On a loaded map nothing is published before the run is placed on it: its odometry is not in
     // the map's frame until then (ADR-0192).
@@ -629,8 +688,10 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
         placement.set_fused(online.map_from_floor);
         fused_version = online.version;
       }
-      if (pose)
+      if (pose) {
         continuity.add(stamp, cur, placement.map_from_odom(cur), *pose, slam.odometry_restarts());
+        note_turn(stamp, *pose);
+      }
       if (const auto mo = placement.map_from_odom(cur); pose && mo && st.localized)
         live_poses.emplace_back(stamp, *mo * *pose);
     }
@@ -689,6 +750,7 @@ ScenarioResult run_slam(const ScenarioSpec& spec, const Simulator& sim) {
   }
   r.saves = saves;
   r.output = continuity.stats();
+  r.output_turned_deg = turned_deg;
   r.published_placement = placement.map_from_floor();
   // A simulated run has no profile file: profile.yaml says where its configuration comes from
   // (audit A6-04: it was empty).
@@ -800,6 +862,42 @@ Measures measure(const ScenarioSpec& spec, const Simulator& sim, const ScenarioR
     m.worst_floor_ate = std::max(m.worst_floor_ate, a.rmse);
   }
   m.pooled_ate = n_all ? std::sqrt(sum_sq / n_all) : 0.0;
+
+  {
+    std::vector<double> tilt, attitude, height, cloud;
+    for (const auto& f : r.map.floors) {
+      if (f.keyframes.empty()) continue;
+      const auto level = level_of_floor(f, sim);
+      const strataslam::Pose4 X = floor_frame_in_building(f, sim);
+      const gtsam::Rot3 turn = gtsam::Rot3::Yaw(X.theta());
+      // As many points of every floor, whatever its keyframes: enough for a 95th centile.
+      const size_t every = std::max<size_t>(1, f.keyframes.size() / 40);
+      size_t i = 0;
+      for (const auto& k : f.keyframes) {
+        ++i;
+        if (!level || sim.true_floor(k.stamp_ns) != *level) continue;
+        const gtsam::Pose3 truth = sim.gt_pose(k.stamp_ns);
+        const gtsam::Pose3 est(turn * gtsam::Rot3(k.q.toRotationMatrix()),
+                               gtsam::Point3(X.act(k.t)));
+        const Eigen::Vector3d up = est.rotation().unrotate(gtsam::Point3(0, 0, 1)),
+                              true_up = truth.rotation().unrotate(gtsam::Point3(0, 0, 1));
+        tilt.push_back(std::acos(std::clamp(up.dot(true_up), -1.0, 1.0)) * 180.0 / M_PI);
+        attitude.push_back(gtsam::Rot3::Logmap(est.rotation().between(truth.rotation())).norm() *
+                           180.0 / M_PI);
+        height.push_back(std::abs(est.z() - truth.z()));
+        const auto c = f.clouds.find(k.id);
+        if (i % every != 0 || c == f.clouds.end()) continue;
+        const size_t step = std::max<size_t>(1, c->second.points.size() / 100);
+        for (size_t j = 0; j < c->second.points.size(); j += step)
+          cloud.push_back(off_surface(
+              *spec.building, est.transformFrom(c->second.points[j].cast<double>().eval())));
+      }
+    }
+    m.tilt_deg = p95(std::move(tilt));
+    m.attitude_deg = p95(std::move(attitude));
+    m.height_m = p95(std::move(height));
+    m.cloud_m = p95(std::move(cloud));
+  }
 
   // Coverage of the ATE: the ATE only sees keyframes that ended in the map, so a run that drops
   // most of its keyframes (a transition that never closes, a session never relocalized) could
@@ -1015,6 +1113,18 @@ void apply_acceptance_criteria(const ScenarioSpec& spec, const Simulator& sim, c
     fail("a floor reached across a walk the odometry did not see is fused " +
          std::to_string(m.gap_fused.worst_translation) + " m and " +
          std::to_string(m.gap_fused.worst_rotation_deg) + " deg off");
+  const auto at_most = [&](const std::string& what, double value, double limit,
+                           const std::string& unit) {
+    if (!(value <= limit))
+      fail(what + " " + std::to_string(value) + " > " + std::to_string(limit) + " " + unit);
+  };
+  at_most("keyframes lean", m.tilt_deg, kTiltDeg, "deg");
+  at_most("keyframes are turned", m.attitude_deg, kAttitudeDeg, "deg");
+  const std::set<std::string> climbs{"S03", "S08", "S13", "S16", "S17"};
+  at_most("height within a floor is off", m.height_m,
+          climbs.count(spec.id) ? kHeightOfClimbM : kHeightWithinM, "m");
+  at_most("the clouds are off the building", m.cloud_m, kCloudOffM, "m");
+  at_most("the published pose turned at once", r.output_turned_deg, kJumpYawDeg, "deg");
   const std::set<strataslam::FloorId> judged = floors_placed_by_measure(r);
   if (judged.size() > 1) {
     // S15's stairs are measured 0.2 m short a flight (audit ORQ-02): its own floor height bound
@@ -1076,6 +1186,7 @@ void apply_acceptance_criteria(const ScenarioSpec& spec, const Simulator& sim, c
     check_ate(0.10);
     if (r.loops.empty()) fail("no loop closure accepted");
   } else if (spec.id == "S07" || spec.id == "S11") {
+    check_ate(spec.id == "S07" ? 0.20 : 0.15);
     strataslam::FusionOptions fo;
     fo.floor_height_prior = spec.slam.multifloor.floor_height_prior;
     // Anchors marked on the estimated clouds with 5 cm of marking error (ADR-0034).
@@ -1229,6 +1340,7 @@ void apply_acceptance_criteria(const ScenarioSpec& spec, const Simulator& sim, c
     if (m.collapse != 0.0) fail("collapse rate " + std::to_string(m.collapse) + " != 0");
   } else if (spec.id == "S05" || spec.id == "S06") {
     expect_transition(strataslam::TransitionType::Elevator);
+    check_ate(0.15);
     const double limit = spec.id == "S05" ? 0.25 : 0.50;
     if (m.worst_height_err > limit)
       fail("floor height error " + std::to_string(m.worst_height_err) + " > " +
@@ -1239,6 +1351,7 @@ void apply_acceptance_criteria(const ScenarioSpec& spec, const Simulator& sim, c
       fail("expected 2 submaps, got " + std::to_string(r.map.floors.size()));
   } else if (spec.id == "S09") {
     expect_transition(strataslam::TransitionType::Aerial);
+    check_ate(0.15);
   } else if (spec.id == "S14") {
     check_ate(0.15);
     if (r.map.floors.size() != 1) fail("a blackout must not create a floor");
@@ -1279,6 +1392,10 @@ void assess(const ScenarioSpec& spec, const Simulator& sim, ScenarioResult& r) {
                      {"floor_accuracy_all", m.floor_accuracy_all},
                      {"ate_rmse_m", m.pooled_ate},
                      {"ate_worst_floor_m", m.worst_floor_ate},
+                     {"tilt_p95_deg", m.tilt_deg},
+                     {"attitude_p95_deg", m.attitude_deg},
+                     {"height_p95_m", m.height_m},
+                     {"cloud_off_p95_m", m.cloud_m},
                      {"map_coverage", m.map_coverage},
                      {"route_coverage", m.route_coverage},
                      {"keyframes", double(r.keyframes.size())},
@@ -1310,6 +1427,7 @@ void assess(const ScenarioSpec& spec, const Simulator& sim, ScenarioResult& r) {
                      {"output_jump_max_m", r.output.max_m},
                      {"output_jump_p99_m", r.output.p99_m},
                      {"output_jump_max_yaw_deg", r.output.max_yaw_deg},
+                     {"output_turned_deg", r.output_turned_deg},
                      {"output_floor_change_jump_m", r.output.floor_change_max_m},
                      {"output_floor_change_jump_vertical_m", r.output.floor_change_max_vertical_m}};
   apply_acceptance_criteria(spec, sim, m, r);

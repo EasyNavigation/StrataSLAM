@@ -4082,7 +4082,10 @@ then standing: open at 300 s, closed by 500 s; never closed before).
 
 ## ADR-0159 · Every CRITICAL defect not yet fixed is a test that fails today
 
-> No CRITICAL defect is left (the last, C10, went with ADR-0274): the file and its label are gone until there is one.
+> The file left with ADR-0274, the last of those fixed, and is back with the audit of 1.5.0 (2026-12-31): K3, K6, K7,
+> K8, K10, K11 and K12. K1, K2, K4, K5 and K15 are fixed by ADR-0281. Without a test: K9, a smooth corridor without
+> wheels, is a known limitation (ADR-0175); K13 shows in one seed of four of a long run, its cause not found; K14
+> needs a node short of CPU.
 
 The re-audit of v0.9.2 (2026-12-15) asked, as G0-3, for each of its CRITICAL defects to be reproduced as a test that
 fails today, with its seed and its geometry: the auditors' reproductions lived in their own tools, and a fix had no
@@ -7508,3 +7511,107 @@ height of the storeys got a live building held to it and a fused one that was no
 
 **Tests.** `Fusion.TheHeightBetweenFloorsIsTheOneTheProfileWrites`, `Fusion.TheToolTakesTheHeightOfTheMapsProfile`,
 `test_a_profile_that_fuses_on_save_leaves_the_fused_building_beside_the_map`.
+
+## ADR-0281 · An IMU that sends is no proof that the floor did not change
+
+**Context.** A tracking loss was "on its floor" as long as a height sensor of the profile sent, and a ride was one only
+if the cabin gained 0.3 m/s at once (ADR-0263). The audit of 1.5.0 merged two floors, with up to 38 loops between them
+and without a word, wherever neither was true: stairs in the dark with an IMU, which opens no ride for them; a cabin at
+0.35 m/s or less, or that starts at 0.2 m/s²; a gap of 2 to 4 s of the IMU at the cabin's push or its brake; an IMU or
+a barometer that sends only invalid samples, or the same one over and over; an IMU whose clock is set back. Before
+ADR-0263 the slow cabins were seen.
+
+**Decision.** What is asked of a sensor is what it measured, not whether it sends.
+
+- *The IMU measures the height gained while the odometry does not see the floor* (`HeightWitness`): its vertical
+  acceleration integrated twice between two moments on a floor, with no vertical speed at either, and how far off it may
+  be. Under half a storey with three sigma, the floor was kept. Clearly over it, it changed. Otherwise it is unknown, and
+  the session gets a floor of its own, as without the sensor (ADR-0165). It takes 1.5 s on a floor to say. A body that
+  climbs before that (a flight that lost its camera at the take-off) is measured up to when it left: otherwise what it had
+  seen of the floor it left went to the one it reached.
+- *A LiDAR sees the floor while it sees more than a cabin; a camera, only while it walks*: a cabin stands still to it.
+  A camera that has not walked yet is on the floor the run started on.
+- *A ride found once over.* Measured so while the odometry saw the body stand, it is the elevator it was, with its height
+  and its error, and not an unknown change.
+- *A gap in the ride.* Its push or its brake may be in it: the odometry restarts to see the way out instead of waiting for
+  the brake, which kept it lost for the rest of the run, and the floor reached is unknown.
+- *No ride after all.* A session lost before a ride the IMU opened is pending again if there was none: each flight of
+  stairs climbed slowly in the dark opened one, and both were dropped.
+- *Nothing lost.* A body seen to stand rode only if the height measured is over half a storey by more than two sigma: a
+  robot that shook while it manoeuvred measured 1.15 m (sigma 0.42) on one floor.
+- *Floors alike.* A place that verifies on a third floor alone does not put the session there if another floor looks the
+  same at it: with no more than twice the residual, which is not the bar of a loop, missed by a
+  few millimetres. The height the IMU measured rules out the floors that are not at it, and says on which side a floor
+  opened blind is.
+- *From a floor whose height is a guess* (ADR-0167), stairs reach another floor only where the guess puts it. Two storeys
+  off it, as far as the guess may be wrong, they were put on the floor the session had left. Its walls may still tell.
+- *A barometer* whose pressure repeats exactly for 2 s, when it did not before, is taken as silent, and so is one without
+  noise that stays the same a metre up a climb. Invalid samples of either sensor count as none. Back after a floor change
+  it did not measure, it starts from there: it measured the same change again. With a barometer too, a hand-held LiDAR's
+  walls say that a corridor is level (ADR-0248).
+- *A clock set back* keeps the vertical the IMU had found.
+
+**Alternatives.** A lower threshold for a ride's push: it brings back the rides that steps invent. Unknown after any loss
+of 6 s with an IMU alone: simpler, and it gives every dark room a floor of its own, which 1.5.0 did not.
+
+**Evidence.** 109 conditions, three seeds each, by 1.5.0 and now: the runs with a map that is wrong and does not say so.
+
+| | 1.5.0 | now |
+|---|---|---|
+| floors merged | 101 | 0 |
+| a floor missing | 19 | 1 |
+| a floor that is not there, as if measured | 6 | 0 |
+| a height over 0.5 m off | 0 | 1 |
+| of 327 | 126 | 2 |
+
+125 runs are better and two worse: blind for 25 s while walking on one floor, by one seed of three, the floor appears twice
+and the second's height is said to be unknown. The two left are a LiDAR's cabin at 0.2 m/s, 0.74 m short, which was merged,
+and a ramp by a LiDAR and a barometer without an IMU, whose top is missing, as in 1.5.0. Of 24 laps of one floor with a
+barometer, the heights stay within 0.08 m; they sank 11 m.
+
+How far the IMU's height is off, against the odometry's, on 16 elevator recordings, four hand-held walks, seven of a ground
+robot and three of stairs:
+
+| blind for | 7 s | 10 s | 15 s | 20 s | 30 s |
+|---|---|---|---|---|---|
+| standing, or carried | 0.02 m | 0.03 | 0.05 | 0.06 | 0.09 |
+| walking | 0.18 | 0.27 | 0.37 | 0.50 | 1.0 |
+| on wheels, shaken by the floor | 0.25 | 0.40 | 0.71 | 1.2 | 2.3 |
+
+The 36 recordings (16 elevators, four hand-held walks, ten of ground robots and six drone flights) give the floors, rides
+and loop closures 1.5.0 gave.
+
+**Limits.** Walking blind for longer than some 13 s (17 with a storey of 3 m in the profile), a floor that was kept is
+taken for unknown, and appears twice: nothing tells it from the next. A cabin at 0.2 m/s is measured 0.7 m short by
+one seed in three with a LiDAR. A session started again just after the stairs or the ride, its map saved before them,
+still takes the floor for the one it left. And 22 conditions of a drone that loses its sight about the take-off, or
+that hovers 2 s over each floor, are wrong in 35 of 66 runs, as in 1.5.0: a climb begun blind is measured 0.6 to 1.1 m
+short, and a stop of 2 s is no floor.
+
+**Tests.** `HeightWitness.*`, `FloorManager.ARideFoundOnceOverReachesItsLevel`,
+`FloorManager.AFloorOpenedBlindGoesWhereTheImuSays`, `FloorManager.ABarometerBackAfterTheRideItMissedMeasuresNoOther`,
+`FloorManager.ABarometerBackOnAFloorOpenedBlindMeasuresNoRide`, `FloorManager.ABarometerDoesNotSilenceTheWalls`,
+`FloorManager.StairsUpFromAFloorOfUnknownHeightDoNotReachTheOneUnderIt`, `GravityTracker.AClockSetBackKeepsTheVertical`,
+`SlamSystemRobustness.AHeightSensorThatSendsOnlyRubbishIsSilent`,
+`SlamSystemRobustness.OnlyANoisyBarometerThatRepeatsItselfIsFrozen`, `Scenario.StairsInTheDarkWithAnImuAreAFloorChange`,
+`Scenario.ACabinTheImuSeesNoRideOfIsAFloorChange`, `Scenario.AGapOfTheImuAtTheCabinsPushHidesNoFloorChange`,
+`Scenario.LostBetweenThreeFloorsAlikeItIsNotPutOnAnother`, `Scenario.ALossOnAFloorWithAnImuStaysOnIt`,
+`Scenario.AFlightThatHoversAndLosesTheCameraClimbsInItsTransition`. And
+`scripts/floor_sweep.py`, which runs 131 conditions with this build and with a published one and says what got worse.
+
+## ADR-0282 · A scenario's map is held to the building within its floors too
+
+**Context.** The criteria of the scenarios said which floors there are and where, and the error of the trajectory only
+where a scenario asked for it. Spoiled on purpose, S05's map passed with nine keyframes of ten gone or the rest strewn
+5 m about, S02's and S03's with every floor leaning 20 deg or its keyframes turned round, and S11 with the robot's
+published pose turning 76 deg at once (audit H11, M4, M5, M6). Nothing compared the clouds with the building.
+
+**Decision.** Each floor is laid on the building by a heading and a place, as gravity gives the rest, and in every
+scenario the 95th centile of its keyframes leans under 3 deg, is turned under 4 deg and is within 0.25 m of its height
+(0.45 m where a camera or a LiDAR alone measures a climb: S03, S08, S13, S16, S17); that of its clouds' points is within
+0.35 m of a surface; and the published pose never turns 10 deg at once, but for what the body turned while it was lost. S05, S06, S07, S09 and S11 are held to an error of
+the trajectory (0.15 m; S07, whose camera drifts on two walks, 0.20) and to a coverage of 90 %, as the rest. Of three seeds of every scenario, the worst leant 1.3
+deg, was turned 1.3 deg and was 0.28 m off in height (S16); S07's seed 7 is 0.17 m off in the fusion, over its 0.10, as
+in 1.5.0.
+
+**Tests.** `Scenario.AMapSpoiledWithinItsFloorsIsNotAccepted`.

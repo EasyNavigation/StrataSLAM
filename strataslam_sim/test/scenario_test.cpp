@@ -88,6 +88,28 @@ TEST(Scenario, AFlightThatLosesTheCameraAtTheTakeOffClimbsInItsTransition) {
   EXPECT_LT(v["published_placement_height_err_m"], 0.2);
 }
 
+// The same after it flew across the hall and hovered: how long it hovered, its camera does not tell
+// it from a cabin, and the take-off comes before the IMU has said that it was none.
+TEST(Scenario, AFlightThatHoversAndLosesTheCameraClimbsInItsTransition) {
+  ScenarioSpec spec = make_scenario("S09");
+  TrajectoryConfig tc;
+  tc.wobble_deg = 0.3;
+  TrajectoryBuilder tb(*spec.building, tc, 0, {12, 11}, 0.0);
+  tb.fly_to_level(0, 1.5).hold(2.0).walk({{16, 11}}).hold(6.0);
+  const double up = tb.build().duration();
+  tb.fly_to_level(2, 1.5, 0.25).hold(6.0);
+  spec.trajectory = std::make_shared<Trajectory>(tb.build());
+  for (const double end : {-0.2, 0.4, 1.0}) {  // s, from the take-off
+    spec.sim.camera_blackouts = {{up + end - 2.3, up + end}};
+    std::map<std::string, double> v;
+    const ScenarioResult r = run_scenario(spec);
+    for (const auto& [key, value] : r.report.values) v[key] = value;
+    EXPECT_TRUE(r.passed()) << end << ": " << (r.failures.empty() ? "" : r.failures.front());
+    EXPECT_DOUBLE_EQ(v["floor_accuracy_all"], 1.0) << end;
+    EXPECT_LT(v["published_placement_height_err_m"], 0.2) << end;
+  }
+}
+
 // A LiDAR whose clock is 50 ms late against its IMU (audit FUS-15: the ATE doubled, without a
 // word): its `time_offset` puts its scans back on the IMU's clock, and the run is as good as one
 // without the offset.
@@ -972,6 +994,57 @@ TEST(Scenario, AFloorPlacedWrongFailsTheCriteria) {
   EXPECT_TRUE(same.passed());
 }
 
+// A map spoiled on purpose passed S05 and its like: nine keyframes of ten gone, the rest strewn
+// 5 m about, a floor leaning 20 deg, the attitudes the clouds hang from turned (audit H11, M4, M5).
+TEST(Scenario, AMapSpoiledWithinItsFloorsIsNotAccepted) {
+  for (const std::string id : {"S05", "S11"}) {
+    const ScenarioSpec spec = make_scenario(id);
+    const ScenarioResult r = run_scenario(spec);
+    ASSERT_TRUE(r.passed()) << id << ": " << r.failures.front();
+    const auto refused = [&](const std::string& what, auto&& spoil) {
+      ScenarioResult bad = r;
+      for (auto& f : bad.map.floors) spoil(f);
+      assess_scenario(spec, bad);
+      EXPECT_FALSE(bad.passed()) << id << ": " << what;
+    };
+    refused("nine keyframes of ten gone", [](auto& f) {
+      auto kept = f.keyframes;
+      kept.clear();
+      for (size_t i = 0; i < f.keyframes.size(); i += 10) kept.push_back(f.keyframes[i]);
+      f.keyframes = kept;
+    });
+    refused("keyframes strewn 1 m", [](auto& f) {
+      for (size_t i = 0; i < f.keyframes.size() / 4 * 4; ++i)
+        f.keyframes[i].t[(i / 2) % 2] += i % 2 ? -1.0 : 1.0;
+    });
+    refused("floors leaning 5 deg", [](auto& f) {
+      const Eigen::Quaterniond R(Eigen::AngleAxisd(5.0 * M_PI / 180.0, Eigen::Vector3d::UnitX()));
+      Eigen::Vector3d c = Eigen::Vector3d::Zero();
+      for (const auto& k : f.keyframes) c += k.t / static_cast<double>(f.keyframes.size());
+      for (auto& k : f.keyframes) {
+        k.t = c + R * (k.t - c);
+        k.q = R * k.q;
+      }
+    });
+    refused("keyframes facing backwards", [](auto& f) {
+      for (auto& k : f.keyframes)
+        k.q = k.q * Eigen::Quaterniond(Eigen::AngleAxisd(M_PI, Eigen::Vector3d::UnitZ()));
+    });
+    refused("half a floor 0.7 m above the other", [](auto& f) {
+      for (size_t i = f.keyframes.size() / 2; i < f.keyframes.size(); ++i)
+        f.keyframes[i].t.z() += 0.7;
+    });
+    refused("clouds 0.9 m off their keyframes", [](auto& f) {
+      for (auto& [id, c] : f.clouds)
+        for (auto& p : c.points) p += Eigen::Vector3f(0.5f, 0.5f, 0.5f);
+    });
+    ScenarioResult jumped = r;  // as the heading of floor_from_odom with its sign changed does
+    jumped.output_turned_deg = 76.5;
+    assess_scenario(spec, jumped);
+    EXPECT_FALSE(jumped.passed()) << id << ": a published pose that turned at once";
+  }
+}
+
 // One ride the map called Unknown exempted every floor of the run from the placement criteria
 // (audit CIERRE-16): a floor misplaced by 3 m passed if any ride of the run was Unknown. Only the
 // floors placed through an Unknown ride are exempt; a floor a measured ride joins to the lowest
@@ -1736,6 +1809,121 @@ TEST(Scenario, StairsOfAnotherHeightThanTheProfileSaysAreMeasuredOrSaidNotToBe) 
       EXPECT_TRUE(r.passed()) << height << " m: " << (r.failures.empty() ? "" : r.failures.front());
     else
       EXPECT_GT(height, 3.6);
+  }
+}
+
+namespace {
+/// When the run's first floor change starts and ends, s.
+std::pair<double, double> floor_change(const ScenarioSpec& spec) {
+  double t0 = -1, t1 = -1;
+  for (const auto& s : spec.trajectory->samples()) {
+    if (s.true_floor < 0) {
+      if (t0 < 0) t0 = s.t;
+      t1 = s.t;
+    } else if (t0 >= 0) {
+      break;
+    }
+  }
+  return {t0, t1};
+}
+void expect_two_floors_apart(const ScenarioSpec& spec) {
+  const auto r = run_scenario(spec);
+  const auto v = values(r);
+  EXPECT_EQ(r.map.floors.size(), 2u);
+  EXPECT_EQ(v.at("false_loops"), 0.0);
+  EXPECT_EQ(v.at("collapse_rate"), 0.0);
+}
+}  // namespace
+
+// An IMU that sends was proof that a loss hid no floor change, and two floors were one for each
+// change it does not see (audit 1.5.0, K1): stairs in the dark, a cabin slower or gentler than a
+// ride has to be, a push that fell in a gap of its samples. It is asked now for the height it
+// measured (ADR-0281).
+TEST(Scenario, StairsInTheDarkWithAnImuAreAFloorChange) {
+  // Climbed slowly, each flight is felt as a ride that was none, and the loss is still to be told.
+  for (const double speed : {1.0, 0.6}) {
+    SCOPED_TRACE(speed);
+    ScenarioVariation walk;
+    walk.walk_speed = speed;
+    auto spec = make_scenario("S03", 42, walk);
+    spec.sim.imu = true;
+    spec.slam.sensors.imu.enabled = true;
+    spec.slam.sensors.imu.topic = "/imu";
+    const auto [t0, t1] = floor_change(spec);
+    spec.sim.camera_blackouts = {{t0, speed < 1.0 ? t1 : t1 + 1.0}};
+    expect_two_floors_apart(spec);
+  }
+}
+
+TEST(Scenario, ACabinTheImuSeesNoRideOfIsAFloorChange) {
+  for (const auto& [speed, accel] : {std::pair{0.3, 0.5}, std::pair{0.5, 0.2}}) {
+    SCOPED_TRACE(speed);
+    auto spec = make_scenario("S06");
+    TrajectoryConfig tc;
+    tc.seed = 42;
+    tc.elevator_speed = speed;
+    tc.elevator_accel = accel;
+    TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
+    tb.walk({{29, 3}, {29, 19}, {3, 19}, {3, 3}, {21.6, 3}});
+    tb.walk_facing({{21.6, 0.5}, {21.6, -1.1}}, M_PI / 2).elevator(0, 1);
+    tb.walk({{21.6, 0.5}, {21.6, 3}, {29, 3}, {29, 19}, {3, 19}, {3, 3}, {21.6, 3}});
+    spec.trajectory = std::make_shared<Trajectory>(tb.build());
+    expect_two_floors_apart(spec);
+  }
+}
+
+TEST(Scenario, AGapOfTheImuAtTheCabinsPushHidesNoFloorChange) {
+  for (const double at : {0.0, 2.0}) {
+    SCOPED_TRACE(at);
+    auto spec = make_scenario("S06");
+    const double t0 = floor_change(spec).first;
+    spec.sim.imu_gaps = {{t0 + at, t0 + at + 4.0}};
+    expect_two_floors_apart(spec);
+  }
+}
+
+// Lost in the dark on the stairs from floor 1 to 2, all three built alike, it was placed on floor
+// 0, the only one whose place was found again (audit C9): the same place of floor 1 says no more.
+TEST(Scenario, LostBetweenThreeFloorsAlikeItIsNotPutOnAnother) {
+  auto spec = make_scenario("S03");
+  BuildingConfig bc;
+  bc.identical_floors = true;
+  bc.num_floors = 3;
+  bc.with_elevator = false;
+  spec.building = std::make_shared<Building>(bc);
+  TrajectoryConfig tc;
+  TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
+  tb.walk({{29, 3}, {29, 19}, {3, 19}, {3, 3}, {11.0, 3}, {11.0, 0.8}}).stairs(0, true);
+  tb.walk({{13.2, 3}, {29, 3}, {29, 19}, {3, 19}, {3, 3}, {11.0, 3}, {11.0, 0.8}}).stairs(1, true);
+  tb.walk({{13.2, 3}, {29, 3}, {29, 19}, {3, 19}, {3, 3}, {13.2, 3}});
+  spec.trajectory = std::make_shared<Trajectory>(tb.build());
+  double t0 = -1, t1 = -1;
+  for (const auto& s : spec.trajectory->samples())
+    if (s.true_floor < 0 && s.t > 150) {
+      if (t0 < 0) t0 = s.t;
+      t1 = s.t;
+    }
+  spec.sim.camera = false;
+  spec.slam.sensors.camera.enabled = false;
+  spec.sim.lidar = spec.slam.sensors.lidar.enabled = true;
+  spec.sim.lidar_blackouts = {{t0 - 1.0, t1 + 1.0}};
+  const auto r = run_scenario(spec);
+  const auto v = values(r);
+  EXPECT_EQ(r.map.floors.size(), 3u);
+  EXPECT_EQ(v.at("false_loops"), 0.0);
+  EXPECT_EQ(v.at("collapse_rate"), 0.0);
+}
+
+// And what it is asked keeps a loss on its floor where there was no floor change, as before.
+TEST(Scenario, ALossOnAFloorWithAnImuStaysOnIt) {
+  for (const double blind : {7.0, 12.0}) {
+    SCOPED_TRACE(blind);
+    auto spec = make_scenario("S03");
+    spec.sim.imu = true;
+    spec.slam.sensors.imu.enabled = true;
+    spec.slam.sensors.imu.topic = "/imu";
+    spec.sim.camera_blackouts = {{40.0, 40.0 + blind}};
+    expect_two_floors_apart(spec);
   }
 }
 

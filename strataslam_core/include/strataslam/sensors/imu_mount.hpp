@@ -278,6 +278,17 @@ class GravityTracker {
     static_start_ = still_ = true;
     bias_agreed_ = turns_not_seen_ = false;  // the turns' bias stays: the gyroscope's, base frame
   }
+  /// The samples' clock was set back and the next one is stamped `now`: what was learned stays.
+  void clock_set_back(Timestamp now) {
+    const Timestamp by = now - last_;
+    first_ += by;
+    last_ += by;
+    turn_.reset();
+    held_ = false;
+    dev_since_.reset();
+    quiet_since_ = now;
+    past_.clear();
+  }
   /// The base frame's samples turned by `dR` from now on (a mounting learned): its state is turned
   /// with them, so that it stays ready. A reset would leave a body that moves without `up` for
   /// three time constants (on a recorded ride, 20 m went unmeasured).

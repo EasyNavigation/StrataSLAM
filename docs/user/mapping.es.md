@@ -1,5 +1,5 @@
 ---
-english: 20d8f39553bc
+english: a6a3997dff49
 ---
 
 # Mapear
@@ -137,9 +137,11 @@ conocidas en [solución de problemas](troubleshooting.md). Las escaleras, las ra
 o una IMU) y el vuelo vertical se detectan y se anotan. Sin IMU ni barómetro, un viaje en ascensor no se puede
 observar: se abre una planta nueva cuando la sesión no consigue relocalizarse y la transición se anota como `unknown`;
 pon anclas al unir las plantas (mira [fusión](fusion.md)). Tampoco se puede observar un cambio de planta durante una
-pérdida del seguimiento de 6 s o más en la que ningún sensor de altura envió datos todo el tiempo (no hay ninguno en el
-perfil, o uno se quedó en silencio en algún momento de la pérdida): la sesión se sitúa en otra planta si su sitio basta
-por sí solo para verificarla, pero nunca se devuelve a la planta que dejó solo por su sitio, porque las plantas
+pérdida del seguimiento de 6 s o más que ningún sensor de altura midió: no hay ninguno en el perfil, uno se quedó en
+silencio en algún momento de la pérdida, o solo hay una IMU y duró demasiado. La IMU distingue una planta de la
+siguiente durante unos 13 s andando a ciegas, y casi un minuto de pie o en una cabina (ADR-0281); un barómetro,
+siempre. La sesión se sitúa en otra planta si su sitio basta por sí solo para verificarla, salvo que una segunda planta
+se vea igual ahí, pero nunca se devuelve a la planta que dejó solo por su sitio, porque las plantas
 construidas igual se ven iguales; recibe una planta propia, y el registro lo dice (ADR-0165). Con un barómetro, una
 subida a pie que él no vio se toma por deriva de la odometría, no por escaleras (ADR-0090).
 **Un edificio de una sola planta, sin IMU ni barómetro**: la misma regla convierte cada pérdida del seguimiento de 6 s

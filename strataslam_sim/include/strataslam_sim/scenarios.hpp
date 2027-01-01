@@ -76,6 +76,8 @@ struct ScenarioResult {
   size_t saves = 0;  ///< maps saved during the run (`save_every_s`)
   /// The robot as the node would publish it in `map` after each frame (ADR-0137): its jumps.
   strataslam::OutputContinuity::Stats output;
+  /// The most it turned at once on one floor, less what the body turned while it was held, lost.
+  double output_turned_deg = 0;
   /// Where the node would publish each floor in `map` (T_map_floor) when the run ends (audit C-13).
   std::map<strataslam::FloorId, gtsam::Pose3> published_placement;
   /// The robot as the node would publish it in `map` after each frame while it is localized

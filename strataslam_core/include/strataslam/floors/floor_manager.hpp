@@ -4,6 +4,7 @@
 #include <deque>
 #include <memory>
 #include <optional>
+#include <set>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -117,6 +118,9 @@ struct FloorEvent {
   /// Elevator or manual change: the odometry saw no vertical motion. The manager's altitude already
   /// includes `reset_dz`; the frontend should only restart (empty map), without shifting its z.
   bool needs_frontend_reset = false;
+  /// An elevator's ride found out once over (ride_found): its height is the IMU's, as above, and
+  /// the frontend is already on the floor reached.
+  bool found_late = false;
   double reset_dz = 0;
   /// A ride the IMU measured with gaps in its samples where the cabin pushes or brakes: how far its
   /// height may be off for the speed changes they hide (one sigma, m; ADR-0208).
@@ -180,6 +184,8 @@ class FloorManager {
   bool in_unobserved_transition() const {
     return state_ == FloorState::InTransition && acc_.unobserved;
   }
+  /// About when the body left the floor of the transition under way, never later; 0 with none.
+  Timestamp left_at() const { return state_ == FloorState::InTransition ? acc_.imu_onset : 0; }
   /// True while a transition the odometry is measuring (stairs, ramp) is in progress.
   bool in_observed_transition() const {
     return state_ == FloorState::InTransition && !acc_.unobserved;
@@ -217,8 +223,14 @@ class FloorManager {
   /// (the accelerometer's sign was wrong).
   void imu_rescaled(double scale);
   /// Creates a new level a storey above the current floor (used after an unobservable change),
-  /// its height known to a storey (ADR-0167).
-  FloorId open_new_floor();
+  /// its height known to a storey (ADR-0167). `measured`: how much higher an IMU says it is (m,
+  /// down negative), known no better.
+  FloorId open_new_floor(std::optional<double> measured = std::nullopt);
+  /// A ride found out once it was over: the body, on a floor to the odometry, was carried `dz` (m,
+  /// known to `sigma`) by a cabin that opened no transition (ADR-0281). As the end of a ride the
+  /// IMU measured, but that the frontend goes on as it is. None in a transition, or if `dz` ends on
+  /// the floor it is on.
+  FloorEvent ride_found(double dz, double sigma);
   /// The level the last transition reached was its `near_level` after all (ADR-0073): the new level
   /// it opened is withdrawn. Only that level, and only until the next transition starts.
   bool revise_arrival(FloorId level);
@@ -333,6 +345,7 @@ class FloorManager {
   /// The odometry tracks a storey the other way to the IMU's `dz_imu`: no ride (ADR-0249).
   bool climbed_against(const FloorSample& s, double dz_imu) const;
   FloorEvent close_transition(const FloorSample& s, bool plateau = false);
+  void look_near(FloorEvent& ev, size_t n_levels, double target);
   /// The decision of a settled (or forced) transition; nothing when it must keep waiting.
   /// `left_plateau`: decided at the plateau the climb has just left the other way (ADR-0136).
   FloorEvent decide_transition(const FloorSample& s, bool forced, bool left_plateau = false);
@@ -364,6 +377,8 @@ class FloorManager {
                        double gap_sigma);
   /// m^2, the variance of the difference of two levels' heights: of the transitions between them.
   double level_var_between(FloorId a, FloorId b) const;
+  /// Whether one of those transitions is a guess: nothing measured it.
+  bool guess_between(FloorId a, FloorId b) const;
 
   FloorManagerConfig cfg_;
   FloorState state_ = FloorState::OnFloor;
@@ -372,6 +387,7 @@ class FloorManager {
   std::vector<FloorId>
       level_parent_;               ///< the level each level was first reached from (-1: level 0)
   std::vector<double> level_var_;  ///< m^2, the variance of the transition that first reached it
+  std::set<FloorId> level_guess_;  ///< those reached by a change nothing measured
   double altitude_ = 0;
   double altitude_offset_ = 0;
   Timestamp last_tracked_ = 0;  ///< stamp of the last sample with valid odometry
@@ -400,6 +416,7 @@ class FloorManager {
   bool level_by_walls_ = false;  ///< what the odometry climbs is its drift (ADR-0248)
   int tilt_n_ = 0;               ///< samples in tilt_sum_
   TransitionType pending_type_ = TransitionType::Unknown;
+  bool assign_guess_ = false;           ///< or one that only a guessed height makes possible
   FloorId assign_best_ = -1;            ///< and then the nearest of them,
   std::vector<FloorId> assign_rivals_;  ///< and the others
   // OnFloor reference

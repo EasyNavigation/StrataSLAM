@@ -35,6 +35,9 @@ target_link_libraries(strataslam_probe_pairs PRIVATE strataslam_sim)
 add_executable(strataslam_scenario_runner tools/scenario_runner.cpp)
 target_link_libraries(strataslam_scenario_runner PRIVATE strataslam_sim)
 target_compile_options(strataslam_scenario_runner PRIVATE -Wall -Wextra -Werror)
+add_executable(strataslam_floor_sweep tools/floor_sweep.cpp)
+target_link_libraries(strataslam_floor_sweep PRIVATE strataslam_sim)
+target_compile_options(strataslam_floor_sweep PRIVATE -Wall -Wextra -Werror)
 
 if(STRATASLAM_BUILD_TESTS AND NOT TARGET GTest::gtest_main)
   find_package(GTest REQUIRED)  # standalone (colcon) build; the superbuild finds it once for all
@@ -50,6 +53,12 @@ if(STRATASLAM_BUILD_TESTS)
   add_executable(strataslam_scenario_tests test/scenario_test.cpp)
   target_link_libraries(strataslam_scenario_tests PRIVATE strataslam_sim GTest::gtest_main)
   gtest_discover_tests(strataslam_scenario_tests DISCOVERY_TIMEOUT 600 DISCOVERY_MODE PRE_TEST PROPERTIES LABELS integration TIMEOUT 1800)
+  # The audit's CRITICAL defects not fixed yet, each a test that fails today (ADR-0159): green while
+  # they fail; one that passes fails the suite, to be moved to scenario_test.cpp.
+  add_executable(strataslam_known_critical_tests test/known_critical_test.cpp)
+  target_include_directories(strataslam_known_critical_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../strataslam_core/test)
+  target_link_libraries(strataslam_known_critical_tests PRIVATE strataslam_sim GTest::gtest_main)
+  gtest_discover_tests(strataslam_known_critical_tests DISCOVERY_TIMEOUT 600 DISCOVERY_MODE PRE_TEST PROPERTIES LABELS known_critical TIMEOUT 1800 WILL_FAIL TRUE)  # one label: a list would shift the pairs
   # The save's memory (PERF-08): counts every allocation, so a binary of its own.
   add_executable(strataslam_save_memory_test test/save_memory_test.cpp)
   target_link_libraries(strataslam_save_memory_test PRIVATE strataslam_sim GTest::gtest_main)
@@ -75,6 +84,7 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/strataslam_simConfig.cmake DESTINATION
 # Same warning policy as the library for every tool, test and benchmark (spec 12.9; audit AUD-019).
 foreach(t strataslam_probe_lidar strataslam_probe_visual strataslam_probe_scenario strataslam_dump_scenario
           strataslam_probe_pairs strataslam_sim_tests strataslam_scenario_tests strataslam_save_memory_test
+          strataslam_known_critical_tests
           strataslam_benchmarks)
   if(TARGET ${t})
     target_compile_options(${t} PRIVATE -Wall -Wextra -Werror)
