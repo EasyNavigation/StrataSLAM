@@ -309,6 +309,7 @@ struct Drive {
   /// A vibration in the horizontal plane, of this force all the time (m/s^2).
   double imu_shake = 0.0;
   Timestamp imu_frozen_from = std::numeric_limits<Timestamp>::max();
+  bool imu_rubbish = false;  ///< its samples are not finite
   std::mt19937 imu_rng{5};
   ImuSample imu_last;
   void imu_until(Timestamp until) {
@@ -334,6 +335,7 @@ struct Drive {
         imu_last = m;
       }
       m.stamp = last_imu + kImuDt;
+      if (imu_rubbish) m.accel.x() = std::numeric_limits<double>::quiet_NaN();
       s->add_imu(m);
     }
   }
@@ -826,6 +828,45 @@ TEST(SlamSystemRobustness, ABarometerThatStopsLeavesNoHeightOnLaterKeyframes) {
   }
   EXPECT_GT(with, 0u);
   EXPECT_EQ(stale, 0u);
+}
+
+// Invalid readings are missing ones, also where they arrive on time: the sensor is said to be
+// silent, and nothing it would have seen is taken for not having happened (audit FUS-03).
+TEST(SlamSystemRobustness, AHeightSensorThatSendsOnlyRubbishIsSilent) {
+  Drive d;
+  d.scans(20);
+  d.baro_unit = std::numeric_limits<double>::quiet_NaN();
+  d.scans(30);
+  EXPECT_EQ(d.said->count("barometer: no data for"), 1u);
+  d.baro_unit = 1.0;
+  d.scans(5);
+  EXPECT_EQ(d.said->count("barometer: data again"), 1u);
+  EXPECT_EQ(d.s->input_rejections().baro_invalid, 30u);
+
+  d.imu_rubbish = true;
+  d.scans(30);
+  EXPECT_EQ(d.said->count("IMU: no data for"), 1u);
+  d.imu_rubbish = false;
+  d.scans(5);
+  EXPECT_EQ(d.said->count("IMU: data again"), 1u);
+}
+
+// A noisy barometer that repeats one value is frozen (audit MULTI-03); one that always did is not.
+TEST(SlamSystemRobustness, OnlyANoisyBarometerThatRepeatsItselfIsFrozen) {
+  Drive constant;
+  constant.scans(60);
+  EXPECT_EQ(constant.said->count("frozen"), 0u);
+  Drive d;
+  for (int i = 0; i < 110; ++i) {
+    d.baro_unit = 1.0 + 1e-6 * (i % 7);
+    d.scans(1);
+  }
+  d.scans(50);
+  EXPECT_EQ(d.said->count("(a frozen driver)"), 1u);
+  EXPECT_EQ(d.said->count("barometer: no data for"), 1u);
+  d.baro_unit = 1.0;
+  d.scans(5);
+  EXPECT_EQ(d.said->count("its pressure changes again"), 1u);
 }
 
 // A keyframe whose pose is not finite, and one the graph refuses, leave no trace in the backend:

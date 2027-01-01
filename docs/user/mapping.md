@@ -129,10 +129,11 @@ leaves two floors in one submap, and loops can then join them: see the known lim
 a barometer or an IMU) and vertical flight are detected and recorded. With neither an IMU nor a
 barometer an elevator ride is unobservable: a new floor is opened when the session cannot relocalize and the
 transition is recorded as `unknown`; give anchors when fusing (see [fusion](fusion.md)). So is a floor change
-during a tracking loss of 6 s or more while no height sensor sent all along (none in the
-profile, or one silent at any time of the loss): the session is placed on another floor whose place alone
-verifies, but never put back on the floor it left by its place alone, as floors built alike look the same; it
-gets a floor of its own, and the log says so (ADR-0165).
+during a tracking loss of 6 s or more that no height sensor measured: none in the profile, one silent at any time of
+the loss, or an IMU alone for too long. The IMU tells one floor from the next through some 13 s of walking blind, and
+most of a minute standing or in a cabin (ADR-0281); a barometer, always. The session is placed on another floor whose
+place alone verifies, unless a second floor looks the same there, but never put back on the floor it left by its place alone, as
+floors built alike look the same; it gets a floor of its own, and the log says so (ADR-0165).
 With a barometer, a walked climb it did not see is taken as the odometry's drift, not as stairs (ADR-0090).
 **A building of one storey, without an IMU or a barometer**: the same rule makes every tracking loss of 6 s or
 more (a blackout of several seconds, a dark room) a floor of its own, in a building that has only one. Say so in the profile: `multifloor.mode: planar` (a ground robot on a flat floor) or `single` (slopes,

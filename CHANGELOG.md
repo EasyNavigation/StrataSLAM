@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Two floors were merged into one, without a word, when the stairs between them were climbed in the dark with an IMU, when
+  the elevator was slow (0.35 m/s or less) or started gently, or when the IMU had a gap during the ride. Slow elevators
+  are measured again, as in 0.9.2; where nothing measured the change, the floor is said to be unknown (ADR-0281).
+- Lost between floors built alike, without a height sensor, a run could go on on a third floor.
+- A barometer that froze, sent invalid values or came back after a floor change merged two floors or added one.
+- With a barometer, a hand-held LiDAR's odometry drift on a level corridor was taken for ramps.
+
 ## [1.5.0] - 2026-12-31
 
 ### Changed

@@ -639,6 +639,29 @@ TEST(GravityTracker, AfterAResetItSettlesOnTheNewUp) {
   EXPECT_LT(std::acos(std::clamp(g.up()->dot(up), -1.0, 1.0)) * 180.0 / M_PI, 0.5);
 }
 
+// The clock set back 15 s: what it had found holds, and goes on being followed. By the old clock,
+// nothing was until the new one had caught up (audit FUS-01).
+TEST(GravityTracker, AClockSetBackKeepsTheVertical) {
+  GravityTracker g;
+  Timestamp t = 100'000'000'000;
+  for (int i = 0; i < 300; ++i, t += 10'000'000)
+    g.add(t, Vector3d(0, 0, kStandardGravity), Vector3d::Zero());
+  ASSERT_TRUE(g.up().has_value());
+  t -= 15'000'000'000;
+  g.clock_set_back(t);
+  EXPECT_TRUE(g.up().has_value());
+  const double rate = 0.2;  // rad/s, rolling
+  double roll = 0.0;
+  for (int i = 0; i < 200; ++i, t += 10'000'000) {
+    roll += rate * 0.01;
+    const Vector3d up = gtsam::Rot3::Roll(roll).matrix().transpose() * Vector3d::UnitZ();
+    g.add(t, kStandardGravity * up, Vector3d(rate, 0, 0));
+  }
+  const Vector3d up = gtsam::Rot3::Roll(roll).matrix().transpose() * Vector3d::UnitZ();
+  ASSERT_TRUE(g.up().has_value());
+  EXPECT_LT(std::acos(std::clamp(g.up()->dot(up), -1.0, 1.0)) * 180.0 / M_PI, 1.0);
+}
+
 // A start that moves (turning in its first second): up waits three time constants for the
 // attitude, but a provisional up is there once settled, within a degree of the truth when the
 // gyroscope has no bias, for the rides to be measured (VERIFY-01, ADR-0157). At rest both are

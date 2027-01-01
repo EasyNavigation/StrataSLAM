@@ -331,6 +331,68 @@ TEST(FloorManager, AClimbTheBarometerDoesNotSeeIsTheOdometrysDrift) {
   EXPECT_NEAR(e->delta_z, 3.0, 0.1);  // the odometry's height: within what the barometer agrees
 }
 
+// A barometer silent while the IMU measured the ride: back, it reads a storey over the floor the
+// ride left, and that was taken for a second ride, to a floor that is not there (audit FUS-04).
+TEST(FloorManager, ABarometerBackAfterTheRideItMissedMeasuresNoOther) {
+  Rig r;
+  r.use_baro = true;
+  r.stand(20);
+  const auto ride = [](double t) {  // pushed for 1 s, 2 s at 1 m/s, braked
+    return t < 1.0 ? 1.0 : t >= 3.0 && t < 4.0 ? -1.0 : 0.0;
+  };
+  for (int i = 0; i < 150; ++i) r.step(r.pos, std::nullopt, i < 50 ? 0.0 : ride((i - 50) * kDt));
+  ASSERT_EQ(r.mgr.floor(), 1);
+  r.baro = 3.0;
+  r.stand(20);
+  r.walk(20);
+  EXPECT_EQ(r.mgr.floor(), 1);
+  EXPECT_EQ(r.mgr.num_floors(), 2u);
+}
+
+// The same when nothing measured the ride and the floor reached was opened without a height.
+TEST(FloorManager, ABarometerBackOnAFloorOpenedBlindMeasuresNoRide) {
+  Rig r;
+  r.use_baro = true;
+  r.stand(20);
+  for (int i = 0; i < 100; ++i) r.step(r.pos);
+  r.mgr.open_new_floor();
+  r.baro = 3.0;
+  r.stand(20);
+  r.walk(20);
+  EXPECT_EQ(r.mgr.floor(), 1);
+  EXPECT_EQ(r.mgr.num_floors(), 2u);
+}
+
+// A ride told once it is over is the elevator's it was: a level at its height, or back on the one
+// it came from; none where it ends on the floor it left (ADR-0281).
+TEST(FloorManager, ARideFoundOnceOverReachesItsLevel) {
+  Rig r;
+  r.walk(10);
+  EXPECT_EQ(r.mgr.ride_found(0.1, 0.2).kind, FloorEvent::Kind::None);
+  const auto up = r.mgr.ride_found(3.1, 0.2);
+  EXPECT_EQ(up.kind, FloorEvent::Kind::TransitionEnded);
+  EXPECT_EQ(up.type, TransitionType::Elevator);
+  EXPECT_EQ(up.height_source, HeightSource::Imu);
+  EXPECT_EQ(up.to, 1);
+  EXPECT_FALSE(up.needs_frontend_reset);
+  r.walk(10);
+  EXPECT_EQ(r.mgr.floor(), 1);
+  EXPECT_NEAR(r.mgr.altitude(), 3.1, 0.1);
+  const auto down = r.mgr.ride_found(-2.9, 0.2);
+  EXPECT_EQ(down.to, 0);
+  r.walk(10);
+  EXPECT_EQ(r.mgr.floor(), 0);
+  EXPECT_EQ(r.mgr.num_floors(), 2u);
+}
+
+// An IMU's rough height places the floor opened blind on the side it was: down is not up.
+TEST(FloorManager, AFloorOpenedBlindGoesWhereTheImuSays) {
+  Rig r;
+  r.walk(10);
+  r.mgr.open_new_floor(-2.7);
+  EXPECT_NEAR(r.mgr.level_altitude(1), -2.7, 1e-9);
+}
+
 // The odometry drifts 1.9 m down over 65 m of corridor, steeply enough to open a ramp (camera and
 // wheel odometry on a recorded run: 1.83 m over 70 m), while the barometer stays on the floor. The
 // difference is under a fixed 1.5 m plus a quarter of the climb, far beyond what the barometer's
@@ -888,6 +950,22 @@ TEST(FloorManager, ACorridorItsWallsSayIsLevelIsNoRamp) {
   EXPECT_EQ(r.mgr.num_floors(), 1u);
   EXPECT_EQ(r.count(FloorEvent::Kind::TransitionStarted), 0);
   EXPECT_NEAR(r.mgr.altitude(), 0.0, 0.5);  // of 2.4 m, the first 10 m's: 0.4
+}
+
+// With a barometer as well, which was why the walls were not asked: it judged a climb only as it
+// ended, within its noise, and 24 laps of one floor made 21 false changes (audit PERF-01).
+TEST(FloorManager, ABarometerDoesNotSilenceTheWalls) {
+  Rig r(by_hand());
+  r.use_baro = true;
+  r.stand(3);
+  std::mt19937 rng(3);
+  std::normal_distribution<double> noise(0.0, 0.01);
+  for (int i = 1; i <= 2000; ++i) {
+    r.wall_slope = noise(rng);
+    r.step({i * kDt, 0, 1.2 + 0.04 * i * kDt}, 10 * noise(rng));
+  }
+  EXPECT_EQ(r.mgr.num_floors(), 1u);
+  EXPECT_EQ(r.count(FloorEvent::Kind::TransitionStarted), 0);
 }
 
 // The same corridor before the stairs: the storey is that of the stairs, their treads level by the
@@ -2842,6 +2920,23 @@ TEST(FloorManager, StairsDownFromAFloorOfUnknownHeightAreNeverPutOnAnotherFloor)
   EXPECT_NE(f, 2) << "floor 1 drawn on floor 2";
   EXPECT_NE(f, 1) << "put on floor 1 by a height nothing measured";
   EXPECT_EQ(f, 4);
+}
+
+// Up again from it, 2.9 m: where the guess puts that is two storeys over the floor the session
+// left, and the stairs were taken for ones to it, the only other one, as it could be off by as much
+// (audit K2). The floor the guess puts at the end of stairs down is it, as before.
+TEST(FloorManager, StairsUpFromAFloorOfUnknownHeightDoNotReachTheOneUnderIt) {
+  for (const double climb : {2.9, -2.9}) {
+    Rig r;
+    r.stand(3);
+    r.walk(10);
+    ASSERT_EQ(r.mgr.open_new_floor(), 1);
+    r.walk(10);
+    r.climb(climb, 9.1, true);
+    r.walk(12);
+    r.stand(3);
+    EXPECT_EQ(r.mgr.floor(), climb > 0 ? 2 : 0) << climb;
+  }
 }
 
 // From the floor of unknown height, back up to it: the way back is measured against that floor,
