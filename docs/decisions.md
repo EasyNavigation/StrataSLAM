@@ -7535,10 +7535,18 @@ ADR-0263 the slow cabins were seen.
   and its error, and not an unknown change.
 - *A gap in the ride.* Its push or its brake may be in it: the odometry restarts to see the way out instead of waiting for
   the brake, which kept it lost for the rest of the run, and the floor reached is unknown.
+  If all that is felt is the other of the two, it never comes back to rest: integrated along the walk out of the cabin it
+  read 17.7 m down. Such a ride is over once the body has walked 3 m out of it, and its floor is unknown.
+- *An IMU that wanders says so.* Its noise does not show how much its bias wanders, which is what it is off by after 15 s.
+  On a floor the odometry tells it, 15 s at a time, and it counts as much in the next loss. What is under two sigma is no
+  change, if three cannot make it one and a half storeys.
 - *No ride after all.* A session lost before a ride the IMU opened is pending again if there was none: each flight of
   stairs climbed slowly in the dark opened one, and both were dropped.
-- *Nothing lost.* A body seen to stand rode only if the height measured is over half a storey by more than two sigma: a
-  robot that shook while it manoeuvred measured 1.15 m (sigma 0.42) on one floor.
+- *Nothing lost.* A body seen to stand rode only if the height measured is over half a storey and over four times the
+  samples' noise: a robot that shook while it manoeuvred measured 1.15 m (0.42) on one floor.
+- *A transition that went nowhere.* The odometry's own error opens one on a level floor. Lost in it, neither going up nor
+  down, the body is lost on that floor: what it saw after the stairs in the dark was the rest of it. And a transition that
+  ends where it started by jumps of the height leaves the floor unknown, as ADR-0106 does for one that ends at its level.
 - *Floors alike.* A place that verifies on a third floor alone does not put the session there if another floor looks the
   same at it: with no more than twice the residual, which is not the bar of a loop, missed by a
   few millimetres. The height the IMU measured rules out the floors that are not at it, and says on which side a floor
@@ -7591,7 +7599,10 @@ short, and a stop of 2 s is no floor.
 **Tests.** `HeightWitness.*`, `FloorManager.ARideFoundOnceOverReachesItsLevel`,
 `FloorManager.AFloorOpenedBlindGoesWhereTheImuSays`, `FloorManager.ABarometerBackAfterTheRideItMissedMeasuresNoOther`,
 `FloorManager.ABarometerBackOnAFloorOpenedBlindMeasuresNoRide`, `FloorManager.ABarometerDoesNotSilenceTheWalls`,
-`FloorManager.StairsUpFromAFloorOfUnknownHeightDoNotReachTheOneUnderIt`, `GravityTracker.AClockSetBackKeepsTheVertical`,
+`FloorManager.StairsUpFromAFloorOfUnknownHeightDoNotReachTheOneUnderIt`,
+`FloorManager.ARideWhosePushFellInAnImuGapEndsOutOfTheCabin`,
+`FloorManager.ALossInATransitionThatWentNowhereIsOneOnItsFloor`, `FloorManager.AHeightLostOnTheWayIsNoReturnToTheFloorLeft`,
+`Scenario.LostInATransitionThatWentNowhereItIsOnAnotherFloor`, `GravityTracker.AClockSetBackKeepsTheVertical`,
 `SlamSystemRobustness.AHeightSensorThatSendsOnlyRubbishIsSilent`,
 `SlamSystemRobustness.OnlyANoisyBarometerThatRepeatsItselfIsFrozen`, `Scenario.StairsInTheDarkWithAnImuAreAFloorChange`,
 `Scenario.ACabinTheImuSeesNoRideOfIsAFloorChange`, `Scenario.AGapOfTheImuAtTheCabinsPushHidesNoFloorChange`,

@@ -29,6 +29,23 @@ void HeightWitness::rescaled(double scale) {
 
 void HeightWitness::clear() { bins_.clear(); }
 
+void HeightWitness::learn(Timestamp from, Timestamp to, Timestamp now, double dz) {
+  const auto c = change(from, to, now);
+  if (!c) return;
+  ++learned_;
+  off2_ += (c->dz - dz) * (c->dz - dz);
+  told2_ += c->noise * c->noise;
+}
+
+/// How much more the height is off than its noise says, in m per s^2.5: a bias that wanders is a
+/// random walk, integrated twice. 0 until it shows clearly.
+double HeightWitness::wander() const {
+  constexpr int kEnough = 4;
+  constexpr double kClearly = 2.0;
+  if (learned_ < kEnough || off2_ < kClearly * told2_) return 0.0;
+  return std::sqrt((off2_ - told2_) / learned_) / std::pow(kLearned * 1e-9, 2.5);
+}
+
 bool HeightWitness::covers(Timestamp from, Timestamp to) const {
   Timestamp at = from;
   for (const auto& b : bins_) {
@@ -113,6 +130,8 @@ std::optional<HeightWitness::Change> HeightWitness::change(Timestamp lost, Times
   const double blind = t1 - t0;
   c.sigma = std::hypot(0.08, share(jolt_ends) * 0.025 * blind,
                        share(c.jolt) * 0.00085 * blind * blind);
+  c.noise = c.sigma;
+  c.sigma = std::hypot(c.noise, wander() * std::pow(blind, 2.5));
   return c;
 }
 

@@ -530,6 +530,16 @@ double FloorManager::climb_rate() const {
   return rate(alt_hist_);  // last second of tracked altitude
 }
 
+FloorEvent FloorManager::end_idle_transition() {
+  constexpr double kIdleRate = 0.03;  // m/s: a ramp of 3 % walked at 1 m/s
+  constexpr double kFraction = 0.25;  // of a storey
+  if (!in_observed_transition() || acc_.had_baro || std::abs(climb_rate()) > kIdleRate) return {};
+  const double dz = altitude_ - acc_.alt0;
+  if (std::abs(dz) > kFraction * cfg_.floor_height_prior.value_or(2.0 * cfg_.min_vertical_change))
+    return {};
+  return end_on_floor(last_sample_, dz);
+}
+
 bool FloorManager::restore_levels(const std::vector<double>& heights,
                                   const std::vector<FloorId>& parents,
                                   const std::vector<double>& variances) {
@@ -802,6 +812,12 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
   climbing_long_ = false;  // the altitude may have been re-based: the old climb says nothing now
   climbing_ = false;
   baro_ref_ = s.baro_height;
+  // On the floor it left, by a height the odometry lost on the way (decide_transition).
+  if (to == from && !elevator && !have_baro && std::abs(acc_.jumped) >= cfg_.depart_dz) {
+    ev.type = TransitionType::Unknown;
+    ev.height_lost = true;
+    ev.height_lost_at = acc_.last_jump;
+  }
   return ev;
 }
 
@@ -1416,6 +1432,7 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
     if (acc_.last_ride_stamp == 0) {
       acc_.ride_s_h0 = acc_.s_h;
       acc_.ride_open0 = acc_.s_h_open;
+      acc_.stood_from = last_walk_;
       // A ride that follows another within the window would measure from its brake (a stop of
       // 1.5-4 s between two: the second push read 0.2 m/s^2 strong, its brake as weak, which never
       // came back to rest and the ride was dropped; audit MULTI-03): it measures from that ride's.
@@ -1595,6 +1612,21 @@ FloorEvent FloorManager::update_in_transition(const FloorSample& s, const Motion
     // Out of the cabin: a degenerate registration slides in it while the robot stands (the Summit
     // XL's: 1 m during a 3.7 m ride).
     const double drove = acc_.s_h_open - acc_.ride_open0;
+    // Its push or its brake may have fallen in a gap of the IMU since the body stood, before the
+    // pulse that opened the ride or after it. The one felt never comes back to rest: integrated
+    // along the walk out of the cabin it read -17.7 m, or it was no ride 30 m on, all of it mapped
+    // on the floor left. Once out of the cabin the ride is over and its height was not measured.
+    constexpr Timestamp kPushS = 1'000'000'000;  // ns, the shortest that one lasts
+    if (!acc_.had_baro && !braked && pushed && walking && walked >= kWalkedOutM &&
+        std::abs(az_mean(s.stamp, 1.0) - acc_.ride_ref) < kPulseAccel &&
+        ride_gap_sigma(acc_.stood_from + kPushS, s.stamp) > 0.0) {
+      if (debug_channel("FLOORS"))
+        log_->log(LogLevel::Debug,
+                  strprintf("ride ended: walked %.1f m, its push or its brake in a gap of the IMU",
+                            walked));
+      drop_ride();
+      return end_on_floor(s, 0.0);
+    }
     if (cfg_.ground_platform && !braked && drove >= kWalkedOutM) {
       if (debug_channel("FLOORS"))
         log_->log(LogLevel::Debug,

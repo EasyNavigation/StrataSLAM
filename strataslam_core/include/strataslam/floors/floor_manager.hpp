@@ -193,6 +193,10 @@ class FloorManager {
   /// Vertical speed (m/s) over the last second of tracked odometry while a transition the odometry
   /// is measuring is in progress; 0 otherwise.
   double climb_rate() const;
+  /// The odometry was lost in a transition it was measuring which has gone nowhere: neither up nor
+  /// down now, and by a fraction of a storey since it started (the odometry's own error opens one).
+  /// Ends it on the floor it started on, so that the loss is one on a floor. None otherwise.
+  FloorEvent end_idle_transition();
   /// Floor id for keyframes created now; -1 while a transition is in progress.
   FloorId floor() const { return state_ == FloorState::OnFloor ? floor_ : kUnassignedFloor; }
   FloorId last_floor() const { return floor_; }
@@ -271,6 +275,7 @@ class FloorManager {
     /// `progress_alt`): max_transition_s counts from the latest of them and t0.
     Timestamp settled_at = 0, progress_at = 0;
     Timestamp path_at = 0;  ///< last_walk_ at the sample before
+    Timestamp stood_from = 0;  ///< last_walk_ when the ride opened
     bool gentle = false;    ///< opened by a gentle climb of a storey
     bool by_tilt = false;   ///< opened by one the odometry alone would have taken for drift
     double progress_alt = 0;

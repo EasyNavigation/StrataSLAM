@@ -1856,11 +1856,17 @@ TEST(Scenario, StairsInTheDarkWithAnImuAreAFloorChange) {
 }
 
 TEST(Scenario, ACabinTheImuSeesNoRideOfIsAFloorChange) {
-  for (const auto& [speed, accel] : {std::pair{0.3, 0.5}, std::pair{0.5, 0.2}}) {
+  // The slowest with a LiDAR, and an IMU that wanders 0.9 m in the ride: both floors were one.
+  for (const auto& [speed, accel, seed] :
+       {std::tuple{0.3, 0.5, 42}, std::tuple{0.5, 0.2, 42}, std::tuple{0.2, 0.5, 18}}) {
     SCOPED_TRACE(speed);
-    auto spec = make_scenario("S06");
+    auto spec = make_scenario("S06", seed);
+    if (speed < 0.3) {
+      spec.sim.lidar = spec.slam.sensors.lidar.enabled = true;
+      spec.sim.camera = spec.slam.sensors.camera.enabled = false;
+    }
     TrajectoryConfig tc;
-    tc.seed = 42;
+    tc.seed = seed;
     tc.elevator_speed = speed;
     tc.elevator_accel = accel;
     TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
@@ -1880,6 +1886,50 @@ TEST(Scenario, AGapOfTheImuAtTheCabinsPushHidesNoFloorChange) {
     spec.sim.imu_gaps = {{t0 + at, t0 + at + 4.0}};
     expect_two_floors_apart(spec);
   }
+  // The brake alone is felt, and taken for the push: 17.7 m down, or no ride and one floor for two.
+  // In a session lost before the ride, what followed it was left on the floor of before.
+  for (const auto& [seed, at, gap] :
+       {std::tuple{4, 0.0, 3.0}, std::tuple{5, 0.0, 3.0}, std::tuple{4, 3.0, 2.0}}) {
+    SCOPED_TRACE(at + seed);
+    auto spec = make_scenario("S06", seed);
+    const double t0 = floor_change(spec).first;
+    spec.sim.imu_gaps = {{t0 + at, t0 + at + gap}};
+    expect_two_floors_apart(spec);
+  }
+}
+
+// The odometry's error opened a transition on floor 2 before the camera lost the stairs down in the
+// dark: what it saw of floor 1 was taken for the rest of floor 2.
+TEST(Scenario, LostInATransitionThatWentNowhereItIsOnAnotherFloor) {
+  auto spec = make_scenario("S03", 7);
+  BuildingConfig bc;
+  bc.seed = 7;
+  bc.identical_floors = true;
+  bc.num_floors = 3;
+  bc.with_elevator = false;
+  spec.building = std::make_shared<Building>(bc);
+  TrajectoryConfig tc;
+  tc.seed = 7;
+  TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
+  tb.walk({{29, 3}, {29, 19}, {3, 19}, {3, 3}, {11.0, 3}, {11.0, 0.8}}).stairs(0, true);
+  tb.walk({{13.2, 3}, {29, 3}, {29, 19}, {3, 19}, {3, 3}, {11.0, 3}, {11.0, 0.8}}).stairs(1, true);
+  tb.walk({{13.2, 3}, {29, 3}, {29, 19}, {3, 19}, {3, 3}, {13.2, 3}, {13.2, 0.8}}).stairs(1, false);
+  tb.walk({{11.0, 3}, {29, 3}, {29, 19}, {3, 19}, {3, 3}, {13.2, 3}});
+  spec.trajectory = std::make_shared<Trajectory>(tb.build());
+  double t0 = -1, t1 = -1;
+  for (const auto& s : spec.trajectory->samples())
+    if (s.true_floor < 0 && s.t > 250) {
+      if (t0 < 0) t0 = s.t;
+      t1 = s.t;
+    }
+  spec.sim.imu = spec.slam.sensors.imu.enabled = true;
+  spec.slam.sensors.imu.topic = "/imu";
+  spec.sim.camera_blackouts = {{t0 - 1.0, t1 + 1.0}};
+  spec.run_fusion = false;
+  const auto v = values(run_scenario(spec));
+  EXPECT_EQ(v.at("false_loops"), 0.0);
+  EXPECT_EQ(v.at("collapse_rate"), 0.0);
+  EXPECT_GE(v.at("floor_accuracy_all"), 0.95);
 }
 
 // Lost in the dark on the stairs from floor 1 to 2, all three built alike, it was placed on floor
@@ -1925,6 +1975,25 @@ TEST(Scenario, ALossOnAFloorWithAnImuStaysOnIt) {
     spec.sim.camera_blackouts = {{40.0, 40.0 + blind}};
     expect_two_floors_apart(spec);
   }
+  // In these 15 s the IMU is half a metre off, no more than it had shown to be: no floor of its
+  // own.
+  auto spec = make_scenario("S03", 14);
+  BuildingConfig bc;
+  bc.seed = 14;
+  bc.identical_floors = true;
+  bc.num_floors = 1;
+  bc.with_stairs = bc.with_elevator = false;
+  spec.building = std::make_shared<Building>(bc);
+  TrajectoryConfig tc;
+  tc.seed = 14;
+  TrajectoryBuilder tb(*spec.building, tc, 0, {3, 3}, 0.0);
+  for (int lap = 0; lap < 2; ++lap) tb.walk({{29, 3}, {29, 19}, {3, 19}, {3, 3}, {21.6, 3}});
+  spec.trajectory = std::make_shared<Trajectory>(tb.build());
+  spec.sim.imu = spec.slam.sensors.imu.enabled = true;
+  spec.slam.sensors.imu.topic = "/imu";
+  spec.sim.camera_blackouts = {{40.0, 55.0}};
+  spec.run_fusion = false;
+  EXPECT_EQ(run_scenario(spec).map.floors.size(), 1u);
 }
 
 TEST(Scenario, AnElevatorNothingMeasuresBetweenFloorsAlikeIsNotTakenForNoRide) {
