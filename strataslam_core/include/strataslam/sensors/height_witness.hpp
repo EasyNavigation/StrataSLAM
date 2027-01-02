@@ -25,10 +25,15 @@ class HeightWitness {
   void set_rolling(bool rolling) { rolling_ = rolling; }
   /// The clock was set back, or the vertical is measured anew.
   void clear();
+  /// The odometry saw the body gain `dz` from `from` to `to`, kLearned apart. What change() is off
+  /// it says how much this accelerometer's bias wanders, which its noise does not show: one that
+  /// wanders ten times as much as another is 1 m off after 25 s and not 0.1.
+  void learn(Timestamp from, Timestamp to, Timestamp now, double dz);
 
   struct Change {
     double dz = 0.0;     ///< m, up
     double sigma = 0.0;  ///< m
+    double noise = 0.0;  ///< m, sigma without what learn() found
     double jolt = 0.0;   ///< m/s^2, how much the body was shaken: steps, not a cabin's push
     /// Over `height` up or down, and not by an error of the measure.
     bool surely_over(double height) const { return std::abs(dz) - 2.0 * sigma > height; }
@@ -44,6 +49,7 @@ class HeightWitness {
 
   static constexpr Timestamp kAfter = 1'500'000'000;   ///< ns, looked at after `seen`
   static constexpr Timestamp kBefore = 2'000'000'000;  ///< ns, looked at before `lost`
+  static constexpr Timestamp kLearned = 15'000'000'000;  ///< ns, how long learn() looks at
 
  private:
   static constexpr Timestamp kBin = 50'000'000;     ///< ns
@@ -56,6 +62,9 @@ class HeightWitness {
   };
   std::deque<Bin> bins_;
   bool rolling_ = false;
+  double off2_ = 0.0, told2_ = 0.0;  ///< m^2, by learn(): what it was off, and what change() said
+  int learned_ = 0;
+  double wander() const;
 };
 
 }  // namespace strataslam

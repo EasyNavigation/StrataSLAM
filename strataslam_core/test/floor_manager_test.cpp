@@ -160,6 +160,22 @@ TEST(FloorManager, AFrameLevelledInADescentIsNoLossOfHeight) {
   EXPECT_EQ(r.mgr.num_floors(), 1u);
 }
 
+// Not levelled: the registration lost the height of the way down, and the body may be on the floor
+// below. It was said to be back on the one it left, and what it saw below was mapped there.
+TEST(FloorManager, AHeightLostOnTheWayIsNoReturnToTheFloorLeft) {
+  Rig r;
+  r.stand(3);
+  const double z0 = r.pos.z();
+  r.climb(-1.3, 15.0, /*stepped=*/false);
+  ASSERT_EQ(r.count(FloorEvent::Kind::TransitionStarted), 1);
+  r.pos.z() = z0 - 0.5;  // no level, nor where it started
+  r.walk(6);
+  const FloorEvent e = r.mgr.finish();
+  EXPECT_EQ(e.to, 0);
+  EXPECT_EQ(e.type, TransitionType::Unknown);
+  EXPECT_TRUE(e.height_lost);
+}
+
 TEST(FloorManager, ConstantSixDegreeRampIsARamp) {
   Rig r;
   r.stand(3);
@@ -1897,6 +1913,46 @@ TEST(FloorManager, ARideTheRunEndsUnmeasuredForTheImusGapsIsNoFloorChange) {
   };
   EXPECT_EQ(end(0.0), 1);
   EXPECT_EQ(end(5.0), 0);
+}
+
+// A gap of the IMU hid the cabin's push: its brake is taken for one, which never comes back to
+// rest. Out of the cabin the ride is over, and its height was not measured; integrated along the
+// walk it was 17.7 m.
+TEST(FloorManager, ARideWhosePushFellInAnImuGapEndsOutOfTheCabin) {
+  for (const double gap : {0.0, 3.0}) {
+    SCOPED_TRACE(gap);
+    Rig r;
+    for (int i = 0; i < 30; ++i) r.step(r.pos, std::nullopt, 0.0);
+    r.t += static_cast<Timestamp>(gap * 1e9);
+    for (int i = 0; i < 10; ++i) r.step(r.pos, std::nullopt, 0.0);
+    for (int i = 0; i < 20; ++i) r.step(r.pos, std::nullopt, -0.5);
+    for (int i = 0; i < 20; ++i) r.step(r.pos, std::nullopt, 0.0);
+    ASSERT_TRUE(r.mgr.in_unobserved_transition());
+    for (int i = 0; i < 60; ++i) r.step(r.pos + Vector3d(0.1, 0, 0), std::nullopt, 0.0);
+    EXPECT_EQ(r.mgr.state() == FloorState::OnFloor, gap > 0);
+    if (gap > 0) {
+      ASSERT_NE(r.ended(), nullptr);
+      EXPECT_EQ(r.ended()->type, TransitionType::Unknown);
+      EXPECT_EQ(r.ended()->from, r.ended()->to);
+    }
+  }
+}
+
+// The odometry's own error opened a transition on a level floor and the body was lost in it: on
+// that floor. Lost on its way up the stairs, in them.
+TEST(FloorManager, ALossInATransitionThatWentNowhereIsOneOnItsFloor) {
+  for (const double rise : {0.4, 1.5}) {
+    SCOPED_TRACE(rise);
+    Rig r;
+    r.stand(3);
+    r.climb(rise, rise / 0.3, /*stepped=*/false);
+    if (rise < 1.0) r.walk(3);
+    ASSERT_TRUE(r.mgr.in_observed_transition());
+    const FloorEvent e = r.mgr.end_idle_transition();
+    EXPECT_EQ(e.kind == FloorEvent::Kind::TransitionEnded, rise < 1.0);
+    EXPECT_EQ(r.mgr.state() == FloorState::OnFloor, rise < 1.0);
+    EXPECT_EQ(r.mgr.floor(), rise < 1.0 ? 0 : -1);
+  }
 }
 
 // The last steps into a cabin may gain some height, seen as a climb, and the floor's reference

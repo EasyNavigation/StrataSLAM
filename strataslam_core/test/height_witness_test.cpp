@@ -135,3 +135,34 @@ TEST(HeightWitness, ASampleThatIsNotFiniteOrNotLaterIsNone) {
   ASSERT_TRUE(c);
   EXPECT_NEAR(c->dz, 0.0, 1e-9);
 }
+
+// An accelerometer whose bias wanders is 1 m off after 25 s, standing or not, where its noise says
+// 0.2. What it was off while the odometry saw the floor says so.
+TEST(HeightWitness, ABiasThatWandersIsLearnedOnAFloor) {
+  for (const double wander : {0.0, 3e-3}) {  // m/s^2 per sqrt(s)
+    SCOPED_TRACE(wander);
+    int within = 0, known = 0, n = 0;
+    for (unsigned seed = 1; seed <= 20; ++seed) {
+      HeightWitness w;
+      std::mt19937 rng(seed);
+      std::normal_distribution<double> unit(0.0, 1.0);
+      double bias = 0.0, learn_at = 30.0;
+      constexpr double kDt = 0.005;
+      for (double t = 0; t <= 160; t += kDt) {
+        bias += wander * std::sqrt(kDt) * unit(rng);
+        w.add(at(t), bias + 0.03 * unit(rng));
+        if (t >= learn_at && t < 125) {
+          w.learn(at(t - 17), at(t - 2), at(t), 0.0);
+          learn_at += 5.0;
+        }
+      }
+      const auto c = w.change(at(130), at(155), at(159));
+      ASSERT_TRUE(c);
+      ++n;
+      within += std::abs(c->dz) < 3.0 * c->sigma;
+      known += 3.0 * c->sigma < 1.1;
+    }
+    EXPECT_GE(within, n - 1);
+    EXPECT_EQ(known, wander > 0 ? 0 : n);
+  }
+}

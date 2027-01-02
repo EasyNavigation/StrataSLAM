@@ -137,6 +137,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // When the odometry last saw that the body was on a floor and in no cabin: out of a confined
   // space, for a LiDAR; walking, for a camera, to which a cabin stands still.
   Timestamp on_floor_at = 0;
+  std::deque<std::pair<Timestamp, double>> odom_z;  // the odometry's height (check_witness)
   Timestamp unseen_at = 0;       // when the odometry last saw no more than a cabin, if that
   Timestamp floor_known_at = 0;  // when a floor change was last decided
   std::optional<TransitionFrame> floor_frame;  // from on_floor_at, as tr_frame
@@ -1863,6 +1864,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       Eigen::Vector3d v_mean = Eigen::Vector3d::Zero();
       for (const auto& k : vel_recent) v_mean += k.v / static_cast<double>(vel_recent.size());
       if (r.confined) unseen_at = stamp;
+      check_witness(stamp, r.T_odom_base.z());
       const bool seen = modes.odometry == OdometrySource::Lidar
                             ? !r.confined
                             : v_mean.head<2>().norm() > kWalking;
@@ -3879,7 +3881,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       log->log(LogLevel::Debug, strprintf("the IMU measured %.2f m (sigma %.2f) in %.1f s unseen",
                                           c->dz, c->sigma, (until - from) * 1e-9));
     const double dz = std::abs(c->dz);
-    if (dz + 3.0 * c->sigma < half_storey()) return FloorSeen::Kept;
+    // Under half a storey for sure; or none as far as it can tell, and sure to be no whole one.
+    if (dz + 3.0 * c->sigma < half_storey() ||
+        (dz < 2.0 * c->sigma && dz + 3.0 * c->sigma < 1.5 * half_storey()))
+      return FloorSeen::Kept;
     return dz > std::max(half_storey(), 2.0 * c->sigma) ? FloorSeen::Changed : FloorSeen::Unknown;
   }
   FloorSeen sensors_say(Timestamp now) const {
@@ -4877,6 +4882,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool restart_frontend(double climb_dz = 0.0, bool level = true, double rebase_dz = 0.0,
                         std::optional<double> arrival_z = std::nullopt) {
     if (!odom_fe || !last_pose) return false;
+    odom_z.clear();
     gtsam::Pose3 start = corrected_last_pose();
     gtsam::Pose3 before = *last_pose;  // the last pose, turned as the body turned meanwhile
     const auto turn = gyro_turn(last_pose_stamp, frame_stamp);
@@ -5002,6 +5008,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const gtsam::Point3 at = r.T_odom_base.translation();
     const gtsam::Pose3 M(R, at - R.rotate(at));
     lidar_fe->moved(M);
+    odom_z.clear();
     floor_slope.moved(M);
     r.T_odom_base = M * r.T_odom_base;
     if (last_pose) last_pose = r.T_odom_base;
@@ -5009,6 +5016,28 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (debug_channel("ALT"))
       log->log(LogLevel::Debug,
                strprintf("walls: levelled, the odometry was %.2f deg off", off * 180.0 / M_PI));
+  }
+
+  /// On a floor, the height the odometry sees says how far off the IMU's is.
+  void check_witness(Timestamp stamp, double z) {
+    if (!imu_live() || pending.active || mgr.state() != FloorState::OnFloor) {
+      odom_z.clear();
+      return;
+    }
+    constexpr Timestamp kEach = 250'000'000, kAgain = 3'000'000'000;  // ns
+    if (!odom_z.empty() && stamp - odom_z.back().first < kEach) return;
+    odom_z.emplace_back(stamp, z);
+    const Timestamp to = stamp - HeightWitness::kBefore;
+    if (to - odom_z.front().first < HeightWitness::kBefore + HeightWitness::kLearned) return;
+    const auto at = [&](Timestamp t) {
+      return *std::lower_bound(odom_z.begin(), odom_z.end(), t,
+                               [](const auto& a, Timestamp when) { return a.first < when; });
+    };
+    const auto a = at(to - HeightWitness::kLearned), b = at(to);
+    witness.learn(a.first, b.first, stamp, b.second - a.second);
+    while (!odom_z.empty() &&
+           odom_z.front().first < to - HeightWitness::kLearned - HeightWitness::kBefore + kAgain)
+      odom_z.pop_front();
   }
 
   void seen_again(Timestamp stamp) {
@@ -5020,20 +5049,29 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// push or brake fell in a gap of the IMU, and the cabin stood still to the odometry (audit K1).
   /// Whether its floor is unknown: the IMU measured a change, or could not while nothing else saw
   /// the floor.
-  bool floor_lost_standing(Timestamp now) {
+  bool floor_lost_standing(Timestamp now, bool ride_over = false) {
     const Stand s = std::exchange(stand, {});
-    if (s.from == 0 || floor_known_at > s.from || pending.active || frozen ||
-        !cfg.multifloor.enabled || baro_live() || !imu_live())
+    if (s.from == 0 || floor_known_at > s.from || frozen || !cfg.multifloor.enabled ||
+        baro_live() || !imu_live())
+      return false;
+    // Lost before the ride or in it: what it was blind for is asked when it is placed, and the ride
+    // that followed here.
+    if (pending.active && (!ride_over || pending.in_transition || pending.height_lost))
       return false;
     // An odometry that saw more than a cabin all along saw that it stood there, whatever the IMU
     // makes of a rig handled (five of 16 recorded elevators got a floor that is not there).
     if (unseen_at < s.from) return false;
     // Nothing was lost, so a height that could be an error says nothing: a robot that shook 1.15 m
-    // out of its IMU while it manoeuvred got two floors that are not there.
+    // out of its IMU while it manoeuvred got two floors that are not there. An error by the
+    // samples' noise alone: what the accelerometer wanders may hide a slow ride.
+    constexpr double kClearly = 4.0;
     const auto c = witness.change(s.from, s.until, now);
-    if (!(c && c->surely_over(half_storey())) &&
-        witness.covers(s.from - HeightWitness::kBefore, now))
-      return false;
+    if (c && debug_channel("FLOORS"))
+      log->log(LogLevel::Debug, strprintf("the IMU measured %.2f m (noise %.2f, sigma %.2f) in the "
+                                          "%.1f s the body stood",
+                                          c->dz, c->noise, c->sigma, (s.until - s.from) * 1e-9));
+    const bool changed = c && std::abs(c->dz) > std::max(half_storey(), kClearly * c->noise);
+    if (!changed && witness.covers(s.from - HeightWitness::kBefore, now)) return false;
     lost_standing(s);
     return true;
   }
@@ -5050,6 +5088,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
 
   void handle_lost(Timestamp stamp) {
+    odom_z.clear();
     add_skipped();      // ADR-0135
     last_fe_stamp = 0;  // the next rotation for the IMU mounting starts at the next valid pose
     vel_stamp = 0;      // and the next turn for the gravity tracker
@@ -5085,7 +5124,16 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         last_pose && odom_fe) {
       // New session, restarting at the last known pose; its floor is decided by relocalization. A
       // further loss while a session is already pending restarts the frontend but keeps the list.
-      if (!pending.active) start_pending(mgr.last_floor());
+      if (!pending.active) {
+        // In a transition the odometry's error opened on a level floor, what it did blind was taken
+        // for the rest of it: down the stairs in the dark, the floor below was the one left.
+        if (const FloorEvent idle = mgr.end_idle_transition();
+            idle.kind != FloorEvent::Kind::None) {
+          event_stamp = stamp;
+          on_floor_event(idle);
+        }
+        if (!pending.active) start_pending(mgr.last_floor());
+      }
       pending.seen_at = 0;
       pending.scan_speed = std::max(pending.scan_speed, speed_at_loss);
       // Restart from the last Good pose (the degraded frames before a loss drift, mostly in
@@ -5381,7 +5429,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     if (ev.from == ev.to && ev.type == TransitionType::Unknown && !ev.ride_follows) {
       const Timestamp from = stand.from, until = stand.until;
-      if (floor_lost_standing(event_stamp)) {
+      // Those of a session lost before the ride wait with it.
+      std::vector<KeyframeId> lost = pending.active ? pending.kfs : std::vector<KeyframeId>();
+      if (floor_lost_standing(event_stamp, /*ride_over=*/true)) {
         std::vector<KeyframeId> after;  // as above
         while (!transit_kfs.empty() && backend.keyframe(transit_kfs.back()).stamp >= until) {
           after.insert(after.begin(), transit_kfs.back());
@@ -5391,7 +5441,12 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         while (!transit_kfs.empty() && backend.keyframe(transit_kfs.back()).stamp > from)
           transit_kfs.pop_back();
         absorb_transit_keyframes(ev.to);
-        pending.kfs = after;
+        lost.erase(
+            std::remove_if(lost.begin(), lost.end(),
+                           [&](KeyframeId id) { return backend.keyframe(id).stamp < until; }),
+            lost.end());
+        pending.kfs = std::move(lost);
+        pending.kfs.insert(pending.kfs.end(), after.begin(), after.end());
         return ev;
       }
     }
