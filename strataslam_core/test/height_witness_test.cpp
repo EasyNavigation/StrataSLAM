@@ -14,8 +14,8 @@ namespace {
 
 Timestamp at(double t) { return 1'000'000'000'000 + static_cast<Timestamp>(t * 1e9); }
 
-/// 200 Hz of a body whose vertical speed is `vz(t)`, walking: its steps jolt it by 2 m/s^2. Constant
-/// `bias`, white noise. Without samples in [gap0, gap1).
+/// 200 Hz of a body whose vertical speed is `vz(t)`, walking: its steps jolt it by 2 m/s^2.
+/// Constant `bias`, white noise. Without samples in [gap0, gap1).
 HeightWitness feed(const std::function<double(double)>& vz, double end, double bias = 0.05,
                    double gap0 = -1, double gap1 = -1, unsigned seed = 1) {
   HeightWitness w;
@@ -83,9 +83,9 @@ TEST(HeightWitness, AGapOrTooSoonSaysNothing) {
   const auto flat = [](double) { return 0.0; };
   const auto w = feed(flat, 40);
   EXPECT_TRUE(w.change(at(20), at(26), at(28)));
-  EXPECT_FALSE(w.change(at(20), at(26), at(27)));   // too soon after
-  EXPECT_FALSE(w.change(at(1), at(6), at(10)));     // nothing known before
-  EXPECT_FALSE(w.change(at(35), at(39), at(42)));   // the samples end
+  EXPECT_FALSE(w.change(at(20), at(26), at(27)));  // too soon after
+  EXPECT_FALSE(w.change(at(1), at(6), at(10)));    // nothing known before
+  EXPECT_FALSE(w.change(at(35), at(39), at(42)));  // the samples end
   for (const double gap : {18.5, 22.0, 26.5}) {
     const auto g = feed(flat, 40, 0.05, gap, gap + 0.5);
     EXPECT_FALSE(g.change(at(20), at(26), at(28))) << gap;
@@ -115,8 +115,8 @@ TEST(HeightWitness, AScaleLearnedIsNoClimb) {
   }
 }
 
-// What a ground robot's IMU read on a recorded run while it manoeuvred on one floor, and what one in
-// a slow cabin does. Half a low storey is 1.1 m.
+// What a ground robot's IMU read on a recorded run while it manoeuvred on one floor, and what one
+// in a slow cabin does. Half a low storey is 1.1 m.
 TEST(HeightWitness, AHeightThatCouldBeAnErrorIsNoRide) {
   EXPECT_FALSE((HeightWitness::Change{-1.15, 0.42, 0.25}.surely_over(1.1)));
   EXPECT_FALSE((HeightWitness::Change{1.0, 0.01, 0.0}.surely_over(1.1)));

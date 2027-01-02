@@ -19,6 +19,13 @@
 - A map that had lost some of its clouds, edges or transitions was read as a whole one. It is refused, and what is missing
   is said (ADR-0284).
 
+### Changed
+
+- Walking blind for longer than some 13 s on one floor, with an IMU and no barometer or wheel odometry, can make that floor
+  appear twice, the second with its height unknown: nothing tells it from the next floor, and the two are no longer merged
+  on a guess (ADR-0281).
+- A run that goes on with a saved map may wait longer before it is placed on it; `output.start_floor` says the floor.
+
 ## [1.5.0] - 2026-12-31
 
 ### Changed

@@ -47,13 +47,13 @@ class HeightWitness {
   /// Whether samples cover [from, to] without a gap that hides a cabin's push.
   bool covers(Timestamp from, Timestamp to) const;
 
-  static constexpr Timestamp kAfter = 1'500'000'000;   ///< ns, looked at after `seen`
-  static constexpr Timestamp kBefore = 2'000'000'000;  ///< ns, looked at before `lost`
+  static constexpr Timestamp kAfter = 1'500'000'000;     ///< ns, looked at after `seen`
+  static constexpr Timestamp kBefore = 2'000'000'000;    ///< ns, looked at before `lost`
   static constexpr Timestamp kLearned = 15'000'000'000;  ///< ns, how long learn() looks at
 
  private:
-  static constexpr Timestamp kBin = 50'000'000;     ///< ns
-  static constexpr Timestamp kGap = 300'000'000;    ///< ns without samples that hide a push
+  static constexpr Timestamp kBin = 50'000'000;        ///< ns
+  static constexpr Timestamp kGap = 300'000'000;       ///< ns without samples that hide a push
   static constexpr Timestamp kKeep = 180'000'000'000;  ///< ns
   struct Bin {
     Timestamp from, to;  ///< its first and last samples'

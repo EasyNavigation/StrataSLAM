@@ -604,10 +604,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // A session whose floor is not known yet (after a tracking loss): placed by relocalization, or
   // on a new floor when relocalization keeps failing.
   struct Pending {
-    bool active = false;
     std::vector<KeyframeId> kfs;
-    FloorId from_floor = 0;
     std::optional<KeyframeId> kf_before;
+    FloorId from_floor = 0;
+    bool active = false;
     bool in_transition = false;  ///< started inside stairs or a ramp the odometry was measuring
     bool baro_cues = false;      ///< the barometer was measuring all along
     /// The body was last seen walking a floor, or its floor change was decided, at `lost_at`, and
@@ -4529,7 +4529,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       if (voted.emplace(i, &v).second) {
         const gtsam::Point3 at = backend.keyframe(cur.id).T_odom_base.translation();
         if (!hs[i].first_at) hs[i].first_at = at;
-        hs[i].spread = std::max(hs[i].spread, (at - *hs[i].first_at).norm());
+        hs[i].spread = std::max(hs[i].spread, (at - hs[i].first_at.value_or(at)).norm());
         if (hs[i].last_kf != cur.id) ++hs[i].votes;
         hs[i].last_kf = cur.id;
         hs[i].last_try = now;
@@ -5855,7 +5855,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   FloorEvent on_floor_event(FloorEvent ev) {
     if (ev.kind != FloorEvent::Kind::None) add_skipped();  // ADR-0135
     if (ev.kind == FloorEvent::Kind::TransitionEnded && pending.active && pending.left) {
-      const FloorId own = *std::exchange(pending.left, std::nullopt);
+      const FloorId own = *pending.left;
+      pending.left.reset();
       if (ev.from == ev.to) {  // it left nothing, and its place is looked for as before
         mgr.forget_unlinked_floor(pending.from_floor);
         ev.from = ev.to = pending.from_floor;
