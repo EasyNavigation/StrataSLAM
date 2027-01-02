@@ -1,5 +1,5 @@
 ---
-english: b77d28387f85
+english: b4b2e63b6dcc
 ---
 
 # Volver a usar un mapa guardado
@@ -18,12 +18,18 @@ output: {load_map: "~/strataslam_maps/20261213_101500", map_dir: "~/strataslam_m
 
 La ejecución empieza con las plantas guardadas, sus fotogramas clave, sus transiciones y sus niveles, y los fotogramas
 clave guardados conservan sus poses: el mapa cargado es la referencia a la que añade la ejecución. Esta se coloca en él
-por relocalización, como tras perder el seguimiento: sus primeros fotogramas clave esperan hasta que uno se reconoce en
-una planta del mapa, y entonces se unen a esa planta. El mapa que se guarda al final (en `map_dir`, una carpeta nueva;
+por relocalización: sus primeros fotogramas clave esperan hasta que se reconoce un lugar y, durante 2 m o más, las paredes
+que ven están donde las tiene el mapa, y entonces se unen a esa planta (ADR-0283). Donde el mapa tiene las mismas paredes
+más de una vez (tramos iguales, salas construidas iguales), no dicen dónde está: sigue hasta un lugar que tenga una sola
+vez. El mapa que se guarda al final (en `map_dir`, una carpeta nueva;
 el cargado no se modifica) tiene las dos ejecuciones. Si la ejecución empieza donde el mapa no tiene ningún lugar, no se
 relocaliza y recibe una planta propia, sin enlace con las demás: no está colocada en `map` (no hay `map -> floor_<k>`,
 `placed: false`) hasta que la coloquen la fusión o las anclas (ADR-0178). En plantas construidas iguales, un lugar se
-verifica en varias plantas y no dice en cuál está el robot: en ese caso dilo tú, con `output.start_floor`. En plantas
+verifica en varias plantas y no dice en cuál está el robot: en ese caso dilo tú, con `output.start_floor`. Tampoco lo dice
+si otra planta del mapa no está mapeada ahí y nada muestra que sea distinta. Un mapa con una sola planta no puede
+distinguir una ejecución que empieza en otra construida igual: da también ahí la planta. Un mapa guardado mientras el
+robot estaba en las escaleras, en un ascensor o perdido (un autoguardado antes de un fallo) lo dice, y una ejecución que
+lo continúa se coloca solo en la planta que des. En plantas
 construidas iguales, la planta que das no se puede comprobar, solo poner en duda: la ejecución avisa cuando el lugar también se verifica en otra
 planta, y pregunta si es correcta cuando el lugar se verificó en otra y nunca en ella (ADR-0181).
 La ejecución se coloca entonces solo en esa planta y, si empieza en una parte de ella aún sin mapear, se mantiene en esa
@@ -33,7 +39,8 @@ continuados con la odometría del LiDAR; un mapa hecho con la odometría de la c
 ejecución en el mapa es el LiDAR, diga lo que diga `fusion.loop_closure_from`: los lugares de la cámara del mapa
 cargado se conservan en el nuevo, pero no se buscan (el mapa no tiene los parámetros intrínsecos). Con cámara y LiDAR, los bucles son por defecto los de la
 cámara, y entonces no se buscan los bucles posteriores de la ejecución con los fotogramas clave cargados: pon
-`loop_closure_from: both` para tenerlos. Un mapa se carga entero: uno grande ocupa tanta memoria como la ejecución que
+`loop_closure_from: both` para tenerlos. Un mapa se carga entero, y se rechaza, diciendo lo que falta, si no
+tiene todo con lo que se guardó (ADR-0284): uno grande ocupa tanta memoria como la ejecución que
 lo hizo.
 
 ## Localizarse en un mapa guardado

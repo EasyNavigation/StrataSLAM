@@ -6,8 +6,9 @@ directory beside its own (`.<name>.writing-<pid>-<n>`), flushed to the disk, and
 again replaces the one there whole (its floors, clouds, `output_jumps.csv` and the
 `fused/`, `export/` and `traversability/` folders go with it; other files are kept), and a
 run killed while it writes leaves the map saved before. A directory that is not empty and holds no map is not
-written into. Readers (`read_map`, `strataslam_tools.mapio.validate_map`) refuse a map whose files disagree: a
-floor whose `keyframes.csv` has another count than the manifest lists, a keyframe listed twice, a number that is
+written into. Readers (`read_map`, `strataslam_tools.mapio.validate_map`) refuse a map whose files disagree, and say what
+is wrong: a floor with fewer (or more) keyframes, edges, clouds or payloads than the manifest counts, or a map with
+fewer transitions or floors (ADR-0284; a manifest written before 1.6.0 counts only the keyframes), a keyframe listed twice, a number that is
 not finite, a quaternion that is not unit, a cloud, payload or edge of a keyframe the floor does not have, a cloud or
 payload cut short. A map saved through a link is written where the link points. Where the map's folder is a file
 system of its own (a container's volume, a mounted disk) it cannot be replaced at once: the new map is written in a
@@ -16,7 +17,10 @@ not read as a map; the next save puts the map before back first (ADR-0214).
 
 ```
 <map_dir>/
-├── manifest.yaml        strataslam_version (easyslam_version in maps from 0.2.x), format_version, profile, calibration, transitions, georef, floors[{id,dir,keyframes}]
+├── manifest.yaml        strataslam_version (easyslam_version in maps from 0.2.x), format_version, profile, calibration, transitions, georef,
+│                        transition_count, floor_count, floors[{id, dir, and how many it has of: keyframes, edges, clouds,
+│                        depth_clouds, visual, lidar, revisits, gps, unreliable, floor_cloud}]; floor_change_open: true if
+│                        it was saved while the robot was between floors, or lost (ADR-0283)
 ├── profile.yaml         verbatim copy of the profile used for capture
 ├── calibration.yaml     the calibration the run used (optional, ADR-0102): extrinsics (xyz, rpy_deg) and what was learned of the IMU
 ├── transitions.yaml     list of transition records

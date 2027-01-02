@@ -230,6 +230,13 @@ class FloorManager {
   /// its height known to a storey (ADR-0167). `measured`: how much higher an IMU says it is (m,
   /// down negative), known no better.
   FloorId open_new_floor(std::optional<double> measured = std::nullopt);
+  /// The floor the body is on, or the one the transition under way left, is a level of its own, and
+  /// nothing ties its height to the others' (a run on a loaded map that was not placed on it): no
+  /// floor change from it ends on one of them, whatever it measures (ADR-0283).
+  FloorId open_unlinked_floor();
+  /// The transition ended where it began: the level opened for the floor it left is withdrawn, and
+  /// the body is on `f` as before it.
+  void forget_unlinked_floor(FloorId f);
   /// A ride found out once it was over: the body, on a floor to the odometry, was carried `dz` (m,
   /// known to `sigma`) by a cabin that opened no transition (ADR-0281). As the end of a ride the
   /// IMU measured, but that the frontend goes on as it is. None in a transition, or if `dz` ends on
@@ -244,9 +251,11 @@ class FloorManager {
   void arrived_above(double rise) { arrival_rise_ = rise; }
   /// A saved map's levels (ADR-0146), before the first sample: their heights above level 0 (the
   /// first is 0), the level each was first reached from (-1 for level 0) and the variance of that
-  /// transition (m^2). False, and nothing changed, when they do not make a level tree.
+  /// transition (m^2). A later level with parent -1 is one nothing ties to those before it
+  /// (open_unlinked_floor). `guessed`: those whose transition nothing measured. False, and nothing
+  /// changed, when they do not make a level tree.
   bool restore_levels(const std::vector<double>& heights, const std::vector<FloorId>& parents,
-                      const std::vector<double>& variances);
+                      const std::vector<double>& variances, const std::set<FloorId>& guessed = {});
   /// The robot is on level `f`, which it did not reach by a transition this run measured (a
   /// session placed on a loaded map, ADR-0146): its altitude becomes the level's.
   void place_on_level(FloorId f);
@@ -384,13 +393,15 @@ class FloorManager {
   double level_var_between(FloorId a, FloorId b) const;
   /// Whether one of those transitions is a guess: nothing measured it.
   bool guess_between(FloorId a, FloorId b) const;
+  /// Whether transitions tie the two levels at all.
+  bool linked(FloorId a, FloorId b) const;
 
   FloorManagerConfig cfg_;
   FloorState state_ = FloorState::OnFloor;
   FloorId floor_ = 0;
   std::vector<double> levels_;
   std::vector<FloorId>
-      level_parent_;               ///< the level each level was first reached from (-1: level 0)
+      level_parent_;  ///< the level each was first reached from (-1: level 0, or unlinked)
   std::vector<double> level_var_;  ///< m^2, the variance of the transition that first reached it
   std::set<FloorId> level_guess_;  ///< those reached by a change nothing measured
   double altitude_ = 0;

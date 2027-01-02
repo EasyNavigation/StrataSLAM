@@ -50,7 +50,7 @@ if(STRATASLAM_BUILD_TESTS)
   # Listed when they run, not while building (see strataslam_core/CMakeLists.txt).
   gtest_discover_tests(strataslam_sim_tests DISCOVERY_TIMEOUT 120 DISCOVERY_MODE PRE_TEST)
   # Scenario (integration) tests S01..S17: slower, labelled "integration".
-  add_executable(strataslam_scenario_tests test/scenario_test.cpp)
+  add_executable(strataslam_scenario_tests test/scenario_test.cpp test/restart_test.cpp)
   target_link_libraries(strataslam_scenario_tests PRIVATE strataslam_sim GTest::gtest_main)
   gtest_discover_tests(strataslam_scenario_tests DISCOVERY_TIMEOUT 600 DISCOVERY_MODE PRE_TEST PROPERTIES LABELS integration TIMEOUT 1800)
   # The audit's CRITICAL defects not fixed yet, each a test that fails today (ADR-0159): green while

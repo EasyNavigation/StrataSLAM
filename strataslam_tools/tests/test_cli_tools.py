@@ -181,6 +181,41 @@ def test_pcd_ply_writers_roundtrip_and_open3d_reads_them(tmp_path: Path, colored
         assert np.allclose(np.asarray(cloud.points), pts, atol=1e-6)
 
 
+def test_a_map_that_lacks_what_it_was_written_with_is_invalid(tmp_path: Path) -> None:
+    """ADR-0284: the manifest counts the rows and files of each floor, as the C++ reader checks them."""
+    counts = "edges: 1, clouds: 2, depth_clouds: 0, visual: 0, lidar: 0, revisits: 0, gps: 0, unreliable: 1, floor_cloud: 1"
+
+    def counted(root: Path) -> Path:
+        make_map(root)
+        (root / "manifest.yaml").write_text(
+            "strataslam_version: 1.6.0\nformat_version: 1\nprofile: profile.yaml\ntransitions: transitions.yaml\n"
+            f"transition_count: 1\nfloor_count: 1\nfloors:\n  - {{id: 0, dir: floor_000, keyframes: 2, {counts}}}\n"
+        )
+        (root / "transitions.yaml").write_text("transitions:\n  - {type: ramp, from: 0, to: 7, kf_before: 1, kf_after: 5}\n")
+        (root / "floor_000" / "unreliable.csv").write_text("keyframe,state\n1,degraded\n")
+        (root / "floor_000" / "clouds").mkdir()
+        for k in (0, 1):
+            mapio.write_pcd(root / "floor_000" / "clouds" / f"{k}.pcd", np.zeros((10, 3)))
+        return root
+
+    assert mapio.validate_map(counted(tmp_path / "whole")) == []
+    header = "type,from,to,measurement,info_dim,information\n"
+    cases = {
+        "lists 2 clouds, the map has 1": lambda r: (r / "floor_000" / "clouds" / "1.pcd").unlink(),
+        "lists 1 floor_cloud, the map has 0": lambda r: (r / "floor_000" / "floor_cloud.pcd").unlink(),
+        "lists 1 edges, the map has 0": lambda r: (r / "floor_000" / "edges.csv").write_text(header),
+        "lists 1 unreliable, the map has 0": lambda r: (r / "floor_000" / "unreliable.csv").unlink(),
+        "lists 1 transitions, the map has 0": lambda r: (r / "transitions.yaml").write_text("transitions: []\n"),
+        "1 floors of 2": lambda r: (r / "manifest.yaml").write_text(
+            (r / "manifest.yaml").read_text().replace("floor_count: 1", "floor_count: 2")),
+    }
+    for i, (said, damage) in enumerate(cases.items()):
+        root = counted(tmp_path / f"map{i}")
+        damage(root)
+        problems = mapio.validate_map(root)
+        assert any(said in p for p in problems), (said, problems)
+
+
 def test_a_pcd_with_what_the_map_says_of_each_point_reads(tmp_path: Path) -> None:
     """ADR-0193: x y z, rgb packed in a float as PCL writes it, the map's channels, and an unknown field."""
     dtype = np.dtype([("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("intensity", "<f4"), ("rgb", "<f4"),

@@ -4083,7 +4083,7 @@ then standing: open at 300 s, closed by 500 s; never closed before).
 ## ADR-0159 · Every CRITICAL defect not yet fixed is a test that fails today
 
 > The file left with ADR-0274, the last of those fixed, and is back with the audit of 1.5.0 (2026-12-31): K3, K6, K7,
-> K8, K10, K11 and K12. K1, K2, K4, K5 and K15 are fixed by ADR-0281. Without a test: K9, a smooth corridor without
+> K8 and K10. K1, K2, K4, K5 and K15 are fixed by ADR-0281, K11 and K12 by ADR-0283. Without a test: K9, a smooth corridor without
 > wheels, is a known limitation (ADR-0175); K13 shows in one seed of four of a long run, its cause not found; K14
 > needs a node short of CPU.
 
@@ -7577,6 +7577,12 @@ and the second's height is said to be unknown. The two left are a LiDAR's cabin 
 and a ramp by a LiDAR and a barometer without an IMU, whose top is missing, as in 1.5.0. Of 24 laps of one floor with a
 barometer, the heights stay within 0.08 m; they sank 11 m.
 
+Seventeen seeds more of each, 1853 runs. Of the 714 with no fault, or lost on one floor, 20 are wrong, the same runs as in
+1.5.0. Of the other 1139, 35 were: 22 of a gap or a freeze of the IMU in a ride, five of the cabin at 0.2 m/s by a LiDAR,
+one of a cabin at 1 m/s whose floors are right (its LiDAR drifts 0.6 m along one, as in 1.5.0) and seven of a landing
+crossed in the dark. What is decided now makes all of the first two right, by 20 seeds the cabin, and leaves four of the
+last: a body lost between two flights that only a camera or a LiDAR measures.
+
 How far the IMU's height is off, against the odometry's, on 16 elevator recordings, four hand-held walks, seven of a ground
 robot and three of stairs:
 
@@ -7590,9 +7596,9 @@ The 36 recordings (16 elevators, four hand-held walks, ten of ground robots and 
 and loop closures 1.5.0 gave.
 
 **Limits.** Walking blind for longer than some 13 s (17 with a storey of 3 m in the profile), a floor that was kept is
-taken for unknown, and appears twice: nothing tells it from the next. A cabin at 0.2 m/s is measured 0.7 m short by
-one seed in three with a LiDAR. A session started again just after the stairs or the ride, its map saved before them,
-still takes the floor for the one it left. And 22 conditions of a drone that loses its sight about the take-off, or
+taken for unknown, and appears twice: nothing tells it from the next. The floor that a
+cabin at 0.2 m/s reaches is right, and by a LiDAR its height may be unknown. A session started again just after the stairs or the ride, its map saved before them,
+is ADR-0283's. And 22 conditions of a drone that loses its sight about the take-off, or
 that hovers 2 s over each floor, are wrong in 35 of 66 runs, as in 1.5.0: a climb begun blind is measured 0.6 to 1.1 m
 short, and a stop of 2 s is no floor.
 
@@ -7626,3 +7632,78 @@ deg, was turned 1.3 deg and was 0.28 m off in height (S16); S07's seed 7 is 0.17
 in 1.5.0.
 
 **Tests.** `Scenario.AMapSpoiledWithinItsFloorsIsNotAccepted`.
+
+## ADR-0283 · A run that goes on with a map is placed where the map has the walls it sees
+
+**Context.** A run on a loaded map (ADR-0146) was placed by the first keyframe whose place verified. In a ring of
+corridors its opposite side verifies as well: of 36 restarts of S11, 11 were put 11 to 26 m off, turned by 90 or 180 deg,
+without a word, and the whole run was mapped there (audit K11). Started again just up the stairs, the floor below was the
+only one mapped where it was, and two real floors became one (audit K12). And a run that took the stairs or an elevator
+before it was placed was taken to have left floor 0, where the levels begin: a storey up, it was joined to floor 1.
+
+**Decision.**
+- Each verified place is a placement to look at, with those where the map looks the same: turned (ADR-0272), or on the floors
+  over and under it. Every keyframe of the run is then tried at each placement that puts it beside one of the map.
+- By the LiDAR, two measures of each try. The share of the walls in its scan (`wall_match.hpp`) farther than 0.2 m from every
+  point of the map's nearest places, up to six within 4 m. And its residual there, in times its residual on the run's own
+  keyframes.
+- The run is placed after twelve tries or more over 2 m, three of them votes, if in half of the latest sixteen at most 4 % of
+  the walls are missing, and their residual is at most 1.1 times its own (the geometric mean); eight are enough if at most
+  1 % are. Where a part of the building has changed since, over 10 m or more, at most 10 %. A place in a row of equal bays
+  does not vote.
+- One recognised so waits while another placement is possible, and stays recognised with at most 10 % missing and twice its
+  own residual: what told the other floor apart often comes where the building has changed.
+- No other placement may be possible. One on the same floor is while its walls are there too. One on another floor is also
+  until the tries whose walls the map saw through, from its places around, are 1.5 times those that find them: of a floor
+  just reached it has little yet, and what it lacks says nothing. Nor does a try that stays where it is put with five times
+  its own residual or more.
+- The run waits for this up to 30 m while there are placements to look at. On a floor of its own no loop ties what it mapped
+  to the map, and on the floor given a loop that places it later bends it.
+- By the camera, three keyframes must agree, over 3 m or more, twice as many as anywhere else.
+- A loop that places a run not relocalized follows the same rule.
+- The last places of the map, those before the run that made it stopped, are searched as well: place recognition leaves out
+  the latest, and a run goes on from there more often than from anywhere else.
+- Without `start_floor`, a floor of the map that is not mapped there, and that no two places show to be built otherwise, may
+  be the one: the run waits.
+- A map saved during a floor change, or lost, says so (`floor_change_open`). The floor the robot went to may not be in it, so
+  a run that goes on with it is placed only on a floor given.
+- A run that leaves its floor before it is placed leaves one of its own, which no level of the map is compared with. It ends
+  there too if no place is found: `placed: false`.
+- With `start_floor` and no place found, its keyframes stay on that floor as before, `floor_state.localized` is false, and the
+  end of the run says that they are not where they belong.
+
+**Why both.** In a ring of corridors the residual of the opposite side is 1.02 to 1.5 times a scan's own, and that of the
+right place on another day 1.1 to 1.4 on most of the way: a building changes, and ground and ceiling fit everywhere. So the
+walls are asked for. But a corridor that the map does not have is, to the last wall, like the one it has on the other side:
+where no wall is missing, the residual is 1.13 times or more, and the right place has under 1.1 somewhere near the start.
+
+**Evidence.** Restarts of S02, S11 and S15 at 24 moments of the run, 5 to 15 s later, with no floor given. By two seeds (and
+S10), 1.5.0 was wrong in 28 of 54 (19 put 3 to 19 m off, the rest with two floors in one) and right in 6. Now, by 18 seeds
+more, none of 432 is put in a wrong place: 39 are right and 393 wait, all but 16 of those of S02 and S11 because the minute
+they are followed for takes them nowhere the map has. Four of those that 1.5.0 had right ask for the floor now.
+Four runs on the map that another day had of where they start, in a real building of three floors, with no floor given:
+1.5.0 put three on the wrong floor and did not place the other; the four are right, after 2 to 10 m. Two that start where
+the map has nothing wait, as before. Runs that only localize (ADR-0192) are placed as before.
+
+**Limits.** A map with one floor cannot tell a run that starts on another built alike: only `start_floor` does. Two storeys
+taken in one open transition before the map was saved may be one floor in it, and a run goes on with that. A run that only
+localizes may still be placed in a corridor like its own that the map does not have.
+
+**Tests.** `WallMatch.*`, `MapLoad.AContinuedRunIsPlacedWhereKeyframesAgree`, `MapLoad.APlaceThatHasChangedTakesALongerWay`,
+`MapLoad.APlaceRecognisedOnceWaitsThroughWhatHasChanged`,
+`Scenario.AMapGoneOnWithIsNotPlacedInTheWrongPlace`, `Scenario.AMapGoneOnWithInACorridorItDoesNotHaveIsNotPlaced`,
+`Scenario.AMapGoneOnWithIsNotPlacedOnTheFloorBelow`, `Scenario.AMapGoneOnWithAfterTheStairsKeepsItsFloorsApart`.
+
+## ADR-0284 · The manifest counts what the map was written with
+
+**Context.** A map that had lost half its clouds, its edges or its transitions read as a whole one, in the C++ and the Python
+readers alike: what is left agrees with itself (audit M3). The run that went on with it was 1.5 m off instead of 0.8.
+
+**Decision.** The manifest counts each floor's keyframes, edges, clouds, payloads and other rows, and the map's floors and
+transitions. Both readers refuse a map that has another count, and say what is missing. Maps written before are read as
+they were: they count only their keyframes.
+
+**Limits.** A file changed without losing a row or its length is not noticed, nor is a `metadata.yaml` cut short: its text has no count.
+
+**Tests.** `MapIo.AMapThatLacksWhatItWasWrittenWithIsRefused`, `MapIo.AMapSavedDuringAFloorChangeSaysSo`,
+`test_a_map_that_lacks_what_it_was_written_with_is_invalid`.

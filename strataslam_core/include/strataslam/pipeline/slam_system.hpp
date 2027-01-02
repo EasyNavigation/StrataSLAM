@@ -16,6 +16,7 @@
 #include "strataslam/io/map_io.hpp"
 #include "strataslam/place_recognition/bow.hpp"
 #include "strataslam/place_recognition/scan_context.hpp"
+#include "strataslam/place_recognition/wall_match.hpp"
 #include "strataslam/sensors/camera_rig.hpp"
 #include "strataslam/sensors/measurements.hpp"
 
@@ -96,6 +97,34 @@ struct SystemTuning {
   /// floors together (floors built alike) and no floor is given, `frozen_alike_confirmations`.
   int frozen_confirmations = 3;
   int frozen_alike_confirmations = 5;
+  /// A run that goes on with a map is placed as on a frozen one (ADR-0283), by keyframes that far
+  /// apart: those of one spot agree on a place built alike as well as on the right one.
+  double continued_vote_spread = 3.0;  ///< m, by the camera
+  /// By the LiDAR, where the map has the walls its scans see and they fit it as well as they fit
+  /// each other: of its latest keyframes beside the map's, `looks` or more over `metres` or more,
+  /// half lack at most `missing` of their walls in it, and their residual is at most `times` their
+  /// own (the geometric mean). Any of these is enough: fewer that fit to the last wall, or a longer
+  /// way where the building has changed since. A corridor the map does not have is like one that it
+  /// has to the last wall, and only the residual tells: from 1.13 times, where the right place has
+  /// 0.6 to 1.1.
+  struct Recognised {
+    int looks;
+    double metres, missing, times;
+  };
+  std::vector<Recognised> continued_recognised = {
+      {8, 2.0, 0.01, 1.1}, {12, 2.0, 0.04, 1.1}, {12, 10.0, 0.1, 1.1}};
+  /// One recognised so stays it while its latest keyframes fit this well: it may have waited only
+  /// for another floor to be ruled out, and the building has changed farther on.
+  Recognised continued_still = {8, 0.0, 0.1, 2.0};
+  int continued_latest = 16;  ///< keyframes judged, more if they take in fewer metres
+  /// Another placement is possible while it lacks at most this. On another floor, also until the
+  /// tries whose walls the map saw through (more than `continued_max_denied` of them) are
+  /// `continued_denied_times` those that find them.
+  double continued_max_missing = 0.04;
+  double continued_max_denied = 0.005;
+  double continued_denied_times = 1.5;
+  double continued_says_nothing = 5.0;  ///< times its own residual: no try against
+  WallMatchConfig wall_match;
 };
 
 /// The geometric test a LiDAR loop's registration must pass to be accepted (ADR-0057): enough of

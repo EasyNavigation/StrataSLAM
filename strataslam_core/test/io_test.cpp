@@ -423,6 +423,91 @@ TEST(MapIo, AMapWhoseFilesDisagreeIsRefused) {
   EXPECT_EQ(why, "");
 }
 
+// ADR-0284: a file or a row gone leaves a map whose other files still agree, and the run that went
+// on with it, or the fusion, had half a floor without a word (audit M3). The manifest counts what
+// it was written with; a map written before counts only its keyframes.
+TEST(MapIo, AMapThatLacksWhatItWasWrittenWithIsRefused) {
+  MapData original = make_map(7);
+  FloorData& f = original.floors[1];
+  f.depth_clouds[101] = f.clouds.at(101);
+  f.revisits.push_back({5, 101, Eigen::Vector3d(1, 2, 3), Eigen::Quaterniond::Identity()});
+  f.unreliable[102] = "lost";
+  const auto reading = [&](const std::function<void(const fs::path&)>& damage, bool old = false) {
+    TempDir dir;
+    const fs::path m = dir.path() / "map";
+    EXPECT_TRUE(write_map(m.string(), original).ok());
+    if (old) {
+      auto l = lines_of(m / "manifest.yaml");
+      const auto counted = [](const std::string& s) {
+        for (const char* k : {"edges:", "clouds:", "visual:", "lidar:", "revisits:", "gps:",
+                              "unreliable:", "floor_cloud:", "_count:"})
+          if (s.find(k) != std::string::npos) return true;
+        return false;
+      };
+      l.erase(std::remove_if(l.begin(), l.end(), counted), l.end());
+      write_lines(m / "manifest.yaml", l);
+    }
+    damage(m);
+    const auto r = read_map(m.string());
+    return r.ok() ? std::string() : r.error().message;
+  };
+  EXPECT_EQ(reading([](const fs::path&) {}), "");
+  const fs::path floor = "floor_001";
+  const auto last_line = [](const fs::path& file) {
+    auto l = lines_of(file);
+    l.pop_back();
+    write_lines(file, l);
+  };
+  const auto gone = [&](const char* file) {
+    return
+        [&, file](const fs::path& m) { EXPECT_GT(fs::remove_all(m / floor / file), 0u) << file; };
+  };
+  const std::vector<std::pair<std::string, std::function<void(const fs::path&)>>> cases = {
+      {"5 clouds, the map has 4", gone("clouds/103.pcd")},
+      {"5 clouds, the map has 0", gone("clouds")},
+      {"1 depth_clouds, the map has 0", gone("depth_clouds")},
+      {"1 visual, the map has 0", gone("visual/100.bin")},
+      {"1 lidar, the map has 0", gone("lidar/101.bin")},
+      {"1 floor_cloud, the map has 0", gone("floor_cloud.pcd")},
+      {"1 revisits, the map has 0", gone("revisits.csv")},
+      {"1 unreliable, the map has 0", gone("unreliable.csv")},
+      {"2 edges, the map has 1", [&](const fs::path& m) { last_line(m / floor / "edges.csv"); }},
+      {"2 transitions, transitions.yaml has 0",
+       [](const fs::path& m) { std::ofstream(m / "transitions.yaml") << "transitions: []\n"; }},
+  };
+  for (const auto& [said, damage] : cases) {
+    EXPECT_NE(reading(damage).find(said), std::string::npos) << said << ": " << reading(damage);
+    EXPECT_EQ(reading(damage, /*old=*/true), "") << said;
+  }
+  // The manifest itself, without its last floor.
+  const std::string why = reading([](const fs::path& m) {
+    auto l = lines_of(m / "manifest.yaml");
+    while (l.back().find("id: 1") == std::string::npos) l.pop_back();
+    l.pop_back();
+    write_lines(m / "manifest.yaml", l);
+  });
+  EXPECT_NE(why.find("1 floors of 2"), std::string::npos) << why;
+}
+
+// ADR-0283: a map saved while the robot was between floors says so; one that was not, nothing.
+TEST(MapIo, AMapSavedDuringAFloorChangeSaysSo) {
+  for (const bool open : {false, true}) {
+    TempDir dir;
+    MapData m = make_map(3);
+    m.floor_change_open = open;
+    ASSERT_TRUE(write_map(dir.str(), m).ok());
+    const auto l = lines_of(dir.path() / "manifest.yaml");
+    EXPECT_EQ(std::any_of(l.begin(), l.end(),
+                          [](const std::string& s) {
+                            return s.find("floor_change_open: true") != std::string::npos;
+                          }),
+              open);
+    const auto r = read_map(dir.str());
+    ASSERT_TRUE(r.ok()) << r.error().message;
+    EXPECT_EQ(r.value().floor_change_open, open);
+  }
+}
+
 TEST(MapIo, LayoutMatchesSpec) {
   TempDir dir;
   ASSERT_TRUE(write_map(dir.str(), make_map(1)).ok());

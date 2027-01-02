@@ -35,6 +35,8 @@ def read_manifest(map_dir: str | Path) -> dict[str, Any]:
     floors = m.get("floors")
     if not isinstance(floors, list) or not all(isinstance(f, dict) and isinstance(f.get("dir"), str) for f in floors):
         raise MapFormatError(f"{path}: floors must be a list, each with its dir (is the file whole?)")
+    if m.get("floor_count", len(floors)) != len(floors):
+        raise MapFormatError(f"{path}: {len(floors)} floors of {m['floor_count']}: it is cut short")
     return m
 
 
@@ -91,8 +93,22 @@ def _metadata_problems(path: Path) -> list[str]:
 EDGE_TYPES = ("odometry", "bridge", "loop")
 
 
-def _floor_problems(d: Path, listed: Any) -> list[str]:
-    """A floor's files against each other, as the C++ reader checks them (ADR-0121): the keyframe count the
+def _lost(d: Path, listed: dict[str, Any], rows: dict[str, int]) -> list[str]:
+    """What the floor's entry in the manifest counts and the floor does not have (ADR-0284). `rows` of its files; the
+    counts are not in a map written before."""
+    have = dict(rows)
+    for sub, ext in (("clouds", ".pcd"), ("depth_clouds", ".pcd"), ("visual", ".bin"), ("lidar", ".bin")):
+        have[sub] = sum(1 for _ in (d / sub).glob(f"*{ext}"))
+    have["floor_cloud"] = int((d / "floor_cloud.pcd").exists())
+    return [
+        f"{d}: the manifest lists {listed[what]} {what}, the map has {n}: it is not whole"
+        for what, n in have.items()
+        if what in listed and listed[what] != n
+    ]
+
+
+def _floor_problems(d: Path, entry: dict[str, Any]) -> list[str]:
+    """A floor's files against each other, as the C++ reader checks them (ADR-0121): the counts its entry in the
     manifest lists, every keyframe once, finite, with a unit quaternion, and no cloud, payload or edge of a
     keyframe the floor does not have."""
     try:
@@ -100,7 +116,8 @@ def _floor_problems(d: Path, listed: Any) -> list[str]:
     except ValueError as e:
         return [f"{d / 'keyframes.csv'}: {e}"]
     problems: list[str] = []
-    if listed is not None and int(listed) != len(kf):
+    listed = entry.get("keyframes")
+    if listed is not None and listed != len(kf):
         problems.append(f"{d}: the manifest lists {listed} keyframes, keyframes.csv has {len(kf)}")
     if not np.isfinite(kf).all():
         problems.append(f"{d / 'keyframes.csv'}: a number that is not finite")
@@ -164,11 +181,14 @@ def _floor_problems(d: Path, listed: Any) -> list[str]:
         for k in np.unique(gnss["keyframe"].astype(np.int64)):
             if k not in known:
                 problems.append(f"{d / 'gps.csv'}: keyframe {k} is not in keyframes.csv")
-    return problems
+    rows = {"edges": len(edges), "revisits": len(rv), "unreliable": len(unreliable)}
+    rows["gps"] = 0 if gnss is None else len(gnss["keyframe"])
+    return problems + _lost(d, entry, rows)
 
 
-def _transition_problems(path: Path, keyframes: dict[int, set[int]], whole: bool) -> list[str]:
-    """`keyframes` of each floor, checked against if the floors are `whole`. A transition to a floor that is not in
+def _transition_problems(path: Path, keyframes: dict[int, set[int]], whole: bool, count: Any) -> list[str]:
+    """`count` of them in the manifest (None in a map written before ADR-0284). `keyframes` of each floor, checked
+    against if the floors are `whole`. A transition to a floor that is not in
     the map is right: one left without keyframes is not saved."""
     try:
         doc = yaml.safe_load(path.read_text())
@@ -178,6 +198,8 @@ def _transition_problems(path: Path, keyframes: dict[int, set[int]], whole: bool
     if not isinstance(listed or [], list) or not all(isinstance(t, dict) for t in listed or []):
         return [f"{path}: transitions must be a list"]
     problems = []
+    if count is not None and count != len(listed or []):
+        problems.append(f"{path}: the manifest lists {count} transitions, the map has {len(listed or [])}: it is not whole")
     known = set().union(*keyframes.values())
     for t in listed or []:
         values = [t.get("delta_z")]
@@ -206,7 +228,7 @@ def validate_map(map_dir: str | Path) -> list[str]:
         problems += [f"{d / name}: missing" for name in missing]
         if missing:
             continue
-        found = _metadata_problems(d / "metadata.yaml") + _floor_problems(d, f.get("keyframes"))
+        found = _metadata_problems(d / "metadata.yaml") + _floor_problems(d, f)
         problems += found
         if not found:
             floor_id = int(yaml.safe_load((d / "metadata.yaml").read_text())["floor_id"])
@@ -218,7 +240,8 @@ def validate_map(map_dir: str | Path) -> list[str]:
         if not (root / name).exists():
             problems.append(f"{root / name}: missing")
     if (root / "transitions.yaml").exists():
-        problems += _transition_problems(root / "transitions.yaml", keyframes, len(problems) == 0)
+        problems += _transition_problems(root / "transitions.yaml", keyframes, len(problems) == 0,
+                                         m.get("transition_count"))
     return problems
 
 

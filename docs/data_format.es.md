@@ -1,5 +1,5 @@
 ---
-english: c0485785c977
+english: 6acedd75454e
 ---
 
 # Formato de los datos del mapa (versión 1)
@@ -11,8 +11,10 @@ vuelve a guardar sustituye entero al que había (se van con él sus plantas, sus
 `fused/`, `export/` y `traversability/`; los demás
 ficheros se conservan), y una ejecución interrumpida a la fuerza mientras escribe deja el mapa guardado antes. En una
 carpeta que no está vacía y no contiene un mapa no se escribe. Los lectores (`read_map`,
-`strataslam_tools.mapio.validate_map`) rechazan un mapa cuyos ficheros no concuerdan: una planta cuyo `keyframes.csv`
-tiene un número distinto del que dice el manifiesto, un fotograma clave repetido, un número que no es finito, un
+`strataslam_tools.mapio.validate_map`) rechazan un mapa cuyos ficheros no concuerdan, y dicen qué
+está mal: una planta con menos (o más) fotogramas clave, aristas, nubes o contenidos binarios de los que cuenta el
+manifiesto, o un mapa con menos transiciones o plantas (ADR-0284; un manifiesto escrito antes de la 1.6.0 solo cuenta los
+fotogramas clave), un fotograma clave repetido, un número que no es finito, un
 cuaternión que no es unitario, una nube, un contenido binario o una arista de un fotograma clave que la planta no tiene,
 una nube o un contenido binario cortados. Un mapa guardado a través de un enlace se escribe donde apunta el enlace. Si la
 carpeta del mapa es un sistema de ficheros propio (un volumen de un contenedor, un disco montado), no se puede sustituir
@@ -22,7 +24,10 @@ vuelve a poner primero el mapa anterior (ADR-0214).
 
 ```
 <map_dir>/
-├── manifest.yaml        strataslam_version (easyslam_version en mapas de la 0.2.x), format_version, profile, calibration, transitions, georef, floors[{id,dir,keyframes}]
+├── manifest.yaml        strataslam_version (easyslam_version en mapas de la 0.2.x), format_version, profile, calibration, transitions, georef,
+│                        transition_count, floor_count, floors[{id, dir y cuántos tiene de: keyframes, edges, clouds,
+│                        depth_clouds, visual, lidar, revisits, gps, unreliable, floor_cloud}]; floor_change_open: true si
+│                        se guardó con el robot entre dos plantas, o perdido (ADR-0283)
 ├── profile.yaml         copia literal del perfil usado en la captura
 ├── calibration.yaml     la calibración que usó la ejecución (opcional, ADR-0102): extrínsecos (xyz, rpy_deg) y lo aprendido de la IMU
 ├── transitions.yaml     lista de registros de transición

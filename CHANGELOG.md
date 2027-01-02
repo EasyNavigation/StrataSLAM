@@ -10,6 +10,14 @@
 - Lost between floors built alike, without a height sensor, a run could go on on a third floor.
 - A barometer that froze, sent invalid values or came back after a floor change merged two floors or added one.
 - With a barometer, a hand-held LiDAR's odometry drift on a level corridor was taken for ramps.
+- A run that went on with a saved map was placed by the first place that fitted: on the wrong side of a ring of corridors,
+  or on the floor below the one it was on. The map must have the walls that it sees, over some metres, and floors that
+  cannot be told apart ask for `output.start_floor` (ADR-0283).
+- A run that went on with a saved map where the one before stopped was not recognised there: the map's last places were not
+  searched.
+- A run that took the stairs or an elevator before it was placed on the map loaded was joined to the wrong floor.
+- A map that had lost some of its clouds, edges or transitions was read as a whole one. It is refused, and what is missing
+  is said (ADR-0284).
 
 ## [1.5.0] - 2026-12-31
 

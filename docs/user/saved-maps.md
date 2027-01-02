@@ -12,12 +12,18 @@ output: {load_map: "~/strataslam_maps/20261213_101500", map_dir: "~/strataslam_m
 ```
 
 The run starts with the saved floors, their keyframes, their transitions and their levels, and the saved keyframes keep
-their poses: the map loaded is the reference the run adds to. The run is placed on it by relocalization, as after a
-tracking loss: its first keyframes wait until one is recognised on a floor of the map, then join that floor. The map
-saved at the end (in `map_dir`, a new folder; the loaded one is not changed) has both runs. If the run starts where the
+their poses: the map loaded is the reference the run adds to. The run is placed on it by relocalization: its first
+keyframes wait until a place is recognised and, over 2 m or more, the walls they see are where the map has them, then
+join that floor (ADR-0283). Where the map has the same walls more than once (equal bays, rooms built alike) they do not
+say where it is: drive on to a place that it has once. The map saved at the end (in `map_dir`, a new folder; the loaded
+one is not changed) has both runs. If the run starts where the
 map has no place, it is not relocalized and gets a floor of its own, unlinked to the others: not placed in `map` (no
 `map -> floor_<k>`, `placed: false`) until the fusion or anchors place it (ADR-0178). On floors built alike a
 place verifies on several floors and does not tell which one the robot is on: then say it, with `output.start_floor`.
+Nor does it where another floor of the map is not mapped there and nothing shows it to be built otherwise. A map with one
+floor cannot tell a run that starts on another built alike: give the floor there too. A map saved while the robot was on
+the stairs, in an elevator or lost (an autosave before a crash) says so, and a run that goes on with it is placed only on
+the floor given.
 On floors built alike the floor given cannot be checked, only doubted: the run says so when the place also verifies on another floor,
 and asks whether it is right when the place verified on another floor and never on it (ADR-0181).
 The run is then placed on that floor only, and if it starts in a part of it not mapped yet, it is kept on that floor,
@@ -26,7 +32,7 @@ it is (ADR-0223). It supports maps made with the
 LiDAR's odometry, continued with the LiDAR's odometry; a map from the camera's odometry is refused. The run is placed on
 the map by the LiDAR, whatever `fusion.loop_closure_from` says: the camera's places of the
 map loaded are kept in the new one, but not searched (the map has no intrinsics). With a camera and a LiDAR the loops are the camera's by default, and then the run's later loops with
-the loaded keyframes are not searched: set `loop_closure_from: both` to have them. A map is loaded as a whole: a large
+the loaded keyframes are not searched: set `loop_closure_from: both` to have them. A map is loaded as a whole, and refused, saying what is missing, if it lacks some of what it was saved with (ADR-0284): a large
 one takes as much memory as the run that made it.
 
 ## Localizing on a saved map

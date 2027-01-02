@@ -395,6 +395,14 @@ bool FloorManager::guess_between(FloorId a, FloorId b) const {
   return false;
 }
 
+bool FloorManager::linked(FloorId a, FloorId b) const {
+  const auto root = [&](FloorId f) {
+    while (level_parent_[static_cast<size_t>(f)] >= 0) f = level_parent_[static_cast<size_t>(f)];
+    return f;
+  };
+  return root(a) == root(b);
+}
+
 /// The level at `altitude`, reached from `from` by a transition known within `sigma` (m, one
 /// standard deviation), or a new one. Two levels match within the tolerance, or within twice the
 /// arrival's uncertainty against that level when that is larger: the transition's, and the
@@ -428,6 +436,7 @@ FloorId FloorManager::assign_level(double altitude, double tol_override, FloorId
   FloorId best = -1;
   double best_d = 1e9;
   for (size_t i = 0; i < levels_.size(); ++i) {
+    if (!linked(from, static_cast<FloorId>(i))) continue;
     const double d = std::abs(levels_[i] - altitude);
     if (d < std::max(tol, known(i)) && d < best_d) {
       best_d = d;
@@ -443,7 +452,9 @@ FloorId FloorManager::assign_level(double altitude, double tol_override, FloorId
       assign_rivals_ = {from};
     }
     for (size_t j = 0; j < levels_.size(); ++j) {
-      if (static_cast<FloorId>(j) == best || assign_guess_) continue;
+      if (static_cast<FloorId>(j) == best || assign_guess_ ||
+          !linked(from, static_cast<FloorId>(j)))
+        continue;
       // The change was measured from the level it left: farther than its uncertainty, not that one.
       if (static_cast<FloorId>(j) == from && std::abs(levels_[j] - altitude) > known(j)) continue;
       if (u >= 0.5 * std::abs(levels_[j] - l)) {
@@ -542,7 +553,8 @@ FloorEvent FloorManager::end_idle_transition() {
 
 bool FloorManager::restore_levels(const std::vector<double>& heights,
                                   const std::vector<FloorId>& parents,
-                                  const std::vector<double>& variances) {
+                                  const std::vector<double>& variances,
+                                  const std::set<FloorId>& guessed) {
   const size_t n = heights.size();
   if (started_ || n == 0 || parents.size() != n || variances.size() != n || heights[0] != 0.0 ||
       parents[0] != -1)
@@ -550,13 +562,13 @@ bool FloorManager::restore_levels(const std::vector<double>& heights,
   for (size_t i = 0; i < n; ++i) {
     if (!std::isfinite(heights[i]) || !std::isfinite(variances[i]) || variances[i] < 0.0)
       return false;
-    // Each level's parent is an earlier one: a tree from level 0, no cycle.
-    if (i > 0 && (parents[i] < 0 || static_cast<size_t>(parents[i]) >= i)) return false;
+    // Each level's parent is an earlier one: a tree from level 0, no cycle. None: unlinked.
+    if (i > 0 && (parents[i] < -1 || parents[i] >= static_cast<FloorId>(i))) return false;
   }
   levels_ = heights;
   level_parent_ = parents;
   level_var_ = variances;
-  level_guess_.clear();
+  level_guess_ = guessed;
   floor_ = 0;
   return true;
 }
@@ -633,6 +645,34 @@ FloorId FloorManager::open_new_floor(std::optional<double> measured) {
   return floor_;
 }
 
+FloorId FloorManager::open_unlinked_floor() {
+  if (state_ == FloorState::InTransition) {
+    // At the height it left, which the transition measures from: no other level is compared with
+    // it.
+    levels_.push_back(levels_.at(static_cast<size_t>(floor_)));
+    level_parent_.push_back(-1);
+    level_var_.push_back(0.0);
+    floor_ = static_cast<FloorId>(levels_.size() - 1);
+    level_guess_.insert(floor_);
+  } else {
+    open_new_floor();
+    level_parent_.back() = -1;
+    level_var_.back() = 0.0;
+  }
+  return floor_;
+}
+
+void FloorManager::forget_unlinked_floor(FloorId f) {
+  if (static_cast<size_t>(floor_) + 1 != levels_.size() || level_parent_.back() != -1 ||
+      floor_ <= f)
+    return;
+  levels_.pop_back();
+  level_parent_.pop_back();
+  level_var_.pop_back();
+  level_guess_.erase(floor_);
+  floor_ = f;
+}
+
 double FloorManager::median_slope() const {
   // Slope over windows of `slope_window_m` of horizontal run; median of windows that change height.
   const auto& p = acc_.profile;
@@ -662,7 +702,7 @@ void FloorManager::look_near(FloorEvent& ev, size_t n_levels, double target) {
         cfg_.floor_height_prior ? 0.5 * *cfg_.floor_height_prior : cfg_.min_vertical_change;
     double best = band;
     for (size_t i = 0; i < n_levels; ++i)
-      if (std::abs(levels_[i] - target) < best) {
+      if (linked(floor_, static_cast<FloorId>(i)) && std::abs(levels_[i] - target) < best) {
         best = std::abs(levels_[i] - target);
         ev.near_level = static_cast<FloorId>(i);
       }
@@ -766,8 +806,11 @@ FloorEvent FloorManager::close_transition(const FloorSample& s, bool plateau) {
   // Out of a known level's tolerance, a climb walked may still have arrived at it (ADR-0239, 0240):
   double arrival = target;
   const auto near = [&](double at, double tol) {
-    return std::find_if(levels_.begin(), levels_.end(),
-                        [&](double l) { return std::abs(l - at) < tol; });
+    auto l = levels_.begin();
+    while (l != levels_.end() &&
+           (std::abs(*l - at) >= tol || !linked(from, static_cast<FloorId>(l - levels_.begin()))))
+      ++l;
+    return l;
   };
   if (!elevator && near(target, tolerance()) == levels_.end()) {
     // - What the odometry gained on the floor it left, taken for drift, was the foot of the climb:
@@ -1899,8 +1942,9 @@ FloorEvent FloorManager::decide_transition(const FloorSample& s, bool forced, bo
       // A lower one is a level too where one is known: within a quarter of the way there, back on a
       // mezzanine 1.1 m up by a ramp measured 0.95 m (ADR-0236).
       const double left = levels_.at(static_cast<size_t>(floor_));
-      const bool known = std::any_of(levels_.begin(), levels_.end(), [&](double l) {
-        return l != left && std::abs(climbed - (l - left)) <= 0.25 * std::abs(l - left);
+      const bool known = std::any_of(levels_.begin(), levels_.end(), [&](const double& l) {
+        return l != left && std::abs(climbed - (l - left)) <= 0.25 * std::abs(l - left) &&
+               linked(floor_, static_cast<FloorId>(&l - levels_.data()));
       });
       if (known || std::abs(climbed) >= cfg_.plateau_min_change) return close_transition(s, true);
       if (std::abs(dz) >= cfg_.plateau_min_change && !std::exchange(acc_.drift_told, true))
