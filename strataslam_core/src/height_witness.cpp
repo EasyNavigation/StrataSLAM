@@ -23,8 +23,7 @@ void HeightWitness::add(Timestamp stamp, double vertical_accel) {
 
 void HeightWitness::rescaled(double scale) {
   if (scale <= 0) return clear();
-  for (auto& b : bins_)
-    b.sum = scale * (b.sum + b.n * kStandardGravity) - b.n * kStandardGravity;
+  for (auto& b : bins_) b.sum = scale * (b.sum + b.n * kStandardGravity) - b.n * kStandardGravity;
 }
 
 void HeightWitness::clear() { bins_.clear(); }
@@ -128,8 +127,8 @@ std::optional<HeightWitness::Change> HeightWitness::change(Timestamp lost, Times
            (rolling_ ? 1.0 + 4.0 * std::max(0.0, jolt - kRough) : 1.0);
   };
   const double blind = t1 - t0;
-  c.sigma = std::hypot(0.08, share(jolt_ends) * 0.025 * blind,
-                       share(c.jolt) * 0.00085 * blind * blind);
+  c.sigma =
+      std::hypot(0.08, share(jolt_ends) * 0.025 * blind, share(c.jolt) * 0.00085 * blind * blind);
   c.noise = c.sigma;
   c.sigma = std::hypot(c.noise, wander() * std::pow(blind, 2.5));
   return c;

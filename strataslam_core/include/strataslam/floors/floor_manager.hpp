@@ -283,10 +283,10 @@ class FloorManager {
     /// The last time the height settled, and the last time it moved by depart_dz (from
     /// `progress_alt`): max_transition_s counts from the latest of them and t0.
     Timestamp settled_at = 0, progress_at = 0;
-    Timestamp path_at = 0;  ///< last_walk_ at the sample before
+    Timestamp path_at = 0;     ///< last_walk_ at the sample before
     Timestamp stood_from = 0;  ///< last_walk_ when the ride opened
-    bool gentle = false;    ///< opened by a gentle climb of a storey
-    bool by_tilt = false;   ///< opened by one the odometry alone would have taken for drift
+    bool gentle = false;       ///< opened by a gentle climb of a storey
+    bool by_tilt = false;      ///< opened by one the odometry alone would have taken for drift
     double progress_alt = 0;
     /// m of height gained while the long window was known calm: the odometry's drift on a floor,
     /// which update_on_floor follows and a transition kept open adds up (ADR-0161).
