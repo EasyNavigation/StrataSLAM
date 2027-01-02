@@ -543,6 +543,63 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     gtsam::Pose3 T_odom_session;
     int votes = 0;
     int last_try = 0;
+    /// The latest keyframes it puts beside one of the map, the last first (ADR-0283): where, how
+    /// many times the residual on the run's own keyframes theirs is there, and the shares of their
+    /// walls that the map lacks and that it saw through.
+    struct Look {
+      gtsam::Point3 at;
+      double times, missing, denied;
+      bool there;  ///< the scan stays where the placement puts it
+    };
+    std::deque<Look> looks = {};
+    /// It was recognised once: what came after, with another placement still possible, does not
+    /// take it back on its own.
+    bool recognised = false;
+    /// How they fit: the geometric mean of the one, the medians of the others.
+    struct Fit {
+      int looks = 0;
+      double times = 1.0, missing = 1.0, denied = 1.0;
+    };
+    Fit fit(size_t latest) const {
+      const size_t n = std::min(latest, looks.size());
+      if (n == 0) return {};
+      double sum = 0.0;
+      std::vector<double> missing, denied;
+      for (size_t i = 0; i < n; ++i) {
+        sum += std::log(looks[i].times);
+        missing.push_back(looks[i].missing);
+        denied.push_back(looks[i].denied);
+      }
+      const auto median = [n](std::vector<double>& v) {
+        std::nth_element(v.begin(), v.begin() + static_cast<long>(n / 2), v.end());
+        return v[n / 2];
+      };
+      return {static_cast<int>(n), std::exp(sum / static_cast<double>(n)), median(missing),
+              median(denied)};
+    }
+    /// The looks that find their walls in the map, and those whose it saw through instead. One that
+    /// stays there and fits `nothing` times worse than its own saw mostly what the map does not
+    /// have there yet: it says neither.
+    std::pair<int, int> for_and_against(double missing, double denied, double nothing) const {
+      int agree = 0, deny = 0;
+      for (const Look& l : looks) {
+        agree += l.missing <= missing ? 1 : 0;
+        deny += l.missing > missing && l.denied > denied && !(l.there && l.times > nothing) ? 1 : 0;
+      }
+      return {agree, deny};
+    }
+    /// The latest looks that take in a stretch of `apart` m (0: they do not yet).
+    size_t over(double apart) const {
+      for (size_t i = 0; i < looks.size(); ++i)
+        if ((looks[i].at - looks.front().at).norm() >= apart) return i + 1;
+      return 0;
+    }
+    /// Where the odometry had the first of its keyframes, and how far from it another was.
+    std::optional<gtsam::Point3> first_at = std::nullopt;
+    double spread = 0.0;
+    /// The last keyframe that was for or against: it says it once, though its loops are searched by
+    /// the LiDAR and by the camera.
+    std::optional<KeyframeId> last_kf = std::nullopt;
   };
   // A session whose floor is not known yet (after a tracking loss): placed by relocalization, or
   // on a new floor when relocalization keeps failing.
@@ -582,13 +639,18 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     /// Other floors the place verified on meanwhile: nothing then checks the floor given, or it
     /// contradicts it (re-audit ROB-12, ADR-0181).
     std::set<FloorId> verified_elsewhere;
-    /// On a frozen map: floors its place verified on together (floors built alike). One of them
+    bool verified_given = false;  ///< and on the floor given, though not enough to place it
+    /// On a loaded map: floors its place verified on together (floors built alike). One of them
     /// alone later says only that the others' candidates were not found that time (audit PIPE-04).
     std::set<FloorId> alike;
-    /// On a frozen map: where the keyframes' verified places put the session (ADR-0192).
+    /// On a loaded map, no place found yet: the floor of its own that the floor change under way
+    /// left, and how many of its keyframes are there (ADR-0283).
+    std::optional<FloorId> left;
+    size_t left_kfs = 0;
+    /// On a loaded map: where the keyframes' verified places put the session (ADR-0192, ADR-0283).
     std::vector<Hypothesis> hypotheses;
     int tries = 0;  ///< keyframes tried
-    /// On a frozen map: said once that the session keeps trying, and that floors are alike.
+    /// On a loaded map: said once that the session keeps trying, and that floors are alike.
     bool searching_said = false;
     bool alike_said = false;
     /// Its place verified at two places of one floor (ADR-0177).
@@ -615,8 +677,19 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     /// hypothesis's first vote (ADR-0210).
     bool by_ride = false;
     bool contested = false;  ///< said that its loops put it elsewhere
+    /// A run's on a loaded map, which may have started anywhere on the floor given (ADR-0283).
+    bool anywhere = false;
   };
   std::map<SessionId, Unplaced> unplaced_sessions;
+  /// On the floor given of a loaded map, where on it nothing has said yet.
+  bool nowhere_yet(SessionId id) const {
+    const auto it = unplaced_sessions.find(id);
+    return it != unplaced_sessions.end() && it->second.anywhere;
+  }
+  /// The open transition left a floor of a loaded map before the run was placed on it.
+  bool left_unplaced() const {
+    return open_tr.kf_before && nowhere_yet(backend.keyframe(*open_tr.kf_before).session);
+  }
   bool ambiguous_session(SessionId id) const {
     const auto it = unplaced_sessions.find(id);
     return it != unplaced_sessions.end() && it->second.ambiguous;
@@ -629,6 +702,8 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   KeyframeId loaded_kf_end = 0;
   /// When the robot was first placed on the map.
   std::optional<Timestamp> localized_at;
+  /// The map loaded was saved while its robot's floor was not known (MapData::floor_change_open).
+  bool loaded_mid_change = false;
   /// The floor manager's level is the map's: the run was placed on the map since, or started on a
   /// floor given. Until then a floor change does not say which floor it reached.
   bool level_known = true;
@@ -2764,10 +2839,15 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       const bool back_by_ride = open_tr.active && open_tr.to == in.floor && !open_tr.new_floor &&
                                 open_tr.dz_from_sensor && open_tr.continuous &&
                                 !open_tr.tracking_gap && link.has_value();
+      // From a floor where nobody knew where it was: nor is it known here.
+      const bool from_unplaced =
+          open_tr.active && open_tr.to == in.floor && !open_tr.new_floor && left_unplaced();
       const bool arrived_continuously = open_tr.active && open_tr.continuous &&
                                         open_tr.to == in.floor && open_tr.from != open_tr.to;
       finish_open_transition(in);
       if (arrived_continuously) place_transit_keyframes(in);
+      if (from_unplaced && !unplaced.count(in.floor))
+        unplaced_sessions.emplace(in.session, Unplaced{true, {}, 0, in.id, false, false, true});
       if (back_by_ride && !unplaced.count(in.floor) && !unplaced_sessions.count(in.session)) {
         Unplaced u;
         u.hypotheses = {{in.floor, backend.pose_odom(in.id) * in.T_odom_base.inverse(), 1, 0}};
@@ -2992,7 +3072,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         t.blind_reach_m = open_tr.blind_reach;
       }
     }
-    if ((turn_unknown || unplaced.count(t.from)) && open_tr.new_floor) {
+    if ((turn_unknown || unplaced.count(t.from) || left_unplaced()) && open_tr.new_floor) {
       unplaced.insert(t.to);
       log->log(LogLevel::Warn,
                turn_unknown
@@ -3004,7 +3084,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                    : strprintf("floor %d reached from floor %d, whose place is unknown: not "
                                "placed in the map frame either",
                                t.to, t.from));
-    } else if (!turn_unknown && !unplaced.count(t.from)) {
+    } else if (!turn_unknown && !unplaced.count(t.from) && !left_unplaced()) {
       unplaced.erase(t.to);  // reached again from a placed floor, across a measured turn
     }
     // Double-integrated, the IMU's height is known to a share of itself (kImuRideRelError of the
@@ -3647,7 +3727,12 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     std::optional<double> period;  ///< m, how far apart the nearest two are, facing alike
     /// Where it fits turned round (a ring's opposite corner), with its pose there from that
     /// keyframe: no row of bays, that may go on past the map.
-    std::vector<std::pair<KeyframeId, gtsam::Pose3>> turned;
+    struct Turned {
+      KeyframeId kf;
+      gtsam::Pose3 from_kf;
+      double error;  ///< m, the mean residual there
+    };
+    std::vector<Turned> turned;
   };
   const Repeats& place_repeats(KeyframeId id) const {
     constexpr double kApart = 3.0;  // m: nearer, the two scans are of one place
@@ -3681,6 +3766,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       const bool turned = gtsam::Rot3::Logmap(off->rotation()).norm() * 180.0 / M_PI >
                           tuning.loop_rival.min_turn_deg;
       const double d = off->translation().norm();
+      // Nearer than another solution of a loop may be: the map's own error, not another place. The
+      // keyframes of a loaded map are held where it has them, and a centimetre is inconsistent.
+      if (!turned && d < tuning.loop_rival.min_offset) continue;
       if (debug_channel("LOOPS"))
         log->log(LogLevel::Debug,
                  strprintf("the place of kf %lu repeats %s: its scan fits kf %lu",
@@ -3688,7 +3776,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                            turned ? "turned round" : strprintf("%.1f m away", d).c_str(),
                            static_cast<unsigned long>(c.id)));
       if (turned)
-        found.turned.emplace_back(c.id, from_c);
+        found.turned.push_back({c.id, from_c, fit_error(kf, c.id, from_c)});
       else
         found.period = std::min(found.period.value_or(d), d);
     }
@@ -3701,10 +3789,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const Repeats& other = place_repeats(cand);
     if (other.period) return other.period;
     const FloorId f = backend.floor_of(cand);
-    for (const auto& [c, from_c] : other.turned) {
+    for (const auto& t : other.turned) {
       bool fits = false;
-      const gtsam::Pose3 there = from_c * rel;
-      verify_lidar(cur, c, gtsam::Rot3(), &backend.floor(f), &there, [&](const gtsam::Pose3&) {
+      const gtsam::Pose3 there = t.from_kf * rel;
+      verify_lidar(cur, t.kf, gtsam::Rot3(), &backend.floor(f), &there, [&](const gtsam::Pose3&) {
         fits = true;
         return false;  // that is all that is asked
       });
@@ -3713,6 +3801,12 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     return std::nullopt;
   }
   mutable std::map<KeyframeId, Repeats> repeated_places;
+  /// The mean residual of `kf` on keyframe `cand` alone, where `rel` puts it; 0 when it does not
+  /// fit there.
+  double fit_error(const KeyframeInput& kf, KeyframeId cand, const gtsam::Pose3& rel) const {
+    const auto fit = cloud_fit(kf, cand, ext.T_base_lidar.inverse() * rel * ext.T_base_lidar);
+    return fit && fit->fitness >= tuning.loop_min_fitness ? fit->error : 0.0;
+  }
 
   /// Mean residual of `cur` registered against the submap of the keyframes before it, from their
   /// graph poses: what a right registration of this scan leaves in this place. Computed once per
@@ -3910,11 +4004,17 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   }
   static constexpr double kLowStorey = 2.2;  // m
 
+  /// The pending session is a run's on a loaded map that no place has been found for: it may be
+  /// anywhere on the map, or off it.
+  bool anywhere_on_map() const {
+    return pending.active && pending.on_loaded_map && !pending.kf_before;
+  }
   /// No floor change can have happened while the pending session was lost: a height sensor would
   /// have seen it, there is no other floor, or the session went without a keyframe for less than
   /// the shortest one takes (`SystemTuning::min_floor_change_s`).
   bool floor_kept() const {
     if (pending.floor_given || !cfg.multifloor.enabled) return true;
+    if (anywhere_on_map()) return false;  // none to have kept: a loss does not say which it is on
     const FloorSeen s = sensors_say(last_pose_stamp);
     return s == FloorSeen::Kept || (s == FloorSeen::Unknown && blind_too_short());
   }
@@ -4134,6 +4234,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // (the map has no intrinsics), ADR-0146.
     const bool lidar_reloc =
         lidar_kf && (modes.loop_closure != LoopSource::Camera || pending.on_loaded_map || frozen);
+    const bool anywhere = !frozen && anywhere_on_map();
     const bool camera_reloc =
         vis && tuning.vocabulary && (modes.loop_closure != LoopSource::Lidar || !lidar_kf);
     // Each floor's first verified candidate. A place that verifies on two floors or more does not
@@ -4151,13 +4252,14 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     std::string torn_at;  // where, for the warning
     const auto admissible = [&](KeyframeId cand) {
       const FloorId f = backend.floor_of(cand);
-      return f >= 0 && (!same_floor || f == pending.from_floor) && !torn.count(f) && at_height(f);
+      return f >= 0 && (!same_floor || f == pending.from_floor) && (anywhere || !torn.count(f)) &&
+             at_height(f);
     };
-    // On a frozen map every verified place is a vote for where it puts the session.
+    // On a loaded map every verified place is a vote for where it puts the session.
     std::vector<Vote> votes;
     const auto verified = [&](KeyframeId cand, const gtsam::Pose3& rel) {
       const FloorId f = backend.floor_of(cand);
-      if (frozen) votes.push_back({f, cand, rel});
+      if (frozen || anywhere) votes.push_back({f, cand, rel});
       const auto [it, first] = found.emplace(f, std::make_pair(cand, rel));
       if (first) return;
       const gtsam::Pose3 d = (backend.pose_odom(it->second.first) * it->second.second)
@@ -4215,9 +4317,13 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
         return pending.on_loaded_map && pending.floor_given && f >= 0 && f != pending.from_floor &&
                !pending.verified_elsewhere.count(f);
       };
+      // The most recent places are this session's own, but for those of a map loaded: what the run
+      // that saved it saw last, where the one that goes on with it starts.
+      const KeyframeId before = same_floor           ? std::numeric_limits<KeyframeId>::max()
+                                : anywhere || frozen ? loaded_kf_end
+                                                     : KeyframeId{0};
       for (auto& [floor_key, db] : sc_db)
-        for (const auto& c :
-             db.query(sc, same_floor ? std::numeric_limits<KeyframeId>::max() : KeyframeId{0}))
+        for (const auto& c : db.query(sc, before))
           if (admissible(c.id)) {
             const auto reaches = [&](const gtsam::Pose3& rel) { return reachable(c.id, rel); };
             if (const auto rel =
@@ -4240,6 +4346,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     if (frozen) {
       vote_frozen(cur, votes);
+      return;
+    }
+    if (anywhere) {
+      vote_on_map(cur, std::move(votes), same_floor, camera_reloc);
       return;
     }
     // A floor change unobservable (no height sensor sending all along the loss, blind for as long
@@ -4305,11 +4415,6 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     }
     if (found.size() == 1) {
       const auto& [target, match] = *found.begin();
-      if (pending.floor_given && !pending.verified_elsewhere.empty())
-        log->log(LogLevel::Warn,
-                 strprintf("start floor %d: the place verifies on floor(s) %s as well (floors "
-                           "built alike?): nothing checks the floor given (`output.start_floor`)",
-                           target, floor_list(pending.verified_elsewhere).c_str()));
       place_pending_on(target, match.first, cur.id, match.second);
       return;
     }
@@ -4333,6 +4438,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// How well a keyframe's cloud fits another's, started from `init` (LiDAR to LiDAR).
   struct CloudFit {
     double fitness = 0.0, error = 0.0;
+    gtsam::Pose3 T_cand_kf;  ///< LiDAR to LiDAR
   };
   std::optional<CloudFit> cloud_fit(const KeyframeInput& kf, KeyframeId cand,
                                     gtsam::Pose3 init) const {
@@ -4343,7 +4449,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                           gtsam::Point3(init.x(), init.y(), 0.0));
     const auto clouds = LidarFrontend::prepare_clouds(*target, kf.cloud, tuning.lidar);
     const auto out = LidarFrontend::register_clouds(*clouds, init, tuning.lidar);
-    return CloudFit{out.quality.fitness, out.mean_error};
+    return CloudFit{out.quality.fitness, out.mean_error, out.T_target_source};
   }
 
   /// Another floor that looks the same where the session was found: about as well as the session
@@ -4421,7 +4527,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       }
       if (i == hs.size()) hs.push_back({v.floor, T, 0, now});
       if (voted.emplace(i, &v).second) {
-        ++hs[i].votes;
+        const gtsam::Point3 at = backend.keyframe(cur.id).T_odom_base.translation();
+        if (!hs[i].first_at) hs[i].first_at = at;
+        hs[i].spread = std::max(hs[i].spread, (at - *hs[i].first_at).norm());
+        if (hs[i].last_kf != cur.id) ++hs[i].votes;
+        hs[i].last_kf = cur.id;
         hs[i].last_try = now;
         hs[i].T_odom_session = T;  // the latest: it follows the odometry's drift
       }
@@ -4456,6 +4566,11 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const int now = ++u.tries;
     const auto voted = count_votes(u.hypotheses, now, cur, votes);
     if (u.by_ride) return loop_after_ride(u, now, voted);
+    if (u.anywhere) {
+      const auto placed = agreed(u.hypotheses, voted, tuning.frozen_confirmations, by_lidar(cur));
+      forget_unvoted(u.hypotheses, now);
+      return placed;
+    }
     if (!u.ambiguous && voted.size() > 1) {
       u.ambiguous = true;
       log->log(LogLevel::Warn,
@@ -4519,7 +4634,10 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   void add_placing_loop(const KeyframeInput& cur, std::vector<Vote> votes) {
     // A place the map has more than once does not say where the session is (ADR-0272). A ride that
     // placed it says which of them.
-    if (!votes.empty() && !unplaced_sessions.at(cur.session).by_ride && !cur.cloud.empty())
+    if (unplaced_sessions.count(cur.session) && unplaced_sessions.at(cur.session).anywhere)
+      check_votes(unplaced_sessions.at(cur.session).hypotheses,
+                  unplaced_sessions.at(cur.session).tries, cur, votes, /*floors=*/false);
+    else if (!votes.empty() && !unplaced_sessions.at(cur.session).by_ride && !cur.cloud.empty())
       votes.erase(std::remove_if(
                       votes.begin(), votes.end(),
                       [&](const Vote& v) { return another_place(cur, v.cand, v.rel).has_value(); }),
@@ -4528,6 +4646,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     const auto v = placing_loop(cur, votes);
     if (!v || !backend.add_loop(v->cand, cur.id, v->rel, /*consistency_checked=*/true)) return;
     since_loop = 0;
+    if (unplaced_sessions.at(cur.session).anywhere && !localized_at) localized_at = cur.stamp;
     log->log(LogLevel::Info, unplaced_sessions.at(cur.session).by_ride
                                  ? "loop closure accepted"
                                  : "loop closure accepted: it places a session not relocalized");
@@ -4588,11 +4707,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                    strprintf("frozen map: placed on floor %d, where %d keyframes verified (%d at "
                              "any other place)",
                              v.floor, hs[best].votes, second));
-        if (pending.floor_given && !pending.verified_elsewhere.empty())
-          log->log(LogLevel::Warn,
-                   strprintf("start floor %d: the place verifies on floor(s) %s as well (floors "
-                             "built alike?): nothing checks the floor given (`output.start_floor`)",
-                             v.floor, floor_list(pending.verified_elsewhere).c_str()));
+        say_floor_unchecked();
         place_pending_on(v.floor, v.cand, cur.id, v.rel);
         return;
       }
@@ -4600,6 +4715,401 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     forget_unvoted(hs, now);
     if (static_cast<int>(pending.kfs.size()) >= tuning.pending_keyframes_for_new_floor)
       give_up_pending();
+  }
+
+  // ---------------- a run that goes on with a map (ADR-0283) ----------------
+
+  bool same_placement(FloorId fa, const gtsam::Pose3& a, FloorId fb, const gtsam::Pose3& b) const {
+    const gtsam::Pose3 d = a.between(b);
+    return fa == fb && d.translation().norm() <= tuning.loop_rival.min_offset &&
+           gtsam::Rot3::Logmap(d.rotation()).norm() * 180.0 / M_PI <=
+               tuning.loop_rival.min_turn_deg;
+  }
+  /// The mean residual of `cur` on the run's own keyframes `apart` m from it or the next farther:
+  /// what a right place leaves of its scan. The least of a few, as a scan taken in a turn fits
+  /// none. 0 without any.
+  double own_error(const KeyframeInput& cur, double apart) const {
+    constexpr int kFew = 3;
+    const gtsam::Pose3 T_odom = backend.keyframe(cur.id).T_odom_base;
+    const auto residual = [&](KeyframeId k) {
+      const gtsam::Pose3 rel = backend.keyframe(k).T_odom_base.between(T_odom);
+      const auto fit = cloud_fit(cur, k, ext.T_base_lidar.inverse() * rel * ext.T_base_lidar);
+      return fit ? fit->error : 0.0;
+    };
+    std::optional<std::pair<double, KeyframeId>> farthest;
+    double least = 0.0;
+    int seen = 0;
+    for (KeyframeId k = cur.id; k > loaded_kf_end && seen < kFew;) {
+      --k;
+      if (!backend.has_keyframe(k) || !backend.cloud(k)) continue;
+      if (backend.keyframe(k).session != cur.session) break;
+      const double d =
+          (backend.keyframe(k).T_odom_base.translation() - T_odom.translation()).norm();
+      if (!farthest || d > farthest->first) farthest = {d, k};
+      if (d < apart) continue;
+      ++seen;
+      const double e = residual(k);
+      if (e > 0.0 && (least == 0.0 || e < least)) least = e;
+    }
+    return seen == 0 && farthest ? residual(farthest->second) : least;
+  }
+  /// The votes of `cur` for where a run on a loaded map is, one for each placement. By the LiDAR
+  /// every placement is looked at with each keyframe, those its scan also fits included (the
+  /// opposite corner of a ring): where one puts `cur` beside a keyframe of the map, how its scan
+  /// fits there tells it from the others and from a place the map does not have (`agreed`).
+  void check_votes(std::vector<Hypothesis>& hs, int now, const KeyframeInput& cur,
+                   std::vector<Vote>& votes, bool floors) const {
+    const gtsam::Pose3 T_odom = backend.keyframe(cur.id).T_odom_base;
+    const gtsam::Pose3 T_lc = ext.T_base_lidar;
+    const auto placement = [&](const Vote& v) {
+      return backend.pose_odom(v.cand) * v.rel * T_odom.inverse();
+    };
+    constexpr double kBeside = 2.0;  // m: what the one sees, the other does
+    std::vector<Vote> one_each;
+    for (const Vote& v : votes)
+      if (std::none_of(one_each.begin(), one_each.end(), [&](const Vote& o) {
+            return same_placement(o.floor, placement(o), v.floor, placement(v));
+          }))
+        one_each.push_back(v);
+    votes.clear();
+    if (!by_lidar(cur)) {
+      votes = std::move(one_each);
+      return;
+    }
+    const auto look_at = [&](FloorId f, const gtsam::Pose3& T) {
+      for (const Hypothesis& h : hs)
+        if (same_placement(h.floor, h.T_odom_session, f, T)) return;
+      hs.push_back({f, T, 0, now});
+    };
+    for (const Vote& v : one_each) {
+      const Repeats& other = place_repeats(v.cand);
+      // A row of bays may go on past the map: it says what the robot sees, not where it is.
+      if (other.period) continue;
+      votes.push_back(v);
+      look_at(v.floor, placement(v));
+      for (const auto& t : other.turned)
+        look_at(v.floor, backend.pose_odom(t.kf) * t.from_kf * v.rel * T_odom.inverse());
+      if (!floors) continue;
+      const gtsam::Pose3 at = placement(v) * T_odom;
+      const double over = at.z() - backend.pose_odom(v.cand).z();
+      for (FloorId g : backend.floors()) {
+        if (g == v.floor || unplaced.count(g)) continue;
+        if (const auto k = nearest_over(g, at.translation().head<2>(), kBeside))
+          look_at(g,
+                  gtsam::Pose3(at.rotation(), {at.x(), at.y(), backend.pose_odom(*k).z() + over}) *
+                      T_odom.inverse());
+      }
+    }
+    const auto walls = walls_of(cur);
+    constexpr double kStep = 0.5;  // m
+    std::map<int, double> own_at;  // its own residual, by how many steps the other scan is off
+    for (Hypothesis& h : hs) {
+      // One that is not it by now is looked at now and then: each look costs two registrations.
+      constexpr int kSure = 8, kSeldom = 4;
+      constexpr double kNotIt = 0.15;  // of the walls missing
+      const auto before = h.fit(static_cast<size_t>(tuning.continued_latest));
+      if (before.looks >= kSure && before.missing > kNotIt && now % kSeldom != 0) continue;
+      const gtsam::Pose3 at = h.T_odom_session * T_odom;
+      std::optional<KeyframeId> beside;
+      double nearest = kBeside;
+      for (KeyframeId k : backend.floor(h.floor).keyframe_ids()) {
+        if (k >= loaded_kf_end || !backend.cloud(k)) continue;
+        const double d = (backend.pose_odom(k).translation() - at.translation()).norm();
+        if (d < nearest) {
+          nearest = d;
+          beside = k;
+        }
+      }
+      if (!beside) continue;  // where the map has nothing, it says nothing
+      const int apart = static_cast<int>(std::lround(nearest / kStep));
+      auto known = own_at.find(apart);
+      if (known == own_at.end()) known = own_at.emplace(apart, own_error(cur, apart * kStep)).first;
+      const double own = known->second;
+      const auto fit =
+          cloud_fit(cur, *beside, T_lc.inverse() * backend.pose_odom(*beside).between(at) * T_lc);
+      if (!fit || own <= 0.0) continue;
+      const Vote v{h.floor, *beside, T_lc * fit->T_cand_kf * T_lc.inverse()};
+      constexpr double kElsewhere = 3.0;  // it fits none, or a place beside this one
+      const bool there = fit->fitness >= tuning.loop_min_fitness && fit->error > 0.0 &&
+                         same_placement(h.floor, h.T_odom_session, v.floor, placement(v));
+      constexpr double kLeast = 0.05;  // below it a residual is how the scans sample the walls
+      const double ratio = std::max(fit->error, kLeast) / std::max(own, kLeast);
+      const double times = there ? ratio : std::max(kElsewhere, ratio);
+      h.last_try = now;
+      const WallMatch seen = walls_on(walls, h.floor, backend.pose_odom(*beside) * v.rel * T_lc);
+      const double missing = there ? seen.missing : 1.0;
+      constexpr size_t kKept = 200;
+      h.looks.push_front({T_odom.translation(), times, missing, seen.denied, there});
+      if (h.looks.size() > kKept) h.looks.pop_back();
+      h.recognised = h.recognised || recognised(h);
+      const auto sofar = h.fit(static_cast<size_t>(tuning.continued_latest));
+      if (debug_channel("LOOPS"))
+        log->log(LogLevel::Debug,
+                 strprintf("kf %lu at %.1f %.1f %.0f deg of floor %d: mean_error=%.3f on the map "
+                           "%.1f m off, %.3f on its own: in all, %.2f times; %.3f of its walls "
+                           "missing: %.3f; denied %.3f: %.3f",
+                           static_cast<unsigned long>(cur.id), at.x(), at.y(),
+                           at.rotation().yaw() * 180.0 / M_PI, h.floor, fit->error, nearest, own,
+                           sofar.times, missing, sofar.missing, seen.denied, sofar.denied));
+      if (there &&
+          (missing <= tuning.continued_max_missing ||
+           fit->error <= std::max(tuning.loop_max_mean_error, own)) &&
+          std::none_of(votes.begin(), votes.end(), [&](const Vote& o) {
+            return same_placement(h.floor, h.T_odom_session, o.floor, placement(o));
+          }))
+        votes.push_back(v);
+    }
+  }
+  /// What the map loaded has around `at`, seen from a few of its places, in the floors' odometry
+  /// frame: one scan does not see behind what stood beside it.
+  std::vector<PlacedScan> map_around(FloorId f, const gtsam::Point3& at) const {
+    constexpr double kAround = 4.0, kApart = 0.5;  // m
+    constexpr size_t kPlaces = 6;
+    std::vector<std::pair<double, KeyframeId>> near;
+    for (KeyframeId k : backend.floor(f).keyframe_ids()) {
+      if (k >= loaded_kf_end || !backend.cloud(k)) continue;
+      const double d = (backend.pose_odom(k).translation() - at).norm();
+      if (d < kAround) near.emplace_back(d, k);
+    }
+    std::sort(near.begin(), near.end());
+    std::vector<PlacedScan> taken;
+    for (const auto& [d, k] : near) {
+      if (taken.size() == kPlaces) break;
+      const gtsam::Pose3 T = backend.pose_odom(k) * ext.T_base_lidar;
+      if (std::any_of(taken.begin(), taken.end(), [&](const PlacedScan& t) {
+            return (t.T.translation() - T.translation()).norm() < kApart;
+          }))
+        continue;
+      taken.push_back({backend.cloud(k), iso(T)});
+    }
+    return taken;
+  }
+  /// The walls a keyframe saw, in its cloud's frame.
+  std::vector<Eigen::Vector3f> walls_of(const KeyframeInput& kf) const {
+    const gtsam::Rot3 R = (kf.T_odom_base * ext.T_base_lidar).rotation();
+    return wall_points(kf.cloud, R.unrotate(gtsam::Point3(0, 0, 1)), tuning.wall_match);
+  }
+  /// What floor `f` says of them, their cloud at `T_odom_lidar`.
+  WallMatch walls_on(const std::vector<Eigen::Vector3f>& walls, FloorId f,
+                     const gtsam::Pose3& T_odom_lidar) const {
+    return match_walls(walls, iso(T_odom_lidar), map_around(f, T_odom_lidar.translation()),
+                       tuning.wall_match);
+  }
+  static Eigen::Isometry3d iso(const gtsam::Pose3& p) { return Eigen::Isometry3d(p.matrix()); }
+  /// The map has the walls the run sees, and they fit about as well as its own.
+  bool recognised(const Hypothesis& h, const SystemTuning::Recognised& r) const {
+    const size_t n = h.over(r.metres);
+    if (n == 0) return false;
+    const auto fit = h.fit(std::max(n, static_cast<size_t>(tuning.continued_latest)));
+    return fit.looks >= r.looks && fit.missing <= r.missing && fit.times <= r.times;
+  }
+  /// In any of the ways of `continued_recognised`.
+  bool recognised(const Hypothesis& h) const {
+    return std::any_of(tuning.continued_recognised.begin(), tuning.continued_recognised.end(),
+                       [&](const SystemTuning::Recognised& r) { return recognised(h, r); });
+  }
+  bool by_lidar(const KeyframeInput& cur) const {
+    return lidar_fe && modes.odometry == OdometrySource::Lidar && !cur.cloud.empty();
+  }
+  /// The vote of this keyframe for the placement the others agree with: `needed` keyframes of
+  /// several spots. By the LiDAR, where their scans fit as well as they fit each other, and
+  /// clearly better than at any other placement: where the map has not been, the run sees a place
+  /// like one it has (the other side of a ring of corridors), and it fits there not quite as well.
+  /// By the camera, twice as many as at any other.
+  std::optional<Vote> agreed(const std::vector<Hypothesis>& hs,
+                             const std::map<size_t, const Vote*>& voted, int needed, bool lidar,
+                             std::optional<std::pair<FloorId, FloorId>>* alike = nullptr) const {
+    if (hs.empty()) return std::nullopt;
+    size_t best = most_voted(hs).first;
+    const auto lately = [&](const Hypothesis& h) {
+      return h.fit(static_cast<size_t>(tuning.continued_latest));
+    };
+    const auto there = [&](const Hypothesis& h) {
+      return h.recognised && (recognised(h) || recognised(h, tuning.continued_still));
+    };
+    if (lidar)
+      for (const auto& [i, v] : voted)
+        if (there(hs[i]) && (!there(hs[best]) || lately(hs[i]).times < lately(hs[best]).times))
+          best = i;
+    const Hypothesis& h = hs[best];
+    bool clear = !lidar || there(h);
+    int second = 0;
+    for (size_t i = 0; i < hs.size(); ++i) {
+      if (i == best) continue;
+      second = std::max(second, hs[i].votes);
+      // Another is ruled out where the walls are not in the map. On another floor, only if in most
+      // of its looks the map saw through where they are: of a floor just reached it has little
+      // yet, and where its stairs end a scan does not fit well.
+      const auto fit = lately(hs[i]);
+      if (!lidar || !clear || fit.looks == 0) continue;
+      clear = fit.missing > tuning.continued_max_missing && !there(hs[i]);
+      if (clear && hs[i].floor != h.floor) {
+        const auto [agree, deny] =
+            hs[i].for_and_against(tuning.continued_max_missing, tuning.continued_max_denied,
+                                  tuning.continued_says_nothing);
+        clear = deny > 0 && deny >= tuning.continued_denied_times * agree;
+      }
+      if (!clear && alike && hs[i].floor != h.floor) *alike = {h.floor, hs[i].floor};
+    }
+    if (!lidar) clear = h.votes >= 2 * second;
+    if (debug_channel("LOOPS"))
+      log->log(LogLevel::Debug,
+               strprintf("on the map: %zu placement(s); the best on floor %d, %d keyframe(s) over "
+                         "%.1f m (needed %d), %.2f times their own residual, %.3f of the walls "
+                         "missing: %s",
+                         hs.size(), h.floor, h.votes, h.spread, needed, lately(h).times,
+                         lately(h).missing, clear ? "clear" : "not clear"));
+    const auto it = voted.find(best);
+    if (it == voted.end() || !clear || h.votes < needed ||
+        (!lidar && h.spread < tuning.continued_vote_spread))
+      return std::nullopt;
+    return *it->second;
+  }
+
+  /// Floor `f` is not `g` where both are mapped: their keyframes over each other do not fit, in two
+  /// places at least and more than do.
+  bool told_apart(FloorId f, FloorId g) const {
+    const auto key = std::minmax(f, g);
+    const auto known = floors_apart.find(key);
+    if (known != floors_apart.end()) return known->second;
+    bool& apart = floors_apart[key];
+    if (unplaced.count(f) || unplaced.count(g)) return apart;  // where they are is not known
+    constexpr double kOver = 1.5, kSpot = 3.0;                 // m
+    constexpr int kSpots = 8;
+    const gtsam::Pose3 T_lc = ext.T_base_lidar;
+    std::vector<Eigen::Vector2d> looked;
+    int differ = 0, alike = 0;
+    for (KeyframeId a : backend.floor(f).keyframe_ids()) {
+      if (static_cast<int>(looked.size()) >= kSpots) break;
+      const gtsam::Pose3 A = backend.pose_odom(a);
+      const Eigen::Vector2d at = A.translation().head<2>();
+      if (!backend.cloud(a) || !places.count(a) ||
+          std::any_of(looked.begin(), looked.end(),
+                      [&](const Eigen::Vector2d& l) { return (l - at).norm() < kSpot; }))
+        continue;
+      const auto b = nearest_over(g, at, kOver);
+      if (!b) continue;
+      looked.push_back(at);
+      const gtsam::Pose3 B = backend.pose_odom(*b);
+      const gtsam::Pose3 rel = gtsam::Pose3(B.rotation(), {B.x(), B.y(), A.z()}).between(A);
+      const auto fit = cloud_fit(backend.keyframe(a), *b, T_lc.inverse() * rel * T_lc);
+      if (!fit) continue;
+      const WallMatch seen = walls_on(walls_of(backend.keyframe(a)), g, B * T_lc * fit->T_cand_kf);
+      if (seen.missing > tuning.continued_max_missing && seen.denied > tuning.continued_max_denied)
+        ++differ;
+      else if (seen.missing <= tuning.continued_max_missing)
+        ++alike;
+    }
+    apart = differ >= 2 && differ > alike;
+    log->log(LogLevel::Debug,
+             strprintf("floors %d and %d: %d place(s) alike, %d not", f, g, alike, differ));
+    return apart;
+  }
+  mutable std::map<std::pair<FloorId, FloorId>, bool> floors_apart;
+  /// The keyframe of floor `f` nearest to `at` on the plan, `within` m; one that is a place.
+  std::optional<KeyframeId> nearest_over(FloorId f, const Eigen::Vector2d& at,
+                                         double within) const {
+    std::optional<KeyframeId> best;
+    for (KeyframeId k : backend.floor(f).keyframe_ids()) {
+      if (!backend.cloud(k) || !places.count(k)) continue;
+      const double d = (backend.pose_odom(k).translation().head<2>() - at).norm();
+      if (d > within) continue;
+      within = d;
+      best = k;
+    }
+    return best;
+  }
+  /// Another floor of the map the run may be on as well as on the one where its place was found:
+  /// one that looks the same there, or that the map does not have there and does not show to be
+  /// built otherwise. A restart just up the stairs found the floor below, the only one mapped so
+  /// far, and two floors were one (audit K12).
+  std::optional<FloorId> other_floor(const KeyframeInput& cur, const Vote& v,
+                                     bool by_camera) const {
+    // By the LiDAR, the floors mapped there are placements looked at as any other (`check_votes`).
+    if (!by_lidar(cur))
+      if (const auto f = alike_elsewhere(cur, {v.cand, v.rel}, !cur.cloud.empty(), by_camera))
+        return f;
+    const Eigen::Vector2d at = backend.pose_odom(v.cand).translation().head<2>();
+    constexpr double kThere = 3.0;  // m, as alike_elsewhere looks
+    for (FloorId g : backend.floors()) {
+      if (g == v.floor) continue;
+      const bool mapped =
+          !unplaced.count(g) && !unplaced.count(v.floor) && nearest_over(g, at, kThere).has_value();
+      if (!mapped && !told_apart(v.floor, g)) return g;
+    }
+    return std::nullopt;
+  }
+
+  /// A run that goes on with a map is placed where several of its keyframes, apart from each other,
+  /// agree that it is, and nowhere else: one keyframe placed it on the other side of a ring of
+  /// corridors, 16 m off and turned round, and everything it mapped with it (audit K11). Until then
+  /// it waits, a while longer while there is a placement to confirm.
+  void vote_on_map(const KeyframeInput& cur, std::vector<Vote> votes, bool same_floor,
+                   bool by_camera) {
+    constexpr size_t kPatience = 4;      // times pending_keyframes_for_new_floor
+    constexpr double kFarEnough = 30.0;  // m: floors built alike, and its own start, tell by then
+    auto& hs = pending.hypotheses;
+    const int now = ++pending.tries;
+    pending.verified_given = pending.verified_given || !votes.empty();
+    check_votes(hs, now, cur, votes, !same_floor);
+    if (!same_floor) {
+      std::vector<Vote> sure;
+      for (const Vote& v : votes) {
+        // Saved between two floors: the one it was going to may not be in the map.
+        const auto other =
+            loaded_mid_change ? std::optional<FloorId>(v.floor) : other_floor(cur, v, by_camera);
+        if (!other) {
+          sure.push_back(v);
+          continue;
+        }
+        pending.alike.insert({v.floor, *other});
+        say_alike(v.floor, *other);
+      }
+      votes = std::move(sure);
+    }
+    const auto voted = count_votes(hs, now, cur, votes);
+    const bool alike = !same_floor && !pending.alike.empty();
+    std::optional<std::pair<FloorId, FloorId>> both;
+    if (const auto v = agreed(
+            hs, voted, alike ? tuning.frozen_alike_confirmations : tuning.frozen_confirmations,
+            by_lidar(cur), &both)) {
+      say_floor_unchecked();
+      place_pending_on(v->floor, v->cand, cur.id, v->rel);
+      return;
+    }
+    if (both) say_alike(both->first, both->second);
+    forget_unvoted(hs, now);
+    const auto few = static_cast<size_t>(std::max(1, tuning.pending_keyframes_for_new_floor));
+    if (pending.kfs.size() < (hs.empty() ? few : kPatience * few)) return;
+    // On a floor of its own no loop places it any more, and on the one it stays on one that does
+    // bends what it mapped until then. Nothing does on a map saved between two floors.
+    if (hs.empty() || (loaded_mid_change && !same_floor) || pending_driven() >= kFarEnough)
+      give_up_pending();
+  }
+
+  /// The run may be on floor `f` or on `g`: said once.
+  void say_alike(FloorId f, FloorId g) {
+    if (std::exchange(pending.alike_said, true)) return;
+    ++ambiguous_relocalizations;
+    log->log(LogLevel::Warn,
+             loaded_mid_change
+                 ? strprintf("a place of floor %d is seen, but the map was saved during a floor "
+                             "change, and the floor it went to may look the same: give the floor "
+                             "the run starts on (`output.start_floor`)",
+                             f)
+                 : strprintf("a place of floor %d is seen, but the run may be on floor %d as well "
+                             "(floors built alike, or not mapped there): it is placed where the "
+                             "map tells them apart, or on the floor given (`output.start_floor`)",
+                             f, g));
+  }
+  /// How far the pending session has gone by its odometry, in metres.
+  double pending_driven() const {
+    double far = 0.0;
+    for (size_t i = 1; i < pending.kfs.size(); ++i)
+      far += (backend.keyframe(pending.kfs[i]).T_odom_base.translation() -
+              backend.keyframe(pending.kfs[i - 1]).T_odom_base.translation())
+                 .norm();
+    return far;
   }
 
   /// The pending session's body stood while the IMU measured a floor change, and was out of sight
@@ -4647,7 +5157,9 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     if (floor_kept()) {
       // Not relocalized, but the height sensors saw no change: a new session of the same floor.
       const FloorId f = pending.from_floor;
-      if (pending.floor_given && !pending.verified_elsewhere.empty())
+      if (pending.verified_given)
+        say_floor_unchecked();
+      else if (pending.floor_given && !pending.verified_elsewhere.empty())
         log->log(LogLevel::Warn,
                  strprintf("start floor %d: the place verified on floor(s) %s, never on floor %d: "
                            "is `output.start_floor` right? The run is kept on floor %d as given",
@@ -4655,19 +5167,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       const bool cues = !blind_too_short();
       const double blind = pending.blind_s;  // commit_pending clears the session
       mgr.set_floor(f);
-      const std::optional<KeyframeId> before =
-          last_kf_on_floor.count(f) ? std::optional<KeyframeId>(last_kf_on_floor[f]) : std::nullopt;
-      if (before) {
-        // A run's first session on a loaded map may start anywhere on the floor, and one place that
-        // verifies does not say where (ADR-0223): it is placed where several keyframes agree.
-        const bool anywhere = pending.on_loaded_map && !pending.kf_before;
-        const bool ambiguous =
-            pending.ambiguous || anywhere || ambiguous_session(backend.keyframe(*before).session);
-        for (KeyframeId id : pending.kfs)
-          unplaced_sessions[backend.keyframe(id).session] =
-              Unplaced{ambiguous, {}, 0, pending.kfs.front()};
-      }
-      commit_pending(f, before);
+      keep_on_floor(f);
       log->log(LogLevel::Info,
                !cfg.multifloor.enabled
                    ? "relocalization failed: session kept on the only level (multifloor disabled)"
@@ -4678,49 +5178,86 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
                                blind));
       return;
     }
-    {
-      const bool height_lost = pending.height_lost;  // commit_pending clears the session
-      const std::optional<double> climb = pending_climb(last_pose_stamp);
-      const bool measured = climb && std::abs(*climb) > half_storey();
-      const FloorId f = mgr.open_new_floor(measured ? climb : std::nullopt);
-      floor_known_at = last_pose_stamp;
-      height_unknown.insert(f);
-      TransitionRecord t;
-      t.type = TransitionType::Unknown;
-      t.from = pending.from_floor;
-      t.to = f;
-      t.kf_before = pending.kf_before.value_or(pending.kfs.front());
-      t.kf_after = pending.kfs.front();
-      t.continuous_tracking = false;
-      // nullopt without a prior nor an IMU
-      t.delta_z = measured ? climb : cfg.multifloor.floor_height_prior;
-      t.covariance = transition_covariance(TransitionType::Unknown, false);
-      transitions.push_back(t);
-      // Nothing of the run before it on a map loaded (its odometry starts where the map's frame
-      // is, not where the run is), or left from a floor not placed: nothing places the floor in
-      // `map` (re-audit B-1, ARQ-01: placed there all the same, 20 m off; ADR-0178).
-      const bool unlinked =
-          (pending.on_loaded_map && !pending.kf_before) || unplaced.count(pending.from_floor) > 0;
-      const bool loaded = pending.on_loaded_map;  // commit_pending clears the session
-      if (unlinked) unplaced.insert(f);
-      commit_pending(f, std::nullopt);
-      log->log(LogLevel::Warn,
-               height_lost
-                   ? "the floor change's height was lost: opened a new floor (unobservable change)"
-                   : "relocalization failed: opened a new floor (unobservable change)");
-      log->log(LogLevel::Warn,
-               strprintf("floor %d: its height above floor 0 is a guess (a storey above floor %d, "
-                         "nothing measured it); the map marks it so until anchors or the fusion "
-                         "measure it",
-                         f, t.from));
-      if (unlinked)
-        log->log(LogLevel::Warn,
-                 strprintf("floor %d: nothing ties it to the map's floors (%s): it is not placed "
-                           "in the map frame until anchors or the fusion place it",
-                           f,
-                           loaded ? "the run was not relocalized on the map loaded"
-                                  : "reached from a floor not placed"));
+    open_own_floor();
+  }
+  /// The floor the operator gave looks as another does where the run is: nothing checks it.
+  void say_floor_unchecked() {
+    if (!pending.floor_given || pending.verified_elsewhere.empty()) return;
+    log->log(LogLevel::Warn,
+             strprintf("start floor %d: the place verifies on floor(s) %s as well (floors built "
+                       "alike?): nothing checks the floor given (`output.start_floor`)",
+                       pending.from_floor, floor_list(pending.verified_elsewhere).c_str()));
+  }
+
+  /// The pending session stays on floor `f`, where on it not known: its loops place it.
+  void keep_on_floor(FloorId f) {
+    const std::optional<KeyframeId> before =
+        last_kf_on_floor.count(f) ? std::optional<KeyframeId>(last_kf_on_floor[f]) : std::nullopt;
+    if (before) {
+      // A run's first session on a loaded map may start anywhere on the floor, and one place that
+      // verifies does not say where (ADR-0223): it is placed where several keyframes agree.
+      const bool anywhere = anywhere_on_map();
+      const bool ambiguous =
+          pending.ambiguous || anywhere || ambiguous_session(backend.keyframe(*before).session);
+      for (KeyframeId id : pending.kfs)
+        unplaced_sessions[backend.keyframe(id).session] =
+            Unplaced{ambiguous, {}, 0, pending.kfs.front(), false, false, anywhere};
+      if (anywhere) {  // what its keyframes have said so far holds
+        Unplaced& u = unplaced_sessions[backend.keyframe(pending.kfs.back()).session];
+        u.hypotheses = pending.hypotheses;
+        u.tries = pending.tries;
+      }
     }
+    commit_pending(f, before);
+  }
+
+  /// The pending session on a floor of its own, which nothing measured the way to: a new one, or
+  /// `left`, which a floor change left and was opened as it started.
+  void open_own_floor(std::optional<FloorId> left = std::nullopt) {
+    const bool height_lost = pending.height_lost;  // commit_pending clears the session
+    // Nothing of the run before it on a map loaded (its odometry starts where the map's frame is,
+    // not where the run is): nothing ties the floor to the map's.
+    const bool loaded = anywhere_on_map();
+    const std::optional<double> climb = loaded ? std::nullopt : pending_climb(last_pose_stamp);
+    const bool measured = climb && std::abs(*climb) > half_storey();
+    const FloorId f = left     ? *left
+                      : loaded ? mgr.open_unlinked_floor()
+                               : mgr.open_new_floor(measured ? climb : std::nullopt);
+    floor_known_at = last_pose_stamp;
+    height_unknown.insert(f);
+    TransitionRecord t;
+    t.type = TransitionType::Unknown;
+    t.from = pending.from_floor;
+    t.to = f;
+    // Without a keyframe of its own, one of the floor the transition is said to be from.
+    t.kf_after = pending.kfs.empty() ? last_kf_on_floor[pending.from_floor] : pending.kfs.front();
+    t.kf_before = pending.kf_before.value_or(t.kf_after);
+    t.continuous_tracking = false;
+    // nullopt without a prior nor an IMU
+    t.delta_z = measured ? climb : cfg.multifloor.floor_height_prior;
+    t.covariance = transition_covariance(TransitionType::Unknown, false);
+    transitions.push_back(t);
+    // Nor does anything place it in `map`, nor one left from a floor not placed (re-audit B-1,
+    // ARQ-01: placed there all the same, 20 m off; ADR-0178).
+    const bool unlinked = loaded || unplaced.count(pending.from_floor) > 0;
+    if (unlinked) unplaced.insert(f);
+    commit_pending(f, std::nullopt);
+    log->log(LogLevel::Warn,
+             height_lost
+                 ? "the floor change's height was lost: opened a new floor (unobservable change)"
+                 : "relocalization failed: opened a new floor (unobservable change)");
+    log->log(LogLevel::Warn,
+             strprintf("floor %d: its height above floor 0 is a guess (a storey above floor %d, "
+                       "nothing measured it); the map marks it so until anchors or the fusion "
+                       "measure it",
+                       f, t.from));
+    if (unlinked)
+      log->log(LogLevel::Warn,
+               strprintf("floor %d: nothing ties it to the map's floors (%s): it is not placed "
+                         "in the map frame until anchors or the fusion place it",
+                         f,
+                         loaded ? "the run was not relocalized on the map loaded"
+                                : "reached from a floor not placed"));
   }
 
   /// End of the run: nothing is left undecided, so that every keyframe ends in the map (audit
@@ -4747,6 +5284,19 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       log->log(LogLevel::Info, "end of the run with a session not relocalized yet");
       give_up_pending();
     }
+  }
+
+  /// The keyframes kept on the floor given that no place ever said where on it they are: the map
+  /// has them where the odometry left them, across what was mapped before.
+  void say_never_placed() {
+    std::map<FloorId, int> left;
+    for (const auto& k : kfs)
+      if (k.id >= loaded_kf_end && k.floor >= 0 && nowhere_yet(k.session)) ++left[k.floor];
+    for (const auto& [f, n] : left)
+      log->log(LogLevel::Warn,
+               strprintf("%d keyframes of this run are on floor %d, but no place of the map loaded "
+                         "was recognised: they are not where they belong on it",
+                         n, f));
   }
 
   /// `rel` is the pose of `cur` seen from `cand`, a keyframe of `target`. The pending sessions'
@@ -5304,6 +5854,18 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// Returns the event as it was decided: its arrival may be revised to a level seen again.
   FloorEvent on_floor_event(FloorEvent ev) {
     if (ev.kind != FloorEvent::Kind::None) add_skipped();  // ADR-0135
+    if (ev.kind == FloorEvent::Kind::TransitionEnded && pending.active && pending.left) {
+      const FloorId own = *std::exchange(pending.left, std::nullopt);
+      if (ev.from == ev.to) {  // it left nothing, and its place is looked for as before
+        mgr.forget_unlinked_floor(pending.from_floor);
+        ev.from = ev.to = pending.from_floor;
+      } else {
+        const auto climb = pending.kfs.begin() + static_cast<std::ptrdiff_t>(pending.left_kfs);
+        transit_kfs.assign(climb, pending.kfs.end());
+        pending.kfs.erase(climb, pending.kfs.end());
+        open_own_floor(own);
+      }
+    }
     bool seen_on_level = false;
     // A new level near an existing one: the place decides (ADR-0073).
     if (ev.kind == FloorEvent::Kind::TransitionEnded && ev.near_level >= 0 && ev.from != ev.to) {
@@ -5337,12 +5899,18 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     // keyframes so far are that floor's. Left pending, the climb's keyframes joined them, and the
     // floor reached took the first of them, still on the floor left, as its own (a flight that lost
     // its camera at the take-off: the climb in the floor reached, a storey off in the fusion).
+    if (ev.kind == FloorEvent::Kind::TransitionStarted && !frozen && anywhere_on_map() &&
+        !floor_kept()) {
+      // A run on a loaded map leaves the floor it started on before a place said which one it is.
+      // Taken for the map's floor 0, a storey up was floor 1, and the run was joined to it there:
+      // what it measures is from a floor of its own, if it does reach another.
+      pending.left = mgr.open_unlinked_floor();
+      pending.left_kfs = pending.kfs.size();
+      ev.from = *pending.left;
+    }
     if (ev.kind == FloorEvent::Kind::TransitionStarted && pending.active && !pending.kfs.empty() &&
         ev.from == pending.from_floor && (floor_kept() || floor_kept_to_leave()) && !frozen)
-      commit_pending(pending.from_floor,
-                     last_kf_on_floor.count(pending.from_floor)
-                         ? std::optional<KeyframeId>(last_kf_on_floor[pending.from_floor])
-                         : std::nullopt);
+      keep_on_floor(pending.from_floor);
     if (ev.kind == FloorEvent::Kind::TransitionStarted && !tr_frame)
       tr_frame = TransitionFrame{gtsam::Pose3(), last_pose ? *last_pose : gtsam::Pose3()};
     // Ended: the frame goes with the transition it closes (open_tr), or nowhere.
@@ -5374,7 +5942,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       ++session;
       backend.start_session(session, 0.0);  // restarted where it was: not blind
       lost_before_ride = {};
-      if (pending.active && pending.kfs.empty()) {
+      if (pending.active && pending.kfs.empty() && !pending.left) {
         // Lost before the ride and nothing tracked since: the walk into the cabin was not seen.
         if (pending.blind_start != 0) lost_before_ride = {pending.blind_start, event_stamp};
         if (!frozen) {  // a frozen map's session waits for its place still
@@ -5455,7 +6023,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
       // Its keyframes join the floor (a pending session keeps waiting for its relocalization, as
       // before). Ended by a ride the IMU measures from now on, a session lost before it was on
       // the floor the ride leaves: the ride's end would otherwise place it on the floor it reaches.
-      if (ev.ride_follows && pending.active && !frozen)
+      if (ev.ride_follows && pending.active && !frozen && !anywhere_on_map())
         commit_pending(pending.from_floor,
                        last_kf_on_floor.count(pending.from_floor)
                            ? std::optional<KeyframeId>(last_kf_on_floor[pending.from_floor])
@@ -5853,6 +6421,7 @@ struct SlamSystem::Impl {  // NOLINT(clang-analyzer-optin.performance.Padding)
     std::unordered_map<KeyframeId, Keyframe> keyframes;  ///< the floors'
     ColorImageStore images{0};                           ///< the images are shared
     bool batch = false;
+    bool floor_change_open = false;
 
     const Keyframe& kf(KeyframeId id) const { return keyframes.at(id); }
     MapData build() const;
@@ -6505,7 +7074,8 @@ SlamSystem::FloorStatus SlamSystem::floor_status() const {
   st.placed = st.floor < 0 || !s.unplaced.count(st.floor);
   // On a frozen map a floor change ends with a relocalization on the floor reached: between
   // floors the robot is not localized either (a cabin rises unseen by the odometry).
-  st.localized = !s.pending.active && !(s.frozen && s.mgr.state() == FloorState::InTransition);
+  st.localized = !s.pending.active && !(s.frozen && s.mgr.state() == FloorState::InTransition) &&
+                 !s.nowhere_yet(s.session);
   return st;
 }
 
@@ -6749,6 +7319,7 @@ size_t SlamSystem::odometry_disagreements() const { return impl_->odometry_disag
 MapData SlamSystem::finalize(const std::string& profile_yaml) {
   auto& s = *impl_;
   s.resolve_at_end();
+  s.say_never_placed();
   s.judge_accel_bias(30);
   s.backend.optimize_all();
   return s.map_source(profile_yaml, /*batch=*/false)->build();
@@ -6868,12 +7439,22 @@ Result<void> SlamSystem::load_map(const MapData& map, std::optional<FloorId> sta
         md.altitude_m ? *md.altitude_m : (md.placement ? (*md.placement)[3] : 0.0);
   }
   heights[0] = 0.0;
+  std::set<FloorId> guessed;
   for (size_t f = 1; f < heights.size(); ++f) {
+    const auto md = std::find_if(floors.begin(), floors.end(), [&](const FloorData* fd) {
+      return fd->metadata.id == static_cast<FloorId>(f);
+    });
     for (const TransitionRecord& t : map.transitions) {
       if (t.to != static_cast<FloorId>(f) || t.from < 0 || static_cast<size_t>(t.from) >= f)
         continue;
       parents[f] = t.from;
       variances[f] = t.covariance(3, 3);
+      // Nothing measured the way to it; or nothing ties it to the others at all (ADR-0283).
+      if (t.type == TransitionType::Unknown && !t.continuous_tracking &&
+          (md == floors.end() || !(*md)->metadata.height_known)) {
+        guessed.insert(static_cast<FloorId>(f));
+        if (md == floors.end() || !(*md)->metadata.placed) parents[f] = -1;
+      }
       // A level no keyframe reached: placed by the transition that opened it.
       if (std::isnan(heights[f]) && t.delta_z && !std::isnan(heights[static_cast<size_t>(t.from)]))
         heights[f] = heights[static_cast<size_t>(t.from)] + *t.delta_z;
@@ -6881,7 +7462,7 @@ Result<void> SlamSystem::load_map(const MapData& map, std::optional<FloorId> sta
     }
     if (std::isnan(heights[f])) return Error{strprintf("level %zu has no height in the map", f)};
   }
-  if (!s.mgr.restore_levels(heights, parents, variances))
+  if (!s.mgr.restore_levels(heights, parents, variances, guessed))
     return Error{"the map's levels are not a tree from floor 0"};
   if (const std::string moved = s.mounting_changed(map.calibration_yaml); !moved.empty())
     s.log->log(LogLevel::Warn, moved);
@@ -6949,6 +7530,7 @@ Result<void> SlamSystem::load_map(const MapData& map, std::optional<FloorId> sta
             {r.stamp_ns, md.id, r.anchor, g.pose(r.anchor).between(pose(r.t, r.q))});
   }
   s.transitions = map.transitions;
+  s.loaded_mid_change = map.floor_change_open;
   // Its GNSS fixes, placed again with the run's at each save (ADR-0191).
   for (const FloorData* fd : floors) s.earlier_gnss.add(*fd);
   // A floor the saved run did not place stays so: its placement is where the odometry left it.
@@ -6974,6 +7556,11 @@ Result<void> SlamSystem::load_map(const MapData& map, std::optional<FloorId> sta
                        "relocalization%s",
                        frozen ? " (frozen: localization only)" : "", floors.size(), s.kfs.size(),
                        start_floor ? strprintf(" on floor %d", *start_floor).c_str() : ""));
+  if (map.floor_change_open && !start_floor)
+    s.log->log(LogLevel::Warn,
+               "the map was saved while the robot's floor was not known (on stairs, in an elevator "
+               "or lost), and the floor it went to may not be in it: give the floor the run starts "
+               "on (`output.start_floor`)");
   return {};
 }
 
@@ -7018,6 +7605,12 @@ std::shared_ptr<const SlamSystem::Impl::MapSource> SlamSystem::Impl::map_source(
   m.earlier_gnss = earlier_gnss;
   m.images = keyframe_images;
   m.batch = batch;
+  // The robot is between two floors, or on one not decided: a run that goes on with this map does
+  // not know whether it has the floor it starts on.
+  m.floor_change_open =
+      !frozen && cfg.multifloor.enabled &&
+      (mgr.state() == FloorState::InTransition || (open_tr.active && open_tr.new_floor) ||
+       (pending.active && !floor_kept()));
   // A transition's keyframes on the way that a floor kept (one forgotten since is no place to
   // draw).
   for (TransitionRecord& t : m.transitions)
@@ -7053,6 +7646,7 @@ MapData SlamSystem::Impl::MapSource::build() const {
   m.profile_yaml = profile_yaml;
   m.calibration_yaml = calibration_yaml;
   m.transitions = transitions;
+  m.floor_change_open = floor_change_open;
   for (const Floor& floor : floors) {
     const FloorId f = floor.metadata.id;
     const FloorGraph& g = *floor.graph;

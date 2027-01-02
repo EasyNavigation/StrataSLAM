@@ -2995,6 +2995,49 @@ TEST(FloorManager, StairsUpFromAFloorOfUnknownHeightDoNotReachTheOneUnderIt) {
   }
 }
 
+// ADR-0283: a run on a loaded map that was not placed on it leaves the floor it started on, which
+// no level of the map is known to be: a storey up from there is none of them either, whatever their
+// heights, and the way back is to the floor it left. Taken for the map's floor 0, the run was
+// joined to floor 1 by the height alone.
+TEST(FloorManager, NoFloorChangeFromAnUnlinkedFloorEndsOnOneOfTheOthers) {
+  Rig r;
+  ASSERT_TRUE(r.mgr.restore_levels({0.0, 3.0, 6.0}, {-1, 0, 1}, {0.0, 0.01, 0.01}));
+  r.stand(3);
+  r.walk(5);
+  ASSERT_EQ(r.mgr.open_unlinked_floor(), 3);
+  r.walk(5);
+  r.climb(3.0, 9.1, true);
+  r.walk(12);
+  r.stand(3);
+  EXPECT_EQ(r.mgr.floor(), 4);
+  r.walk(5);
+  r.climb(-3.0, 9.1, true);
+  r.walk(12);
+  r.stand(3);
+  EXPECT_EQ(r.mgr.floor(), 3);
+  // Ended where it began, a floor change takes the level opened for it back.
+  const FloorId other = r.mgr.open_unlinked_floor();
+  ASSERT_EQ(other, 5);
+  r.mgr.forget_unlinked_floor(3);
+  EXPECT_EQ(r.mgr.floor(), 3);
+  EXPECT_EQ(r.mgr.num_floors(), 5u);
+  r.mgr.forget_unlinked_floor(0);  // not the last one opened: kept
+  EXPECT_EQ(r.mgr.num_floors(), 5u);
+}
+
+// The levels of a map with such a floor are restored with it apart.
+TEST(FloorManager, AnUnlinkedLevelIsRestoredSo) {
+  Rig r;
+  EXPECT_FALSE(r.mgr.restore_levels({0.0, 3.0}, {-1, -2}, {0.0, 0.01}));
+  ASSERT_TRUE(r.mgr.restore_levels({0.0, 3.0}, {-1, -1}, {0.0, 9.0}, {1}));
+  r.stand(3);
+  r.walk(5);
+  r.climb(3.0, 9.1, true);
+  r.walk(12);
+  r.stand(3);
+  EXPECT_EQ(r.mgr.floor(), 2);
+}
+
 // From the floor of unknown height, back up to it: the way back is measured against that floor,
 // which the stairs down did reach from it.
 TEST(FloorManager, AFloorOfUnknownHeightIsReachedAgainFromTheFloorsBelowIt) {

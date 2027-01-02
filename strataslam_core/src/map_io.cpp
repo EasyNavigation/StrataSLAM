@@ -683,6 +683,17 @@ void write_floor(const fs::path& dir, const FloorData& f) {
   if (f.floor_cloud) check(write_pcd((dir / "floor_cloud.pcd").string(), *f.floor_cloud));
 }
 
+/// What a floor holds, as the manifest counts it: a file or a row lost since does not show in the
+/// files left (audit M3: half the clouds, the edges or the transitions gone, and the map read as a
+/// whole one).
+std::vector<std::pair<const char*, size_t>> counts_of(const FloorData& f) {
+  return {{"keyframes", f.keyframes.size()},   {"edges", f.edges.size()},
+          {"clouds", f.clouds.size()},         {"depth_clouds", f.depth_clouds.size()},
+          {"visual", f.visual.size()},         {"lidar", f.lidar.size()},
+          {"revisits", f.revisits.size()},     {"gps", f.gnss.size()},
+          {"unreliable", f.unreliable.size()}, {"floor_cloud", f.floor_cloud ? 1u : 0u}};
+}
+
 KeyframeId id_from_stem(const fs::path& p) { return parse_u64(p.stem().string(), p.string()); }
 
 /// A floor's files agree with each other: every keyframe once, with a unit quaternion, and no
@@ -727,17 +738,18 @@ void check_floor(const FloorData& f, const fs::path& dir) {
   }
 }
 
-/// `listed`: the manifest's count of the floor's keyframes, checked first: a row lost leaves its
-/// cloud behind, and the count names what happened.
-FloorData read_floor(const fs::path& dir, const std::string& name, std::optional<size_t> listed) {
+/// `listed`: the floor's entry in the manifest. Its count of the keyframes is checked first: a row
+/// lost leaves its cloud behind, and the count names what happened.
+FloorData read_floor(const fs::path& dir, const std::string& name, const YAML::Node& listed) {
   FloorData f;
   f.metadata = metadata_from_yaml(read_text(dir / "metadata.yaml"));
   f.keyframes =
       keyframes_from_csv(read_text(dir / "keyframes.csv"), (dir / "keyframes.csv").string());
   // The manifest is written last, with the count of every floor's keyframes: a floor that has
   // another count was not written with it.
-  if (listed && *listed != f.keyframes.size())
-    throw IoError("floor " + name + ": the manifest lists " + std::to_string(*listed) +
+  if (const YAML::Node n = listed["keyframes"];
+      n.IsDefined() && n.as<size_t>() != f.keyframes.size())
+    throw IoError("floor " + name + ": the manifest lists " + n.Scalar() +
                   " keyframes, keyframes.csv has " + std::to_string(f.keyframes.size()));
   if (fs::exists(dir / "revisits.csv"))
     f.revisits =
@@ -776,6 +788,12 @@ FloorData read_floor(const fs::path& dir, const std::string& name, std::optional
     f.floor_cloud = unwrap(read_pcd((dir / "floor_cloud.pcd").string()));
   }
   check_floor(f, dir);
+  for (const auto& [what, n] : counts_of(f)) {
+    const YAML::Node l = listed[what];  // not in a map written before ADR-0284
+    if (l.IsDefined() && l.as<size_t>() != n)
+      throw IoError("floor " + name + ": the manifest lists " + l.Scalar() + " " + what +
+                    ", the map has " + std::to_string(n) + ": it is not whole");
+  }
   return f;
 }
 
@@ -873,12 +891,16 @@ void write_map_files(const fs::path& root, const MapData& map) {
   if (!map.calibration_yaml.empty())
     out << YAML::Key << "calibration" << YAML::Value << "calibration.yaml";
   out << YAML::Key << "transitions" << YAML::Value << "transitions.yaml";
+  out << YAML::Key << "transition_count" << YAML::Value << map.transitions.size();
+  if (map.floor_change_open) out << YAML::Key << "floor_change_open" << YAML::Value << true;
   if (map.georef) out << YAML::Key << "georef" << YAML::Value << "georef.yaml";
+  out << YAML::Key << "floor_count" << YAML::Value << map.floors.size();
   out << YAML::Key << "floors" << YAML::Value << YAML::BeginSeq;
   for (const auto& f : map.floors) {
     out << YAML::BeginMap << YAML::Key << "id" << YAML::Value << f.metadata.id << YAML::Key << "dir"
-        << YAML::Value << floor_dir_name(f.metadata.id) << YAML::Key << "keyframes" << YAML::Value
-        << f.keyframes.size() << YAML::EndMap;
+        << YAML::Value << floor_dir_name(f.metadata.id);
+    for (const auto& [what, n] : counts_of(f)) out << YAML::Key << what << YAML::Value << n;
+    out << YAML::EndMap;
   }
   out << YAML::EndSeq << YAML::EndMap;
   write_text(root / "manifest.yaml", out.c_str());  // written last: marks a complete map
@@ -1036,6 +1058,12 @@ Result<MapData> read_map(const std::string& dir) {
     if (manifest["calibration"].IsDefined())
       map.calibration_yaml = read_text(root / "calibration.yaml");
     map.transitions = transitions_from_yaml(read_text(root / "transitions.yaml"));
+    if (const YAML::Node n = manifest["transition_count"];
+        n.IsDefined() && n.as<size_t>() != map.transitions.size())
+      return Error{"the manifest lists " + n.Scalar() + " transitions, transitions.yaml has " +
+                   std::to_string(map.transitions.size()) + ": the map is not whole"};
+    if (const YAML::Node open = manifest["floor_change_open"]; open.IsDefined())
+      map.floor_change_open = open.as<bool>();
     if (manifest["georef"].IsDefined())
       map.georef = georef_from_yaml(read_text(root / "georef.yaml"));
     // A manifest is checked before any floor is read: a hostile or corrupt one listing the same
@@ -1046,6 +1074,10 @@ Result<MapData> read_map(const std::string& dir) {
     if (floors.size() > kMaxFloors)
       return Error{"manifest: " + std::to_string(floors.size()) + " floors (at most " +
                    std::to_string(kMaxFloors) + ")"};
+    if (const YAML::Node n = manifest["floor_count"];
+        n.IsDefined() && n.as<size_t>() != floors.size())
+      return Error{"manifest: " + std::to_string(floors.size()) + " floors of " + n.Scalar() +
+                   ": it is cut short"};
     std::set<std::string> dirs;
     for (const auto& f : floors) {
       const std::string name = f["dir"].as<std::string>();
@@ -1072,10 +1104,7 @@ Result<MapData> read_map(const std::string& dir) {
     std::set<FloorId> ids;
     for (const auto& f : floors) {
       const std::string name = f["dir"].as<std::string>();
-      map.floors.push_back(read_floor(root / name, name,
-                                      f["keyframes"].IsDefined()
-                                          ? std::optional<size_t>(f["keyframes"].as<size_t>())
-                                          : std::nullopt));
+      map.floors.push_back(read_floor(root / name, name, f));
       const FloorId id = map.floors.back().metadata.id;
       if (id < 0)
         return Error{"floor " + f["dir"].as<std::string>() + ": negative floor id " +

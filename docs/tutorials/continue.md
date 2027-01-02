@@ -38,8 +38,8 @@ The floors' numbers are those of the map's folders: `floor_000` is 0, `floor_001
 ## 3. Start where the map already is
 
 Start on a mapped floor, in a part the first run drove through, and drive a few metres along it before going to what is
-new. That is how the second run finds its place; if it starts in an unmapped part, it is placed later, when it gets to a
-mapped one.
+new. That is how the second run finds its place: over 2 m or more, the walls it sees must be where the map has them. If it
+starts in an unmapped part, it is placed later, when it gets to a mapped one.
 
 ```bash
 ros2 launch strataslam_ros strataslam.launch.py profile:=$HOME/summit/summit_continue.yaml \
@@ -63,7 +63,11 @@ loop closure accepted: it places a session not relocalized
 
 | The log says | What to do |
 |---|---|
-| Neither line, minutes after the start | The robot is in a part the map does not have. Drive it to one it has |
+| Neither line, minutes after the start | The robot is in a part the map does not have, or that it has twice. Drive it to one it has once |
+| `a place of floor 0 is seen, but the run may be on floor 1 as well` | The floors look alike, or floor 1 is not mapped there: give `start_floor`, or drive on |
+| `the map was saved while the robot's floor was not known` | It is an autosave from the stairs or the elevator: give `start_floor`. If the robot is on a floor the map does not have, start on one it has |
+| `no place of the map loaded was recognised` | With `start_floor`, at the end: what this run mapped is on that floor, but not in its place. Repeat it from a mapped part |
+| `it is not whole`, or `it is cut short` | The map lost some of its files or rows, as in a copy cut short: copy it again |
 | `start floor 1: the place verified on floor(s) 0, never on floor 1` | The floor given is not right: change `start_floor` |
 | `the place verifies on floors 0, 1: the session is left unplaced` | The floors look alike: give `start_floor` |
 | `relocalization ambiguous: ...` | The corridor or the rooms repeat there: drive on to a part that does not |

@@ -213,11 +213,15 @@ struct MapData {
   std::vector<FloorData> floors;
   /// Written when the run had GNSS fixes (`georef.yaml`, ADR-0191).
   std::optional<Georeference> georef;
+  /// Saved while the robot's floor was not known: on stairs, in an elevator, or lost since. The
+  /// floor it went to may not be in the map (ADR-0283). Written only when true.
+  bool floor_change_open = false;
 
   bool operator==(const MapData& o) const {
     return strataslam_version == o.strataslam_version && format_version == o.format_version &&
            profile_yaml == o.profile_yaml && calibration_yaml == o.calibration_yaml &&
-           transitions == o.transitions && floors == o.floors && georef == o.georef;
+           transitions == o.transitions && floors == o.floors && georef == o.georef &&
+           floor_change_open == o.floor_change_open;
   }
 };
 
@@ -243,7 +247,8 @@ std::optional<PointCloud> placed_global_cloud(const MapData& map);
 /// `georef.yaml`'s text for `g` (ADR-0191): written with the map, and by `strataslam fuse` with the
 /// floors it placed.
 std::string georef_to_yaml(const Georeference& g);
-/// Reads a map directory; unknown format versions are rejected with a clear error.
+/// Reads a map directory; unknown format versions are rejected with a clear error, and so is a map
+/// that lacks something its manifest counts (an edge, a keyframe's cloud, a transition: ADR-0284).
 Result<MapData> read_map(const std::string& dir);
 
 }  // namespace strataslam

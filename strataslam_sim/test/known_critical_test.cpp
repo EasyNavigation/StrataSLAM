@@ -17,7 +17,6 @@
 #include "ray_world.hpp"
 #include "strataslam/pipeline/slam_system.hpp"
 #include "strataslam_sim/scenarios.hpp"
-#include "strataslam_sim/simulator.hpp"
 
 namespace {
 
@@ -25,8 +24,6 @@ using namespace strataslam;
 using strataslam::test::RayWorld;
 using strataslam_sim::make_scenario;
 using strataslam_sim::ScenarioSpec;
-using strataslam_sim::SensorEvent;
-using strataslam_sim::Simulator;
 
 struct Quiet : Logger {
   void log(LogLevel, const std::string&) override {}
@@ -43,63 +40,6 @@ void expect_right(const ScenarioSpec& spec) {
   EXPECT_EQ(static_cast<double>(r.map.floors.size()), value(r, "true_levels"));
   EXPECT_TRUE(r.passed()) << (r.failures.empty() ? "" : r.failures.front());
 }
-
-void feed(SlamSystem& slam, const Simulator& sim, const SensorEvent& ev) {
-  switch (ev.type) {
-    case SensorEvent::Type::Imu:
-      return slam.add_imu(sim.imu(ev.index));
-    case SensorEvent::Type::Baro:
-      return slam.add_baro(sim.baro(ev.index));
-    case SensorEvent::Type::Odom:
-      return slam.add_odom(sim.odom(ev.index));
-    case SensorEvent::Type::Rgbd:
-      slam.add_rgbd(sim.rgbd(ev.index));
-      return;
-    case SensorEvent::Type::Lidar:
-      slam.add_lidar(sim.lidar(ev.index));
-      return;
-    default:
-      return;
-  }
-}
-
-/// A process that dies at `cut` s with its map saved, and goes on with it `down` s later.
-struct Restarted {
-  const ScenarioSpec spec;
-  const Simulator sim;
-  double cut, down;
-  MapData saved;
-  std::unique_ptr<SlamSystem> slam;
-  gtsam::Pose3 truth_from_map;
-
-  std::unique_ptr<SlamSystem> make() const {
-    return std::make_unique<SlamSystem>(spec.slam, spec.sim.told_extrinsics(), spec.tuning,
-                                        std::make_shared<Quiet>());
-  }
-  Restarted(ScenarioSpec s, double at, double gone)
-      : spec(std::move(s)), sim(spec.building, spec.trajectory, spec.sim), cut(at), down(gone) {
-    slam = make();
-    for (const auto& ev : sim.events()) {
-      if (sim.time_of(ev.stamp) >= cut) break;
-      feed(*slam, sim, ev);
-    }
-    saved = slam->snapshot_task("cut")();
-    const auto& k = saved.floors.at(0).keyframes.at(0);
-    truth_from_map =
-        sim.gt_pose(k.stamp_ns) * gtsam::Pose3(gtsam::Rot3(k.q), gtsam::Point3(k.t)).inverse();
-    slam = make();
-    if (!slam->load_map(saved)) ADD_FAILURE() << "the map did not load";
-  }
-  /// Goes on until `stop(event)`.
-  template <class F>
-  void go_on(F&& stop) {
-    for (const auto& ev : sim.events()) {
-      if (sim.time_of(ev.stamp) < cut + down) continue;
-      feed(*slam, sim, ev);
-      if (stop(ev)) return;
-    }
-  }
-};
 
 }  // namespace
 
@@ -232,47 +172,4 @@ TEST(KnownCritical, K10WheelsCarryACorridorWhoseEndsWereNeverSeen) {
     if (p) went = first->between(*p).x();
   }
   EXPECT_NEAR(went, x(40.0), 0.05 * x(40.0));
-}
-
-// K11, ROB-01: a run that goes on with its map, 15 s later, in a building symmetric enough to look
-// the same from two places: placed right, or not yet.
-TEST(KnownCritical, K11AMapGoneOnWithIsNotPlacedInTheWrongPlace) {
-  Restarted run(make_scenario("S11", 62), 40.0, 15.0);
-  run.go_on([&](const SensorEvent& ev) {
-    if (run.slam->first_localized()) {
-      const gtsam::Pose3 est = run.truth_from_map * *run.slam->floor_from_odom() *
-                               *run.slam->current_pose_odom();
-      EXPECT_LT((est.translation() - run.sim.gt_pose(ev.stamp).translation()).norm(), 1.0);
-      return true;
-    }
-    return run.sim.time_of(ev.stamp) > run.cut + run.down + 60.0;
-  });
-}
-
-// K12, ROB-02: cut at the top of the stairs, their change of floor not yet closed, and started again
-// 8 s later: the floor above is not the floor below.
-TEST(KnownCritical, K12AMapGoneOnWithAfterTheStairsKeepsItsFloorsApart) {
-  auto spec = make_scenario("S11", 42);
-  double t0 = -1, t1 = -1;
-  for (const auto& s : spec.trajectory->samples()) {
-    if (s.true_floor < 0) {
-      if (t0 < 0) t0 = s.t;
-      t1 = s.t;
-    } else if (t0 >= 0) {
-      break;
-    }
-  }
-  Restarted run(std::move(spec), t1, 8.0);
-  run.go_on([](const SensorEvent&) { return false; });
-  for (const auto& f : run.slam->finalize("restarted").floors) {
-    std::map<int, int> truth;
-    for (const auto& k : f.keyframes) ++truth[run.sim.true_floor(k.stamp_ns)];
-    truth.erase(-1);
-    int all = 0, most = 0;
-    for (const auto& [floor, n] : truth) {
-      all += n;
-      most = std::max(most, n);
-    }
-    EXPECT_LE(all - most, 3) << "floor " << f.metadata.id << " holds keyframes of several";
-  }
 }

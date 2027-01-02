@@ -1,5 +1,5 @@
 ---
-english: b1da030e72e1
+english: 96dec7587289
 ---
 
 # Continuar un mapa
@@ -42,8 +42,8 @@ Los números de las plantas son los de las carpetas del mapa: `floor_000` es la 
 ## 3. Empieza donde ya hay mapa
 
 Empieza en una planta mapeada, en una parte por la que pasó la primera ejecución, y recorre unos metros por ella antes de
-ir a lo nuevo. Así es como la segunda ejecución encuentra su lugar; si empieza en una parte sin mapear, se sitúa más
-tarde, al llegar a una mapeada.
+ir a lo nuevo. Así es como la segunda ejecución encuentra su lugar: durante 2 m o más, las paredes que ve tienen que estar
+donde las tiene el mapa. Si empieza en una parte sin mapear, se sitúa más tarde, al llegar a una mapeada.
 
 ```bash
 ros2 launch strataslam_ros strataslam.launch.py profile:=$HOME/summit/summit_continue.yaml \
@@ -67,7 +67,11 @@ loop closure accepted: it places a session not relocalized
 
 | El registro dice | Qué hacer |
 |---|---|
-| Ninguna de las dos líneas, minutos después de empezar | El robot está en una parte que el mapa no tiene. Llévalo a una que sí |
+| Ninguna de las dos líneas, minutos después de empezar | El robot está en una parte que el mapa no tiene, o que tiene dos veces. Llévalo a una que tenga una sola vez |
+| `a place of floor 0 is seen, but the run may be on floor 1 as well` | Las plantas se parecen, o la 1 no está mapeada ahí: pon `start_floor`, o sigue adelante |
+| `the map was saved while the robot's floor was not known` | Es un autoguardado de las escaleras o del ascensor: pon `start_floor`. Si el robot está en una planta que el mapa no tiene, empieza en una que sí |
+| `no place of the map loaded was recognised` | Con `start_floor`, al final: lo que mapeó esta ejecución está en esa planta, pero no en su sitio. Repítela desde una parte mapeada |
+| `it is not whole`, o `it is cut short` | Al mapa le faltan ficheros o filas, como en una copia a medias: cópialo otra vez |
 | `start floor 1: the place verified on floor(s) 0, never on floor 1` | La planta indicada no es la correcta: cambia `start_floor` |
 | `the place verifies on floors 0, 1: the session is left unplaced` | Las plantas se parecen: pon `start_floor` |
 | `relocalization ambiguous: ...` | El pasillo o las salas se repiten ahí: sigue hasta una parte que no se repita |

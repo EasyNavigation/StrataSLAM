@@ -288,8 +288,9 @@ TEST(MapLoad, AFloorOfARunNotRelocalizedOnTheMapIsNotPlaced) {
   w.end_back = -5.0;
   w.range = 10.0;
   w.azimuths = 360;
-  for (double x = 2; x < 40; x += 5) w.boxes.push_back({{x, -3.0, -1.0}, {x + 0.8, -2.0, 1.0}});
-  for (int i = 0; i < 120; ++i)
+  for (double x = 2; x < 60; x += 5) w.boxes.push_back({{x, -3.0, -1.0}, {x + 0.8, -2.0, 1.0}});
+  // It waits while it may yet tell one floor from the other.
+  for (int i = 0; i < 350; ++i)
     slam.add_lidar(w.scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0.1 * i, 0, 0)),
                           100'000'000'000LL + 100'000'000LL * i));
   const auto st = slam.floor_status();
@@ -302,14 +303,14 @@ TEST(MapLoad, AFloorOfARunNotRelocalizedOnTheMapIsNotPlaced) {
   // verify: the floor it gets is reached from one not placed, and is not placed either.
   for (int i = 0; i < 100; ++i) {
     LidarScan none;
-    none.stamp = 130'000'000'000LL + 100'000'000LL * i;
+    none.stamp = 140'000'000'000LL + 100'000'000LL * i;
     slam.add_lidar(none);
   }
   w.boxes.clear();
   for (double x = 1; x < 40; x += 3) w.boxes.push_back({{x, 2.0, -1.0}, {x + 0.5, 3.0, 0.5}});
   for (int i = 0; i < 120; ++i)
     slam.add_lidar(w.scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0.1 * i, 0, 0)),
-                          140'000'000'000LL + 100'000'000LL * i));
+                          150'000'000'000LL + 100'000'000LL * i));
   EXPECT_EQ(slam.floor_status().floor, 3);
   EXPECT_FALSE(slam.floor_status().placed);
   const MapData out = slam.finalize();
@@ -343,10 +344,10 @@ strataslam::test::RayWorld corridor(double box_y) {
   return w;
 }
 
-/// The one floor a run along `w` maps.
-FloorData mapped_floor(strataslam::test::RayWorld w) {
+/// The one floor a run `length` m along `w` maps.
+FloorData mapped_floor(strataslam::test::RayWorld w, double length = 12.0) {
   SlamSystem slam(lidar_config(), Extrinsics(), SystemTuning());
-  for (int i = 0; i < 120; ++i)
+  for (int i = 0; i < static_cast<int>(length * 10); ++i)
     slam.add_lidar(w.scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0.1 * i, 0, 0)),
                           100'000'000'000LL + 100'000'000LL * i));
   MapData m = slam.finalize();
@@ -644,27 +645,186 @@ TEST(MapLoad, AFrozenMapPlacesTheRobotWhereKeyframesAgree) {
   EXPECT_EQ(SystemTuning().frozen_confirmations, 3);
 }
 
-// ADR-0223: a run that continues a map starts anywhere on the floor given. Not relocalized where it
-// starts, it is placed by its loops where `frozen_confirmations` keyframes agree, not by the first
-// one that verifies: by a Summit's elevator that one was turned 68 deg, and the whole run with it.
-TEST(MapLoad, AContinuedRunIsPlacedWhereKeyframesAgree) {
+namespace {
+/// A corridor 65 m long, no two places alike; another with each `kind`.
+strataslam::test::RayWorld varied_corridor(int kind) {
   strataslam::test::RayWorld w = corridor(-3.0);
   w.end_back = -35.0;
-  w.boxes.clear();  // no two places alike
+  w.boxes.clear();
   double x = -33.0;
-  for (int i = 0; x < 30.0; ++i, x += 1.5 + 0.7 * ((i * i) % 5)) {
+  for (int i = kind - 1; x < 30.0; ++i, x += 1.5 + 0.7 * ((i * i * kind) % 5)) {
     const double wide = 0.4 + 0.3 * ((i * 3) % 4), deep = 0.5 + 0.4 * ((i * i + i) % 3);
     if (i % 3)
       w.boxes.push_back({{x, 3.0 - deep, -1.0}, {x + wide, 3.0, 0.5}});
     else
       w.boxes.push_back({{x, -3.0, -1.0}, {x + wide, deep - 3.0, 1.0}});
   }
+  return w;
+}
+
+/// Things that stand along the corridor while the robot goes from `from` to `to` m, and that the
+/// map does not have.
+struct Beside {
+  double from = 0.0, to = 0.0;
+};
+
+/// A run that goes on with `map`, driven from `from` to `to` m along `w`.
+struct Continued {
+  std::shared_ptr<Messages> said = std::make_shared<Messages>();
+  SlamSystem slam;
+  double placed_at = std::nan("");  ///< m, where it was placed
+  double off = std::nan("");        ///< m, from where it is, at the end
+
+  Continued(const MapData& map, strataslam::test::RayWorld w, double from, double to,
+            std::optional<FloorId> start_floor = std::nullopt,
+            const SystemTuning& tuning = SystemTuning(), const Beside& beside = {})
+      : slam(lidar_config(), Extrinsics(), tuning, said) {
+    EXPECT_TRUE(slam.load_map(map, start_floor));
+    const int n = static_cast<int>(std::abs(to - from) / 0.1);
+    const size_t boxes = w.boxes.size();
+    for (int i = 0; i <= n; ++i) {
+      const double x = from + (to - from) * i / n;
+      w.boxes.resize(boxes);
+      if (x >= beside.from && x < beside.to)
+        for (double at = beside.from - 2.0; at < beside.to + 2.0; at += 2.0)
+          w.boxes.push_back({{at, 1.2, -1.0}, {at + 0.5, 1.6, 1.0}});
+      slam.add_lidar(w.scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(x, 0, 0)),
+                            200'000'000'000LL + 100'000'000LL * i));
+      if (std::isnan(placed_at) && slam.first_localized()) placed_at = x;
+    }
+    if (slam.floor_from_odom() && slam.current_pose_odom())
+      off = std::hypot((*slam.floor_from_odom() * *slam.current_pose_odom()).x() - to,
+                       (*slam.floor_from_odom() * *slam.current_pose_odom()).y());
+  }
+};
+}  // namespace
+
+// ADR-0283: a run that goes on with a map was placed by the first keyframe whose place verified,
+// wherever that was (audit K11). Several must agree, over some metres. It goes on where the map
+// ends: its last places are searched too.
+TEST(MapLoad, OneSpotDoesNotPlaceAContinuedRun) {
+  const auto w = varied_corridor(1);
+  MapData map;
+  map.floors.push_back(as_floor(mapped_floor(w), 0, 0, 0.0));
+  const Continued run(map, w, 1.0, 9.0);
+  ASSERT_FALSE(std::isnan(run.placed_at));
+  EXPECT_GE(run.placed_at, 1.0 + SystemTuning().continued_recognised.front().metres);
+  EXPECT_LT(run.off, 0.1);
+  // The first two metres of it say nothing yet.
+  EXPECT_TRUE(std::isnan(Continued(map, w, 1.0, 3.0).placed_at));
+}
+
+// ADR-0283: where a part of the building has changed, more walls are missing than a few metres may
+// lack. It is recognised over 10 m, if the scans fit as well as their own.
+TEST(MapLoad, APlaceThatHasChangedTakesALongerWay) {
+  const SystemTuning::Recognised changed = SystemTuning().continued_recognised.back();
+  EXPECT_GE(changed.missing, 0.1);
+  EXPECT_LE(changed.times, 1.1);
+  const auto w = varied_corridor(1);
+  MapData map;
+  map.floors.push_back(as_floor(mapped_floor(w, 25.0), 0, 0, 0.0));
+  SystemTuning tuning;
+  tuning.continued_recognised = {changed};
+  const Continued run(map, w, 1.0, 20.0, std::nullopt, tuning);
+  ASSERT_FALSE(std::isnan(run.placed_at));
+  EXPECT_GE(run.placed_at, 1.0 + changed.metres);
+  EXPECT_LT(run.off, 0.1);
+}
+
+// ADR-0283: a placement recognised while another is still possible waits for that one to be ruled
+// out, and that may come where the building has changed.
+TEST(MapLoad, APlaceRecognisedOnceWaitsThroughWhatHasChanged) {
+  const auto w = varied_corridor(1);
+  MapData map;
+  map.floors.push_back(as_floor(mapped_floor(w, 25.0), 0, 0, 0.0));
+  const Beside changed{9.0, 13.0};
+  const auto placed_at = [&](double still_missing) {
+    SystemTuning tuning;
+    tuning.frozen_confirmations = 24;  // it waits for these here
+    tuning.continued_still.missing = still_missing;
+    const Continued run(map, w, 1.0, 22.0, std::nullopt, tuning, changed);
+    EXPECT_LT(run.off, 0.1);
+    return run.placed_at;
+  };
+  const double once = placed_at(SystemTuning().continued_still.missing), again = placed_at(0.0);
+  EXPECT_GT(once, changed.from);
+  EXPECT_LT(once, changed.to + 1.5);
+  EXPECT_GT(again, once + 0.5);
+}
+
+// ADR-0283: a restart just up the stairs found the floor below, the only one mapped where it was,
+// and two real floors were one (audit K12). A floor of the map that is not mapped there, and that
+// nothing shows to be built otherwise, may be the one the run is on.
+TEST(MapLoad, AFloorHardlyMappedYetIsNotTakenForTheOneBelow) {
+  const auto w = varied_corridor(1), other = varied_corridor(2);
+  const FloorData ground = mapped_floor(w);
+  const MapData arrived = two_floors(ground, mapped_floor(w, 2.0));
+  const Continued up(arrived, w, 6.0, 20.0);
+  EXPECT_TRUE(std::isnan(up.placed_at));
+  EXPECT_EQ(up.slam.floor_status().floor, 2);  // one of its own
+  EXPECT_FALSE(up.slam.floor_status().placed);
+  EXPECT_TRUE(up.said->said("a place of floor 0 is seen, but the run may be on floor 1 as well"));
+  // The operator knows.
+  const Continued told(arrived, w, 6.0, 12.0, 0);
+  EXPECT_FALSE(std::isnan(told.placed_at));
+  EXPECT_LT(told.off, 0.1);
+  // Floor 1 mapped there, or shown to be built otherwise: it is floor 0.
+  for (const double end : {12.0, 5.0}) {
+    const Continued run(two_floors(ground, mapped_floor(other, end)), w, 6.0, 12.0);
+    EXPECT_FALSE(std::isnan(run.placed_at)) << end;
+    EXPECT_EQ(run.slam.floor_status().floor, 0) << end;
+    EXPECT_LT(run.off, 0.1) << end;
+  }
+}
+
+// ADR-0283: a map saved on the stairs does not have the floor they go to.
+TEST(MapLoad, AMapSavedDuringAFloorChangeDoesNotSayWhereTheRunIs) {
+  const auto w = varied_corridor(1);
+  MapData map;
+  map.floors.push_back(as_floor(mapped_floor(w), 0, 0, 0.0));
+  map.floor_change_open = true;
+  const Continued run(map, w, 1.0, 12.0);
+  EXPECT_TRUE(std::isnan(run.placed_at));
+  EXPECT_TRUE(run.said->said("the map was saved while the robot's floor was not known"));
+  EXPECT_EQ(run.slam.floor_status().floor, 1);
+  EXPECT_FALSE(run.slam.floor_status().placed);
+  const Continued told(map, w, 1.0, 9.0, 0);
+  EXPECT_FALSE(std::isnan(told.placed_at));
+  EXPECT_FALSE(told.said->said("the map was saved while"));
+  EXPECT_LT(told.off, 0.1);
+}
+
+// ADR-0283: a loss before the run was placed on the map does not say it is on floor 0, where the
+// levels begin.
+TEST(MapLoad, AnUnplacedRunThatIsLostIsOnNoFloorOfTheMap) {
+  const MapData map =
+      two_floors(mapped_floor(varied_corridor(1)), mapped_floor(varied_corridor(3)));
+  auto here = varied_corridor(2);
+  SlamSystem slam(lidar_config(), Extrinsics(), SystemTuning(), std::make_shared<Messages>());
+  ASSERT_TRUE(slam.load_map(map));
+  for (int i = 0; i < 160; ++i) {
+    LidarScan s = here.scan(gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0.1 * i, 0, 0)),
+                            200'000'000'000LL + 100'000'000LL * i);
+    if (i >= 20 && i < 40) s.points.clear();
+    slam.add_lidar(s);
+  }
+  EXPECT_FALSE(slam.first_localized());
+  EXPECT_GE(slam.floor_status().floor, 2);
+  EXPECT_FALSE(slam.floor_status().placed);
+}
+
+// ADR-0223: a run that continues a map starts anywhere on the floor given. Not relocalized where it
+// starts, it is placed by its loops where `frozen_confirmations` keyframes agree, not by the first
+// one that verifies: by a Summit's elevator that one was turned 68 deg, and the whole run with it.
+TEST(MapLoad, AContinuedRunIsPlacedWhereKeyframesAgree) {
+  const strataslam::test::RayWorld w = varied_corridor(1);
   MapData map;
   map.floors.push_back(as_floor(mapped_floor(w), 0, 0, 0.0));
   // The scan that placed the run, driving into the mapped part from 20 m before it, and back in it.
   const auto placed_at = [&](int confirmations) {
     SystemTuning tuning;
     tuning.frozen_confirmations = confirmations;
+    if (confirmations == 1) tuning.continued_recognised = {{1, 0.0, 0.04, 1.5}};
     auto said = std::make_shared<Messages>();
     SlamSystem slam(lidar_config(), Extrinsics(), tuning, said);
     EXPECT_TRUE(slam.load_map(map, 0));
